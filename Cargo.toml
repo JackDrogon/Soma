@@ -1,0 +1,27 @@
+[package]
+name = "soma"
+version = "0.1.0"
+edition = "2024"
+authors = ["JackDrogon"]
+autobins = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "tmux"
+path = "src/main.rs"
+
+[lints.rust]
+unused_must_use = "deny"
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+c2rust-bitfields = "0.22.1"
+libc = "0.2"
