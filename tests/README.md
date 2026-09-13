@@ -13,9 +13,12 @@
 | `libc_bindings_source.rs` | Cargo source audit；阻止 `src` 直接引用第三方 `libc` crate，并按独立 provider 分类阻止 canonical 文件外重复声明 libc-family 接口。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。报告保留历史验证过的 32 个 facts。 |
-| `upstream/run-regress.sh` | 参数化上游回归 driver；支持列举 151 项、指定 case 或显式 `--all`，每项独立限制时间并原样返回失败。 |
+| `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
+| `upstream/partition_cases.py`、`upstream/test_partition_cases.py` | 按表记录的精确形状，仅在 disposable copy 中把 `alerts.sh`、`osc-11colours.sh`、`customize-mode.sh` 拆成完整场景组并发执行；验证逐字节重构、场景完整性、隔离及逐组失败传播。 |
+| `upstream/case-durations.tsv` | 各 case 的历史耗时（毫秒），只作为 driver 从长到短启动 case 的顺序提示。 |
 | `upstream/tmux-regress.sha256` | 冻结 `regress/` 的 299 文件 canonical tree SHA-256、151 case 数、`tmux.c` SHA-256 和来源 commit。 |
 | `lib/sandbox.sh` | 三个运行时入口共用的最小 Linux bwrap sandbox 构造。 |
+| `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
 
 ## 前提与隔离
 
@@ -39,6 +42,43 @@ ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数
 ```
 
 该路径是已验证基线的运行库身份，不是脚本中的跨主机默认值。
+
+## 统一验证入口
+
+日常使用默认 quick scope：
+
+```bash
+just verify
+```
+
+它先构建 `target/debug/tmux`；只有该构建通过才运行运行时阶段。随后并行运行
+全部 Cargo targets（包含 libc ABI 与 source audit）、upstream runner 的
+Python 结构与失败传播测试、CLI/server smoke、32-fact 真实 PTY 生命周期检查，
+以及四项明确的代表性上游回归：`control-client-sanity`、`pane-ops`、
+`format-modifiers`、`new-session-environment`。这四项分别覆盖 control mode、
+pane/session 操作、格式展开和受控环境传递；**quick scope 不是完整 151 项回归**。
+Cargo 测试复用刚构建的库和二进制，不会重新链接已是最新的 `target/debug/tmux`，
+因此与运行时阶段并行不改变被测二进制；每个阶段仍全部执行并单独汇报。
+
+完整回归必须显式请求：
+
+```bash
+just verify --full
+```
+
+统一验证默认使用 64 个 worker，也可用 `--jobs 1` 到 `--jobs 64` 调整；独立 upstream
+回归入口默认仍使用 1 个 worker。资源受限的
+主机可用 `--jobs` 降低并发数。driver 按 `upstream/case-durations.tsv` 记录的历史耗时
+从长到短启动 case，使总 wall 时间由最慢的单个 case 决定，而不是由它何时轮到 worker
+决定；该文件只是启动顺序提示，evidence 编号、输出顺序和结果仍按冻结的字母序，缺少
+提示的 case 最后启动。慢 case 的耗时几乎全部来自脚本自身的固定 `sleep` 与轮询窗口，
+C 基准与 Rust debug 二进制耗时一致，因此完整回归的下限是最慢的线性脚本
+`modal-pane`（约 47 秒），并不能通过增加 worker 进一步缩短。
+每个阶段都有 wall 上限；单个 upstream case 仍保留原 180 秒上限，因此
+`copy-mode-redraw` 的约 31 秒固定等待不会被错误截断。每次运行只创建一个
+`_ref/tmp/verify-*` 根目录，内含普通文本日志、失败时的 overlay 差异和
+`summary.json`/`summary.tsv`；不创建 tar/gzip 或源码仓库副本。stdout 会逐阶段打印
+`PASS`、`FAIL`、`TIMEOUT` 或有明确原因的 `SKIP`，任一必需检查未完成或失败均返回非零。
 
 ## e2e 用法
 
@@ -74,10 +114,11 @@ bash tests/upstream/run-regress.sh --source "$TMUX_SOURCE" --list
 # 指定一个或多个 case；`.sh` 可省略。
 just upstream-regress "$TMUX_SOURCE" pane-ops command-alias
 
-# 显式选择其他 binary 和单项 wall 上限（最大 180 秒）。
+# 显式选择其他 binary、worker 数和单项 wall 上限（最大 180 秒）。
 bash tests/upstream/run-regress.sh \
   --source "$TMUX_SOURCE" \
   --binary "$PWD/target/release/tmux" \
+  --jobs 4 \
   --case-timeout 120 \
   control-client-sanity screen-redraw-status
 
@@ -85,15 +126,37 @@ bash tests/upstream/run-regress.sh \
 bash tests/upstream/run-regress.sh --source "$TMUX_SOURCE" --all
 ```
 
-driver 在复制前校验排序后的 `sha256sum regress/...` 清单整体摘要、文件/case 数及
-`tmux.c`。每个 case 获得新的 owned runtime，tested binary 同时放在 `../tmux` 并通过
-`TEST_TMUX` 指定；结束后 runtime 被清理，验证、argv、shell trace、结果与耗时日志保留
-在 `_ref/tmp/soma-upstream-regress-*`。case 只运行一次；没有 skip、retry-to-pass、
-fixture 修改或 golden 更新。
+driver 在准备输入前校验排序后的 `sha256sum regress/...` 清单整体摘要、文件/case 数及
+`tmux.c`。校验后的 disposable 输入每次 invocation 只复制和适配一次；每个 case 通过
+bwrap private overlay 获得独立可写视图以及独立的 `HOME`、`TMPDIR`、`TMUX_TMPDIR` 和
+namespace，不共享可变 case work。成功 case 的 overlay 被清理，失败差异与 argv、shell
+trace、结果及耗时日志保留在本次 run root。独立调用默认仍写入
+`_ref/tmp/soma-upstream-regress-*`。case 只运行一次；没有 skip、retry-to-pass、fixture
+修改或 golden 更新。
 
 原测试中只有 `terminal-feature-utf8.sh` 和 `new-session-environment.sh` 的内层
 `env -i` 会丢弃隔离所需环境。driver 校验原输入后，只在 disposable copy 中沿用历史
 适配：额外透传 `LD_LIBRARY_PATH`、`TMUX_TMPDIR`；其余 fixture 与断言不变。
+
+`upstream/partition_cases.py` 表中的三个最慢 case 仍各占 151 项中的一个原始 case
+identity，但它们不是未经修改直接执行的上游脚本。source manifest 校验和复制完成后，
+driver 按表中记录的精确形状（行数、每个场景组唯一的首行 marker 所在行号、公共前缀与
+共同 footer）拆分，只有 公共前缀 + 各组 + footer 逐字节重构出原脚本时才接受；每个组
+脚本 = 原公共 setup/helper + 该组完整场景 + 原 footer，由独立 `/bin/sh` 同时执行，
+因此各自的 `$$`、临时目录、`TMUX_TMPDIR`、server 和 socket 隔离。生成的 wrapper 等待
+全部组、把每组 trace 和 `PARTITION_GROUP` 结果写入该 case 的普通 runner 日志，任一组
+失败即令该 case nonzero；没有缩短等待、重试或弱化断言。
+
+| case | 公共前缀 / footer | 场景组 |
+| --- | --- | --- |
+| `alerts.sh`（320 行） | 1–148 行 / `exit 0` | 原注释 marker 划分的 bell、activity、silence、linked-window；14 个负向断言及 `sleep 0.5`/`sleep 3` 观察窗口不变 |
+| `osc-11colours.sh`（244 行） | 1–21 行（server 启动、`remain-on-exit`、`do_test` 定义）/ `kill-server`、`exit 0` | 216 条互相独立的 `do_test` 行分为 named-forms、grey-0-49、grey-50-100、gray-0-49、gray-50-100，每条仍是 split、`sleep 0.25`、读 `#{pane_bg}`、kill-pane |
+| `customize-mode.sh`（757 行） | 1–741 行（helper、全部 `test_*` 定义、首个 `cleanup_servers`）/ `cleanup`、`exit 0` | 14 个 `test_*` 调用按原顺序分为 options（4）、keys（5）、editor（3）、invalidation（2）；每个 `test_*` 都以 `start_client` 重启两台 server 开始 |
+
+这三项在 Rust debug 与固定 C 基准上均全部组 PASS（`alerts` 约 36 秒、`osc-11colours`
+约 14 秒、`customize-mode` 约 15 秒，原分别约 82、60、51 秒）。其余长 case
+（`modal-pane`、`set-hook-B`、`lifecycle-deferred` 等）是状态连续的线性脚本，不能在
+不改变语义的前提下拆分。
 
 已知的上游时序边界保持可见：`cursor-test2` 存在首次输出采样竞态；
 `screen-redraw-menus` 对 C 共享实现的输出顺序敏感。driver 不因此跳过或重试，失败仍使

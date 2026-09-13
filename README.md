@@ -70,7 +70,8 @@ libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式�
 可重复的 CLI/server smoke、32-fact 真实 PTY 生命周期检查和参数化的固定 151 项上游
 回归入口已整理到 [`tests/README.md`](tests/README.md)。它们只在 bwrap 私有环境运行，
 接受显式 binary/source 参数，日志与工作目录写入 `_ref/tmp`；sandbox 不可用时不会
-回退到宿主执行。快速入口为 `just runtime-smoke`，指定上游 case 使用
+回退到宿主执行。日常统一入口为 `just verify`；完整 151 项必须显式使用
+`just verify --full`。指定单独上游 case 仍可使用
 `just upstream-regress <source-tree> <case>...`。
 
 ## 当前边界

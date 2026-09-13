@@ -7,6 +7,7 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 source "$SCRIPT_DIR/../lib/sandbox.sh"
 
 MANIFEST="$SCRIPT_DIR/tmux-regress.sha256"
+DURATION_HINTS="$SCRIPT_DIR/case-durations.tsv"
 CASE_LIMIT=180
 
 usage() {
@@ -22,6 +23,8 @@ Options:
   --binary PATH             binary under test (default: target/debug/tmux)
   --ld-library-path PATH    explicit library path passed into the sandbox
   --case-timeout SECONDS    per-case wall limit, 1..180 (default: 180)
+  --jobs COUNT              parallel case workers, 1..64 (default: 1)
+  --run-root PATH           new owned output directory under _ref/tmp
   --all                     run all 151 frozen cases
   --list                    validate inputs and list all 151 frozen cases
 
@@ -73,9 +76,16 @@ print("adapted new-session-environment.sh: 3 env -i commands")
 PY
 }
 
+adapt_disposable_partitions() {
+    PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
+        "$SCRIPT_DIR/partition_cases.py" "$1"
+}
+
 source_root=
 binary="$SOMA_TEST_ROOT/target/debug/tmux"
 library_path=
+jobs=1
+run_root=
 mode=cases
 declare -a requested_cases=()
 
@@ -99,6 +109,16 @@ while [[ $# -gt 0 ]]; do
         --case-timeout)
             [[ $# -ge 2 ]] || { usage; exit 2; }
             CASE_LIMIT=$2
+            shift 2
+            ;;
+        --jobs)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            jobs=$2
+            shift 2
+            ;;
+        --run-root)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            run_root=$2
             shift 2
             ;;
         --all)
@@ -127,6 +147,10 @@ done
 [[ -n $source_root ]] || { usage; exit 2; }
 if [[ ! $CASE_LIMIT =~ ^[0-9]+$ ]] || ((CASE_LIMIT < 1 || CASE_LIMIT > 180)); then
     printf 'ERROR --case-timeout must be an integer from 1 through 180\n' >&2
+    exit 2
+fi
+if [[ ! $jobs =~ ^[0-9]+$ ]] || ((jobs < 1 || jobs > 64)); then
+    printf 'ERROR --jobs must be an integer from 1 through 64\n' >&2
     exit 2
 fi
 if [[ $mode != cases && ${#requested_cases[@]} -ne 0 ]]; then
@@ -174,13 +198,10 @@ if [[ ${#SOURCE_FILES[@]} -ne $TMUX_REGRESS_FILE_COUNT || \
     exit 2
 fi
 
-sandbox_new_run soma-upstream-regress || exit $?
+sandbox_new_run soma-upstream-regress "$run_root" || exit $?
 trace "stage=validate-source source=$source_root manifest=$MANIFEST"
-{
-    for path in "${SOURCE_FILES[@]}"; do
-        (cd "$source_root" && /usr/bin/sha256sum "$path")
-    done
-} >"$SANDBOX_RUN_ROOT/source-files.sha256"
+(cd "$source_root" && /usr/bin/sha256sum "${SOURCE_FILES[@]}") \
+    >"$SANDBOX_RUN_ROOT/source-files.sha256"
 actual_tree_line=$(/usr/bin/sha256sum "$SANDBOX_RUN_ROOT/source-files.sha256")
 actual_tree_sha256=${actual_tree_line%% *}
 actual_tmux_c_line=$(/usr/bin/sha256sum "$source_root/tmux.c")
@@ -200,6 +221,13 @@ if [[ $actual_tree_sha256 != "$TMUX_REGRESS_TREE_SHA256" || \
     exit 2
 fi
 
+if [[ $mode == list ]]; then
+    printf '%s\n' "${ALL_CASES[@]}" | tee "$SANDBOX_RUN_ROOT/cases.txt"
+    trace "stage=list-complete cases=${#ALL_CASES[@]}"
+    printf 'PASS: listed %d cases; evidence: %s\n' "${#ALL_CASES[@]}" "$SANDBOX_RUN_ROOT" >&2
+    exit 0
+fi
+
 inputs="$SANDBOX_RUN_ROOT/inputs"
 mkdir "$inputs"
 trace "stage=copy-validated-inputs destination=$inputs"
@@ -211,14 +239,12 @@ adapt_disposable_env_i_tests "$inputs/regress" \
     printf 'ERROR disposable env -i adaptation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
     exit 2
 }
+adapt_disposable_partitions "$inputs/regress" \
+    >"$SANDBOX_RUN_ROOT/partition-adaptation.log" 2>&1 || {
+    printf 'ERROR disposable partition adaptation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
+    exit 2
+}
 /usr/bin/sha256sum "$binary" >"$SANDBOX_RUN_ROOT/binary.sha256"
-
-if [[ $mode == list ]]; then
-    printf '%s\n' "${ALL_CASES[@]}" | tee "$SANDBOX_RUN_ROOT/cases.txt"
-    trace "stage=list-complete cases=${#ALL_CASES[@]}"
-    printf 'PASS: listed %d cases; evidence: %s\n' "${#ALL_CASES[@]}" "$SANDBOX_RUN_ROOT" >&2
-    exit 0
-fi
 
 declare -a cases=()
 if [[ $mode == all ]]; then
@@ -246,28 +272,23 @@ else
 fi
 printf '%s\n' "${cases[@]}" >"$SANDBOX_RUN_ROOT/cases.txt"
 
-case_work="$SANDBOX_RUN_ROOT/case-work"
-cleanup_case_work() {
-    if [[ -d $case_work ]]; then
-        rm -rf -- "$case_work"
-    fi
-}
-trap cleanup_case_work EXIT HUP INT TERM
-
-failed=0
-index=0
-trace "stage=run-start cases=${#cases[@]} case_timeout=$CASE_LIMIT binary=$binary"
-for test_case in "${cases[@]}"; do
-    index=$((index + 1))
+run_case() {
+    local index=$1 test_case=$2 stem record
+    local started_at started_ns ended_ns ended_at elapsed_ms exit_code status
     stem=${test_case%.sh}
     record="$SANDBOX_RUN_ROOT/evidence/$(printf '%03d' "$index")-$stem"
-    mkdir "$record" "$case_work"
-    cp -a "$inputs/." "$case_work/runtime"
+    mkdir "$record" "$record/root" "$record/upper" "$record/overlay-work" \
+        "$record/home" "$record/tmp" "$record/sockets"
 
-    sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
+    sandbox_build_bwrap "$record" "$library_path"
     SANDBOX_BWRAP+=(
-        --setenv TEST_TMUX /tmp/work/case-work/runtime/tmux
-        --chdir /tmp/work/case-work/runtime/regress
+        --setenv HOME "/tmp/work/home"
+        --setenv TMPDIR "/tmp/work/tmp"
+        --setenv TMUX_TMPDIR "/tmp/work/sockets"
+        --overlay-src "$inputs"
+        --overlay "$record/upper" "$record/overlay-work" "/tmp/work/root"
+        --setenv TEST_TMUX "/tmp/work/root/tmux"
+        --chdir "/tmp/work/root/regress"
         -- /bin/sh -x "./$test_case"
     )
     write_argv "$record/bwrap.argv" "${SANDBOX_BWRAP[@]}"
@@ -279,7 +300,6 @@ for test_case in "${cases[@]}"; do
         /usr/bin/prlimit --core=0 --as=8589934592 -- \
         "${SANDBOX_BWRAP[@]}" >"$record/shell-x.log" 2>&1
     exit_code=$?
-    set -e
     ended_ns=$(date +%s%N)
     ended_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     elapsed_ms=$(((ended_ns - started_ns) / 1000000))
@@ -290,11 +310,9 @@ for test_case in "${cases[@]}"; do
             ;;
         124 | 137)
             status=TIMEOUT
-            failed=1
             ;;
         *)
             status=FAIL
-            failed=1
             ;;
     esac
     {
@@ -306,13 +324,86 @@ for test_case in "${cases[@]}"; do
         printf 'ended_at=%s\n' "$ended_at"
     } >"$record/result.txt"
     printf '%-40s %s (exit=%d, %dms)\n' \
-        "$test_case" "$status" "$exit_code" "$elapsed_ms"
+        "$test_case" "$status" "$exit_code" "$elapsed_ms" >"$record/display.txt"
     trace "stage=case-complete case=$test_case status=$status exit=$exit_code elapsed_ms=$elapsed_ms"
-    cleanup_case_work
+    if [[ $status == PASS ]]; then
+        rm -rf -- "${record:?}/root" "${record:?}/upper" "${record:?}/overlay-work" \
+            "${record:?}/home" "${record:?}/tmp" "${record:?}/sockets"
+    fi
+}
+
+# Launch the longest cases first so the wall time is bounded by the slowest
+# case itself rather than by when it happens to get a worker slot. The hints
+# are measured durations only: evidence numbering, reporting and results keep
+# the frozen alphabetical order, and cases without a hint launch last.
+declare -A duration_hint=()
+while IFS=$'\t' read -r hinted_case hinted_ms; do
+    [[ -z $hinted_case || $hinted_case == \#* ]] && continue
+    duration_hint[$hinted_case]=$hinted_ms
+done <"$DURATION_HINTS"
+declare -a launch_order=()
+mapfile -t launch_order < <(
+    for index in "${!cases[@]}"; do
+        printf '%d\t%d\n' "${duration_hint[${cases[$index]}]:-0}" "$index"
+    done | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2n | cut -f2
+)
+
+trace "stage=run-start cases=${#cases[@]} case_timeout=$CASE_LIMIT jobs=$jobs binary=$binary"
+active_workers=0
+for index in "${launch_order[@]}"; do
+    while ((active_workers >= jobs)); do
+        wait -n || :
+        active_workers=$((active_workers - 1))
+    done
+    run_case "$((index + 1))" "${cases[$index]}" &
+    active_workers=$((active_workers + 1))
+done
+while ((active_workers > 0)); do
+    wait -n || :
+    active_workers=$((active_workers - 1))
 done
 
-trap - EXIT HUP INT TERM
-trace "stage=run-complete cases=${#cases[@]} failed=$failed"
+passed=0
+failures=0
+timed_out=0
+pending=0
+for index in "${!cases[@]}"; do
+    test_case=${cases[$index]}
+    stem=${test_case%.sh}
+    record="$SANDBOX_RUN_ROOT/evidence/$(printf '%03d' "$((index + 1))")-$stem"
+    if [[ ! -f $record/result.txt ]]; then
+        pending=$((pending + 1))
+        printf '%-40s FAIL (worker produced no result; evidence: %s)\n' "$test_case" "$record"
+        continue
+    fi
+    cat "$record/display.txt"
+    status=
+    while IFS='=' read -r result_key result_value; do
+        [[ $result_key == status ]] && status=$result_value
+    done <"$record/result.txt"
+    case $status in
+        PASS) passed=$((passed + 1)) ;;
+        TIMEOUT)
+            timed_out=$((timed_out + 1))
+            ;;
+        *) failures=$((failures + 1)) ;;
+    esac
+done
+completed=$((passed + failures + timed_out))
+{
+    printf 'selected\t%d\n' "${#cases[@]}"
+    printf 'completed\t%d\n' "$completed"
+    printf 'pending\t%d\n' "$pending"
+    printf 'pass\t%d\n' "$passed"
+    printf 'fail\t%d\n' "$failures"
+    printf 'timeout\t%d\n' "$timed_out"
+} >"$SANDBOX_RUN_ROOT/summary.tsv"
+failed=0
+((failures > 0 || timed_out > 0 || pending > 0)) && failed=1
+trace "stage=run-complete cases=${#cases[@]} pending=$pending pass=$passed fail=$failures timeout=$timed_out"
 printf '%s\n' "$failed" >"$SANDBOX_RUN_ROOT/exit-code.txt"
+((failed == 0)) && rm -rf -- "$inputs"
+printf 'summary: selected=%d completed=%d pending=%d pass=%d fail=%d timeout=%d\n' \
+    "${#cases[@]}" "$completed" "$pending" "$passed" "$failures" "$timed_out"
 printf 'evidence: %s\n' "$SANDBOX_RUN_ROOT"
 exit "$failed"

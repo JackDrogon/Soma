@@ -8,7 +8,7 @@ source "$SCRIPT_DIR/../lib/sandbox.sh"
 
 usage() {
     cat >&2 <<'EOF'
-usage: tests/e2e/run-pty.sh [--binary PATH] [--ld-library-path PATH]
+usage: tests/e2e/run-pty.sh [--binary PATH] [--ld-library-path PATH] [--run-root PATH]
 
 Runs the 32-fact real-PTY lifecycle check in a private bwrap sandbox.
 The binary defaults to target/debug/tmux. Evidence is retained under _ref/tmp.
@@ -17,6 +17,7 @@ EOF
 
 binary="$SOMA_TEST_ROOT/target/debug/tmux"
 library_path=
+run_root=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --binary)
@@ -27,6 +28,11 @@ while [[ $# -gt 0 ]]; do
         --ld-library-path)
             [[ $# -ge 2 ]] || { usage; exit 2; }
             library_path=$2
+            shift 2
+            ;;
+        --run-root)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            run_root=$2
             shift 2
             ;;
         -h | --help)
@@ -42,7 +48,7 @@ done
 
 sandbox_require_tools || exit $?
 binary=$(sandbox_resolve_binary "$binary") || exit $?
-sandbox_new_run soma-pty || exit $?
+sandbox_new_run soma-pty "$run_root" || exit $?
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
 
 set +e

@@ -75,6 +75,11 @@ spellcheck:
 test:
     cargo test --all-features
 
+# Run fast verification (`just verify --full` runs all 151 upstream cases)
+[group('test')]
+verify *args:
+    bash tests/verify.sh {{ args }}
+
 # Run isolated CLI/server and real-PTY smoke checks
 [group('test')]
 runtime-smoke binary=(justfile_directory() / "target/debug/tmux"):

@@ -29,10 +29,30 @@ sandbox_resolve_binary() {
 }
 
 sandbox_new_run() {
-    local prefix=$1
+    local prefix=$1 requested=${2:-} parent base
 
     mkdir -p "$SOMA_TEST_OUTPUT_ROOT"
-    SANDBOX_RUN_ROOT=$(mktemp -d "$SOMA_TEST_OUTPUT_ROOT/${prefix}-XXXXXXXX") || return 2
+    if [[ -n $requested ]]; then
+        if [[ $requested != /* ]]; then
+            printf 'ERROR explicit run root must be absolute: %s\n' "$requested" >&2
+            return 2
+        fi
+        parent=$(readlink -f "$(dirname "$requested")") || return 2
+        base=$(basename "$requested")
+        if [[ $parent != "$SOMA_TEST_OUTPUT_ROOT" && $parent != "$SOMA_TEST_OUTPUT_ROOT/"* ]]; then
+            printf 'ERROR explicit run root must be under %s: %s\n' \
+                "$SOMA_TEST_OUTPUT_ROOT" "$requested" >&2
+            return 2
+        fi
+        if [[ -e $requested || -L $requested || $base == . || $base == .. ]]; then
+            printf 'ERROR explicit run root must not already exist: %s\n' "$requested" >&2
+            return 2
+        fi
+        mkdir "$requested" || return 2
+        SANDBOX_RUN_ROOT="$requested"
+    else
+        SANDBOX_RUN_ROOT=$(mktemp -d "$SOMA_TEST_OUTPUT_ROOT/${prefix}-XXXXXXXX") || return 2
+    fi
     mkdir "$SANDBOX_RUN_ROOT/home" "$SANDBOX_RUN_ROOT/tmp" \
         "$SANDBOX_RUN_ROOT/sockets" "$SANDBOX_RUN_ROOT/evidence"
 }
