@@ -1,8 +1,6 @@
-use ::c2rust_bitfields;
+use crate::libc_bindings::{__errno_location, fclose, fopen, free, memset, strerror};
+
 unsafe extern "C" {
-    pub type _IO_wide_data;
-    pub type _IO_codecvt;
-    pub type _IO_marker;
     pub type event_base;
     pub type evbuffer;
     pub type bufferevent_ops;
@@ -30,19 +28,6 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type cmdq_state;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn fclose(__stream: *mut FILE) -> ::core::ffi::c_int;
-    unsafe fn fopen(
-        __filename: *const ::core::ffi::c_char,
-        __modes: *const ::core::ffi::c_char,
-    ) -> *mut FILE;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strerror(__errnum: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -116,106 +101,13 @@ unsafe extern "C" {
     ) -> *mut session;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __uint64_t = u64;
-pub type __off_t = ::core::ffi::c_long;
-pub type __off64_t = ::core::ffi::c_long;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-pub type __gnuc_va_list = __builtin_va_list;
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
-#[repr(C)]
-pub struct _IO_FILE {
-    pub _flags: ::core::ffi::c_int,
-    pub _IO_read_ptr: *mut ::core::ffi::c_char,
-    pub _IO_read_end: *mut ::core::ffi::c_char,
-    pub _IO_read_base: *mut ::core::ffi::c_char,
-    pub _IO_write_base: *mut ::core::ffi::c_char,
-    pub _IO_write_ptr: *mut ::core::ffi::c_char,
-    pub _IO_write_end: *mut ::core::ffi::c_char,
-    pub _IO_buf_base: *mut ::core::ffi::c_char,
-    pub _IO_buf_end: *mut ::core::ffi::c_char,
-    pub _IO_save_base: *mut ::core::ffi::c_char,
-    pub _IO_backup_base: *mut ::core::ffi::c_char,
-    pub _IO_save_end: *mut ::core::ffi::c_char,
-    pub _markers: *mut _IO_marker,
-    pub _chain: *mut _IO_FILE,
-    pub _fileno: ::core::ffi::c_int,
-    #[bitfield(name = "_flags2", ty = "::core::ffi::c_int", bits = "0..=23")]
-    pub _flags2: [u8; 3],
-    pub _short_backupbuf: [::core::ffi::c_char; 1],
-    pub _old_offset: __off_t,
-    pub _cur_column: ::core::ffi::c_ushort,
-    pub _vtable_offset: ::core::ffi::c_schar,
-    pub _shortbuf: [::core::ffi::c_char; 1],
-    pub _lock: *mut ::core::ffi::c_void,
-    pub _offset: __off64_t,
-    pub _codecvt: *mut _IO_codecvt,
-    pub _wide_data: *mut _IO_wide_data,
-    pub _freeres_list: *mut _IO_FILE,
-    pub _freeres_buf: *mut ::core::ffi::c_void,
-    pub _prevchain: *mut *mut _IO_FILE,
-    pub _mode: ::core::ffi::c_int,
-    pub _unused3: ::core::ffi::c_int,
-    pub _total_written: __uint64_t,
-    pub _unused2: [::core::ffi::c_char; 8],
-}
-pub type _IO_lock_t = ();
-pub type FILE = _IO_FILE;
-pub type va_list = __gnuc_va_list;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_0,
-    pub c2rust_unnamed_0: C2Rust_Unnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __builtin_va_list,
+    __gnuc_va_list, __off_t, __off64_t, __pid_t, __suseconds_t, __time_t, __u_char, __u_int,
+    __u_short, __uint64_t, __va_list_tag, cc_t, pid_t, size_t, speed_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed, time_t,
+    timeval, u_char, u_int, u_short, uint64_t, uint8_t, va_list,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -342,7 +234,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1443,10 +1335,8 @@ pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
-pub const ENOENT: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::ENOENT;
+pub use crate::libc_bindings::NULL;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;

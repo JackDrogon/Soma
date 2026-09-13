@@ -1,3 +1,5 @@
+use crate::libc_bindings::{free, getpwuid, getuid, memcpy, time, toupper};
+
 unsafe extern "C" {
     pub type event_base;
     pub type evbuffer;
@@ -26,15 +28,6 @@ unsafe extern "C" {
     pub type control_state;
     pub type event_payload;
     pub type args_entry;
-    unsafe fn toupper(__c: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn getpwuid(__uid: __uid_t) -> *mut passwd;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn time(__timer: *mut time_t) -> time_t;
-    unsafe fn getuid() -> __uid_t;
     unsafe fn evbuffer_new() -> *mut evbuffer;
     unsafe fn evbuffer_free(buf: *mut evbuffer);
     unsafe fn evbuffer_add_vprintf(
@@ -42,7 +35,6 @@ unsafe extern "C" {
         fmt: *const ::core::ffi::c_char,
         ap: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
@@ -168,77 +160,13 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __uid_t = ::core::ffi::c_uint;
-pub type __gid_t = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type uid_t = __uid_t;
-pub type pid_t = __pid_t;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct passwd {
-    pub pw_name: *mut ::core::ffi::c_char,
-    pub pw_passwd: *mut ::core::ffi::c_char,
-    pub pw_uid: __uid_t,
-    pub pw_gid: __gid_t,
-    pub pw_gecos: *mut ::core::ffi::c_char,
-    pub pw_dir: *mut ::core::ffi::c_char,
-    pub pw_shell: *mut ::core::ffi::c_char,
-}
-pub type va_list = __builtin_va_list;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_0,
-    pub c2rust_unnamed_0: C2Rust_Unnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    __builtin_va_list, __gid_t, __pid_t, __suseconds_t, __time_t, __u_char, __u_int,
+    __u_short, __uid_t, __va_list_tag, cc_t, passwd, pid_t, size_t, speed_t, tcflag_t,
+    termios, termios_input_speed as C2Rust_Unnamed_0,
+    termios_output_speed as C2Rust_Unnamed, time_t, timeval, u_char, u_int, u_short, uid_t,
+    uint8_t, uint64_t, va_list,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -365,7 +293,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -3630,9 +3558,7 @@ pub type event_payload_free_cb = Option<
 pub type event_payload_print_cb = Option<
     unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut evbuffer) -> (),
 >;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const CMDQ_STATE_CONTROL: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CMDQ_STATE_NOHOOKS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;

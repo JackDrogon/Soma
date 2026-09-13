@@ -1,27 +1,6 @@
+use crate::libc_bindings::{calloc, free, memcmp, memcpy, memset, strchr, strlen, tolower};
+
 unsafe extern "C" {
-    unsafe fn tolower(__c: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memcmp(
-        __s1: *const ::core::ffi::c_void,
-        __s2: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn calloc(__nmemb: size_t, __size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
@@ -47,14 +26,8 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn style_set(_: *mut style, _: *const grid_cell);
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type size_t = usize;
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -160,9 +133,7 @@ pub struct fuzzy_term {
     pub text: *const ::core::ffi::c_char,
     pub len: size_t,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const FUZZY_BONUS_EXACT: ::core::ffi::c_int = 1000 as ::core::ffi::c_int;
 pub const FUZZY_BONUS_PREFIX: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
 pub const FUZZY_BONUS_SUFFIX: ::core::ffi::c_int = 100 as ::core::ffi::c_int;

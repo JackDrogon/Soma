@@ -38,14 +38,8 @@ unsafe extern "C" {
         _: *mut screen,
     ) -> *mut ::core::ffi::c_char;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type size_t = usize;
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {
@@ -186,9 +180,7 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_view_get_cell(

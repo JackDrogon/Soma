@@ -1,57 +1,15 @@
 unsafe extern "C" {
-    unsafe fn vsnprintf(
-        __s: *mut ::core::ffi::c_char,
-        __maxlen: size_t,
-        __format: *const ::core::ffi::c_char,
-        __arg: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
-    unsafe fn vasprintf(
-        __ptr: *mut *mut ::core::ffi::c_char,
-        __f: *const ::core::ffi::c_char,
-        __arg: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
-    unsafe fn reallocarray(
-        __ptr: *mut ::core::ffi::c_void,
-        __nmemb: size_t,
-        __size: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strdup(__s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn strndup(
-        __string: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn malloc(__size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn calloc(__nmemb: size_t, __size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn recallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type size_t = usize;
-pub type __gnuc_va_list = __builtin_va_list;
-pub type va_list = __gnuc_va_list;
-pub const SIZE_MAX: ::core::ffi::c_ulong = 18446744073709551615 as ::core::ffi::c_ulong;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+use crate::libc_bindings::{
+    calloc, malloc, memcpy, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
+};
+pub use crate::libc_bindings::{
+    INT_MAX, SIZE_MAX, __INT_MAX__, __builtin_va_list, __gnuc_va_list, __va_list_tag, size_t,
+    va_list,
+};
+pub use crate::libc_bindings::NULL;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xmalloc(mut size: size_t) -> *mut ::core::ffi::c_void {
     let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
@@ -243,5 +201,3 @@ pub unsafe extern "C" fn xvsnprintf(
     }
     return i;
 }
-pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;
-pub const INT_MAX: ::core::ffi::c_int = __INT_MAX__;

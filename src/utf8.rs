@@ -1,64 +1,10 @@
+use crate::libc_bindings::{strtonum, vis};
+
 unsafe extern "C" {
     pub type options;
     pub type cmds;
     pub type options_array_item;
     pub type options_entry;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn __ctype_get_mb_cur_max() -> size_t;
-    unsafe fn strtoull(
-        __nptr: *const ::core::ffi::c_char,
-        __endptr: *mut *mut ::core::ffi::c_char,
-        __base: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_ulonglong;
-    unsafe fn mbtowc(
-        __pwc: *mut wchar_t,
-        __s: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn wctomb(
-        __s: *mut ::core::ffi::c_char,
-        __wchar: wchar_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memcmp(
-        __s1: *const ::core::ffi::c_void,
-        __s2: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strncmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn wcwidth(__c: wchar_t) -> ::core::ffi::c_int;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-    unsafe fn vis(
-        _: *mut ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strtonum(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(
@@ -82,32 +28,14 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type ssize_t = isize;
-pub type size_t = usize;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
-pub type wchar_t = ::libc::wchar_t;
+use crate::libc_bindings::{
+    __ctype_b_loc, __ctype_get_mb_cur_max, __errno_location, free, mbtowc, memcmp, memcpy,
+    memset, strchr, strlen, strncmp, strtoull, wctomb, wcwidth,
+};
+pub use crate::libc_bindings::{
+    __u_char, __u_int, __u_short, size_t, ssize_t, u_char, u_int, u_short, wchar_t,
+};
+pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -273,20 +201,13 @@ pub struct utf8_data_tree {
 pub struct utf8_index_tree {
     pub rbh_root: *mut utf8_item,
 }
-pub const ERANGE: ::core::ffi::c_int = 34 as ::core::ffi::c_int;
-pub const __WCHAR_MAX: ::core::ffi::c_int = __WCHAR_MAX__;
-pub const ULLONG_MAX: ::core::ffi::c_ulonglong = (__LONG_LONG_MAX__
-    as ::core::ffi::c_ulonglong)
-    .wrapping_mul(2 as ::core::ffi::c_ulonglong)
-    .wrapping_add(1 as ::core::ffi::c_ulonglong);
-pub const WCHAR_MAX: ::core::ffi::c_int = __WCHAR_MAX;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::{ERANGE, WCHAR_MAX, __WCHAR_MAX, __WCHAR_MAX__};
+pub use crate::libc_bindings::{ULLONG_MAX, __LONG_LONG_MAX__};
+pub use crate::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const VIS_DQ: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
+pub use crate::libc_bindings::VIS_DQ;
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 unsafe extern "C" fn utf8_width_cache_cmp(
     mut uw1: *mut utf8_width_item,
@@ -4134,6 +4055,3 @@ pub unsafe extern "C" fn utf8_cstrhas(
     free(copy as *mut ::core::ffi::c_void);
     return found;
 }
-pub const __LONG_LONG_MAX__: ::core::ffi::c_longlong = 9223372036854775807
-    as ::core::ffi::c_longlong;
-pub const __WCHAR_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;

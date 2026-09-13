@@ -1,12 +1,7 @@
-pub type __u_char = ::core::ffi::c_uchar;
-pub type u_char = __u_char;
-pub type ssize_t = isize;
-pub type size_t = usize;
-pub const UNVIS_VALID: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const UNVIS_VALIDPUSH: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const UNVIS_NOCHAR: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const UNVIS_SYNBAD: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const UNVIS_END: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
+pub use crate::libc_bindings::{__u_char, size_t, ssize_t, u_char};
+pub use crate::libc_bindings::{
+    UNVIS_END, UNVIS_NOCHAR, UNVIS_SYNBAD, UNVIS_VALID, UNVIS_VALIDPUSH,
+};
 pub const S_GROUND: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const S_START: ::core::ffi::c_int = 1;
 pub const S_META: ::core::ffi::c_int = 2;

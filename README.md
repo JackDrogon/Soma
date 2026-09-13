@@ -13,6 +13,7 @@ src/lib.rs                 单库入口、生成模块清单及保留的 starter
 src/main.rs                tmux 薄入口
 src/*.rs                   原样导入的 tmux 翻译模块
 src/compat/*.rs            当前 C 配置选中的 compat 翻译模块
+src/libc_bindings.rs       从生成模块中集中提取的 C-runtime-family 声明、类型与常量
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
 THIRD_PARTY_NOTICES.md      上游来源、版权和许可通知
 third_party/tmux-sources.tsv  逐文件来源与通知映射
@@ -48,13 +49,23 @@ Cargo 始终使用根目录默认的 `target/`。`_ref` 中的工具链和原始
 根工程已实际通过上述 locked check、debug/release build，以及
 `cargo test --workspace --locked --all-targets`（2 passed：原库测试与新增的
 argv 集成测试）；`just b` 构建入口已修复，两个二进制均输出 `tmux next-3.9`。
-156 个生成模块与归档逐字节一致；`tmux.rs` 仅修正生成入口对 Unix 非 UTF-8 argv
-的读取，保留原始字节，新增对应集成测试。
+首次移植验收时，156 个生成模块与归档逐字节一致；`tmux.rs` 仅修正生成入口对 Unix
+非 UTF-8 argv 的读取，保留原始字节，新增对应集成测试。后续授权的 libc 声明聚合
+会改变模块的声明区，因此该字节一致性结论仅描述首次验收的归档状态。
 根配置的
 `unused_must_use = "deny"` 保留，仅生成命名空间恢复为 `warn`，以保留 C2Rust
 的原始表达式及告警；没有全局关闭告警或运行自动修复。
 
 ## 运行时测试
+
+当前 libc-family 整合将 system libc、libm、libresolv 和 `src/compat` 提供的 BSD
+libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式导入或重导出；
+不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。`client`、`proc`、`cmd_parse`
+中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或 libevent/ncurses
+声明。`tests/libc_abi.rs` 使用 system `cc` 编译 C 头文件探针，
+对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；
+`tests/libc_bindings_source.rs` 阻止 direct third-party libc 引用和已分类接口的独立声明。
+这些检查面向当前 Linux x86_64 GNU 基线。
 
 可重复的 CLI/server smoke、32-fact 真实 PTY 生命周期检查和参数化的固定 151 项上游
 回归入口已整理到 [`tests/README.md`](tests/README.md)。它们只在 bwrap 私有环境运行，

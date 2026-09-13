@@ -1,3 +1,8 @@
+use crate::libc_bindings::{
+    __b64_ntop, __b64_pton, bsearch, free, memcpy, memset, strchr, strcmp, strlen, strncmp,
+    strpbrk, strsep, strtonum, strstr, strtol, time,
+};
+
 unsafe extern "C" {
     pub type event_base;
     pub type evbuffer;
@@ -26,66 +31,6 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type event_payload;
     pub type options_entry;
-    unsafe fn __b64_ntop(
-        _: *const ::core::ffi::c_uchar,
-        _: size_t,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn __b64_pton(
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_uchar,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strtol(
-        __nptr: *const ::core::ffi::c_char,
-        __endptr: *mut *mut ::core::ffi::c_char,
-        __base: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_long;
-    unsafe fn bsearch(
-        __key: *const ::core::ffi::c_void,
-        __base: *const ::core::ffi::c_void,
-        __nmemb: size_t,
-        __size: size_t,
-        __compar: __compar_fn_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strncmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strpbrk(
-        __s: *const ::core::ffi::c_char,
-        __accept: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strstr(
-        __haystack: *const ::core::ffi::c_char,
-        __needle: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strsep(
-        __stringp: *mut *mut ::core::ffi::c_char,
-        __delim: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn time(__timer: *mut time_t) -> time_t;
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
     unsafe fn event_set(
@@ -115,13 +60,6 @@ unsafe extern "C" {
         data: *const ::core::ffi::c_void,
         size: size_t,
     ) -> ::core::ffi::c_int;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-    unsafe fn strtonum(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(
@@ -403,70 +341,12 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> u_int;
 }
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
-pub type __gnuc_va_list = __builtin_va_list;
-pub type va_list = __gnuc_va_list;
-pub type __compar_fn_t = Option<
-    unsafe extern "C" fn(
-        *const ::core::ffi::c_void,
-        *const ::core::ffi::c_void,
-    ) -> ::core::ffi::c_int,
->;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_0,
-    pub c2rust_unnamed_0: C2Rust_Unnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
+pub use crate::libc_bindings::{
+    __builtin_va_list, __gnuc_va_list, __pid_t, __suseconds_t, __time_t, __u_char, __u_int,
+    __u_short, __va_list_tag, cc_t, pid_t, size_t, speed_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed, time_t,
+    timeval, u_char, u_int, u_short, uint64_t, uint8_t, va_list, __compar_fn_t,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -593,7 +473,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -2208,10 +2088,8 @@ impl input_csi_type {
     pub const INPUT_CSI_WINOPS: Self = Self(39);
     pub const INPUT_CSI_XDA: Self = Self(40);
 }
-pub const INT_MAX: ::core::ffi::c_int = __INT_MAX__;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::INT_MAX;
+pub use crate::libc_bindings::NULL;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const MODE_KCURSOR: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -8283,4 +8161,4 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
         }
     }
 }
-pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;
+pub use crate::libc_bindings::__INT_MAX__;

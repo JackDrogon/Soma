@@ -1,26 +1,6 @@
+use crate::libc_bindings::{strcasecmp, strchr, strcspn, strlen, strncasecmp, strspn};
+
 unsafe extern "C" {
-    unsafe fn strchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strcspn(
-        __s: *const ::core::ffi::c_char,
-        __reject: *const ::core::ffi::c_char,
-    ) -> usize;
-    unsafe fn strspn(
-        __s: *const ::core::ffi::c_char,
-        __accept: *const ::core::ffi::c_char,
-    ) -> usize;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strcasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strncasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -28,18 +8,14 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
 }
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_int = __u_int;
-pub type size_t = usize;
+pub use crate::libc_bindings::{__u_int, size_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed {
     pub name: *const ::core::ffi::c_char,
     pub attr: ::core::ffi::c_int,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;

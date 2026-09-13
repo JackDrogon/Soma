@@ -1,38 +1,7 @@
-unsafe extern "C" {
-    unsafe fn strrchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn snprintf(
-        __s: *mut ::core::ffi::c_char,
-        __maxlen: size_t,
-        __format: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn vsnprintf(
-        __s: *mut ::core::ffi::c_char,
-        __maxlen: size_t,
-        __format: *const ::core::ffi::c_char,
-        __arg: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
-    unsafe fn getprogname() -> *const ::core::ffi::c_char;
-    unsafe fn prctl(__option: ::core::ffi::c_int, ...) -> ::core::ffi::c_int;
-}
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type size_t = usize;
-pub type va_list = __builtin_va_list;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
-pub const PR_SET_NAME: ::core::ffi::c_int = 15 as ::core::ffi::c_int;
+use crate::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
+pub use crate::libc_bindings::{
+    __builtin_va_list, __va_list_tag, size_t, va_list, NULL, PR_SET_NAME,
+};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setproctitle(
     mut fmt: *const ::core::ffi::c_char,

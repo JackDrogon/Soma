@@ -11,7 +11,8 @@
 
 #[macro_use]
 extern crate c2rust_bitfields;
-extern crate libc;
+
+pub mod libc_bindings;
 
 // Preserve C2Rust's discarded C expressions without weakening handwritten code.
 #[warn(unused_must_use)]

@@ -2,13 +2,10 @@ unsafe extern "C" {
     pub type args;
     pub type cmdq_item;
     pub type cmd;
-    unsafe fn kill(__pid: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn getpid() -> __pid_t;
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
 }
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type u_int = __u_int;
+use crate::libc_bindings::{getpid, kill};
+pub use crate::libc_bindings::{__pid_t, __u_int, u_int, SIGTERM};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct args_parse_type(pub ::core::ffi::c_uint);
@@ -69,10 +66,7 @@ pub struct cmd_entry {
     pub flags: ::core::ffi::c_int,
     pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
 }
-pub const SIGTERM: ::core::ffi::c_int = 15 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {

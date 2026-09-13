@@ -1,111 +1,15 @@
-unsafe extern "C" {
-    unsafe fn __cmsg_nxthdr(__mhdr: *mut msghdr, __cmsg: *mut cmsghdr) -> *mut cmsghdr;
-    unsafe fn sendmsg(
-        __fd: ::core::ffi::c_int,
-        __message: *const msghdr,
-        __flags: ::core::ffi::c_int,
-    ) -> ssize_t;
-    unsafe fn recvmsg(
-        __fd: ::core::ffi::c_int,
-        __message: *mut msghdr,
-        __flags: ::core::ffi::c_int,
-    ) -> ssize_t;
-    unsafe fn readv(
-        __fd: ::core::ffi::c_int,
-        __iovec: *const iovec,
-        __count: ::core::ffi::c_int,
-    ) -> ssize_t;
-    unsafe fn writev(
-        __fd: ::core::ffi::c_int,
-        __iovec: *const iovec,
-        __count: ::core::ffi::c_int,
-    ) -> ssize_t;
-    unsafe fn ntohl(__netlong: uint32_t) -> uint32_t;
-    unsafe fn ntohs(__netshort: uint16_t) -> uint16_t;
-    unsafe fn htonl(__hostlong: uint32_t) -> uint32_t;
-    unsafe fn htons(__hostshort: uint16_t) -> uint16_t;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn abort() -> !;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memmove(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strndup(
-        __string: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlcpy(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn close(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn malloc(__size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn calloc(__nmemb: size_t, __size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn realloc(
-        __ptr: *mut ::core::ffi::c_void,
-        __size: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-    unsafe fn htonll(_: uint64_t) -> uint64_t;
-    unsafe fn ntohll(_: uint64_t) -> uint64_t;
-    unsafe fn freezero(_: *mut ::core::ffi::c_void, _: size_t);
-}
-pub type __caddr_t = *mut ::core::ffi::c_char;
-pub type __socklen_t = ::core::ffi::c_uint;
-pub type ssize_t = isize;
-pub type caddr_t = __caddr_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct iovec {
-    pub iov_base: *mut ::core::ffi::c_void,
-    pub iov_len: size_t,
-}
-pub type socklen_t = __socklen_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct msghdr {
-    pub msg_name: *mut ::core::ffi::c_void,
-    pub msg_namelen: socklen_t,
-    pub msg_iov: *mut iovec,
-    pub msg_iovlen: size_t,
-    pub msg_control: *mut ::core::ffi::c_void,
-    pub msg_controllen: size_t,
-    pub msg_flags: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmsghdr {
-    pub cmsg_len: size_t,
-    pub cmsg_level: ::core::ffi::c_int,
-    pub cmsg_type: ::core::ffi::c_int,
-    pub __cmsg_data: [::core::ffi::c_uchar; 0],
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const SCM_RIGHTS: Self = Self(1);
-    pub const SCM_CREDENTIALS: Self = Self(2);
-    pub const SCM_SECURITY: Self = Self(3);
-    pub const SCM_PIDFD: Self = Self(4);
-}
-pub type uint32_t = u32;
-pub type uint16_t = u16;
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+use crate::libc_bindings::{
+    __cmsg_nxthdr, __errno_location, abort, calloc, close, free, freezero, htonl, htonll, htons,
+    malloc, memcpy, memmove, memset, ntohl, ntohll, ntohs, readv, realloc, recvmsg, sendmsg,
+    strlcpy, strndup, writev,
+};
+pub use crate::libc_bindings::{
+    __caddr_t, __socklen_t, caddr_t, cmsghdr, iovec, msghdr, size_t, socklen_t, ssize_t,
+    EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL,
+    SIZE_MAX, SOL_SOCKET, UINT16_MAX, UINT32_MAX, UINT8_MAX, __IOV_MAX,
+};
+pub use crate::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
+pub use crate::libc_bindings::{uint16_t, uint32_t, uint64_t, uint8_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -165,24 +69,6 @@ pub union C2Rust_Unnamed_3 {
     pub hdr: cmsghdr,
     pub buf: [::core::ffi::c_char; 24],
 }
-pub const SOL_SOCKET: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const __IOV_MAX: ::core::ffi::c_int = 1024 as ::core::ffi::c_int;
-pub const IOV_MAX: ::core::ffi::c_int = __IOV_MAX;
-pub const EINTR: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
-pub const EAGAIN: ::core::ffi::c_int = 11 as ::core::ffi::c_int;
-pub const EINVAL: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const ERANGE: ::core::ffi::c_int = 34 as ::core::ffi::c_int;
-pub const EBADMSG: ::core::ffi::c_int = 74 as ::core::ffi::c_int;
-pub const EOVERFLOW: ::core::ffi::c_int = 75 as ::core::ffi::c_int;
-pub const EMSGSIZE: ::core::ffi::c_int = 90 as ::core::ffi::c_int;
-pub const ENOBUFS: ::core::ffi::c_int = 105 as ::core::ffi::c_int;
-pub const UINT8_MAX: ::core::ffi::c_int = 255 as ::core::ffi::c_int;
-pub const UINT16_MAX: ::core::ffi::c_int = 65535 as ::core::ffi::c_int;
-pub const UINT32_MAX: ::core::ffi::c_uint = 4294967295 as ::core::ffi::c_uint;
-pub const SIZE_MAX: ::core::ffi::c_ulong = 18446744073709551615 as ::core::ffi::c_ulong;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
 pub const IBUF_READ_SIZE: ::core::ffi::c_int = 65535 as ::core::ffi::c_int;
 pub const IBUF_FD_MARK_ON_STACK: ::core::ffi::c_int = -2 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

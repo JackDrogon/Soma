@@ -1,6 +1,10 @@
-use ::c2rust_bitfields;
+use crate::libc_bindings::{
+    __ctype_b_loc, __xpg_basename, bsearch, ctime_r, dirname, fabs, fmod, fnmatch, free, gethostname, getpid,
+    getpwuid, getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp,
+    strchr, strcmp, strcspn, strftime, strlcat, strlen, strtonum, strstr, strtod, time,
+};
+
 unsafe extern "C" {
-    pub type re_dfa_t;
     pub type event_base;
     pub type evbuffer;
     pub type bufferevent_ops;
@@ -28,106 +32,6 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type options_array_item;
     pub type options_entry;
-    unsafe fn getpid() -> __pid_t;
-    unsafe fn getuid() -> __uid_t;
-    unsafe fn gethostname(
-        __name: *mut ::core::ffi::c_char,
-        __len: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn fnmatch(
-        __pattern: *const ::core::ffi::c_char,
-        __name: *const ::core::ffi::c_char,
-        __flags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn dirname(__path: *mut ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn __xpg_basename(
-        __path: *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn fabs(__x: ::core::ffi::c_double) -> ::core::ffi::c_double;
-    unsafe fn fmod(
-        __x: ::core::ffi::c_double,
-        __y: ::core::ffi::c_double,
-    ) -> ::core::ffi::c_double;
-    unsafe fn getpwuid(__uid: __uid_t) -> *mut passwd;
-    unsafe fn regcomp(
-        __preg: *mut regex_t,
-        __pattern: *const ::core::ffi::c_char,
-        __cflags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn regexec(
-        __preg: *const regex_t,
-        __String: *const ::core::ffi::c_char,
-        __nmatch: size_t,
-        __pmatch: *mut regmatch_t,
-        __eflags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn regfree(__preg: *mut regex_t);
-    unsafe fn strtod(
-        __nptr: *const ::core::ffi::c_char,
-        __endptr: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_double;
-    unsafe fn bsearch(
-        __key: *const ::core::ffi::c_void,
-        __base: *const ::core::ffi::c_void,
-        __nmemb: size_t,
-        __size: size_t,
-        __compar: __compar_fn_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memcmp(
-        __s1: *const ::core::ffi::c_void,
-        __s2: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strchr(
-        __s: *const ::core::ffi::c_char,
-        __c: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strcspn(
-        __s: *const ::core::ffi::c_char,
-        __reject: *const ::core::ffi::c_char,
-    ) -> usize;
-    unsafe fn strstr(
-        __haystack: *const ::core::ffi::c_char,
-        __needle: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strlcat(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn strcasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn time(__timer: *mut time_t) -> time_t;
-    unsafe fn strftime(
-        __s: *mut ::core::ffi::c_char,
-        __maxsize: size_t,
-        __format: *const ::core::ffi::c_char,
-        __tp: *const tm,
-    ) -> size_t;
-    unsafe fn localtime_r(__timer: *const time_t, __tp: *mut tm) -> *mut tm;
-    unsafe fn ctime_r(
-        __timer: *const time_t,
-        __buf: *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     unsafe fn event_pending(
         ev: *const event,
@@ -166,12 +70,6 @@ unsafe extern "C" {
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
     unsafe fn evbuffer_readline(buffer: *mut evbuffer) -> *mut ::core::ffi::c_char;
-    unsafe fn strtonum(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(
@@ -495,147 +393,14 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub type __builtin_va_list = [__va_list_tag; 1];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __va_list_tag {
-    pub gp_offset: ::core::ffi::c_uint,
-    pub fp_offset: ::core::ffi::c_uint,
-    pub overflow_arg_area: *mut ::core::ffi::c_void,
-    pub reg_save_area: *mut ::core::ffi::c_void,
-}
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __uid_t = ::core::ffi::c_uint;
-pub type __gid_t = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type uid_t = __uid_t;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct passwd {
-    pub pw_name: *mut ::core::ffi::c_char,
-    pub pw_passwd: *mut ::core::ffi::c_char,
-    pub pw_uid: __uid_t,
-    pub pw_gid: __gid_t,
-    pub pw_gecos: *mut ::core::ffi::c_char,
-    pub pw_dir: *mut ::core::ffi::c_char,
-    pub pw_shell: *mut ::core::ffi::c_char,
-}
-pub type __re_long_size_t = ::core::ffi::c_ulong;
-pub type reg_syntax_t = ::core::ffi::c_ulong;
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
-#[repr(C)]
-pub struct re_pattern_buffer {
-    pub buffer: *mut re_dfa_t,
-    pub allocated: __re_long_size_t,
-    pub used: __re_long_size_t,
-    pub syntax: reg_syntax_t,
-    pub fastmap: *mut ::core::ffi::c_char,
-    pub translate: *mut ::core::ffi::c_uchar,
-    pub re_nsub: size_t,
-    #[bitfield(name = "can_be_null", ty = "::core::ffi::c_uint", bits = "0..=0")]
-    #[bitfield(name = "regs_allocated", ty = "::core::ffi::c_uint", bits = "1..=2")]
-    #[bitfield(name = "fastmap_accurate", ty = "::core::ffi::c_uint", bits = "3..=3")]
-    #[bitfield(name = "no_sub", ty = "::core::ffi::c_uint", bits = "4..=4")]
-    #[bitfield(name = "not_bol", ty = "::core::ffi::c_uint", bits = "5..=5")]
-    #[bitfield(name = "not_eol", ty = "::core::ffi::c_uint", bits = "6..=6")]
-    #[bitfield(name = "newline_anchor", ty = "::core::ffi::c_uint", bits = "7..=7")]
-    pub can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [u8; 1],
-    #[bitfield(padding)]
-    pub c2rust_padding: [u8; 7],
-}
-pub type regex_t = re_pattern_buffer;
-pub type regoff_t = ::core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct regmatch_t {
-    pub rm_so: regoff_t,
-    pub rm_eo: regoff_t,
-}
-pub type va_list = __builtin_va_list;
-pub type __compar_fn_t = Option<
-    unsafe extern "C" fn(
-        *const ::core::ffi::c_void,
-        *const ::core::ffi::c_void,
-    ) -> ::core::ffi::c_int,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tm {
-    pub tm_sec: ::core::ffi::c_int,
-    pub tm_min: ::core::ffi::c_int,
-    pub tm_hour: ::core::ffi::c_int,
-    pub tm_mday: ::core::ffi::c_int,
-    pub tm_mon: ::core::ffi::c_int,
-    pub tm_year: ::core::ffi::c_int,
-    pub tm_wday: ::core::ffi::c_int,
-    pub tm_yday: ::core::ffi::c_int,
-    pub tm_isdst: ::core::ffi::c_int,
-    pub tm_gmtoff: ::core::ffi::c_long,
-    pub tm_zone: *const ::core::ffi::c_char,
-}
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_1,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    __builtin_va_list, __gid_t, __pid_t, __re_long_size_t, __suseconds_t, __time_t, __u_char,
+    __u_int, __u_short, __uid_t, __va_list_tag, cc_t, passwd, pid_t, re_dfa_t,
+    re_pattern_buffer, reg_syntax_t, regex_t, regmatch_t, regoff_t, size_t, speed_t, ssize_t,
+    tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_1,
+    termios_output_speed as C2Rust_Unnamed_0, time_t, timeval, tm, u_char, u_int, u_short,
+    uid_t, uint64_t, uint8_t, va_list, __compar_fn_t, CTypeMask as C2Rust_Unnamed,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -762,7 +527,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -2323,14 +2088,7 @@ impl C2Rust_Unnamed_44 {
 pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
 pub type job_complete_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
 pub type job_update_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub const FNM_CASEFOLD: ::core::ffi::c_int = (1 as ::core::ffi::c_int)
-    << 4 as ::core::ffi::c_int;
-pub const REG_EXTENDED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const REG_ICASE: ::core::ffi::c_int = (1 as ::core::ffi::c_int)
-    << 1 as ::core::ffi::c_int;
-pub const REG_NOSUB: ::core::ffi::c_int = (1 as ::core::ffi::c_int)
-    << 3 as ::core::ffi::c_int;
-pub const INT64_MAX: ::core::ffi::c_long = 9223372036854775807 as ::core::ffi::c_long;
+pub use crate::libc_bindings::{FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB};
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 static mut format_jobs: format_job_tree = format_job_tree {
     rbh_root: ::core::ptr::null_mut::<format_job>(),
@@ -14414,9 +14172,7 @@ pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const LAYOUT_CUSTOM_OLD_FORMAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

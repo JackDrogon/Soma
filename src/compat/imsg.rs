@@ -1,13 +1,7 @@
+use crate::libc_bindings::{__errno_location, getpid, memset};
 unsafe extern "C" {
     pub type ibufqueue;
     pub type msgbuf;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn getpid() -> __pid_t;
     unsafe fn ibuf_open(_: size_t) -> *mut ibuf;
     unsafe fn ibuf_dynamic(_: size_t, _: size_t) -> *mut ibuf;
     unsafe fn ibuf_add(
@@ -59,18 +53,10 @@ unsafe extern "C" {
     unsafe fn ibufq_pop(bufq: *mut ibufqueue) -> *mut ibuf;
     unsafe fn ibufq_push(_: *mut ibufqueue, _: *mut ibuf);
 }
-pub type __pid_t = ::core::ffi::c_int;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct iovec {
-    pub iov_base: *mut ::core::ffi::c_void,
-    pub iov_len: size_t,
-}
-pub type uint32_t = u32;
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    __pid_t, iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t, EBADMSG, EINVAL, ERANGE, NULL,
+    UINT32_MAX,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -112,13 +98,6 @@ pub struct imsg {
     pub data: *mut ::core::ffi::c_void,
     pub buf: *mut ibuf,
 }
-pub const EINVAL: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const ERANGE: ::core::ffi::c_int = 34 as ::core::ffi::c_int;
-pub const EBADMSG: ::core::ffi::c_int = 74 as ::core::ffi::c_int;
-pub const UINT32_MAX: ::core::ffi::c_uint = 4294967295 as ::core::ffi::c_uint;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
 pub const MAX_IMSGSIZE: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
 pub const IMSG_ALLOW_FDPASS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

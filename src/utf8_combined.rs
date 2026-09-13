@@ -1,17 +1,8 @@
 unsafe extern "C" {
-    unsafe fn memcmp(
-        __s1: *const ::core::ffi::c_void,
-        __s2: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn utf8_towc(_: *const utf8_data, _: *mut wchar_t) -> utf8_state;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_int = __u_int;
-pub type size_t = usize;
-pub type wchar_t = ::libc::wchar_t;
+use crate::libc_bindings::memcmp;
+pub use crate::libc_bindings::{__u_char, __u_int, size_t, u_char, u_int, wchar_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct utf8_data {

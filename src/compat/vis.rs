@@ -1,55 +1,10 @@
-unsafe extern "C" {
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn calloc(__nmemb: size_t, __size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn realloc(
-        __ptr: *mut ::core::ffi::c_void,
-        __size: size_t,
-    ) -> *mut ::core::ffi::c_void;
-}
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_int = __u_int;
-pub type size_t = usize;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
-pub const UCHAR_MAX: ::core::ffi::c_int = __SCHAR_MAX__ * 2 as ::core::ffi::c_int
-    + 1 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
-pub const VIS_OCTAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const VIS_CSTYLE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const VIS_SP: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const VIS_TAB: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const VIS_NL: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const VIS_SAFE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const VIS_DQ: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const VIS_ALL: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const VIS_NOSLASH: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const VIS_GLOB: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
+use crate::libc_bindings::{__ctype_b_loc, __errno_location, calloc, memcpy, realloc, strlen};
+pub use crate::libc_bindings::{__u_char, __u_int, size_t, u_char, u_int, NULL, UCHAR_MAX, __SCHAR_MAX__};
+pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::libc_bindings::{
+    VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP,
+    VIS_TAB,
+};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vis(
     mut dst: *mut ::core::ffi::c_char,
@@ -453,4 +408,3 @@ pub unsafe extern "C" fn strvisx(
     *dst = '\0' as ::core::ffi::c_char;
     return dst.offset_from(start) as ::core::ffi::c_int;
 }
-pub const __SCHAR_MAX__: ::core::ffi::c_int = 127 as ::core::ffi::c_int;

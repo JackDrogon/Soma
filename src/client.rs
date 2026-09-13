@@ -1,18 +1,11 @@
-use ::c2rust_bitfields;
-use ::libc;
+use crate::libc_bindings::{
+    __errno_location, cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, close,
+    closefrom, connect, dup, environ, execl, fflush, flock, fprintf, free, getenv, getpid, getppid,
+    intptr_t, isatty, kill, libc_sigaction as sigaction, memcpy, memset, open, printf, setenv, sigemptyset,
+    stderr, stdout, strerror, strlcpy, strlen, strsignal, system, tcgetattr, tcsetattr, ttyname,
+    socket, unlink, waitpid,
+};
 unsafe extern "C" {
-    pub type sockaddr_x25;
-    pub type sockaddr_ns;
-    pub type sockaddr_iso;
-    pub type sockaddr_ipx;
-    pub type sockaddr_inarp;
-    pub type sockaddr_eon;
-    pub type sockaddr_dl;
-    pub type sockaddr_ax25;
-    pub type sockaddr_at;
-    pub type _IO_wide_data;
-    pub type _IO_codecvt;
-    pub type _IO_marker;
     pub type event_base;
     pub type evbuffer;
     pub type bufferevent_ops;
@@ -40,107 +33,6 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type tmuxproc;
-    unsafe fn socket(
-        __domain: ::core::ffi::c_int,
-        __type: ::core::ffi::c_int,
-        __protocol: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn connect(
-        __fd: ::core::ffi::c_int,
-        __addr: __CONST_SOCKADDR_ARG,
-        __len: socklen_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strerror(__errnum: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn strsignal(__sig: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn strlcpy(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn kill(__pid: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn sigemptyset(__set: *mut sigset_t) -> ::core::ffi::c_int;
-    unsafe fn sigaction(
-        __sig: ::core::ffi::c_int,
-        __act: *const sigaction,
-        __oact: *mut sigaction,
-    ) -> ::core::ffi::c_int;
-    unsafe fn close(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn closefrom(__lowfd: ::core::ffi::c_int);
-    unsafe fn dup(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    static mut environ: *mut *mut ::core::ffi::c_char;
-    unsafe fn execl(
-        __path: *const ::core::ffi::c_char,
-        __arg: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn getpid() -> __pid_t;
-    unsafe fn getppid() -> __pid_t;
-    unsafe fn ttyname(__fd: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn isatty(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn unlink(__name: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn waitpid(
-        __pid: __pid_t,
-        __stat_loc: *mut ::core::ffi::c_int,
-        __options: ::core::ffi::c_int,
-    ) -> __pid_t;
-    unsafe fn open(
-        __file: *const ::core::ffi::c_char,
-        __oflag: ::core::ffi::c_int,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn flock(
-        __fd: ::core::ffi::c_int,
-        __operation: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn getenv(__name: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn setenv(
-        __name: *const ::core::ffi::c_char,
-        __value: *const ::core::ffi::c_char,
-        __replace: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn system(__command: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    static mut stdout: *mut FILE;
-    static mut stderr: *mut FILE;
-    unsafe fn fflush(__stream: *mut FILE) -> ::core::ffi::c_int;
-    unsafe fn fprintf(
-        __stream: *mut FILE,
-        __format: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn printf(__format: *const ::core::ffi::c_char, ...) -> ::core::ffi::c_int;
-    unsafe fn cfgetospeed(__termios_p: *const termios) -> speed_t;
-    unsafe fn cfgetispeed(__termios_p: *const termios) -> speed_t;
-    unsafe fn cfsetospeed(
-        __termios_p: *mut termios,
-        __speed: speed_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cfsetispeed(
-        __termios_p: *mut termios,
-        __speed: speed_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tcgetattr(
-        __fd: ::core::ffi::c_int,
-        __termios_p: *mut termios,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tcsetattr(
-        __fd: ::core::ffi::c_int,
-        __optional_actions: ::core::ffi::c_int,
-        __termios_p: *const termios,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cfmakeraw(__termios_p: *mut termios);
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
@@ -258,299 +150,24 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __uint32_t = u32;
-pub type __uint64_t = u64;
-pub type __uid_t = ::core::ffi::c_uint;
-pub type __off_t = ::core::ffi::c_long;
-pub type __off64_t = ::core::ffi::c_long;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __clock_t = ::core::ffi::c_long;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type __socklen_t = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sigset_t {
-    pub __val: [::core::ffi::c_ulong; 16],
-}
-pub type sigset_t = __sigset_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-pub type socklen_t = __socklen_t;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct __socket_type(pub ::core::ffi::c_uint);
-impl __socket_type {
-    pub const SOCK_STREAM: Self = Self(1);
-    pub const SOCK_DGRAM: Self = Self(2);
-    pub const SOCK_RAW: Self = Self(3);
-    pub const SOCK_RDM: Self = Self(4);
-    pub const SOCK_SEQPACKET: Self = Self(5);
-    pub const SOCK_DCCP: Self = Self(6);
-    pub const SOCK_PACKET: Self = Self(10);
-    pub const SOCK_CLOEXEC: Self = Self(524288);
-    pub const SOCK_NONBLOCK: Self = Self(2048);
-}
-pub type sa_family_t = ::core::ffi::c_ushort;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sockaddr {
-    pub sa_family: sa_family_t,
-    pub sa_data: [::core::ffi::c_char; 14],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sockaddr_un {
-    pub sun_family: sa_family_t,
-    pub sun_path: [::core::ffi::c_char; 108],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sockaddr_in6 {
-    pub sin6_family: sa_family_t,
-    pub sin6_port: in_port_t,
-    pub sin6_flowinfo: uint32_t,
-    pub sin6_addr: in6_addr,
-    pub sin6_scope_id: uint32_t,
-}
-pub type uint32_t = u32;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct in6_addr {
-    pub __in6_u: C2Rust_Unnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed {
-    pub __u6_addr8: [uint8_t; 16],
-    pub __u6_addr16: [uint16_t; 8],
-    pub __u6_addr32: [uint32_t; 4],
-}
-pub type uint16_t = u16;
-pub type uint8_t = u8;
-pub type in_port_t = uint16_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sockaddr_in {
-    pub sin_family: sa_family_t,
-    pub sin_port: in_port_t,
-    pub sin_addr: in_addr,
-    pub sin_zero: [::core::ffi::c_uchar; 8],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct in_addr {
-    pub s_addr: in_addr_t,
-}
-pub type in_addr_t = uint32_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union __CONST_SOCKADDR_ARG {
-    pub __sockaddr__: *const sockaddr,
-    pub __sockaddr_at__: *const sockaddr_at,
-    pub __sockaddr_ax25__: *const sockaddr_ax25,
-    pub __sockaddr_dl__: *const sockaddr_dl,
-    pub __sockaddr_eon__: *const sockaddr_eon,
-    pub __sockaddr_in__: *const sockaddr_in,
-    pub __sockaddr_in6__: *const sockaddr_in6,
-    pub __sockaddr_inarp__: *const sockaddr_inarp,
-    pub __sockaddr_ipx__: *const sockaddr_ipx,
-    pub __sockaddr_iso__: *const sockaddr_iso,
-    pub __sockaddr_ns__: *const sockaddr_ns,
-    pub __sockaddr_un__: *const sockaddr_un,
-    pub __sockaddr_x25__: *const sockaddr_x25,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union sigval {
-    pub sival_int: ::core::ffi::c_int,
-    pub sival_ptr: *mut ::core::ffi::c_void,
-}
-pub type __sigval_t = sigval;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct siginfo_t {
-    pub si_signo: ::core::ffi::c_int,
-    pub si_errno: ::core::ffi::c_int,
-    pub si_code: ::core::ffi::c_int,
-    pub __pad0: ::core::ffi::c_int,
-    pub _sifields: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub _pad: [::core::ffi::c_int; 28],
-    pub _kill: C2Rust_Unnamed_9,
-    pub _timer: C2Rust_Unnamed_8,
-    pub _rt: C2Rust_Unnamed_7,
-    pub _sigchld: C2Rust_Unnamed_6,
-    pub _sigfault: C2Rust_Unnamed_3,
-    pub _sigpoll: C2Rust_Unnamed_2,
-    pub _sigsys: C2Rust_Unnamed_1,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_1 {
-    pub _call_addr: *mut ::core::ffi::c_void,
-    pub _syscall: ::core::ffi::c_int,
-    pub _arch: ::core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_2 {
-    pub si_band: ::core::ffi::c_long,
-    pub si_fd: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_3 {
-    pub si_addr: *mut ::core::ffi::c_void,
-    pub si_addr_lsb: ::core::ffi::c_short,
-    pub _bounds: C2Rust_Unnamed_4,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_4 {
-    pub _addr_bnd: C2Rust_Unnamed_5,
-    pub _pkey: __uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub _lower: *mut ::core::ffi::c_void,
-    pub _upper: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_6 {
-    pub si_pid: __pid_t,
-    pub si_uid: __uid_t,
-    pub si_status: ::core::ffi::c_int,
-    pub si_utime: __clock_t,
-    pub si_stime: __clock_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_7 {
-    pub si_pid: __pid_t,
-    pub si_uid: __uid_t,
-    pub si_sigval: __sigval_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_8 {
-    pub si_tid: ::core::ffi::c_int,
-    pub si_overrun: ::core::ffi::c_int,
-    pub si_sigval: __sigval_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_9 {
-    pub si_pid: __pid_t,
-    pub si_uid: __uid_t,
-}
-pub type __sighandler_t = Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sigaction {
-    pub __sigaction_handler: C2Rust_Unnamed_10,
-    pub sa_mask: __sigset_t,
-    pub sa_flags: ::core::ffi::c_int,
-    pub sa_restorer: Option<unsafe extern "C" fn() -> ()>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_10 {
-    pub sa_handler: __sighandler_t,
-    pub sa_sigaction: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            *mut siginfo_t,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-}
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
-#[repr(C)]
-pub struct _IO_FILE {
-    pub _flags: ::core::ffi::c_int,
-    pub _IO_read_ptr: *mut ::core::ffi::c_char,
-    pub _IO_read_end: *mut ::core::ffi::c_char,
-    pub _IO_read_base: *mut ::core::ffi::c_char,
-    pub _IO_write_base: *mut ::core::ffi::c_char,
-    pub _IO_write_ptr: *mut ::core::ffi::c_char,
-    pub _IO_write_end: *mut ::core::ffi::c_char,
-    pub _IO_buf_base: *mut ::core::ffi::c_char,
-    pub _IO_buf_end: *mut ::core::ffi::c_char,
-    pub _IO_save_base: *mut ::core::ffi::c_char,
-    pub _IO_backup_base: *mut ::core::ffi::c_char,
-    pub _IO_save_end: *mut ::core::ffi::c_char,
-    pub _markers: *mut _IO_marker,
-    pub _chain: *mut _IO_FILE,
-    pub _fileno: ::core::ffi::c_int,
-    #[bitfield(name = "_flags2", ty = "::core::ffi::c_int", bits = "0..=23")]
-    pub _flags2: [u8; 3],
-    pub _short_backupbuf: [::core::ffi::c_char; 1],
-    pub _old_offset: __off_t,
-    pub _cur_column: ::core::ffi::c_ushort,
-    pub _vtable_offset: ::core::ffi::c_schar,
-    pub _shortbuf: [::core::ffi::c_char; 1],
-    pub _lock: *mut ::core::ffi::c_void,
-    pub _offset: __off64_t,
-    pub _codecvt: *mut _IO_codecvt,
-    pub _wide_data: *mut _IO_wide_data,
-    pub _freeres_list: *mut _IO_FILE,
-    pub _freeres_buf: *mut ::core::ffi::c_void,
-    pub _prevchain: *mut *mut _IO_FILE,
-    pub _mode: ::core::ffi::c_int,
-    pub _unused3: ::core::ffi::c_int,
-    pub _total_written: __uint64_t,
-    pub _unused2: [::core::ffi::c_char; 8],
-}
-pub type _IO_lock_t = ();
-pub type FILE = _IO_FILE;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_11 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE,
+    __CONST_SOCKADDR_ARG, __clock_t, __off_t, __off64_t, __pid_t, __sighandler_t, __sigset_t,
+    __sigval_t, __socklen_t, __socket_type, __suseconds_t, __time_t, __u_char, __u_int,
+    __u_short, __uid_t, __uint32_t, __uint64_t, cc_t, in6_addr,
+    in6_addr_value as C2Rust_Unnamed, in_addr, in_addr_t, in_port_t, pid_t, sa_family_t,
+    sigaction, sigaction_handler as C2Rust_Unnamed_10, siginfo_addr_bounds as C2Rust_Unnamed_5,
+    siginfo_fault_bounds as C2Rust_Unnamed_4, siginfo_fields as C2Rust_Unnamed_0,
+    siginfo_kill_fields as C2Rust_Unnamed_9, siginfo_rt_fields as C2Rust_Unnamed_7,
+    siginfo_sigchld_fields as C2Rust_Unnamed_6, siginfo_sigfault_fields as C2Rust_Unnamed_3,
+    siginfo_sigpoll_fields as C2Rust_Unnamed_2, siginfo_sigsys_fields as C2Rust_Unnamed_1,
+    siginfo_t, siginfo_timer_fields as C2Rust_Unnamed_8, sigset_t, sigval, size_t, sockaddr,
+    sockaddr_at, sockaddr_ax25, sockaddr_dl, sockaddr_eon, sockaddr_in, sockaddr_in6,
+    sockaddr_inarp, sockaddr_ipx, sockaddr_iso, sockaddr_ns, sockaddr_un, sockaddr_x25,
+    socklen_t, speed_t, ssize_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11,
+    time_t, timeval, u_char, u_int, u_short, uint16_t, uint32_t, uint64_t, uint8_t,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -677,7 +294,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -1834,46 +1451,13 @@ impl C2Rust_Unnamed_50 {
     pub const CLIENT_EXIT_SERVER_EXITED: Self = Self(7);
     pub const CLIENT_EXIT_MESSAGE_PROVIDED: Self = Self(8);
 }
-pub const SIG_DFL: __sighandler_t = None;
-pub const SIGTERM: ::core::ffi::c_int = 15;
-pub const SIGHUP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const PF_LOCAL: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const PF_UNIX: ::core::ffi::c_int = PF_LOCAL;
-pub const AF_UNIX: ::core::ffi::c_int = PF_UNIX;
-pub const WNOHANG: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const SIGTSTP: ::core::ffi::c_int = 20 as ::core::ffi::c_int;
-pub const SIGCONT: ::core::ffi::c_int = 18;
-pub const SIGCHLD: ::core::ffi::c_int = 17 as ::core::ffi::c_int;
-pub const SIGWINCH: ::core::ffi::c_int = 28;
-pub const SA_RESTART: ::core::ffi::c_int = 0x10000000 as ::core::ffi::c_int;
-pub const STDIN_FILENO: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const STDOUT_FILENO: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const STDERR_FILENO: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const ENAMETOOLONG: ::core::ffi::c_int = 36 as ::core::ffi::c_int;
-pub const ECONNREFUSED: ::core::ffi::c_int = 111 as ::core::ffi::c_int;
-pub const WAIT_ANY: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const O_WRONLY: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const O_CREAT: ::core::ffi::c_int = 0o100 as ::core::ffi::c_int;
-pub const LOCK_EX: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const LOCK_NB: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
-pub const ENOENT: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const EINTR: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
-pub const ECHILD: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
-pub const EAGAIN: ::core::ffi::c_int = 11 as ::core::ffi::c_int;
-pub const VTIME: ::core::ffi::c_int = 5 as ::core::ffi::c_int;
-pub const VMIN: ::core::ffi::c_int = 6 as ::core::ffi::c_int;
-pub const ICRNL: ::core::ffi::c_int = 0o400 as ::core::ffi::c_int;
-pub const IXANY: ::core::ffi::c_int = 0o4000 as ::core::ffi::c_int;
-pub const OPOST: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const ONLCR: ::core::ffi::c_int = 0o4 as ::core::ffi::c_int;
-pub const CS8: ::core::ffi::c_int = 0o60 as ::core::ffi::c_int;
-pub const CREAD: ::core::ffi::c_int = 0o200 as ::core::ffi::c_int;
-pub const HUPCL: ::core::ffi::c_int = 0o2000 as ::core::ffi::c_int;
-pub const TCSANOW: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const TCSAFLUSH: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::{
+    AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, ENAMETOOLONG, ENOENT, HUPCL,
+    ICRNL, IXANY, LOCK_EX, LOCK_NB, ONLCR, OPOST, O_CREAT, O_WRONLY, PF_LOCAL, PF_UNIX,
+    SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGWINCH, SIG_DFL, STDERR_FILENO,
+    STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY, WNOHANG,
+};
+pub use crate::libc_bindings::NULL;
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
 pub const MAX_IMSGSIZE: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
@@ -2639,9 +2223,9 @@ unsafe extern "C" fn client_signal(mut sig: ::core::ffi::c_int) {
                 sigemptyset(&raw mut sigact.sa_mask);
                 sigact.sa_flags = SA_RESTART;
                 sigact.__sigaction_handler.sa_handler = ::core::mem::transmute::<
-                    ::libc::intptr_t,
+                    intptr_t,
                     __sighandler_t,
-                >(1 as ::core::ffi::c_int as ::libc::intptr_t);
+                >(1 as ::core::ffi::c_int as intptr_t);
                 if sigaction(
                     SIGTSTP,
                     &raw mut sigact,

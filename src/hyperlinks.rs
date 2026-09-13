@@ -1,10 +1,6 @@
+use crate::libc_bindings::{free, strcmp, strlen};
+
 unsafe extern "C" {
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
@@ -17,9 +13,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> size_t;
 }
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_int = __u_int;
-pub type size_t = usize;
+pub use crate::libc_bindings::{__u_int, size_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hyperlinks {
@@ -78,14 +72,11 @@ pub struct hyperlinks_list {
     pub tqh_first: *mut hyperlinks_uri,
     pub tqh_last: *mut *mut hyperlinks_uri,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const VIS_OCTAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const VIS_CSTYLE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
+pub use crate::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
 pub const MAX_HYPERLINKS: ::core::ffi::c_int = 5000 as ::core::ffi::c_int;
 pub const MAX_HYPERLINK_URI: ::core::ffi::c_int = 1024 as ::core::ffi::c_int;
 static mut hyperlinks_next_external_id: ::core::ffi::c_longlong = 1

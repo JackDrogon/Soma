@@ -1,22 +1,9 @@
+use crate::libc_bindings::{
+    __ctype_b_loc, __errno_location, free, strcmp, strlen, strncmp, strtoll,
+};
+
 unsafe extern "C" {
     pub type evbuffer;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn strtoll(
-        __nptr: *const ::core::ffi::c_char,
-        __endptr: *mut *mut ::core::ffi::c_char,
-        __base: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strncmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
     unsafe fn evbuffer_new() -> *mut evbuffer;
     unsafe fn evbuffer_free(buf: *mut evbuffer);
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
@@ -34,7 +21,6 @@ unsafe extern "C" {
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(
@@ -57,28 +43,9 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type u_char = __u_char;
-pub type ssize_t = isize;
-pub type size_t = usize;
-pub type int64_t = i64;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
+pub use crate::libc_bindings::{
+    __u_char, int64_t, size_t, ssize_t, u_char, CTypeMask as C2Rust_Unnamed,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct json_node {
@@ -168,9 +135,7 @@ impl json_token_type {
     pub const TOK_VALUE: Self = Self(7);
     pub const TOK_EOF: Self = Self(8);
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

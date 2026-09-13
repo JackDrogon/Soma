@@ -16,18 +16,9 @@ unsafe extern "C" {
     unsafe fn key_bindings_remove_table(_: *const ::core::ffi::c_char);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_int = __u_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
+pub use crate::libc_bindings::{
+    __suseconds_t, __time_t, __u_char, __u_int, timeval, u_char, u_int,
+};
 pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2195,9 +2186,7 @@ pub struct cmd_entry {
     pub flags: ::core::ffi::c_int,
     pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_unbind_key_entry: cmd_entry = cmd_entry {

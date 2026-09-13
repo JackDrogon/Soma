@@ -1,3 +1,5 @@
+use crate::libc_bindings::__b64_ntop;
+
 unsafe extern "C" {
     pub type hyperlinks;
     pub type screen_write_cline;
@@ -25,72 +27,6 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    unsafe fn ioctl(
-        __fd: ::core::ffi::c_int,
-        __request: ::core::ffi::c_ulong,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn fcntl(
-        __fd: ::core::ffi::c_int,
-        __cmd: ::core::ffi::c_int,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn open(
-        __file: *const ::core::ffi::c_char,
-        __oflag: ::core::ffi::c_int,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn write(
-        __fd: ::core::ffi::c_int,
-        __buf: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ssize_t;
-    unsafe fn usleep(__useconds: __useconds_t) -> ::core::ffi::c_int;
-    unsafe fn getpid() -> __pid_t;
-    unsafe fn isatty(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn __b64_ntop(
-        _: *const ::core::ffi::c_uchar,
-        _: size_t,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn abs(__x: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strncmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strerror(__errnum: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn tcgetattr(
-        __fd: ::core::ffi::c_int,
-        __termios_p: *mut termios,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tcsetattr(
-        __fd: ::core::ffi::c_int,
-        __optional_actions: ::core::ffi::c_int,
-        __termios_p: *const termios,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tcflush(
-        __fd: ::core::ffi::c_int,
-        __queue_selector: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn time(__timer: *mut time_t) -> time_t;
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
     unsafe fn event_pending(
@@ -130,7 +66,6 @@ unsafe extern "C" {
         fd: ::core::ffi::c_int,
         howmuch: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
@@ -275,36 +210,19 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __useconds_t = ::core::ffi::c_uint;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winsize {
-    pub ws_row: ::core::ffi::c_ushort,
-    pub ws_col: ::core::ffi::c_ushort,
-    pub ws_xpixel: ::core::ffi::c_ushort,
-    pub ws_ypixel: ::core::ffi::c_ushort,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+use crate::libc_bindings::{
+    __errno_location, abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp,
+    strerror, strlen, strncmp, tcflush, tcgetattr, tcsetattr, time, usleep, write,
+};
+pub use crate::libc_bindings::{
+    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, __useconds_t, cc_t,
+    EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, FD_CLOEXEC, F_SETFD, ICANON,
+    ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP, IXOFF, IXON, OCRNL,
+    ONLCR, ONLRET, OPOST, O_CREAT, O_TRUNC, O_WRONLY, TCOFLUSH, TCSANOW, TIOCGWINSZ,
+    UINT_MAX, VMIN, VTIME, __INT_MAX__, pid_t, size_t, speed_t, ssize_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_2, termios_output_speed as C2Rust_Unnamed_1,
+    time_t, timeval, u_char, u_int, u_short, uint8_t, uint64_t, winsize,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {
@@ -350,7 +268,7 @@ impl progress_bar_state {
     pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
     pub const PROGRESS_BAR_PAUSED: Self = Self(4);
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -445,33 +363,6 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_2,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_1,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_2 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1817,44 +1708,7 @@ pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
-pub const TIOCGWINSZ: ::core::ffi::c_int = 0x5413 as ::core::ffi::c_int;
-pub const EAGAIN: ::core::ffi::c_int = 11 as ::core::ffi::c_int;
-pub const UINT_MAX: ::core::ffi::c_uint = (__INT_MAX__ as ::core::ffi::c_uint)
-    .wrapping_mul(2 as ::core::ffi::c_uint)
-    .wrapping_add(1 as ::core::ffi::c_uint);
-pub const O_WRONLY: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const O_CREAT: ::core::ffi::c_int = 0o100 as ::core::ffi::c_int;
-pub const O_TRUNC: ::core::ffi::c_int = 0o1000 as ::core::ffi::c_int;
-pub const F_SETFD: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const FD_CLOEXEC: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const VTIME: ::core::ffi::c_int = 5 as ::core::ffi::c_int;
-pub const VMIN: ::core::ffi::c_int = 6 as ::core::ffi::c_int;
-pub const IGNBRK: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const ISTRIP: ::core::ffi::c_int = 0o40 as ::core::ffi::c_int;
-pub const INLCR: ::core::ffi::c_int = 0o100 as ::core::ffi::c_int;
-pub const IGNCR: ::core::ffi::c_int = 0o200 as ::core::ffi::c_int;
-pub const ICRNL: ::core::ffi::c_int = 0o400 as ::core::ffi::c_int;
-pub const IXON: ::core::ffi::c_int = 0o2000 as ::core::ffi::c_int;
-pub const IXOFF: ::core::ffi::c_int = 0o10000 as ::core::ffi::c_int;
-pub const IMAXBEL: ::core::ffi::c_int = 0o20000 as ::core::ffi::c_int;
-pub const OPOST: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const ONLCR: ::core::ffi::c_int = 0o4 as ::core::ffi::c_int;
-pub const OCRNL: ::core::ffi::c_int = 0o10 as ::core::ffi::c_int;
-pub const ONLRET: ::core::ffi::c_int = 0o40 as ::core::ffi::c_int;
-pub const ISIG: ::core::ffi::c_int = 0o1 as ::core::ffi::c_int;
-pub const ICANON: ::core::ffi::c_int = 0o2 as ::core::ffi::c_int;
-pub const ECHO: ::core::ffi::c_int = 0o10 as ::core::ffi::c_int;
-pub const ECHOE: ::core::ffi::c_int = 0o20 as ::core::ffi::c_int;
-pub const ECHONL: ::core::ffi::c_int = 0o100 as ::core::ffi::c_int;
-pub const ECHOCTL: ::core::ffi::c_int = 0o1000 as ::core::ffi::c_int;
-pub const ECHOPRT: ::core::ffi::c_int = 0o2000 as ::core::ffi::c_int;
-pub const ECHOKE: ::core::ffi::c_int = 0o4000 as ::core::ffi::c_int;
-pub const IEXTEN: ::core::ffi::c_int = 0o100000 as ::core::ffi::c_int;
-pub const TCSANOW: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const TCOFLUSH: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const EV_PERSIST: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
@@ -5629,4 +5483,3 @@ pub unsafe extern "C" fn tty_set_progress_bar(
         );
     }
 }
-pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;

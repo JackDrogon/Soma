@@ -1,6 +1,13 @@
+use crate::libc_bindings::{__ctype_b_loc, free, glob, globfree, strcmp, strerror, strlen};
+pub use crate::libc_bindings::{
+    __pid_t, __size_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, dirent,
+    glob_t, pid_t, size_t, speed_t, ssize_t, stat, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_1, termios_output_speed as C2Rust_Unnamed_0, time_t,
+    timeval, u_char, u_int, u_short, uint8_t, uint64_t, EINVAL, ENOENT, ENOMEM, GLOB_NOMATCH,
+    GLOB_NOSPACE,
+};
+pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
 unsafe extern "C" {
-    pub type stat;
-    pub type dirent;
     pub type event_base;
     pub type evbuffer;
     pub type bufferevent_ops;
@@ -28,31 +35,11 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type cmd;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn glob(
-        __pattern: *const ::core::ffi::c_char,
-        __flags: ::core::ffi::c_int,
-        __errfunc: Option<
-            unsafe extern "C" fn(
-                *const ::core::ffi::c_char,
-                ::core::ffi::c_int,
-            ) -> ::core::ffi::c_int,
-        >,
-        __pglob: *mut glob_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn globfree(__pglob: *mut glob_t);
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strerror(__errnum: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
@@ -110,93 +97,6 @@ unsafe extern "C" {
     ) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
-pub type __size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct glob_t {
-    pub gl_pathc: __size_t,
-    pub gl_pathv: *mut *mut ::core::ffi::c_char,
-    pub gl_offs: __size_t,
-    pub gl_flags: ::core::ffi::c_int,
-    pub gl_closedir: Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>,
-    pub gl_readdir: Option<
-        unsafe extern "C" fn(*mut ::core::ffi::c_void) -> *mut dirent,
-    >,
-    pub gl_opendir: Option<
-        unsafe extern "C" fn(*const ::core::ffi::c_char) -> *mut ::core::ffi::c_void,
-    >,
-    pub gl_lstat: Option<
-        unsafe extern "C" fn(*const ::core::ffi::c_char, *mut stat) -> ::core::ffi::c_int,
-    >,
-    pub gl_stat: Option<
-        unsafe extern "C" fn(*const ::core::ffi::c_char, *mut stat) -> ::core::ffi::c_int,
-    >,
-}
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_1,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -323,7 +223,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1452,14 +1352,7 @@ pub struct cmd_source_file_data {
     pub files: *mut *mut ::core::ffi::c_char,
     pub nfiles: u_int,
 }
-pub const ENOENT: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const ENOMEM: ::core::ffi::c_int = 12 as ::core::ffi::c_int;
-pub const EINVAL: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const GLOB_NOSPACE: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const GLOB_NOMATCH: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;

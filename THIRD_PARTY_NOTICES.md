@@ -25,6 +25,13 @@
 `src/lib.rs` 与 `src/main.rs` 整合生成器的模块清单、crate 属性和薄入口，并保留
 必要的根工程胶水；它们不是 C 编译单元的翻译实现，不计入这 157 个映射。
 
+`src/libc_bindings.rs` 集中提取这些生成模块中已有的 libc-family 类型、常量和外部声明，
+包括 system libc、libm、libresolv 与本地 BSD libc-compatible 接口及公共头定义。
+它不是新增 C 翻译单元，不计入 157 项映射。其系统头文件布局来自原 Linux x86_64、
+glibc 2.43 转换环境；未从第三方 Rust `libc` crate 复制或替换定义。原模块的来源映射、
+版权和许可记录继续保留；此聚合不将系统头文件声明统一归入 tmux 的许可，也不替 Soma
+选择整体许可证。
+
 ## 2. 固定基线
 
 | 项目 | 取值 |

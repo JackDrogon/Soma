@@ -23,8 +23,16 @@ debug/release build、全部 target 测试（2 passed）和两个二进制的 `-
 检查各 32/32 通过，固定 151 项上游回归三边完整遍历，两处首次失败
 （release `screen-redraw-menus`、C 基准 `cursor-test2`）原样保留。上游回归发现的
 非 UTF-8 argv 入口 panic 已最小修复并新增集成测试；该结果已通过一次独立只读
-gate 复核（APPROVE，无 blocker）。156 个生成模块字节未变，`tmux.rs` 只修正参数
-读取，不把已完成的对照当作完整行为兼容。
+gate 复核（APPROVE，无 blocker）。首次验收归档中 156 个生成模块字节未变，
+`tmux.rs` 只修正参数读取，不把已完成的对照当作完整行为兼容。
+
+当前另有用户明确授权的 libc-family 声明聚合：将已有生成的 C runtime 类型、常量和
+外部声明集中到 `src/libc_bindings.rs`，包含由 system libc、libm、libresolv 以及
+`src/compat` 中 BSD libc-compatible 实现提供的接口；原模块通过显式引用保留原名称。
+不得替换为第三方 `libc` crate 定义；仅允许必要的绑定路径和类型引用替换，不得改动业务逻辑
+或整合 libevent、ncurses、tmux 类型。
+匿名类型必须按原父结构和字段对应，不能仅按 `C2Rust_Unnamed_N` 的名字合并。
+对共享类型运行 `tests/libc_abi.rs` 的 C/Rust 布局对照，并继续执行隔离运行时测试。
 
 - `_ref/code/tmux/` 存放的是上游 tmux 参考源码，不是 Soma 的实现。
   除非任务明确要求改动该参考检出，否则按只读对待。
@@ -79,7 +87,8 @@ gate 复核（APPROVE，无 blocker）。156 个生成模块字节未变，`tmux
 
 - 本节的 idiomatic Rust、safe Rust、RAII 和替代依赖指导不作为当前 1:1 C2Rust
   翻译阶段的门槛。当前阶段保留生成器布局、原始指针、`unsafe`、C 风格资源管理
-  和原生依赖；仅依据实际转换、编译、链接或行为差异做必要修正。
+  和原生依赖；除上述明确授权的 libc 声明聚合外，仅依据实际转换、编译、链接或
+  行为差异做必要修正。
 - 根 `unused_must_use = "deny"` 保留；生成模块命名空间按已复现的 C 表达式
   丢弃值告警使用 `warn`，不会为消除这些告警改写原始生成模块。其他手写代码仍为 deny。
 - 写地道的 Rust，对 client、session、PTY、socket 和子进程有明确的所有权。

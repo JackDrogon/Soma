@@ -1,5 +1,6 @@
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_int = __u_int;
+pub use crate::libc_bindings::{
+    __INT_MAX__, __SHRT_MAX__, __u_int, INT_MAX, SHRT_MAX, UINT_MAX, USHRT_MAX, u_int,
+};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct C2Rust_Unnamed(pub ::core::ffi::c_ulong);
@@ -2121,22 +2122,8 @@ pub struct options_name_map {
     pub from: *const ::core::ffi::c_char,
     pub to: *const ::core::ffi::c_char,
 }
-pub const SHRT_MAX: ::core::ffi::c_int = __SHRT_MAX__;
-pub const INT_MAX: ::core::ffi::c_int = __INT_MAX__;
-pub const USHRT_MAX: ::core::ffi::c_int = __SHRT_MAX__ * 2 as ::core::ffi::c_int
-    + 1 as ::core::ffi::c_int;
-pub const UINT_MAX: ::core::ffi::c_uint = (__INT_MAX__ as ::core::ffi::c_uint)
-    .wrapping_mul(2 as ::core::ffi::c_uint)
-    .wrapping_add(1 as ::core::ffi::c_uint);
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
-pub const _PATH_BSHELL: [::core::ffi::c_char; 8] = unsafe {
-    ::core::mem::transmute::<[u8; 8], [::core::ffi::c_char; 8]>(*b"/bin/sh\0")
-};
-pub const _PATH_VI: [::core::ffi::c_char; 12] = unsafe {
-    ::core::mem::transmute::<[u8; 12], [::core::ffi::c_char; 12]>(*b"/usr/bin/vi\0")
-};
+pub use crate::libc_bindings::NULL;
+pub use crate::libc_bindings::{_PATH_BSHELL, _PATH_VI};
 pub const ALERT_ANY: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const ALERT_OTHER: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
 pub const VISUAL_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -2432,8 +2419,6 @@ pub static mut options_table: [options_table_entry; 273] = [options_table_entry 
     text: ::core::ptr::null::<::core::ffi::c_char>(),
     unit: ::core::ptr::null::<::core::ffi::c_char>(),
 }; 273];
-pub const __SHRT_MAX__: ::core::ffi::c_int = 32767 as ::core::ffi::c_int;
-pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;
 pub const TMUX_LOCK_CMD: [::core::ffi::c_char; 9] = unsafe {
     ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"lock -np\0")
 };

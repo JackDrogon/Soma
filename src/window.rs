@@ -1,6 +1,6 @@
-use ::c2rust_bitfields;
+use crate::libc_bindings::strtonum;
+
 unsafe extern "C" {
-    pub type re_dfa_t;
     pub type event_base;
     pub type evbuffer;
     pub type bufferevent_ops;
@@ -27,54 +27,6 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type event_payload;
-    unsafe fn ioctl(
-        __fd: ::core::ffi::c_int,
-        __request: ::core::ffi::c_ulong,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn close(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn gethostname(
-        __name: *mut ::core::ffi::c_char,
-        __len: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
-    unsafe fn fnmatch(
-        __pattern: *const ::core::ffi::c_char,
-        __name: *const ::core::ffi::c_char,
-        __flags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn regcomp(
-        __preg: *mut regex_t,
-        __pattern: *const ::core::ffi::c_char,
-        __cflags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn regexec(
-        __preg: *const regex_t,
-        __String: *const ::core::ffi::c_char,
-        __nmatch: size_t,
-        __pmatch: *mut regmatch_t,
-        __eflags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn regfree(__preg: *mut regex_t);
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strcasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn gettimeofday(
-        __tv: *mut timeval,
-        __tz: *mut ::core::ffi::c_void,
-    ) -> ::core::ffi::c_int;
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
@@ -118,13 +70,6 @@ unsafe extern "C" {
         errorcb: bufferevent_event_cb,
         cbarg: *mut ::core::ffi::c_void,
     ) -> *mut bufferevent;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-    unsafe fn strtonum(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
@@ -321,110 +266,20 @@ unsafe extern "C" {
     unsafe fn style_ranges_get_range(_: *mut style_ranges, _: u_int) -> *mut style_range;
     unsafe fn spawn_editor_finish(_: *mut window_pane);
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type ssize_t = isize;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winsize {
-    pub ws_row: ::core::ffi::c_ushort,
-    pub ws_col: ::core::ffi::c_ushort,
-    pub ws_xpixel: ::core::ffi::c_ushort,
-    pub ws_ypixel: ::core::ffi::c_ushort,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const _ISupper: Self = Self(256);
-    pub const _ISlower: Self = Self(512);
-    pub const _ISalpha: Self = Self(1024);
-    pub const _ISdigit: Self = Self(2048);
-    pub const _ISxdigit: Self = Self(4096);
-    pub const _ISspace: Self = Self(8192);
-    pub const _ISprint: Self = Self(16384);
-    pub const _ISgraph: Self = Self(32768);
-    pub const _ISblank: Self = Self(1);
-    pub const _IScntrl: Self = Self(2);
-    pub const _ISpunct: Self = Self(4);
-    pub const _ISalnum: Self = Self(8);
-}
-pub type __re_long_size_t = ::core::ffi::c_ulong;
-pub type reg_syntax_t = ::core::ffi::c_ulong;
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
-#[repr(C)]
-pub struct re_pattern_buffer {
-    pub buffer: *mut re_dfa_t,
-    pub allocated: __re_long_size_t,
-    pub used: __re_long_size_t,
-    pub syntax: reg_syntax_t,
-    pub fastmap: *mut ::core::ffi::c_char,
-    pub translate: *mut ::core::ffi::c_uchar,
-    pub re_nsub: size_t,
-    #[bitfield(name = "can_be_null", ty = "::core::ffi::c_uint", bits = "0..=0")]
-    #[bitfield(name = "regs_allocated", ty = "::core::ffi::c_uint", bits = "1..=2")]
-    #[bitfield(name = "fastmap_accurate", ty = "::core::ffi::c_uint", bits = "3..=3")]
-    #[bitfield(name = "no_sub", ty = "::core::ffi::c_uint", bits = "4..=4")]
-    #[bitfield(name = "not_bol", ty = "::core::ffi::c_uint", bits = "5..=5")]
-    #[bitfield(name = "not_eol", ty = "::core::ffi::c_uint", bits = "6..=6")]
-    #[bitfield(name = "newline_anchor", ty = "::core::ffi::c_uint", bits = "7..=7")]
-    pub can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [u8; 1],
-    #[bitfield(padding)]
-    pub c2rust_padding: [u8; 7],
-}
-pub type regex_t = re_pattern_buffer;
-pub type regoff_t = ::core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct regmatch_t {
-    pub rm_so: regoff_t,
-    pub rm_eo: regoff_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_1,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
+use crate::libc_bindings::{
+    __ctype_b_loc, close, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset,
+    regcomp, regexec, regfree, strcasecmp, strlen,
+};
+pub use crate::libc_bindings::{
+    __pid_t, __re_long_size_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t,
+    FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX,
+    __INT_MAX__, pid_t, re_dfa_t, re_pattern_buffer, regex_t, regmatch_t, regoff_t,
+    reg_syntax_t, size_t,
+    speed_t, ssize_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_1,
+    termios_output_speed as C2Rust_Unnamed_0, time_t, timeval, u_char, u_int, u_short,
+    uint8_t, uint64_t, winsize,
+};
+pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -551,7 +406,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -3799,20 +3654,7 @@ pub struct window_pane_input_data {
     pub wp: u_int,
     pub file: *mut client_file,
 }
-pub const TIOCSWINSZ: ::core::ffi::c_int = 0x5414 as ::core::ffi::c_int;
-pub const FIONREAD: ::core::ffi::c_int = 0x541b as ::core::ffi::c_int;
-pub const INT_MAX: ::core::ffi::c_int = __INT_MAX__;
-pub const UINT_MAX: ::core::ffi::c_uint = (__INT_MAX__ as ::core::ffi::c_uint)
-    .wrapping_mul(2 as ::core::ffi::c_uint)
-    .wrapping_add(1 as ::core::ffi::c_uint);
-pub const FNM_CASEFOLD: ::core::ffi::c_int = (1 as ::core::ffi::c_int)
-    << 4 as ::core::ffi::c_int;
-pub const REG_EXTENDED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const REG_ICASE: ::core::ffi::c_int = (1 as ::core::ffi::c_int)
-    << 1 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -10032,4 +9874,3 @@ pub unsafe extern "C" fn window_pane_is_floating(
     }
     return 1 as ::core::ffi::c_int;
 }
-pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;

@@ -1,3 +1,5 @@
+use crate::libc_bindings::memcmp;
+
 unsafe extern "C" {
     unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
@@ -9,19 +11,8 @@ unsafe extern "C" {
         _: u_int,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn memcmp(
-        __s1: *const ::core::ffi::c_void,
-        __s2: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> ::core::ffi::c_int;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type size_t = usize;
+pub use crate::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {

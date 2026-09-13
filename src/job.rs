@@ -1,3 +1,8 @@
+use crate::libc_bindings::{
+    _exit, chdir, close, closefrom, dup2, execl, execvp, fork, free, ioctl, kill, killpg, memset,
+    open, setenv, shutdown, sigfillset, sigprocmask, socketpair, strlcpy,
+};
+
 unsafe extern "C" {
     pub type event_base;
     pub type evbuffer;
@@ -26,67 +31,6 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type tmuxproc;
-    unsafe fn ioctl(
-        __fd: ::core::ffi::c_int,
-        __request: ::core::ffi::c_ulong,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn socketpair(
-        __domain: ::core::ffi::c_int,
-        __type: ::core::ffi::c_int,
-        __protocol: ::core::ffi::c_int,
-        __fds: *mut ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn shutdown(
-        __fd: ::core::ffi::c_int,
-        __how: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn kill(__pid: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn killpg(__pgrp: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn sigfillset(__set: *mut sigset_t) -> ::core::ffi::c_int;
-    unsafe fn sigprocmask(
-        __how: ::core::ffi::c_int,
-        __set: *const sigset_t,
-        __oset: *mut sigset_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn close(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn closefrom(__lowfd: ::core::ffi::c_int);
-    unsafe fn chdir(__path: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn dup2(
-        __fd: ::core::ffi::c_int,
-        __fd2: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn execl(
-        __path: *const ::core::ffi::c_char,
-        __arg: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn execvp(
-        __file: *const ::core::ffi::c_char,
-        __argv: *const *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn _exit(__status: ::core::ffi::c_int) -> !;
-    unsafe fn fork() -> __pid_t;
-    unsafe fn open(
-        __file: *const ::core::ffi::c_char,
-        __oflag: ::core::ffi::c_int,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn setenv(
-        __name: *const ::core::ffi::c_char,
-        __value: *const ::core::ffi::c_char,
-        __replace: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strlcpy(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
     unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
@@ -105,7 +49,6 @@ unsafe extern "C" {
         errorcb: bufferevent_event_cb,
         cbarg: *mut ::core::ffi::c_void,
     ) -> *mut bufferevent;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn fdforkpty(
         _: ::core::ffi::c_int,
         _: *mut ::core::ffi::c_int,
@@ -164,89 +107,12 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sigset_t {
-    pub __val: [::core::ffi::c_ulong; 16],
-}
-pub type sigset_t = __sigset_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winsize {
-    pub ws_row: ::core::ffi::c_ushort,
-    pub ws_col: ::core::ffi::c_ushort,
-    pub ws_xpixel: ::core::ffi::c_ushort,
-    pub ws_ypixel: ::core::ffi::c_ushort,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct __socket_type(pub ::core::ffi::c_uint);
-impl __socket_type {
-    pub const SOCK_STREAM: Self = Self(1);
-    pub const SOCK_DGRAM: Self = Self(2);
-    pub const SOCK_RAW: Self = Self(3);
-    pub const SOCK_RDM: Self = Self(4);
-    pub const SOCK_SEQPACKET: Self = Self(5);
-    pub const SOCK_DCCP: Self = Self(6);
-    pub const SOCK_PACKET: Self = Self(10);
-    pub const SOCK_CLOEXEC: Self = Self(524288);
-    pub const SOCK_NONBLOCK: Self = Self(2048);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed {
-    pub const SHUT_RD: Self = Self(0);
-    pub const SHUT_WR: Self = Self(1);
-    pub const SHUT_RDWR: Self = Self(2);
-}
-pub type uint8_t = u8;
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_1,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_0 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
-}
-pub type uint64_t = u64;
+pub use crate::libc_bindings::{
+    __pid_t, __sigset_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t,
+    sigset_t, size_t, speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_1,
+    termios_output_speed as C2Rust_Unnamed_0, time_t, timeval, u_char, u_int, u_short, uint64_t,
+    uint8_t, winsize, __socket_type, SocketShutdown as C2Rust_Unnamed,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event {
@@ -373,7 +239,7 @@ pub struct event_watermark {
     pub low: size_t,
     pub high: size_t,
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1466,30 +1332,12 @@ impl C2Rust_Unnamed_37 {
 pub struct joblist {
     pub lh_first: *mut job,
 }
-pub const TIOCSWINSZ: ::core::ffi::c_int = 0x5414 as ::core::ffi::c_int;
-pub const SIGTERM: ::core::ffi::c_int = 15 as ::core::ffi::c_int;
-pub const PF_UNSPEC: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const PF_LOCAL: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const PF_UNIX: ::core::ffi::c_int = PF_LOCAL;
-pub const AF_UNIX: ::core::ffi::c_int = PF_UNIX;
-pub const SIGCONT: ::core::ffi::c_int = 18 as ::core::ffi::c_int;
-pub const SIGTTIN: ::core::ffi::c_int = 21 as ::core::ffi::c_int;
-pub const SIGTTOU: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const SIG_BLOCK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const SIG_SETMASK: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const STDIN_FILENO: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const STDOUT_FILENO: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const STDERR_FILENO: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const O_RDWR: ::core::ffi::c_int = 0o2 as ::core::ffi::c_int;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
-pub const _PATH_BSHELL: [::core::ffi::c_char; 8] = unsafe {
-    ::core::mem::transmute::<[u8; 8], [::core::ffi::c_char; 8]>(*b"/bin/sh\0")
+pub use crate::libc_bindings::{
+    AF_UNIX, O_RDWR, PF_LOCAL, PF_UNIX, PF_UNSPEC, SIGCONT, SIGTERM, SIGTTIN, SIGTTOU,
+    SIG_BLOCK, SIG_SETMASK, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, TIOCSWINSZ,
 };
-pub const _PATH_DEVNULL: [::core::ffi::c_char; 10] = unsafe {
-    ::core::mem::transmute::<[u8; 10], [::core::ffi::c_char; 10]>(*b"/dev/null\0")
-};
+pub use crate::libc_bindings::NULL;
+pub use crate::libc_bindings::{_PATH_BSHELL, _PATH_DEVNULL};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

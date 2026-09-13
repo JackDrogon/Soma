@@ -25,29 +25,6 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strcspn(
-        __s: *const ::core::ffi::c_char,
-        __reject: *const ::core::ffi::c_char,
-    ) -> usize;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strcasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strsep(
-        __stringp: *mut *mut ::core::ffi::c_char,
-        __delim: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn strlcat(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn tty_term_apply(
         _: *mut tty_term,
@@ -60,26 +37,13 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_short = ::core::ffi::c_ushort;
-pub type __u_int = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __time_t = ::core::ffi::c_long;
-pub type __suseconds_t = ::core::ffi::c_long;
-pub type u_char = __u_char;
-pub type u_short = __u_short;
-pub type u_int = __u_int;
-pub type pid_t = __pid_t;
-pub type time_t = __time_t;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct timeval {
-    pub tv_sec: __time_t,
-    pub tv_usec: __suseconds_t,
-}
-pub type uint8_t = u8;
-pub type uint64_t = u64;
+use crate::libc_bindings::{free, strcasecmp, strcmp, strcspn, strlcat, strlen, strsep};
+pub use crate::libc_bindings::{
+    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
+    speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_2,
+    termios_output_speed as C2Rust_Unnamed_1, time_t, timeval, u_char, u_int, u_short,
+    uint8_t, uint64_t,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {
@@ -125,7 +89,7 @@ impl progress_bar_state {
     pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
     pub const PROGRESS_BAR_PAUSED: Self = Self(4);
 }
-pub type bitstr_t = ::core::ffi::c_uchar;
+pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -220,33 +184,6 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type cc_t = ::core::ffi::c_uchar;
-pub type speed_t = ::core::ffi::c_uint;
-pub type tcflag_t = ::core::ffi::c_uint;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termios {
-    pub c_iflag: tcflag_t,
-    pub c_oflag: tcflag_t,
-    pub c_cflag: tcflag_t,
-    pub c_lflag: tcflag_t,
-    pub c_line: cc_t,
-    pub c_cc: [cc_t; 32],
-    pub c2rust_unnamed: C2Rust_Unnamed_2,
-    pub c2rust_unnamed_0: C2Rust_Unnamed_1,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub __ospeed: speed_t,
-    pub c_ospeed: speed_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_2 {
-    pub __ispeed: speed_t,
-    pub c_ispeed: speed_t,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1301,9 +1238,7 @@ pub struct C2Rust_Unnamed_35 {
     pub version: u_int,
     pub features: *const ::core::ffi::c_char,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const TERM_256COLOURS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const TERM_DECSLRM: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const TERM_DECFRA: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;

@@ -1,23 +1,13 @@
-unsafe extern "C" {
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn strtoll(
-        __nptr: *const ::core::ffi::c_char,
-        __endptr: *mut *mut ::core::ffi::c_char,
-        __base: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_longlong;
-}
+use crate::libc_bindings::{__errno_location, strtoll};
+pub use crate::libc_bindings::{
+    EINVAL, ERANGE, LLONG_MAX, LLONG_MIN, NULL, __LONG_LONG_MAX__,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct errval {
     pub errstr: *const ::core::ffi::c_char,
     pub err: ::core::ffi::c_int,
 }
-pub const LLONG_MAX: ::core::ffi::c_longlong = __LONG_LONG_MAX__;
-pub const LLONG_MIN: ::core::ffi::c_longlong = -__LONG_LONG_MAX__
-    - 1 as ::core::ffi::c_longlong;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
 pub const INVALID: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const TOOSMALL: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const TOOLARGE: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -76,7 +66,3 @@ pub unsafe extern "C" fn strtonum(
     }
     return ll;
 }
-pub const __LONG_LONG_MAX__: ::core::ffi::c_longlong = 9223372036854775807
-    as ::core::ffi::c_longlong;
-pub const EINVAL: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const ERANGE: ::core::ffi::c_int = 34 as ::core::ffi::c_int;

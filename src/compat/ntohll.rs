@@ -1,8 +1,5 @@
-unsafe extern "C" {
-    unsafe fn ntohl(__netlong: uint32_t) -> uint32_t;
-}
-pub type uint32_t = u32;
-pub type uint64_t = u64;
+use crate::libc_bindings::ntohl;
+pub use crate::libc_bindings::{uint32_t, uint64_t};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ntohll(mut v: uint64_t) -> uint64_t {
     let mut b: uint32_t = 0;

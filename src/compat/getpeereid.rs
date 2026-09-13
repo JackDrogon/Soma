@@ -1,29 +1,8 @@
-unsafe extern "C" {
-    unsafe fn getsockopt(
-        __fd: ::core::ffi::c_int,
-        __level: ::core::ffi::c_int,
-        __optname: ::core::ffi::c_int,
-        __optval: *mut ::core::ffi::c_void,
-        __optlen: *mut socklen_t,
-    ) -> ::core::ffi::c_int;
-}
-pub type __uid_t = ::core::ffi::c_uint;
-pub type __gid_t = ::core::ffi::c_uint;
-pub type __pid_t = ::core::ffi::c_int;
-pub type __socklen_t = ::core::ffi::c_uint;
-pub type gid_t = __gid_t;
-pub type uid_t = __uid_t;
-pub type pid_t = __pid_t;
-pub type socklen_t = __socklen_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ucred {
-    pub pid: pid_t,
-    pub uid: uid_t,
-    pub gid: gid_t,
-}
-pub const SOL_SOCKET: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const SO_PEERCRED: ::core::ffi::c_int = 17 as ::core::ffi::c_int;
+use crate::libc_bindings::getsockopt;
+pub use crate::libc_bindings::{
+    __gid_t, __pid_t, __socklen_t, __uid_t, gid_t, pid_t, socklen_t, ucred, uid_t,
+    SOL_SOCKET, SO_PEERCRED,
+};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getpeereid(
     mut s: ::core::ffi::c_int,

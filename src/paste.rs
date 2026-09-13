@@ -1,17 +1,6 @@
 unsafe extern "C" {
     pub type options;
     pub type event_payload;
-    unsafe fn strcmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlcpy(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn time(__timer: *mut time_t) -> time_t;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
@@ -48,11 +37,8 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> size_t;
 }
-pub type __u_int = ::core::ffi::c_uint;
-pub type __time_t = ::core::ffi::c_long;
-pub type u_int = __u_int;
-pub type time_t = __time_t;
-pub type size_t = usize;
+use crate::libc_bindings::{free, strcmp, strlcpy, time};
+pub use crate::libc_bindings::{__time_t, __u_int, size_t, time_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct paste_buffer {
@@ -91,17 +77,12 @@ pub struct paste_time_tree {
 pub struct paste_name_tree {
     pub rbh_root: *mut paste_buffer,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const VIS_OCTAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const VIS_CSTYLE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const VIS_TAB: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const VIS_NL: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
+pub use crate::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 static mut paste_next_index: u_int = 0;
 static mut paste_next_order: u_int = 0;
 static mut paste_num_automatic: u_int = 0;

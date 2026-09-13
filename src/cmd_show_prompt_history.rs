@@ -14,10 +14,7 @@ unsafe extern "C" {
     unsafe fn prompt_history_get(_: prompt_type, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn prompt_history_clear(_: prompt_type);
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_int = __u_int;
+pub use crate::libc_bindings::{__u_char, __u_int, u_char, u_int};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct args_parse_type(pub ::core::ffi::c_uint);
@@ -86,9 +83,7 @@ impl prompt_type {
     pub const PROMPT_TYPE_SEARCH: Self = Self(1);
     pub const PROMPT_TYPE_INVALID: Self = Self(255);
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+pub use crate::libc_bindings::NULL;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

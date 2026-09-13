@@ -1,36 +1,8 @@
+use crate::libc_bindings::{
+    free, memcpy, snprintf, sscanf, strcasecmp, strlcat, strlen, tolower, wctomb,
+};
+
 unsafe extern "C" {
-    unsafe fn tolower(__c: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn wctomb(
-        __s: *mut ::core::ffi::c_char,
-        __wchar: wchar_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn strlen(__s: *const ::core::ffi::c_char) -> size_t;
-    unsafe fn strcasecmp(
-        __s1: *const ::core::ffi::c_char,
-        __s2: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn strlcat(
-        __dest: *mut ::core::ffi::c_char,
-        __src: *const ::core::ffi::c_char,
-        __n: size_t,
-    ) -> usize;
-    unsafe fn snprintf(
-        __s: *mut ::core::ffi::c_char,
-        __maxlen: size_t,
-        __format: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn sscanf(
-        __s: *const ::core::ffi::c_char,
-        __format: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -43,12 +15,7 @@ unsafe extern "C" {
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
 }
-pub type __u_char = ::core::ffi::c_uchar;
-pub type __u_int = ::core::ffi::c_uint;
-pub type u_char = __u_char;
-pub type u_int = __u_int;
-pub type size_t = usize;
-pub type wchar_t = ::libc::wchar_t;
+pub use crate::libc_bindings::{__u_char, __u_int, size_t, u_char, u_int, wchar_t};
 pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2187,10 +2154,8 @@ pub struct C2Rust_Unnamed_1 {
     pub string: *const ::core::ffi::c_char,
     pub key: key_code,
 }
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
-pub const MB_LEN_MAX: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
+pub use crate::libc_bindings::NULL;
+pub use crate::libc_bindings::MB_LEN_MAX;
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000

@@ -1,28 +1,7 @@
-unsafe extern "C" {
-    unsafe fn __errno_location() -> *mut ::core::ffi::c_int;
-    unsafe fn memcpy(
-        __dest: *mut ::core::ffi::c_void,
-        __src: *const ::core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn memset(
-        __s: *mut ::core::ffi::c_void,
-        __c: ::core::ffi::c_int,
-        __n: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn explicit_bzero(__s: *mut ::core::ffi::c_void, __n: size_t);
-    unsafe fn getpagesize() -> ::core::ffi::c_int;
-    unsafe fn malloc(__size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn calloc(__nmemb: size_t, __size: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn free(__ptr: *mut ::core::ffi::c_void);
-}
-pub type size_t = usize;
-pub const ENOMEM: ::core::ffi::c_int = 12 as ::core::ffi::c_int;
-pub const EINVAL: ::core::ffi::c_int = 22 as ::core::ffi::c_int;
-pub const SIZE_MAX: ::core::ffi::c_ulong = 18446744073709551615 as ::core::ffi::c_ulong;
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-    ::core::ffi::c_void,
->();
+use crate::libc_bindings::{
+    __errno_location, calloc, explicit_bzero, free, getpagesize, malloc, memcpy, memset,
+};
+pub use crate::libc_bindings::{size_t, EINVAL, ENOMEM, NULL, SIZE_MAX};
 pub const MUL_NO_OVERFLOW: size_t = (1 as ::core::ffi::c_int as size_t)
     << ::core::mem::size_of::<size_t>().wrapping_mul(4usize);
 #[unsafe(no_mangle)]

@@ -9,6 +9,8 @@
 | 入口 | 覆盖范围 |
 | --- | --- |
 | `argv_bytes.rs` | Cargo 集成测试；验证 Unix 非 UTF-8 argv 原始字节。此文件保持原样。 |
+| `libc_abi.rs`、`fixtures/libc_abi.c` | Cargo 集成测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
+| `libc_bindings_source.rs` | Cargo source audit；阻止 `src` 直接引用第三方 `libc` crate，并按独立 provider 分类阻止 canonical 文件外重复声明 libc-family 接口。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。报告保留历史验证过的 32 个 facts。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；支持列举 151 项、指定 case 或显式 `--all`，每项独立限制时间并原样返回失败。 |
@@ -18,6 +20,7 @@
 ## 前提与隔离
 
 - Linux x86_64，locale `C.UTF-8` 可用。
+- `libc_abi.rs` 需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
 - `/usr/bin/bwrap`、`/usr/bin/timeout`、`/usr/bin/prlimit`、`/usr/bin/python3`、
   `sha256sum`、`rg` 及上游脚本使用的基本 shell 工具可用。
 - bwrap 固定使用 `--unshare-all --die-with-parent --new-session --ro-bind / /`，并为
