@@ -1,0 +1,8 @@
+# Frozen upstream inputs for Soma's Linux x86_64 C2Rust comparison baseline.
+TMUX_COMMIT=e880cf63e0a9fe095d7c5d313761520fb1a8653c
+TMUX_VERSION=next-3.9
+TMUX_REGRESS_FILE_COUNT=299
+TMUX_REGRESS_CASE_COUNT=151
+# SHA-256 of the sorted `sha256sum regress/...` inventory, including paths.
+TMUX_REGRESS_TREE_SHA256=2050254456c8c6785507aad5c52971cf489600deb3d7827fcb96952e3828f55d
+TMUX_C_SHA256=48ceafce6752ec154b8c8ad6e5034dd7799e42d0f1179f97ac7d7ab874fb6aee

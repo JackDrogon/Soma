@@ -3,10 +3,6 @@
 # Justfile for Soma
 # Run `just` or `just --list` to see available recipes
 
-# Use the complete local toolchain; rust-toolchain.toml selects its version.
-export RUSTUP_HOME := justfile_directory() / "_ref/tool/rustup"
-export CARGO_HOME := justfile_directory() / "_ref/tool/cargo-home"
-
 # ─────────────────────────────────────────────────────────────────────
 # Aliases
 # ─────────────────────────────────────────────────────────────────────
@@ -78,6 +74,17 @@ spellcheck:
 [group('test')]
 test:
     cargo test --all-features
+
+# Run isolated CLI/server and real-PTY smoke checks
+[group('test')]
+runtime-smoke binary=(justfile_directory() / "target/debug/tmux"):
+    bash tests/e2e/cli-smoke.sh --binary "{{binary}}"
+    bash tests/e2e/run-pty.sh --binary "{{binary}}"
+
+# Run selected frozen upstream regress cases (`--all` must be explicit)
+[group('test')]
+upstream-regress source binary=(justfile_directory() / "target/debug/tmux") *cases:
+    bash tests/upstream/run-regress.sh --source "{{source}}" --binary "{{binary}}" {{cases}}
 
 # Run the full local verification suite
 [group('test')]

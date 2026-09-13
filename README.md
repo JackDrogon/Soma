@@ -13,6 +13,7 @@ src/lib.rs                 单库入口、生成模块清单及保留的 starter
 src/main.rs                tmux 薄入口
 src/*.rs                   原样导入的 tmux 翻译模块
 src/compat/*.rs            当前 C 配置选中的 compat 翻译模块
+tests/                     Cargo、隔离 e2e 与固定上游回归入口
 THIRD_PARTY_NOTICES.md      上游来源、版权和许可通知
 third_party/tmux-sources.tsv  逐文件来源与通知映射
 ```
@@ -23,19 +24,17 @@ third_party/tmux-sources.tsv  逐文件来源与通知映射
 
 原生库沿用该 C 基准：ncurses `6.6`、libevent `2.1.13`、系统 libc/libm/libresolv。`build.rs` 的 Homebrew Cellar 路径属于这份固定配置，不是跨主机自动发现机制。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，也不会编译或链接原 tmux C core。
 
-使用前序已准备的项目局部工具链，直接在根目录构建：
+使用全局已安装的固定 nightly 工具链，直接在根目录构建：
 
 ```bash
 just b
 ```
 
-`justfile` 自动设置项目局部的 `RUSTUP_HOME` 和 `CARGO_HOME`，版本仍由
-`rust-toolchain.toml` 选择；无需手工导出变量，不修改全局 Rust 安装。
+版本由 `rust-toolchain.toml` 固定为 `nightly-2026-03-03`；项目不覆盖
+`RUSTUP_HOME` 或 `CARGO_HOME`，继续使用调用者的全局 Rust 与 Cargo 配置。
 其他 Cargo 检查也可显式运行：
 
 ```bash
-export RUSTUP_HOME="$PWD/_ref/tool/rustup"
-export CARGO_HOME="$PWD/_ref/tool/cargo-home"
 rustup run nightly-2026-03-03 cargo check --workspace --locked
 rustup run nightly-2026-03-03 cargo build --workspace --locked
 rustup run nightly-2026-03-03 cargo build --workspace --locked --release
@@ -55,11 +54,19 @@ argv 集成测试）；`just b` 构建入口已修复，两个二进制均输出
 `unused_must_use = "deny"` 保留，仅生成命名空间恢复为 `warn`，以保留 C2Rust
 的原始表达式及告警；没有全局关闭告警或运行自动修复。
 
+## 运行时测试
+
+可重复的 CLI/server smoke、32-fact 真实 PTY 生命周期检查和参数化的固定 151 项上游
+回归入口已整理到 [`tests/README.md`](tests/README.md)。它们只在 bwrap 私有环境运行，
+接受显式 binary/source 参数，日志与工作目录写入 `_ref/tmp`；sandbox 不可用时不会
+回退到宿主执行。快速入口为 `just runtime-smoke`，指定上游 case 使用
+`just upstream-regress <source-tree> <case>...`。
+
 ## 当前边界
 
 - 仅覆盖同一份 Linux base C 配置；utempter、utf8proc、systemd、cgroups、sixel、jemalloc 关闭。
 - 包名保留 `soma`，迁移对照阶段的二进制名与版本输出仍为 `tmux` / `next-3.9`，不覆盖系统安装。
 - 步骤四与步骤五均已完成，并已通过一次独立只读 gate 复核（verdict APPROVE，无 blocker），结论见 [gate 复核](_ref/progress/tmux-rust-port/evidence/20260912T182626Z/final/review.md)。C/Rust CLI 输出逐字节一致；三次相互独立的真实 PTY 检查各 32/32 项通过。上游 `pane-ops.sh` 暴露的非 UTF-8 argv panic 已最小修复。
 - 固定 151 项上游回归三边均已完整遍历：debug 151/151 首次 PASS；release 首次 150 PASS，`screen-redraw-menus` 失败一次，其后两次原样重跑 PASS；C 基准首次 150 PASS，`cursor-test2` 失败一次，其后三次原样重跑 PASS。两处首次失败原样保留，重跑通过不抵消；这不等于完整 tmux 兼容。
-- 除 `justfile` 的项目局部工具链入口外，starter 的其他 recipes、CI 和格式/lint 配置保留；其中 stable/fmt/Clippy 门禁不是当前 C2Rust 验收标准。不要对生成代码自动运行格式化、`cargo fix` 或 Rust 化重构。
+- `justfile` 仅保留运行时测试入口并使用全局 Rust 工具链，CI 与格式/lint 配置保留；其中 stable/fmt/Clippy 门禁不是当前 C2Rust 验收标准。不要对生成代码自动运行格式化、`cargo fix` 或 Rust 化重构。
 - 保留适用的上游通知，不据此替 Soma 选择项目整体许可证。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

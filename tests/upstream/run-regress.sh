@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+
+set -u
+
+SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/sandbox.sh"
+
+MANIFEST="$SCRIPT_DIR/tmux-regress.sha256"
+CASE_LIMIT=180
+
+usage() {
+    cat >&2 <<'EOF'
+usage: tests/upstream/run-regress.sh --source PATH [options] CASE [CASE ...]
+       tests/upstream/run-regress.sh --source PATH [options] --all
+       tests/upstream/run-regress.sh --source PATH --list
+
+Required:
+  --source PATH             fixed tmux source tree matching the manifest
+
+Options:
+  --binary PATH             binary under test (default: target/debug/tmux)
+  --ld-library-path PATH    explicit library path passed into the sandbox
+  --case-timeout SECONDS    per-case wall limit, 1..180 (default: 180)
+  --all                     run all 151 frozen cases
+  --list                    validate inputs and list all 151 frozen cases
+
+Each selected case runs once. Failures and timeouts make the driver nonzero;
+there are no retries, skips, or golden updates. Logs remain under _ref/tmp.
+EOF
+}
+
+trace() {
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$SANDBOX_RUN_ROOT/trace.log"
+}
+
+write_argv() {
+    local output=$1 index=0 argument
+    shift
+
+    : >"$output"
+    for argument in "$@"; do
+        printf 'argv[%d]=%q\n' "$index" "$argument" >>"$output"
+        index=$((index + 1))
+    done
+}
+
+adapt_disposable_env_i_tests() {
+    /usr/bin/python3 - "$1" <<'PY'
+import pathlib
+import sys
+
+regress = pathlib.Path(sys.argv[1])
+
+terminal = regress / "terminal-feature-utf8.sh"
+text = terminal.read_text()
+old = "env -i PATH=/bin:/usr/bin TERM=screen LC_ALL=C"
+new = "env -i LD_LIBRARY_PATH=$LD_LIBRARY_PATH TMUX_TMPDIR=$TMUX_TMPDIR PATH=/bin:/usr/bin TERM=screen LC_ALL=C"
+if text.count(old) != 1:
+    raise SystemExit(f"unexpected terminal-feature-utf8.sh env -i shape: {text.count(old)}")
+terminal.write_text(text.replace(old, new))
+
+session = regress / "new-session-environment.sh"
+text = session.read_text()
+old = "env -i TERM=ansi"
+new = 'env -i LD_LIBRARY_PATH="$LD_LIBRARY_PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=ansi'
+if text.count(old) != 3:
+    raise SystemExit(f"unexpected new-session-environment.sh env -i shape: {text.count(old)}")
+session.write_text(text.replace(old, new))
+
+print("adapted terminal-feature-utf8.sh: 1 env -i command")
+print("adapted new-session-environment.sh: 3 env -i commands")
+PY
+}
+
+source_root=
+binary="$SOMA_TEST_ROOT/target/debug/tmux"
+library_path=
+mode=cases
+declare -a requested_cases=()
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --source)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            source_root=$2
+            shift 2
+            ;;
+        --binary)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            binary=$2
+            shift 2
+            ;;
+        --ld-library-path)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            library_path=$2
+            shift 2
+            ;;
+        --case-timeout)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            CASE_LIMIT=$2
+            shift 2
+            ;;
+        --all)
+            mode=all
+            shift
+            ;;
+        --list)
+            mode=list
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --*)
+            usage
+            exit 2
+            ;;
+        *)
+            requested_cases+=("$1")
+            shift
+            ;;
+    esac
+done
+
+[[ -n $source_root ]] || { usage; exit 2; }
+if [[ ! $CASE_LIMIT =~ ^[0-9]+$ ]] || ((CASE_LIMIT < 1 || CASE_LIMIT > 180)); then
+    printf 'ERROR --case-timeout must be an integer from 1 through 180\n' >&2
+    exit 2
+fi
+if [[ $mode != cases && ${#requested_cases[@]} -ne 0 ]]; then
+    printf 'ERROR --all/--list cannot be combined with explicit cases\n' >&2
+    exit 2
+fi
+if [[ $mode == cases && ${#requested_cases[@]} -eq 0 ]]; then
+    usage
+    exit 2
+fi
+
+sandbox_require_tools || exit $?
+rg=$(command -v rg)
+[[ -n $rg && -x /usr/bin/sha256sum && -x /usr/bin/python3 ]] || {
+    printf 'ERROR upstream regress requires rg, /usr/bin/sha256sum, and /usr/bin/python3\n' >&2
+    exit 2
+}
+source_root=$(readlink -f "$source_root") || exit 2
+[[ -d $source_root/regress && -f $source_root/tmux.c ]] || {
+    printf 'ERROR source tree must contain regress/ and tmux.c: %s\n' "$source_root" >&2
+    exit 2
+}
+binary=$(sandbox_resolve_binary "$binary") || exit $?
+
+# This tracked file contains only fixed provenance, counts, and SHA-256 values.
+# shellcheck disable=SC1091
+source "$MANIFEST"
+declare -a SOURCE_FILES=()
+mapfile -t SOURCE_FILES < <(cd "$source_root" && "$rg" --files -uu regress | LC_ALL=C sort)
+declare -a ALL_CASES=()
+for path in "${SOURCE_FILES[@]}"; do
+    case $path in
+        regress/*.sh)
+            [[ ${path#regress/} != */* ]] && ALL_CASES+=("${path#regress/}")
+            ;;
+    esac
+done
+
+if [[ ${#SOURCE_FILES[@]} -ne $TMUX_REGRESS_FILE_COUNT || \
+      ${#ALL_CASES[@]} -ne $TMUX_REGRESS_CASE_COUNT ]]; then
+    printf 'ERROR source inventory is %d files/%d cases, expected %d/%d\n' \
+        "${#SOURCE_FILES[@]}" "${#ALL_CASES[@]}" \
+        "$TMUX_REGRESS_FILE_COUNT" "$TMUX_REGRESS_CASE_COUNT" >&2
+    exit 2
+fi
+
+sandbox_new_run soma-upstream-regress || exit $?
+trace "stage=validate-source source=$source_root manifest=$MANIFEST"
+{
+    for path in "${SOURCE_FILES[@]}"; do
+        (cd "$source_root" && /usr/bin/sha256sum "$path")
+    done
+} >"$SANDBOX_RUN_ROOT/source-files.sha256"
+actual_tree_line=$(/usr/bin/sha256sum "$SANDBOX_RUN_ROOT/source-files.sha256")
+actual_tree_sha256=${actual_tree_line%% *}
+actual_tmux_c_line=$(/usr/bin/sha256sum "$source_root/tmux.c")
+actual_tmux_c_sha256=${actual_tmux_c_line%% *}
+{
+    printf 'expected_commit=%s\n' "$TMUX_COMMIT"
+    printf 'expected_regress_tree_sha256=%s\n' "$TMUX_REGRESS_TREE_SHA256"
+    printf 'actual_regress_tree_sha256=%s\n' "$actual_tree_sha256"
+    printf 'expected_tmux_c_sha256=%s\n' "$TMUX_C_SHA256"
+    printf 'actual_tmux_c_sha256=%s\n' "$actual_tmux_c_sha256"
+    printf 'regress_files=%d\n' "${#SOURCE_FILES[@]}"
+    printf 'regress_cases=%d\n' "${#ALL_CASES[@]}"
+} >"$SANDBOX_RUN_ROOT/source-validation.log"
+if [[ $actual_tree_sha256 != "$TMUX_REGRESS_TREE_SHA256" || \
+      $actual_tmux_c_sha256 != "$TMUX_C_SHA256" ]]; then
+    printf 'ERROR source input validation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
+    exit 2
+fi
+
+inputs="$SANDBOX_RUN_ROOT/inputs"
+mkdir "$inputs"
+trace "stage=copy-validated-inputs destination=$inputs"
+cp -a "$source_root/regress" "$inputs/regress"
+cp -p "$source_root/tmux.c" "$inputs/tmux.c"
+cp -p "$binary" "$inputs/tmux"
+adapt_disposable_env_i_tests "$inputs/regress" \
+    >"$SANDBOX_RUN_ROOT/env-i-adaptations.log" 2>&1 || {
+    printf 'ERROR disposable env -i adaptation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
+    exit 2
+}
+/usr/bin/sha256sum "$binary" >"$SANDBOX_RUN_ROOT/binary.sha256"
+
+if [[ $mode == list ]]; then
+    printf '%s\n' "${ALL_CASES[@]}" | tee "$SANDBOX_RUN_ROOT/cases.txt"
+    trace "stage=list-complete cases=${#ALL_CASES[@]}"
+    printf 'PASS: listed %d cases; evidence: %s\n' "${#ALL_CASES[@]}" "$SANDBOX_RUN_ROOT" >&2
+    exit 0
+fi
+
+declare -a cases=()
+if [[ $mode == all ]]; then
+    cases=("${ALL_CASES[@]}")
+else
+    for requested in "${requested_cases[@]}"; do
+        [[ $requested == "${requested##*/}" ]] || {
+            printf 'ERROR expected a case basename, got: %s\n' "$requested" >&2
+            exit 2
+        }
+        [[ $requested == *.sh ]] || requested="$requested.sh"
+        found=0
+        for known in "${ALL_CASES[@]}"; do
+            if [[ $requested == "$known" ]]; then
+                found=1
+                break
+            fi
+        done
+        [[ $found -eq 1 ]] || {
+            printf 'ERROR case is not in the frozen manifest: %s\n' "$requested" >&2
+            exit 2
+        }
+        cases+=("$requested")
+    done
+fi
+printf '%s\n' "${cases[@]}" >"$SANDBOX_RUN_ROOT/cases.txt"
+
+case_work="$SANDBOX_RUN_ROOT/case-work"
+cleanup_case_work() {
+    if [[ -d $case_work ]]; then
+        rm -rf -- "$case_work"
+    fi
+}
+trap cleanup_case_work EXIT HUP INT TERM
+
+failed=0
+index=0
+trace "stage=run-start cases=${#cases[@]} case_timeout=$CASE_LIMIT binary=$binary"
+for test_case in "${cases[@]}"; do
+    index=$((index + 1))
+    stem=${test_case%.sh}
+    record="$SANDBOX_RUN_ROOT/evidence/$(printf '%03d' "$index")-$stem"
+    mkdir "$record" "$case_work"
+    cp -a "$inputs/." "$case_work/runtime"
+
+    sandbox_build_bwrap "$SANDBOX_RUN_ROOT" "$library_path"
+    SANDBOX_BWRAP+=(
+        --setenv TEST_TMUX /tmp/work/case-work/runtime/tmux
+        --chdir /tmp/work/case-work/runtime/regress
+        -- /bin/sh -x "./$test_case"
+    )
+    write_argv "$record/bwrap.argv" "${SANDBOX_BWRAP[@]}"
+
+    started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    started_ns=$(date +%s%N)
+    set +e
+    /usr/bin/timeout --foreground -k 2s "${CASE_LIMIT}s" \
+        /usr/bin/prlimit --core=0 --as=8589934592 -- \
+        "${SANDBOX_BWRAP[@]}" >"$record/shell-x.log" 2>&1
+    exit_code=$?
+    set -e
+    ended_ns=$(date +%s%N)
+    ended_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    elapsed_ms=$(((ended_ns - started_ns) / 1000000))
+
+    case $exit_code in
+        0)
+            status=PASS
+            ;;
+        124 | 137)
+            status=TIMEOUT
+            failed=1
+            ;;
+        *)
+            status=FAIL
+            failed=1
+            ;;
+    esac
+    {
+        printf 'case=%s\n' "$test_case"
+        printf 'status=%s\n' "$status"
+        printf 'exit_code=%s\n' "$exit_code"
+        printf 'elapsed_ms=%s\n' "$elapsed_ms"
+        printf 'started_at=%s\n' "$started_at"
+        printf 'ended_at=%s\n' "$ended_at"
+    } >"$record/result.txt"
+    printf '%-40s %s (exit=%d, %dms)\n' \
+        "$test_case" "$status" "$exit_code" "$elapsed_ms"
+    trace "stage=case-complete case=$test_case status=$status exit=$exit_code elapsed_ms=$elapsed_ms"
+    cleanup_case_work
+done
+
+trap - EXIT HUP INT TERM
+trace "stage=run-complete cases=${#cases[@]} failed=$failed"
+printf '%s\n' "$failed" >"$SANDBOX_RUN_ROOT/exit-code.txt"
+printf 'evidence: %s\n' "$SANDBOX_RUN_ROOT"
+exit "$failed"
