@@ -7,7 +7,7 @@ Soma 当前处于固定 tmux 基线的 1:1 C2Rust 翻译阶段。根工程集成
 ```text
 Cargo.toml                 soma package，tmux binary
 Cargo.lock                 已锁定的生成代码依赖
-rust-toolchain.toml         nightly-2026-03-03，minimal profile
+rust-toolchain.toml         nightly-2026-03-03，default profile
 build.rs                   固定原生库链接与 tmux RUNPATH
 src/lib.rs                 单库入口、生成模块清单及保留的 starter 测试
 src/main.rs                tmux 薄入口
