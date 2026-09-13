@@ -83,8 +83,8 @@ runtime-smoke binary=(justfile_directory() / "target/debug/tmux"):
 
 # Run selected frozen upstream regress cases (`--all` must be explicit)
 [group('test')]
-upstream-regress source binary=(justfile_directory() / "target/debug/tmux") *cases:
-    bash tests/upstream/run-regress.sh --source "{{source}}" --binary "{{binary}}" {{cases}}
+upstream-regress source *args:
+    bash tests/upstream/run-regress.sh --source "{{source}}" {{args}}
 
 # Run the full local verification suite
 [group('test')]

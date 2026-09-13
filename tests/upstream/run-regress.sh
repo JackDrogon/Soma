@@ -152,7 +152,8 @@ source_root=$(readlink -f "$source_root") || exit 2
 binary=$(sandbox_resolve_binary "$binary") || exit $?
 
 # This tracked file contains only fixed provenance, counts, and SHA-256 values.
-# shellcheck disable=SC1091
+# Resolve the fixed manifest relative to this script for static analysis too.
+# shellcheck source-path=SCRIPTDIR source=tmux-regress.sha256
 source "$MANIFEST"
 declare -a SOURCE_FILES=()
 mapfile -t SOURCE_FILES < <(cd "$source_root" && "$rg" --files -uu regress | LC_ALL=C sort)
