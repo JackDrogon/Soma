@@ -1,9 +1,8 @@
 use crate::libc_bindings::strtonum;
+use crate::runtime::legacy::soma_legacy_event_release as event_release;
 
 unsafe extern "C" {
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -27,9 +26,13 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type event_payload;
+    #[link_name = "soma_legacy_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -43,26 +46,38 @@ unsafe extern "C" {
         >,
         _: *mut ::core::ffi::c_void,
     );
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
+    #[link_name = "soma_legacy_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
+    #[link_name = "soma_legacy_bufferevent_get_input"]
+    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_get_output"]
+    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
         data: *const ::core::ffi::c_void,
         size: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_disable"]
     unsafe fn bufferevent_disable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,
@@ -280,132 +295,7 @@ pub use crate::libc_bindings::{
     uint8_t, uint64_t, winsize,
 };
 pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_7,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_2,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_2 {
-    pub ev_io: C2Rust_Unnamed_5,
-    pub ev_signal: C2Rust_Unnamed_3,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_3 {
-    pub ev_signal_next: C2Rust_Unnamed_4,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_4 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub ev_io_next: C2Rust_Unnamed_6,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_6 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_7 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_8,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_8 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_10,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_9,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_9 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_10 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -5842,112 +5732,10 @@ pub unsafe extern "C" fn window_find_by_id(mut id: u_int) -> *mut window {
         id: 0,
         latest: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        name_event: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
+        name_event: event::ZERO,
         name_time: timeval { tv_sec: 0, tv_usec: 0 },
-        alerts_timer: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
-        offset_timer: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
+        alerts_timer: event::ZERO,
+        offset_timer: event::ZERO,
         activity_time: timeval { tv_sec: 0, tv_usec: 0 },
         creation_time: timeval { tv_sec: 0, tv_usec: 0 },
         active: ::core::ptr::null_mut::<window_pane>(),
@@ -6120,13 +5908,13 @@ unsafe extern "C" fn window_destroy(mut w: *mut window) {
     menu_destroy(w);
     window_destroy_panes(w);
     if event_initialized(&raw mut (*w).name_event as *const event) != 0 {
-        event_del(&raw mut (*w).name_event);
+        event_release(&raw mut (*w).name_event);
     }
     if event_initialized(&raw mut (*w).alerts_timer as *const event) != 0 {
-        event_del(&raw mut (*w).alerts_timer);
+        event_release(&raw mut (*w).alerts_timer);
     }
     if event_initialized(&raw mut (*w).offset_timer as *const event) != 0 {
-        event_del(&raw mut (*w).offset_timer);
+        event_release(&raw mut (*w).offset_timer);
     }
     options_free((*w).options);
     free((*w).name as *mut ::core::ffi::c_void);
@@ -6138,7 +5926,7 @@ pub unsafe extern "C" fn window_pane_destroy_ready(
 ) -> ::core::ffi::c_int {
     let mut n: ::core::ffi::c_int = 0;
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int
-        && evbuffer_get_length((*(*wp).pipe_event).output as *const evbuffer)
+        && evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer)
             != 0 as size_t
     {
         return 0 as ::core::ffi::c_int;
@@ -7464,41 +7252,7 @@ pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pa
         sb_slider_h: 0,
         sb_auto_visible: 0,
         sb_auto_hover: 0,
-        sb_auto_timer: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
+        sb_auto_timer: event::ZERO,
         argc: 0,
         argv: ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
         shell: ::core::ptr::null_mut::<::core::ffi::c_char>(),
@@ -7523,76 +7277,8 @@ pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pa
             tqh_first: ::core::ptr::null_mut::<window_pane_resize>(),
             tqh_last: ::core::ptr::null_mut::<*mut window_pane_resize>(),
         },
-        resize_timer: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
-        sync_timer: event {
-            ev_evcallback: event_callback {
-                evcb_active_next: C2Rust_Unnamed_10 {
-                    tqe_next: ::core::ptr::null_mut::<event_callback>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event_callback>(),
-                },
-                evcb_flags: 0,
-                evcb_pri: 0,
-                evcb_closure: 0,
-                evcb_cb_union: C2Rust_Unnamed_9 {
-                    evcb_callback: None,
-                },
-                evcb_arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-            },
-            ev_timeout_pos: C2Rust_Unnamed_7 {
-                ev_next_with_common_timeout: C2Rust_Unnamed_8 {
-                    tqe_next: ::core::ptr::null_mut::<event>(),
-                    tqe_prev: ::core::ptr::null_mut::<*mut event>(),
-                },
-            },
-            ev_fd: 0,
-            ev_base: ::core::ptr::null_mut::<event_base>(),
-            ev_: C2Rust_Unnamed_2 {
-                ev_io: C2Rust_Unnamed_5 {
-                    ev_io_next: C2Rust_Unnamed_6 {
-                        le_next: ::core::ptr::null_mut::<event>(),
-                        le_prev: ::core::ptr::null_mut::<*mut event>(),
-                    },
-                    ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-                },
-            },
-            ev_events: 0,
-            ev_res: 0,
-            ev_timeout: timeval { tv_sec: 0, tv_usec: 0 },
-        },
+        resize_timer: event::ZERO,
+        sync_timer: event::ZERO,
         ictx: ::core::ptr::null_mut::<input_ctx>(),
         cached_gc: grid_cell {
             data: utf8_data {
@@ -7994,13 +7680,13 @@ unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
         (*wp).pipe_fd = -1 as ::core::ffi::c_int;
     }
     if event_initialized(&raw mut (*wp).resize_timer as *const event) != 0 {
-        event_del(&raw mut (*wp).resize_timer);
+        event_release(&raw mut (*wp).resize_timer);
     }
     if event_initialized(&raw mut (*wp).sync_timer as *const event) != 0 {
-        event_del(&raw mut (*wp).sync_timer);
+        event_release(&raw mut (*wp).sync_timer);
     }
     if event_initialized(&raw mut (*wp).sb_auto_timer as *const event) != 0 {
-        event_del(&raw mut (*wp).sb_auto_timer);
+        event_release(&raw mut (*wp).sb_auto_timer);
     }
     window_pane_clear_resizes(wp, ::core::ptr::null_mut::<window_pane_resize>());
     window_pane_remove_ref(
@@ -8032,7 +7718,7 @@ unsafe extern "C" fn window_pane_read_callback(
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = data as *mut window_pane;
-    let mut evb: *mut evbuffer = (*(*wp).event).input;
+    let mut evb: *mut evbuffer = bufferevent_get_input((*wp).event);
     let mut wpo: *mut window_pane_offset = &raw mut (*wp).pipe_offset;
     let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
     let mut new_data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
@@ -9422,9 +9108,9 @@ pub unsafe extern "C" fn window_pane_get_new_data(
     mut size: *mut size_t,
 ) -> *mut ::core::ffi::c_void {
     let mut used: size_t = (*wpo).used.wrapping_sub((*wp).base_offset);
-    *size = evbuffer_get_length((*(*wp).event).input as *const evbuffer)
+    *size = evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
         .wrapping_sub(used);
-    return evbuffer_pullup((*(*wp).event).input, -1 as ssize_t).offset(used as isize)
+    return evbuffer_pullup(bufferevent_get_input((*wp).event), -1 as ssize_t).offset(used as isize)
         as *mut ::core::ffi::c_void;
 }
 #[unsafe(no_mangle)]
@@ -9435,9 +9121,9 @@ pub unsafe extern "C" fn window_pane_update_used_data(
 ) {
     let mut used: size_t = (*wpo).used.wrapping_sub((*wp).base_offset);
     if size
-        > evbuffer_get_length((*(*wp).event).input as *const evbuffer).wrapping_sub(used)
+        > evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer).wrapping_sub(used)
     {
-        size = evbuffer_get_length((*(*wp).event).input as *const evbuffer)
+        size = evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
             .wrapping_sub(used);
     }
     (*wpo).used = (*wpo).used.wrapping_add(size);

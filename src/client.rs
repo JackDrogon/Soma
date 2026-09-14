@@ -5,10 +5,9 @@ use crate::libc_bindings::{
     stderr, stdout, strerror, strlcpy, strlen, strsignal, system, tcgetattr, tcsetattr, ttyname,
     socket, unlink, waitpid,
 };
+use crate::src::proc::{proc_activate_signals, proc_prepare_signals, proc_restore_signal_mask};
 unsafe extern "C" {
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -73,10 +72,6 @@ unsafe extern "C" {
         _: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>,
     );
     unsafe fn proc_exit(_: *mut tmuxproc);
-    unsafe fn proc_set_signals(
-        _: *mut tmuxproc,
-        _: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
-    );
     unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
     unsafe fn proc_add_peer(
         _: *mut tmuxproc,
@@ -168,132 +163,7 @@ pub use crate::libc_bindings::{
     termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11,
     time_t, timeval, u_char, u_int, u_short, uint16_t, uint32_t, uint64_t, uint8_t,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_18,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_13,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_13 {
-    pub ev_io: C2Rust_Unnamed_16,
-    pub ev_signal: C2Rust_Unnamed_14,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub ev_signal_next: C2Rust_Unnamed_15,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_15 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_16 {
-    pub ev_io_next: C2Rust_Unnamed_17,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_17 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_18 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_19,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_19 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_21,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_20,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_20 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_21 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 pub use crate::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1772,10 +1642,11 @@ pub unsafe extern "C" fn client_main(
         free(values as *mut ::core::ffi::c_void);
     }
     client_proc = proc_start(b"client\0".as_ptr() as *const ::core::ffi::c_char);
-    proc_set_signals(
-        client_proc,
+    proc_prepare_signals(
+        client_proc as *mut crate::src::proc::tmuxproc,
         Some(client_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
+    proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc);
     client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
     log_debug(
         b"flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2129,6 +2000,7 @@ unsafe extern "C" fn client_exec(
         1 as ::core::ffi::c_int,
     );
     proc_clear_signals(client_proc, 1 as ::core::ffi::c_int);
+    proc_restore_signal_mask(client_proc as *mut crate::src::proc::tmuxproc);
     setblocking(STDIN_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDOUT_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDERR_FILENO, 1 as ::core::ffi::c_int);

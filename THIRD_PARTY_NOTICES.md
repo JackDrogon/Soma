@@ -32,6 +32,37 @@ glibc 2.43 转换环境；未从第三方 Rust `libc` crate 复制或替换定�
 版权和许可记录继续保留；此聚合不将系统头文件声明统一归入 tmux 的许可，也不替 Soma
 选择整体许可证。
 
+`src/process_spawn.rs` 是手工提取的派生模块，不是新的 C2Rust 翻译单元，也不计入 157 项映射。
+它提取固定基线中 `cmd-pipe-pane.c` 的 `/bin/sh -c` 子进程建立逻辑、`job.c` 的子进程建立逻辑，
+以及 `environ.c` 的环境导出规则；shell argv0 名称选择复用提取自 `tmux.c` 的共享函数，
+信号处置复位策略复用 `src/proc.rs` 中提取自 `proc.c` 的实现。原有调用顺序和正常路径语义
+保持，已授权的环境准备 OOM 差异见 `DIFF.md`。对应来源的版权行是
+`Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>`（`cmd-pipe-pane.c`）和
+`Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>`（`job.c`、`environ.c`）、
+`Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>`（`tmux.c`）及
+`Copyright (c) 2015 Nicholas Marriott <nicholas.marriott@gmail.com>`（`proc.c`），
+逐字取自第 2 节固定 commit 的文件头部；许可正文均为已在 4.1 节保留的 ISC-TMUX-A 文本，
+此处只作引用，不重复抄录，也不改写任何措辞。原模块 `src/cmd_pipe_pane.rs` 与 `src/proc.rs`
+在 TSV 中的来源映射、分组与计数保持不变。
+
+`src/process_spawn_pane.rs` 同样是手工提取的派生模块，不计入 157 项映射。其 pane 子进程
+termios、FD 与 exec 顺序取自固定基线 `spawn.c`，复用上述共享准备和信号策略。
+`spawn.c` 的版权行为 `Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>`，
+许可正文为 4.1 节的 ISC-TMUX-A；原 `src/spawn.rs` 的 TSV 映射保持不变。
+
+`src/runtime/reactor.rs` 的事件队列、persistent timeout 重排和同 FD watcher 顺序语义
+改编自固定 libevent `2.1.13-stable` 的 `event.c` 与 `evmap.c`。该文件头部逐字保留了
+`event.c` 的 Niels Provos / Nick Mathewson BSD 3-clause 声明（`evmap.c` 使用其中
+2007–2012 的版权行及相同许可正文）；它不计入 tmux 的
+157 项 C2Rust 映射，也不表示 Tokio 后端已经接入生产。
+
+`src/runtime/buffer.rs` 的纯字节存储、pullup/drain 与五种行结束提取语义改编自固定
+libevent `2.1.13-stable`（commit `79ddfb460847999b807cba76d04e73891f29c6ee`）的
+`buffer.c`。该文件头部及下文 4.7 节逐字保留适用的 Niels Provos / Nick Mathewson
+BSD 3-clause 声明。它只覆盖隔离的首个 WP5 byte-storage slice，不包含 token/handle、
+C facade、FD I/O、callback、格式化、buffer move、BufferedIo 或生产接线，不计入 tmux 的
+157 项 C2Rust 映射，也不表示完整 WP5 或完整 C facade 已完成。
+
 ## 2. 固定基线
 
 | 项目 | 取值 |
@@ -309,6 +340,38 @@ simplifying the original so-called "semantic" parser.
 ```
 
 GPLv3 全文见 <https://www.gnu.org/licenses/gpl-3.0.txt>；本仓库未随附副本。
+
+### 4.7 LIBEVENT-BUFFER-BSD-3
+
+适用于从固定 libevent `2.1.13-stable` 的 `buffer.c` 改编而来的
+`src/runtime/buffer.rs`。上游文件头部原文如下：
+
+```
+Copyright (c) 2002-2007 Niels Provos <provos@citi.umich.edu>
+Copyright (c) 2007-2012 Niels Provos and Nick Mathewson
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## 5. 共享头文件来源
 

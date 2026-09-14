@@ -76,6 +76,11 @@ print("adapted new-session-environment.sh: 3 env -i commands")
 PY
 }
 
+adapt_disposable_tty_keys() {
+    PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
+        "$SCRIPT_DIR/adapt_tty_keys.py" "$1"
+}
+
 adapt_disposable_partitions() {
     PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
         "$SCRIPT_DIR/partition_cases.py" "$1"
@@ -234,6 +239,11 @@ trace "stage=copy-validated-inputs destination=$inputs"
 cp -a "$source_root/regress" "$inputs/regress"
 cp -p "$source_root/tmux.c" "$inputs/tmux.c"
 cp -p "$binary" "$inputs/tmux"
+adapt_disposable_tty_keys "$inputs/regress" \
+    >"$SANDBOX_RUN_ROOT/tty-keys-adaptation.log" 2>&1 || {
+    printf 'ERROR disposable tty-keys adaptation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
+    exit 2
+}
 adapt_disposable_env_i_tests "$inputs/regress" \
     >"$SANDBOX_RUN_ROOT/env-i-adaptations.log" 2>&1 || {
     printf 'ERROR disposable env -i adaptation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2

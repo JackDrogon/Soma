@@ -1,0 +1,109 @@
+case=event-state stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=event-state stage=event-zero initialized=0 pending_timeout=0
+case=event-state stage=base method=poll
+case=event-state stage=event-set initialized=1 pending_timeout=0
+case=event-state stage=event-add initialized=1 pending_timeout=1
+case=event-state stage=event-state-callback call=1 timeout=1 pending_timeout=0 initialized=1
+case=event-state stage=event-after-callback loop_result=0 calls=1 callback_pending_timeout=0 pending_timeout=0 initialized=1
+case=event-state stage=event-del initialized=1 pending_timeout=0 calls=1
+case=event-active stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=event-active stage=base method=poll
+case=event-active stage=event-active-normal-queued calls_inline=0 pending_read=2
+case=event-active stage=event-active-callback name=normal call=1 signal=0 read=1
+case=event-active stage=event-active-normal-after loop_result=0 calls=1
+case=event-active stage=event-active-signal-queued calls_inline=0 pending_signal=8
+case=event-active stage=event-active-callback name=signal call=1 signal=1 read=0
+case=event-active stage=event-active-callback name=signal call=2 signal=1 read=0
+case=event-active stage=event-active-callback name=signal call=3 signal=1 read=0
+case=event-active stage=event-active-signal-after loop_result=0 calls=3
+case=cancel-queued stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=cancel-queued stage=base method=poll
+case=cancel-queued stage=cancel-queued first_inline=0 other_inline=0
+case=cancel-queued stage=cancel-callback name=first call=1 delete_other=0
+case=cancel-queued stage=cancel-after loop_result=0 first_calls=1 other_calls=0 delete_other=0
+case=turn-boundaries stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=turn-boundaries stage=base method=poll
+case=turn-boundaries stage=self-rearm-callback call=1 timeout=1 rearm_attempted=1 rearm_result=0
+case=turn-boundaries stage=self-rearm-turn turn=1 loop_result=0 calls_after=1 pending_timeout=1
+case=turn-boundaries stage=self-rearm-callback call=2 timeout=1 rearm_attempted=1 rearm_result=0
+case=turn-boundaries stage=self-rearm-turn turn=2 loop_result=0 calls_after=2 pending_timeout=1
+case=turn-boundaries stage=self-rearm-callback call=3 timeout=1 rearm_attempted=0 rearm_result=0
+case=turn-boundaries stage=self-rearm-turn turn=3 loop_result=0 calls_after=3 pending_timeout=0
+case=turn-boundaries stage=event-once-queued calls_inline=0
+case=turn-boundaries stage=event-once-callback call=1 timeout=1
+case=turn-boundaries stage=event-once-after loop_result=0 calls=1
+case=bufferevent-write stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=bufferevent-write stage=base method=poll
+case=bufferevent-write stage=bufferevent-empty-enable calls_inline=0 output_len=0
+case=bufferevent-write stage=bufferevent-write-callback phase=empty-enable call=1 output_len=0 disable_write=0
+case=bufferevent-write stage=bufferevent-empty-turn turn=1 loop_result=0 calls=1
+case=bufferevent-write stage=bufferevent-empty-turn turn=2 loop_result=1 calls=1
+case=bufferevent-write stage=bufferevent-write-queued calls_inline=1 output_len=4
+case=bufferevent-write stage=bufferevent-write-callback phase=write-low call=2 output_len=0 disable_write=0
+case=bufferevent-write stage=bufferevent-write-turn turn=1 loop_result=0 calls=2 output_len=0
+case=bufferevent-write stage=bufferevent-write-turn turn=2 loop_result=1 calls=2 output_len=0
+case=bufferevent-write stage=bufferevent-peer-recv data_len=4 data_hex=64617461
+case=read-watermarks stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=read-watermarks stage=base method=poll
+case=read-watermarks stage=read-below-low loop_result=0 read_calls=0 input_len=2
+case=read-watermarks stage=read-watermark-callback call=1 input_len_before=5 action=loopbreak result=0
+case=read-watermarks stage=read-at-high loop_result=0 read_calls=1 input_len=5
+case=read-watermarks stage=read-high-paused read_calls=1 input_len=5 kernel_bytes_waiting=3
+case=read-watermarks stage=read-drained read_calls=1 input_len=1
+case=read-watermarks stage=read-watermark-callback call=2 input_len_before=1 action=drain-all result=0 input_len_after=0
+case=read-watermarks stage=read-watermark-callback call=3 input_len_before=3 action=drain-all result=0 input_len_after=0
+case=read-watermarks stage=read-resumed loop_result=0 read_calls=3 input_len=0
+case=bufferevent-io stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=bufferevent-io stage=base method=poll
+case=bufferevent-io stage=partial-write some_sent=1 some_pending=1 write_calls=0 event_calls=0
+case=bufferevent-io stage=bufferevent-io-callback phase=partial-write kind=write call=1 output_len=0
+case=bufferevent-io stage=partial-write-drained output_empty=1 write_calls=1 event_calls=0
+case=bufferevent-io stage=bufferevent-io-callback phase=read-eof kind=read call=1 bytes=2
+case=bufferevent-io stage=bufferevent-io-callback phase=read-eof kind=event call=1 reading=1 writing=0 eof=1 error=0 timeout=0
+case=bufferevent-io stage=read-eof-order sequence=RF read_calls=1 event_calls=1 input_len=0
+case=bufferevent-io stage=bufferevent-io-callback phase=write-error kind=event call=1 reading=0 writing=1 eof=0 error=1 timeout=0
+case=bufferevent-io stage=write-error-order sequence=X write_calls=0 event_calls=1 output_nonempty=1
+case=evbuffer-readln stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=evbuffer-readln stage=readln-any-fragment-1 line_len=1 line_hex=61
+case=evbuffer-readln stage=readln-any-fragment-2 line_len=0 line_hex=
+case=evbuffer-readln stage=readln-any-partial line=none remaining=1
+case=evbuffer-readln stage=readln-crlf-fragment-1 line=none remaining=2
+case=evbuffer-readln stage=readln-crlf-line-1 line_len=1 line_hex=61
+case=evbuffer-readln stage=readln-crlf-line-2 line_len=1 line_hex=62
+case=evbuffer-readln stage=readln-crlf-partial line=none remaining=4
+case=evbuffer-readln stage=readln-strict-fragment-1 line=none remaining=2
+case=evbuffer-readln stage=readln-strict-line-1 line_len=1 line_hex=61
+case=evbuffer-readln stage=readln-strict-line-2 line_len=3 line_hex=620a63
+case=evbuffer-readln stage=readln-strict-partial line=none remaining=4
+case=evbuffer-readln stage=readln-lf-fragment-1 line=none remaining=2
+case=evbuffer-readln stage=readln-lf-line-1 line_len=2 line_hex=610d
+case=evbuffer-readln stage=readln-lf-line-2 line_len=1 line_hex=62
+case=evbuffer-readln stage=readln-lf-partial line=none remaining=4
+case=evbuffer-readln stage=readln-nul-fragment-1 line=none remaining=1
+case=evbuffer-readln stage=readln-nul-line-1 line_len=1 line_hex=61
+case=evbuffer-readln stage=readln-nul-line-2 line_len=1 line_hex=62
+case=evbuffer-readln stage=readln-nul-partial line=none remaining=1
+case=evbuffer-ops stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=evbuffer-ops stage=buffer-append after_zero_and_data=6
+case=evbuffer-ops stage=buffer-partial-write write_result=3 remaining=3
+case=evbuffer-ops stage=buffer-partial-write-peer data_len=3 data_hex=616263
+case=evbuffer-ops stage=buffer-partial-read read_result=2 combined_len=5
+case=evbuffer-ops stage=buffer-pullup data_len=5 data_hex=6465667576
+case=evbuffer-ops stage=buffer-drain-overlength remaining=0
+case=evbuffer-ops stage=base method=poll
+case=evbuffer-ops stage=write-buffer-consumption result=0 source_len=0 output_len=4
+case=signal-deliveries stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=signal-deliveries stage=base method=poll
+case=signal-deliveries stage=signal-unblocked-before-dispatch raises=3 calls_inline=0 pending_signal=8
+case=signal-deliveries stage=signal-delivery-callback phase=unblocked-batch phase_call=1 total_call=1 signal=1 logging_enabled=1
+case=signal-deliveries stage=signal-delivery-callback phase=unblocked-batch phase_call=2 total_call=2 signal=1 logging_enabled=0
+case=signal-deliveries stage=signal-delivery-callback phase=unblocked-batch phase_call=3 total_call=3 signal=1 logging_enabled=1
+case=signal-deliveries stage=signal-unblocked-after-dispatch loop_result=0 phase_calls=3 total_calls=3 logging_enabled=1
+case=signal-deliveries stage=signal-blocked-before-unblock raises=3 os_pending=1 calls_inline=0 total_calls=3
+case=signal-deliveries stage=signal-blocked-after-unblock os_pending=0 calls_inline=0 total_calls=3
+case=signal-deliveries stage=signal-delivery-callback phase=blocked-coalesced phase_call=1 total_call=4 signal=1 logging_enabled=0
+case=signal-deliveries stage=signal-coalesced-after-dispatch loop_result=0 phase_calls=1 total_calls=4 logging_enabled=0
+case=signal-deliveries stage=signal-delivery-callback phase=successive-turn-1 phase_call=1 total_call=5 signal=1 logging_enabled=1
+case=signal-deliveries stage=signal-successive-after-dispatch turn=1 loop_result=0 phase_calls=1 total_calls=5 logging_enabled=1
+case=signal-deliveries stage=signal-delivery-callback phase=successive-turn-2 phase_call=1 total_call=6 signal=1 logging_enabled=0
+case=signal-deliveries stage=signal-successive-after-dispatch turn=2 loop_result=0 phase_calls=1 total_calls=6 logging_enabled=0

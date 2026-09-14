@@ -1,5 +1,6 @@
 unsafe extern "C" {
     pub type event_base;
+    #[link_name = "soma_legacy_event_init"]
     unsafe fn event_init() -> *mut event_base;
     unsafe fn xrealloc(
         _: *mut ::core::ffi::c_void,

@@ -24,3 +24,7 @@ codegen-units = 1
 
 [dependencies]
 c2rust-bitfields = "0.22.1"
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal"] }
+
+[dev-dependencies]
+tokio = { version = "=1.53.1", default-features = false, features = ["test-util"] }

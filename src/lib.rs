@@ -8,11 +8,17 @@
 #![allow(unused_mut)]
 #![feature(c_variadic)]
 #![feature(extern_types)]
+#![feature(allocator_api)]
 
 #[macro_use]
 extern crate c2rust_bitfields;
 
 pub mod libc_bindings;
+mod process_spawn;
+mod runtime;
+
+#[cfg(test)]
+mod process_spawn_tests;
 
 // Preserve C2Rust's discarded C expressions without weakening handwritten code.
 #[warn(unused_must_use)]

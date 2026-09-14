@@ -34,6 +34,52 @@ gate 复核（APPROVE，无 blocker）。首次验收归档中 156 个生成模�
 匿名类型必须按原父结构和字段对应，不能仅按 `C2Rust_Unnamed_N` 的名字合并。
 对共享类型运行 `tests/libc_abi.rs` 的 C/Rust 布局对照，并继续执行隔离运行时测试。
 
+用户随后明确授权按同样方式聚合 libevent：全部现有 libevent 声明、类型、常量及外部变量
+集中到 `src/libevent_bindings.rs`，复用 `libc_bindings` 类型；各模块显式引用保留原名称。
+保留固定 libevent 2.1.13 的生成布局、回调签名与原生依赖，不改业务函数体或事件循环，
+不引入第三方绑定 crate。匿名类型仍按父结构/字段归属映射；不得混入 tmux 自身的
+events API 或 ncurses。验收包含完整残留审计、固定版本 C/Rust ABI 对照与隔离运行。
+
+上述 libevent 声明聚合现已暂停。用户已授权在完成
+`_ref/progress/tokio-migration/plan.md` 后，按计划实施 libevent 到 Tokio 的迁移，
+最终移除 libevent 依赖和链接，并通过 `just verify --full`。
+该授权仅允许事件基础设施替换、必要的进程/资源边界整理，**不得改变 tmux 现有业务算法、
+调度/消费规则、水位与超时策略**。相关资源尽量采用 RAII/Drop，但不是强制全量改造；
+无法保证原语义时保留现状，禁止向仍由 calloc/free 管理的对象直接嵌入需要 Drop 的字段。
+不借迁移进行无关重构、改测试算法或引入 AI 功能；不自动提交或操作宿主 server。
+
+用户另已知情授权一项定向测试例外：仅在 `tty-keys.sh` 的一次性回归副本中，以显式
+prompt-ready 同步替代不可靠的固定 50ms 等待。原始冻结源码、产品算法、按键集合、断言与
+超时上限必须保持不变；不得据此调整其他测试或用重跑覆盖首次失败。
+
+用户另已知情授权环境预构造 OOM 的定向行为差异：完整环境准备失败时，成功 fork 的 child
+异步退出 1，不带部分环境继续执行，不终止 server 或新增父侧同步启动错误。范围、原行为与
+验证要求以根目录 `DIFF.md` 为准；不得扩张为其他算法或资源耗尽策略变更。
+
+Tokio 迁移当前阶段：WP3 的合并进程边界（pipe-pane、job、pane、client/server bootstrap）
+已通过独立门禁 **APPROVE / HIGH、blocker NONE**，见
+`_ref/progress/tokio-migration/evidence/wp3-process-gate-review.md`。该裁定只允许进入 WP4，
+**不批准在生产启用 Tokio，也不宣告迁移完成**；生产事件路径仍完全是 legacy libevent，
+依赖与链接都还在。裁定条件限于 Linux x86_64 GNU、固定 glibc 与已审计的
+`fork`/`forkpty`/`closefrom`/exec 调用图，假设变化须重新审计。WP4 的共享 `TokenSlots` 提取已通过
+定向测试和 quick 验证，native 契约已逐次追加并验证至126行，真实 driver 交接探针已通过。
+隔离 reactor 的automatic rearm失败callback/errno语义已限定修正；负责人新debug/release runtime
+各51项通过，`just verify --full`（`_ref/tmp/verify-bTz7zNQa`）151/151与CLI/32PTY全部通过。
+验证入口已增加并发前只读binary快照。旧门禁`bg_65d68af5`的errno REJECT与旧PASS只读保留；
+新源码/QA见`wp4-reactor-errno-source.sha256`、`wp4-reactor-errno-qa.md`。独立复审`bg_fdc87781`
+已返回**APPROVE / HIGH、blocker NONE**，见主题`evidence/wp4-reactor-gate-review.md`；WP4隔离
+组件门禁完成。该批准不允许生产接线，不代表整体迁移完成；libevent依赖与链接仍在。
+WP5首个纯字节buffer切片已交付并获**LIMITED SLICE APPROVED**：仅Rust-owned Vec存储、基础字节
+操作与C malloc/free行所有权；不包含registry/C handle/FD/BufferedIo/printf/move或生产接线。
+负责人QA见主题`evidence/wp5-buffer-manual-qa.md`，独立门禁`bg_ee784cd8`返回
+**APPROVE / HIGH、blocker NONE**，见主题`evidence/wp5-buffer-gate-review.md`，边界见
+`evidence/wp5-buffer-slice.md`。该批准只覆盖该受限切片，不得视为完整WP5、生产Tokio接线或
+迁移完成；libevent依赖与链接仍在。
+WP5 cached-readiness 的潜在行为取舍见 `evidence/wp5-readiness-decision-pending.md`（位于
+`_ref/progress/tokio-migration/`）；用户已明确选择严格保真，不批准该EAGAIN过滤差异，未证明等价前不得接线。
+WP0 性能噪声/自动 watermark/内部计数与 WP7 信号计数缺口
+仍未完成，release 完整回归的 `prompt-words-history` 失败原样保留。最终验收条件不变。
+
 - `_ref/code/tmux/` 存放的是上游 tmux 参考源码，不是 Soma 的实现。
   除非任务明确要求改动该参考检出，否则按只读对待。
 - 当前翻译基线固定为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`
@@ -87,7 +133,7 @@ gate 复核（APPROVE，无 blocker）。首次验收归档中 156 个生成模�
 
 - 本节的 idiomatic Rust、safe Rust、RAII 和替代依赖指导不作为当前 1:1 C2Rust
   翻译阶段的门槛。当前阶段保留生成器布局、原始指针、`unsafe`、C 风格资源管理
-  和原生依赖；除上述明确授权的 libc 声明聚合外，仅依据实际转换、编译、链接或
+  和原生依赖；除上述明确授权的 libc/libevent 声明聚合外，仅依据实际转换、编译、链接或
   行为差异做必要修正。
 - 根 `unused_must_use = "deny"` 保留；生成模块命名空间按已复现的 C 表达式
   丢弃值告警使用 `warn`，不会为消除这些告警改写原始生成模块。其他手写代码仍为 deny。
@@ -143,6 +189,8 @@ cargo build --workspace
 
 ## 工作纪律
 
+- 没有新信息或可执行动作时，结束当前响应并交回控制权；不得在模型内部持续生成 thinking
+  来模拟等待，也不得反复输出“等待通知”。后台任务结果只在真实完成通知到达后收取。
 - 每次改动都要能追溯到当前的移植任务。不要夹带 AI 的前期铺垫、无关重构，
   也不要为了让某次对比通过就改动上游参考。
 - 保留无关的工作区改动。除非被要求，不要提交、切分支，也不要 reset/stash 别人的工作。

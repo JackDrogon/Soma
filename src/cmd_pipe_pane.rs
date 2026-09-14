@@ -1,12 +1,10 @@
 use crate::libc_bindings::{
-    __errno_location, _exit, close, closefrom, dup2, execl, fork, free, memcpy, open, setpgid,
-    sigfillset, sigprocmask, socketpair, strerror,
+    __errno_location, close, fork, free, memcpy, sigfillset, sigprocmask, socketpair, strerror,
 };
+use crate::process_spawn::{pipe_pane_child_exec, PipePaneSpawnData};
 
 unsafe extern "C" {
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -31,23 +29,31 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type cmd;
-    pub type tmuxproc;
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
+    #[link_name = "soma_legacy_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
+    #[link_name = "soma_legacy_bufferevent_get_input"]
+    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
         data: *const ::core::ffi::c_void,
         size: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,
@@ -56,7 +62,6 @@ unsafe extern "C" {
         cbarg: *mut ::core::ffi::c_void,
     ) -> *mut bufferevent;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
     unsafe fn format_create(
         _: *mut client,
         _: *mut cmdq_item,
@@ -83,7 +88,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    static mut server_proc: *mut tmuxproc;
     unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn window_pane_destroy_ready(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_exited(_: *mut window_pane) -> ::core::ffi::c_int;
@@ -91,138 +95,13 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::libc_bindings::{
-    __pid_t, __sigset_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t,
+    __sigset_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t,
     sigset_t, size_t, speed_t, ssize_t, tcflag_t, termios,
     termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed, time_t,
-    timeval, u_char, u_int, u_short, uint8_t, uint64_t, AF_UNIX, O_WRONLY, PF_LOCAL, PF_UNIX,
-    PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, __socket_type,
+    timeval, u_char, u_int, u_short, uint8_t, uint64_t, AF_UNIX, PF_LOCAL, PF_UNIX, PF_UNSPEC,
+    SIG_BLOCK, SIG_SETMASK, __socket_type,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_6,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_1,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_1 {
-    pub ev_io: C2Rust_Unnamed_4,
-    pub ev_signal: C2Rust_Unnamed_2,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_2 {
-    pub ev_signal_next: C2Rust_Unnamed_3,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_3 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_4 {
-    pub ev_io_next: C2Rust_Unnamed_5,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_6 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_7,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_7 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_9,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_8,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_8 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_9 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1337,7 +1216,6 @@ pub struct cmd_entry {
     pub flags: ::core::ffi::c_int,
     pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
 }
-pub use crate::libc_bindings::{NULL, _PATH_BSHELL, _PATH_DEVNULL};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -1386,7 +1264,6 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
     >();
     let mut old_fd: ::core::ffi::c_int = 0;
     let mut pipe_fd: [::core::ffi::c_int; 2] = [0; 2];
-    let mut null_fd: ::core::ffi::c_int = 0;
     let mut r#in: ::core::ffi::c_int = 0;
     let mut out: ::core::ffi::c_int = 0;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
@@ -1450,6 +1327,7 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
     format_free(ft);
     sigfillset(&raw mut set);
     sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset);
+    let spawn_data = PipePaneSpawnData::prepare(cmd, oldset, pipe_fd, out != 0, r#in != 0);
     (*wp).pipe_pid = fork() as pid_t;
     match (*wp).pipe_pid {
         -1 => {
@@ -1468,48 +1346,7 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
             free(cmd as *mut ::core::ffi::c_void);
             return cmd_retval::CMD_RETURN_ERROR;
         }
-        0 => {
-            proc_clear_signals(server_proc, 1 as ::core::ffi::c_int);
-            sigprocmask(
-                SIG_SETMASK,
-                &raw mut oldset,
-                ::core::ptr::null_mut::<sigset_t>(),
-            );
-            close(pipe_fd[0usize]);
-            if setpgid(0 as __pid_t, 0 as __pid_t) == -1 as ::core::ffi::c_int {
-                _exit(1 as ::core::ffi::c_int);
-            }
-            null_fd = open(_PATH_DEVNULL.as_ptr(), O_WRONLY);
-            if out != 0 {
-                if dup2(pipe_fd[1usize], STDIN_FILENO) == -1 as ::core::ffi::c_int {
-                    _exit(1 as ::core::ffi::c_int);
-                }
-            } else if dup2(null_fd, STDIN_FILENO) == -1 as ::core::ffi::c_int {
-                _exit(1 as ::core::ffi::c_int);
-            }
-            if r#in != 0 {
-                if dup2(pipe_fd[1usize], STDOUT_FILENO) == -1 as ::core::ffi::c_int {
-                    _exit(1 as ::core::ffi::c_int);
-                }
-                if pipe_fd[1usize] != STDOUT_FILENO {
-                    close(pipe_fd[1usize]);
-                }
-            } else if dup2(null_fd, STDOUT_FILENO) == -1 as ::core::ffi::c_int {
-                _exit(1 as ::core::ffi::c_int);
-            }
-            if dup2(null_fd, STDERR_FILENO) == -1 as ::core::ffi::c_int {
-                _exit(1 as ::core::ffi::c_int);
-            }
-            closefrom(STDERR_FILENO + 1 as ::core::ffi::c_int);
-            execl(
-                _PATH_BSHELL.as_ptr(),
-                b"sh\0".as_ptr() as *const ::core::ffi::c_char,
-                b"-c\0".as_ptr() as *const ::core::ffi::c_char,
-                cmd,
-                NULL as *mut ::core::ffi::c_char,
-            );
-            _exit(1 as ::core::ffi::c_int);
-        }
+        0 => pipe_pane_child_exec(&spawn_data),
         _ => {
             sigprocmask(
                 SIG_SETMASK,
@@ -1574,7 +1411,7 @@ unsafe extern "C" fn cmd_pipe_pane_read_callback(
     if (*wp).pipe_event.is_null() {
         return;
     }
-    evb = (*(*wp).pipe_event).input;
+    evb = bufferevent_get_input((*wp).pipe_event);
     available = evbuffer_get_length(evb as *const evbuffer);
     log_debug(
         b"%%%u pipe read %zu\0".as_ptr() as *const ::core::ffi::c_char,

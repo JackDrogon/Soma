@@ -191,6 +191,15 @@ pub static mut ptm_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub static mut shell_command: *const ::core::ffi::c_char = ::core::ptr::null::<
     ::core::ffi::c_char,
 >();
+static mut FIND_HOME_CACHE: *const ::core::ffi::c_char = ::core::ptr::null();
+
+#[derive(Clone, Copy)]
+pub(crate) enum HomeCandidate {
+    Cached(*const ::core::ffi::c_char),
+    ParentEnvironment(*const ::core::ffi::c_char),
+    PasswordDatabase(*const ::core::ffi::c_char),
+    Missing,
+}
 unsafe extern "C" fn usage(mut status: ::core::ffi::c_int) -> ! {
     fprintf(
         if status != 0 { stderr } else { stdout },
@@ -504,28 +513,28 @@ unsafe extern "C" fn make_label(
     free(base as *mut ::core::ffi::c_void);
     return ::core::ptr::null_mut::<::core::ffi::c_char>();
 }
+pub(crate) unsafe fn shell_argv0_name(
+    shell: *const ::core::ffi::c_char,
+) -> *const ::core::ffi::c_char {
+    let slash = strrchr(shell, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char;
+    if !slash.is_null()
+        && *slash.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+    {
+        slash.offset(1 as ::core::ffi::c_int as isize)
+    } else {
+        shell
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shell_argv0(
     mut shell: *const ::core::ffi::c_char,
     mut is_login: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut slash: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
     let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
         ::core::ffi::c_char,
     >();
-    slash = strrchr(shell, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char;
-    if !slash.is_null()
-        && *slash.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-    {
-        name = slash.offset(1 as ::core::ffi::c_int as isize);
-    } else {
-        name = shell;
-    }
+    let name = shell_argv0_name(shell);
     if is_login != 0 {
         xasprintf(&raw mut argv0, b"-%s\0".as_ptr() as *const ::core::ffi::c_char, name);
     } else {
@@ -656,23 +665,34 @@ pub unsafe extern "C" fn find_cwd() -> *const ::core::ffi::c_char {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn find_home() -> *const ::core::ffi::c_char {
-    let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    static mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    if !home.is_null() {
-        return home;
-    }
-    home = getenv(b"HOME\0".as_ptr() as *const ::core::ffi::c_char);
-    if home.is_null() || *home as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        pw = getpwuid(getuid());
-        if !pw.is_null() {
-            home = xstrdup((*pw).pw_dir);
-        } else {
-            home = ::core::ptr::null::<::core::ffi::c_char>();
+    match find_home_candidate() {
+        HomeCandidate::Cached(home) => home,
+        HomeCandidate::ParentEnvironment(home) => {
+            FIND_HOME_CACHE = home;
+            home
         }
+        HomeCandidate::PasswordDatabase(home) => {
+            FIND_HOME_CACHE = xstrdup(home);
+            FIND_HOME_CACHE
+        }
+        HomeCandidate::Missing => ::core::ptr::null(),
     }
-    return home;
+}
+
+pub(crate) unsafe fn find_home_candidate() -> HomeCandidate {
+    if !FIND_HOME_CACHE.is_null() {
+        return HomeCandidate::Cached(FIND_HOME_CACHE);
+    }
+    let home = getenv(c"HOME".as_ptr());
+    if !home.is_null() && *home != 0 {
+        return HomeCandidate::ParentEnvironment(home);
+    }
+    let pw = getpwuid(getuid());
+    if pw.is_null() {
+        HomeCandidate::Missing
+    } else {
+        HomeCandidate::PasswordDatabase((*pw).pw_dir)
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getversion() -> *const ::core::ffi::c_char {
@@ -975,7 +995,9 @@ unsafe fn main_0(
     }
     socket_path = path;
     free(label as *mut ::core::ffi::c_void);
-    exit(client_main(osdep_event_init(), argc, argv, flags, feat));
+    let retval = client_main(osdep_event_init(), argc, argv, flags, feat);
+    crate::runtime::legacy::shutdown();
+    exit(retval);
 }
 pub const TMUX_VERSION: [::core::ffi::c_char; 9] = unsafe {
     ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"next-3.9\0")

@@ -1,0 +1,126 @@
+case=same-fd-watchers stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=same-fd-watchers stage=base method=poll
+case=same-fd-watchers stage=watcher-queued phase=add-two pending_a=2 pending_b=2
+case=same-fd-watchers stage=watcher-callback phase=add-two name=B call=1 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=add-two name=A call=1 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-phase-after phase=add-two loop_result=0 sequence=BA calls_a=1 calls_b=1 calls_c=0
+case=same-fd-watchers stage=watcher-callback phase=add-three name=C call=1 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=add-three name=B call=2 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=add-three name=A call=2 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-phase-after phase=add-three loop_result=0 sequence=CBA calls_a=2 calls_b=2 calls_c=1
+case=same-fd-watchers stage=watcher-readd result=0 pending_b=2
+case=same-fd-watchers stage=watcher-callback phase=pending-readd name=C call=2 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=pending-readd name=B call=3 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=pending-readd name=A call=3 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-phase-after phase=pending-readd loop_result=0 sequence=CBA calls_a=3 calls_b=3 calls_c=2
+case=same-fd-watchers stage=watcher-delete-add delete_result=0 add_result=0
+case=same-fd-watchers stage=watcher-callback phase=delete-add name=B call=4 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=delete-add name=C call=3 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-callback phase=delete-add name=A call=4 read=1 write=0 timeout=0 signal=0
+case=same-fd-watchers stage=watcher-phase-after phase=delete-add loop_result=0 sequence=BCA calls_a=4 calls_b=4 calls_c=3
+case=read-write-interests stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=read-write-interests stage=base method=poll
+case=read-write-interests stage=watcher-callback phase=simultaneous name=both call=1 read=1 write=1 timeout=0 signal=0
+case=read-write-interests stage=watcher-callback phase=simultaneous name=write call=1 read=0 write=1 timeout=0 signal=0
+case=read-write-interests stage=watcher-callback phase=simultaneous name=read call=1 read=1 write=0 timeout=0 signal=0
+case=read-write-interests stage=read-write-after loop_result=0 sequence=BWR read_calls=1 write_calls=1 both_calls=1
+case=manual-ready stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=manual-ready stage=base method=poll
+case=manual-ready stage=manual-ready-before sequence= manual_calls=0 ready_calls=0
+case=manual-ready stage=watcher-callback phase=manual-plus-ready name=manual call=1 read=0 write=0 timeout=1 signal=0
+case=manual-ready stage=watcher-callback phase=manual-plus-ready name=ready call=1 read=1 write=0 timeout=0 signal=0
+case=manual-ready stage=manual-ready-after loop_result=0 sequence=MF manual_calls=1 ready_calls=1
+case=manual-ready stage=delete-ready-callback call=1 delete_result=0
+case=manual-ready stage=delete-ready-after loop_result=0 sequence=K killer_calls=1 victim_calls=0 delete_result=0 pending_victim=0
+case=repeated-active stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=repeated-active stage=base method=poll
+case=repeated-active stage=repeated-active-before phase=normal-repeat pending_mask=7 sequence=
+case=repeated-active stage=watcher-callback phase=normal-repeat name=normal call=1 read=1 write=1 timeout=1 signal=0
+case=repeated-active stage=watcher-callback phase=normal-repeat name=normal-marker call=1 read=0 write=0 timeout=1 signal=0
+case=repeated-active stage=repeated-active-after phase=normal-repeat loop_result=0 sequence=NM primary_calls=1 marker_calls=1
+case=repeated-active stage=repeated-active-before phase=signal-repeat pending_mask=10 sequence=
+case=repeated-active stage=watcher-callback phase=signal-repeat name=signal call=1 read=1 write=0 timeout=0 signal=1
+case=repeated-active stage=watcher-callback phase=signal-repeat name=signal call=2 read=1 write=0 timeout=0 signal=1
+case=repeated-active stage=watcher-callback phase=signal-repeat name=signal call=3 read=1 write=0 timeout=0 signal=1
+case=repeated-active stage=watcher-callback phase=signal-repeat name=signal-marker call=1 read=0 write=0 timeout=1 signal=0
+case=repeated-active stage=repeated-active-after phase=signal-repeat loop_result=0 sequence=SSSM primary_calls=3 marker_calls=1
+case=signal-cancel stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=signal-cancel stage=base method=poll
+case=signal-cancel stage=signal-cancel-before calls_inline=0 pending_signal=8
+case=signal-cancel stage=signal-cancel-callback call=1 fd_is_usr1=1 signal=1 delete_result=0
+case=signal-cancel stage=signal-cancel-after loop_result=0 calls=1 delete_result=0 pending_signal=0
+case=turn-ordering stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=turn-ordering stage=base method=poll
+case=turn-ordering stage=turn-timer-callback call=1 timeout=1 rearm_attempted=1 rearm_result=0 once_result=0 sequence=S
+case=turn-ordering stage=turn-once-callback call=1 timeout=1 sequence=SO
+case=turn-ordering stage=turn-after turn=1 loop_result=0 sequence=SO timer_calls=1 once_calls=1 pending_timer=1
+case=turn-ordering stage=turn-timer-callback call=2 timeout=1 rearm_attempted=0 rearm_result=0 once_result=0 sequence=SOS
+case=turn-ordering stage=turn-after turn=2 loop_result=0 sequence=SOS timer_calls=2 once_calls=1 pending_timer=0
+case=queued-rearm stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=queued-rearm stage=base method=poll
+case=queued-rearm stage=queued-rearm-before phase=queued-add-null add_result=0 pending_primary=2 pending_marker=1 sequence=
+case=queued-rearm stage=watcher-callback phase=queued-add-null name=primary call=1 read=1 write=0 timeout=0 signal=0
+case=queued-rearm stage=watcher-callback phase=queued-add-null name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=queued-rearm stage=queued-rearm-after phase=queued-add-null loop_result=0 sequence=PM primary_calls=1 marker_calls=1 pending_primary=0
+case=queued-rearm stage=queued-rearm-before phase=queued-read-timeout-rearm add_result=0 pending_primary=3 pending_marker=1 sequence=
+case=queued-rearm stage=watcher-callback phase=queued-read-timeout-rearm name=primary call=1 read=1 write=0 timeout=0 signal=0
+case=queued-rearm stage=watcher-callback phase=queued-read-timeout-rearm name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=queued-rearm stage=queued-rearm-after phase=queued-read-timeout-rearm loop_result=0 sequence=PM primary_calls=1 marker_calls=1 pending_primary=0
+case=queued-rearm stage=queued-rearm-before phase=queued-timeout-rearm add_result=0 pending_primary=3 pending_marker=1 sequence=
+case=queued-rearm stage=watcher-callback phase=queued-timeout-rearm name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=queued-rearm stage=queued-rearm-after phase=queued-timeout-rearm loop_result=0 sequence=M primary_calls=0 marker_calls=1 pending_primary=3
+case=signal-rearm stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=signal-rearm stage=base method=poll
+case=signal-rearm stage=signal-rearm-before phase=signal-add-only calls_inline=0 pending_signal=8 pending_marker=1 sequence=
+case=signal-rearm stage=signal-rearm-callback phase=signal-add-only call=1 fd_is_usr1=1 signal=1 attempted=1 delete_first=0 delete_result=-99 add_result=0 pending_signal=8 sequence=S
+case=signal-rearm stage=signal-rearm-callback phase=signal-add-only call=2 fd_is_usr1=1 signal=1 attempted=0 delete_first=0 delete_result=-99 add_result=0 pending_signal=8 sequence=SS
+case=signal-rearm stage=signal-rearm-callback phase=signal-add-only call=3 fd_is_usr1=1 signal=1 attempted=0 delete_first=0 delete_result=-99 add_result=0 pending_signal=8 sequence=SSS
+case=signal-rearm stage=watcher-callback phase=signal-add-only name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=signal-rearm stage=signal-rearm-after phase=signal-add-only loop_result=0 sequence=SSSM signal_calls=3 marker_calls=1 delete_result=-99 add_result=0 pending_signal=8
+case=signal-rearm stage=signal-rearm-before phase=signal-delete-add calls_inline=0 pending_signal=8 pending_marker=1 sequence=
+case=signal-rearm stage=signal-rearm-callback phase=signal-delete-add call=1 fd_is_usr1=1 signal=1 attempted=1 delete_first=1 delete_result=0 add_result=0 pending_signal=8 sequence=S
+case=signal-rearm stage=watcher-callback phase=signal-delete-add name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=signal-rearm stage=signal-rearm-after phase=signal-delete-add loop_result=0 sequence=SM signal_calls=1 marker_calls=1 delete_result=0 add_result=0 pending_signal=8
+case=deadline-ordering stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=deadline-ordering stage=base method=poll
+case=deadline-ordering stage=deadline-order-after sequence=EL
+case=io-timeout-same-turn stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=io-timeout-same-turn stage=base method=poll
+case=io-timeout-same-turn stage=io-timeout-callback call=1 read=0 timeout=1 pending_read=0 pending_timeout=0
+case=io-timeout-same-turn stage=io-timeout-after loop_result=0 calls=1 read=0 timeout=1 pending_read=0 pending_timeout=0
+case=persistent-zero-timer stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=persistent-zero-timer stage=base method=poll
+case=persistent-zero-timer stage=zero-persist-callback call=1 timeout=1
+case=persistent-zero-timer stage=zero-persist-after turn=1 loop_result=0 calls=1 pending_timeout=0
+case=persistent-zero-timer stage=zero-persist-after turn=2 loop_result=1 calls=1 pending_timeout=0
+case=mixed-rearm-cancel stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=mixed-rearm-cancel stage=base method=poll
+case=mixed-rearm-cancel stage=mixed-rearm-before add_result=0 pending_primary=1 pending_marker=1 sequence=
+case=mixed-rearm-cancel stage=watcher-callback phase=mixed-rearm-cancel name=marker call=1 read=0 write=0 timeout=1 signal=0
+case=mixed-rearm-cancel stage=mixed-rearm-after loop_result=0 sequence=M primary_calls=0 marker_calls=1 pending_primary=1
+case=signal-inflight-pending stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=signal-inflight-pending stage=base method=poll
+case=signal-inflight-pending stage=signal-pending-callback call=1 fd_is_usr1=1 read=1 signal=1 pending_read=0 pending_signal=8
+case=signal-inflight-pending stage=signal-pending-callback call=2 fd_is_usr1=1 read=1 signal=1 pending_read=0 pending_signal=8
+case=signal-inflight-pending stage=signal-pending-after loop_result=0 calls=2 pending_read=0 pending_signal=8
+case=held-callback-rearm stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=held-callback-rearm stage=base method=poll
+case=held-callback-rearm stage=held-rearm-after phase=first loop_result=0 add_order=AB unread_bytes=1 sequence=BA rearm_result=0
+case=held-callback-rearm stage=held-rearm-after phase=second loop_result=0 unread_bytes=1 sequence=AB calls_a=2 calls_b=2
+case=held-persistent-expiry stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=held-persistent-expiry stage=base method=poll
+case=held-persistent-expiry stage=held-expiry-after phase=timeout loop_result=0 add_order=AB timer_a_us=10000 socket_bytes=0 sequence=A rearm_1s_result=0
+case=held-persistent-expiry stage=held-expiry-after phase=io loop_result=0 unread_bytes=1 sequence=AB calls_a=2 calls_b=1
+case=disarmed-persistent-active stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=disarmed-persistent-active stage=base method=poll
+case=disarmed-persistent-active stage=disarmed-active-state phase=armed initialized=1 pending_read=2 pending_timeout=1
+case=disarmed-persistent-active stage=disarmed-active-state phase=disarmed initialized=1 pending_read=0 pending_timeout=0
+case=disarmed-persistent-active stage=disarmed-active-state phase=activated initialized=1 pending_read=2 pending_timeout=0
+case=disarmed-persistent-active stage=disarmed-active-callback calls=1 read=1 timeout=0 pending_read=2 pending_timeout=1
+case=disarmed-persistent-active stage=disarmed-active-after loop_result=0 calls=1 read=1 timeout=0 pending_read=2 pending_timeout=1
+case=automatic-rearm-allocation-failure stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=automatic-rearm-allocation-failure stage=base method=poll
+case=automatic-rearm-allocation-failure stage=auto-rearm-heap observed_capacity=8 allocation_bytes=64
+case=automatic-rearm-allocation-failure stage=auto-rearm-failure-before pending_read=2 pending_timeout=0 failure_armed=1
+case=automatic-rearm-allocation-failure stage=auto-rearm-failure-callback calls=1 read=1 timeout=0 pending_read=0 pending_timeout=0 errno=12
+case=automatic-rearm-allocation-failure stage=auto-rearm-failure-after loop_result=0 failure_fired=1 failure_bytes=128 calls=1 read=1 timeout=0 pending_read=0 pending_timeout=0 errno=12

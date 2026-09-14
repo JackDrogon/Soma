@@ -1,12 +1,16 @@
 use crate::libc_bindings::{
-    _exit, chdir, close, closefrom, dup2, execl, execvp, fork, free, ioctl, kill, killpg, memset,
-    open, setenv, shutdown, sigfillset, sigprocmask, socketpair, strlcpy,
+    close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset, sigprocmask, socketpair,
+    strlcpy,
 };
+use crate::process_spawn::{
+    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment,
+    JobEnvironmentCandidates, JobSpawnData, PreparedArgv, PreparedCString, PreparedEnvironment,
+    PreparedEnvironmentVariant, PwdMode, job_child_exec,
+};
+use crate::src::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
 
 unsafe extern "C" {
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -31,17 +35,23 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type tmuxproc;
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
+    #[link_name = "soma_legacy_bufferevent_get_output"]
     unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_disable"]
     unsafe fn bufferevent_disable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,
@@ -62,12 +72,6 @@ unsafe extern "C" {
     static mut ptm_fd: ::core::ffi::c_int;
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn shell_argv0(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
     static mut cfg_finished: ::core::ffi::c_int;
     unsafe fn options_get_string(
         _: *mut options,
@@ -82,7 +86,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn environ_push(_: *mut environ);
     unsafe fn environ_for_session(
         _: *mut session,
         _: ::core::ffi::c_int,
@@ -93,16 +96,11 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn cmd_copy_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut *mut ::core::ffi::c_char;
     unsafe fn cmd_stringify_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    static mut server_proc: *mut tmuxproc;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
@@ -113,132 +111,7 @@ pub use crate::libc_bindings::{
     termios_output_speed as C2Rust_Unnamed_0, time_t, timeval, u_char, u_int, u_short, uint64_t,
     uint8_t, winsize, __socket_type, SocketShutdown as C2Rust_Unnamed,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_7,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_2,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_2 {
-    pub ev_io: C2Rust_Unnamed_5,
-    pub ev_signal: C2Rust_Unnamed_3,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_3 {
-    pub ev_signal_next: C2Rust_Unnamed_4,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_4 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub ev_io_next: C2Rust_Unnamed_6,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_6 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_7 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_8,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_8 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_10,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_9,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_9 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_10 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1348,6 +1221,50 @@ pub const JOB_SHOWSTDERR: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 static mut all_jobs: joblist = joblist {
     lh_first: ::core::ptr::null_mut::<job>(),
 };
+
+unsafe fn prepare_job_environment_variant(
+    environment: Option<&PreparedEnvironment>,
+    pwd: PwdMode,
+    shell: *const ::core::ffi::c_char,
+    use_late_shell: bool,
+) -> (
+    Option<PreparedEnvironmentVariant>,
+    Option<PreparedEnvironmentVariant>,
+) {
+    let base = match environment {
+        Some(environment) => environment.variant(pwd).ok(),
+        None => None,
+    };
+    let late_shell = if use_late_shell {
+        match base.as_ref() {
+            Some(base) => base.job_default_shell_variant(shell).ok(),
+            None => None,
+        }
+    } else {
+        None
+    };
+    (base, late_shell)
+}
+
+fn job_environment_views(
+    base: Option<&PreparedEnvironmentVariant>,
+    late_shell: Option<&PreparedEnvironmentVariant>,
+    use_late_shell: bool,
+) -> JobEnvironment {
+    let Some(base) = base else {
+        return JobEnvironment::failed();
+    };
+    let base_view = base.child_view();
+    let late_shell_view = if use_late_shell {
+        late_shell
+            .map(PreparedEnvironmentVariant::child_view)
+            .unwrap_or_else(ChildEnvp::failed)
+    } else {
+        base_view
+    };
+    JobEnvironment::new(base_view, late_shell_view)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn job_run(
     mut cmd: *const ::core::ffi::c_char,
@@ -1367,13 +1284,8 @@ pub unsafe extern "C" fn job_run(
     let mut job: *mut job = ::core::ptr::null_mut::<job>();
     let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
     let mut pid: pid_t = 0;
-    let mut nullfd: ::core::ffi::c_int = 0;
     let mut out: [::core::ffi::c_int; 2] = [0; 2];
     let mut master: ::core::ffi::c_int = 0;
-    let mut do_close: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
     let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
         ::core::ffi::c_char,
     >();
@@ -1385,14 +1297,10 @@ pub unsafe extern "C" fn job_run(
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let mut argvp: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
     let mut tty: [::core::ffi::c_char; 32] = [0; 32];
-    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut();
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
+
     env = environ_for_session(s, (cfg_finished == 0) as ::core::ffi::c_int);
     if !e.is_null() {
         environ_copy(e, env);
@@ -1413,10 +1321,105 @@ pub unsafe extern "C" fn job_run(
             shell = _PATH_BSHELL.as_ptr();
         }
     }
+
     argv0 = shell_argv0(shell, 0 as ::core::ffi::c_int);
+    let prepared_argv = if cmd.is_null() {
+        PreparedArgv::prepare(argc, argv).ok()
+    } else {
+        None
+    };
+    let argv_view = prepared_argv
+        .as_ref()
+        .map(PreparedArgv::child_view)
+        .unwrap_or_else(ChildArgv::failed);
+
+    let home_candidate = if cwd.is_null() {
+        HomeCandidate::Missing
+    } else {
+        find_home_candidate()
+    };
+    let prepared_home = match home_candidate {
+        HomeCandidate::PasswordDatabase(home) => PreparedCString::copy(home).ok(),
+        _ => None,
+    };
+    let home_view = match home_candidate {
+        HomeCandidate::Cached(home) | HomeCandidate::ParentEnvironment(home) => {
+            ChildCString::borrowed(home)
+        }
+        HomeCandidate::PasswordDatabase(home) => match prepared_home.as_ref() {
+            Some(home) => home.child_view(),
+            None => ChildCString::failed(home),
+        },
+        HomeCandidate::Missing => ChildCString::borrowed(::core::ptr::null()),
+    };
+
+    let prepared_environment = PreparedEnvironment::prepare(env.cast()).ok();
+    let use_late_shell = !cmd.is_null() && flags & JOB_DEFAULTSHELL != 0;
+    let (preserve_environment, preserve_shell_environment) = prepare_job_environment_variant(
+        prepared_environment.as_ref(),
+        PwdMode::Preserve,
+        shell,
+        use_late_shell,
+    );
+    let (requested_environment, requested_shell_environment) = if cwd.is_null() {
+        (None, None)
+    } else {
+        prepare_job_environment_variant(
+            prepared_environment.as_ref(),
+            PwdMode::Set(cwd),
+            shell,
+            use_late_shell,
+        )
+    };
+    let (home_environment, home_shell_environment) =
+        if cwd.is_null() || home_view.pointer().is_null() {
+            (None, None)
+        } else {
+            prepare_job_environment_variant(
+                prepared_environment.as_ref(),
+                PwdMode::Set(home_view.pointer()),
+                shell,
+                use_late_shell,
+            )
+        };
+    let (root_environment, root_shell_environment) = if cwd.is_null() {
+        (None, None)
+    } else {
+        prepare_job_environment_variant(
+            prepared_environment.as_ref(),
+            PwdMode::Set(b"/\0".as_ptr() as *const ::core::ffi::c_char),
+            shell,
+            use_late_shell,
+        )
+    };
+    let environment_candidates = JobEnvironmentCandidates {
+        preserve: job_environment_views(
+            preserve_environment.as_ref(),
+            preserve_shell_environment.as_ref(),
+            use_late_shell,
+        ),
+        requested: job_environment_views(
+            requested_environment.as_ref(),
+            requested_shell_environment.as_ref(),
+            use_late_shell,
+        ),
+        home: job_environment_views(
+            home_environment.as_ref(),
+            home_shell_environment.as_ref(),
+            use_late_shell,
+        ),
+        root: job_environment_views(
+            root_environment.as_ref(),
+            root_shell_environment.as_ref(),
+            use_late_shell,
+        ),
+    };
+
     sigfillset(&raw mut set);
     sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset);
+    let signal_state = ExecSignalState::prepare(oldset);
     '_fail: {
+        let spawn_data: JobSpawnData;
         if flags & JOB_PTY != 0 {
             memset(
                 &raw mut ws as *mut ::core::ffi::c_void,
@@ -1425,6 +1428,20 @@ pub unsafe extern "C" fn job_run(
             );
             ws.ws_col = sx as ::core::ffi::c_ushort;
             ws.ws_row = sy as ::core::ffi::c_ushort;
+            spawn_data = JobSpawnData::prepare(
+                cmd,
+                shell,
+                ChildCString::borrowed(argv0),
+                argv_view,
+                signal_state,
+                [-1, -1],
+                true,
+                flags & JOB_SHOWSTDERR != 0,
+                cwd,
+                home_view,
+                environment_candidates,
+                use_late_shell,
+            );
             pid = fdforkpty(
                 ptm_fd,
                 &raw mut master,
@@ -1441,37 +1458,54 @@ pub unsafe extern "C" fn job_run(
         {
             break '_fail;
         } else {
+            spawn_data = JobSpawnData::prepare(
+                cmd,
+                shell,
+                ChildCString::borrowed(argv0),
+                argv_view,
+                signal_state,
+                out,
+                false,
+                flags & JOB_SHOWSTDERR != 0,
+                cwd,
+                home_view,
+                environment_candidates,
+                use_late_shell,
+            );
             pid = fork() as pid_t;
         }
-        if cmd.is_null() {
-            cmd_log_argv(
-                argc,
-                argv,
-                b"%s:\0".as_ptr() as *const ::core::ffi::c_char,
-                b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            log_debug(
-                b"%s: cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
-                if cwd.is_null() {
-                    b"\0".as_ptr() as *const ::core::ffi::c_char
-                } else {
-                    cwd
-                },
-                shell,
-            );
-        } else {
-            log_debug(
-                b"%s: cmd=%s, cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
-                cmd,
-                if cwd.is_null() {
-                    b"\0".as_ptr() as *const ::core::ffi::c_char
-                } else {
-                    cwd
-                },
-                shell,
-            );
+        if pid != 0 {
+            if cmd.is_null() {
+                cmd_log_argv(
+                    argc,
+                    argv,
+                    b"%s:\0".as_ptr() as *const ::core::ffi::c_char,
+                    b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+                log_debug(
+                    b"%s: cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
+                    b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
+                    if cwd.is_null() {
+                        b"\0".as_ptr() as *const ::core::ffi::c_char
+                    } else {
+                        cwd
+                    },
+                    shell,
+                );
+            } else {
+                log_debug(
+                    b"%s: cmd=%s, cwd=%s, shell=%s\0".as_ptr()
+                        as *const ::core::ffi::c_char,
+                    b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
+                    cmd,
+                    if cwd.is_null() {
+                        b"\0".as_ptr() as *const ::core::ffi::c_char
+                    } else {
+                        cwd
+                    },
+                    shell,
+                );
+            }
         }
         match pid {
             -1 => {
@@ -1481,106 +1515,7 @@ pub unsafe extern "C" fn job_run(
                 }
             }
             0 => {
-                proc_clear_signals(server_proc, 1 as ::core::ffi::c_int);
-                sigprocmask(
-                    SIG_SETMASK,
-                    &raw mut oldset,
-                    ::core::ptr::null_mut::<sigset_t>(),
-                );
-                if !cwd.is_null() {
-                    if chdir(cwd) == 0 as ::core::ffi::c_int {
-                        environ_set(
-                            env,
-                            b"PWD\0".as_ptr() as *const ::core::ffi::c_char,
-                            0 as ::core::ffi::c_int,
-                            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                            cwd,
-                        );
-                    } else {
-                        home = find_home();
-                        if !home.is_null() && chdir(home) == 0 as ::core::ffi::c_int {
-                            environ_set(
-                                env,
-                                b"PWD\0".as_ptr() as *const ::core::ffi::c_char,
-                                0 as ::core::ffi::c_int,
-                                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                                home,
-                            );
-                        } else if chdir(b"/\0".as_ptr() as *const ::core::ffi::c_char)
-                            == 0 as ::core::ffi::c_int
-                        {
-                            environ_set(
-                                env,
-                                b"PWD\0".as_ptr() as *const ::core::ffi::c_char,
-                                0 as ::core::ffi::c_int,
-                                b"/\0".as_ptr() as *const ::core::ffi::c_char,
-                            );
-                        } else {
-                            _exit(1 as ::core::ffi::c_int);
-                        }
-                    }
-                }
-                environ_push(env);
-                environ_free(env);
-                if !flags & JOB_PTY != 0 {
-                    if dup2(out[1usize], STDIN_FILENO) == -1 as ::core::ffi::c_int {
-                        _exit(1 as ::core::ffi::c_int);
-                    }
-                    do_close = (do_close != 0 && out[1usize] != STDIN_FILENO)
-                        as ::core::ffi::c_int;
-                    if dup2(out[1usize], STDOUT_FILENO) == -1 as ::core::ffi::c_int {
-                        _exit(1 as ::core::ffi::c_int);
-                    }
-                    do_close = (do_close != 0 && out[1usize] != STDOUT_FILENO)
-                        as ::core::ffi::c_int;
-                    if flags & JOB_SHOWSTDERR != 0 {
-                        if dup2(out[1usize], STDERR_FILENO) == -1 as ::core::ffi::c_int {
-                            _exit(1 as ::core::ffi::c_int);
-                        }
-                        do_close = (do_close != 0 && out[1usize] != STDERR_FILENO)
-                            as ::core::ffi::c_int;
-                    } else {
-                        nullfd = open(_PATH_DEVNULL.as_ptr(), O_RDWR);
-                        if nullfd == -1 as ::core::ffi::c_int {
-                            _exit(1 as ::core::ffi::c_int);
-                        }
-                        if dup2(nullfd, STDERR_FILENO) == -1 as ::core::ffi::c_int {
-                            _exit(1 as ::core::ffi::c_int);
-                        }
-                        if nullfd != STDERR_FILENO {
-                            close(nullfd);
-                        }
-                    }
-                    if do_close != 0 {
-                        close(out[1usize]);
-                    }
-                    close(out[0usize]);
-                }
-                closefrom(STDERR_FILENO + 1 as ::core::ffi::c_int);
-                if !cmd.is_null() {
-                    if flags & JOB_DEFAULTSHELL != 0 {
-                        setenv(
-                            b"SHELL\0".as_ptr() as *const ::core::ffi::c_char,
-                            shell,
-                            1 as ::core::ffi::c_int,
-                        );
-                    }
-                    execl(
-                        shell,
-                        argv0,
-                        b"-c\0".as_ptr() as *const ::core::ffi::c_char,
-                        cmd,
-                        NULL as *mut ::core::ffi::c_char,
-                    );
-                    _exit(1 as ::core::ffi::c_int);
-                } else {
-                    argvp = cmd_copy_argv(argc, argv);
-                    execvp(
-                        *argvp.offset(0isize),
-                        argvp as *const *mut ::core::ffi::c_char,
-                    );
-                    _exit(1 as ::core::ffi::c_int);
-                }
+                job_child_exec(&spawn_data);
             }
             _ => {
                 sigprocmask(

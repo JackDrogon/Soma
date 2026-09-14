@@ -1,4 +1,5 @@
 use crate::libc_bindings::__b64_ntop;
+use crate::runtime::legacy::soma_legacy_event_release as event_release;
 
 unsafe extern "C" {
     pub type hyperlinks;
@@ -6,8 +7,6 @@ unsafe extern "C" {
     pub type screen_sel;
     pub type screen_titles;
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type environ;
@@ -27,14 +26,19 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
+    #[link_name = "soma_legacy_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_pending"]
     unsafe fn event_pending(
         ev: *const event,
         events: ::core::ffi::c_short,
         tv: *mut timeval,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -48,19 +52,26 @@ unsafe extern "C" {
         >,
         _: *mut ::core::ffi::c_void,
     );
+    #[link_name = "soma_legacy_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
+    #[link_name = "soma_legacy_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_evbuffer_add"]
     unsafe fn evbuffer_add(
         buf: *mut evbuffer,
         data: *const ::core::ffi::c_void,
         datlen: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_write"]
     unsafe fn evbuffer_write(
         buffer: *mut evbuffer,
         fd: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_read"]
     unsafe fn evbuffer_read(
         buffer: *mut evbuffer,
         fd: ::core::ffi::c_int,
@@ -364,132 +375,7 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_8,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_3,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_3 {
-    pub ev_io: C2Rust_Unnamed_6,
-    pub ev_signal: C2Rust_Unnamed_4,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_4 {
-    pub ev_signal_next: C2Rust_Unnamed_5,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_6 {
-    pub ev_io_next: C2Rust_Unnamed_7,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_7 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_8 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_9,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_9 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_11,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_10,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_10 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -2468,14 +2354,17 @@ pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_close(mut tty: *mut tty) {
     if event_initialized(&raw mut (*tty).key_timer as *const event) != 0 {
-        event_del(&raw mut (*tty).key_timer);
+        event_release(&raw mut (*tty).key_timer);
     }
     tty_stop_tty(tty);
     if (*tty).flags & TTY_OPENED != 0 {
+        event_release(&raw mut (*tty).start_timer);
+        event_release(&raw mut (*tty).clipboard_timer);
+        event_release(&raw mut (*tty).timer);
         evbuffer_free((*tty).r#in);
-        event_del(&raw mut (*tty).event_in);
+        event_release(&raw mut (*tty).event_in);
         evbuffer_free((*tty).out);
-        event_del(&raw mut (*tty).event_out);
+        event_release(&raw mut (*tty).event_out);
         tty_term_free((*tty).term);
         tty_keys_free(tty);
         (*tty).flags &= !TTY_OPENED;

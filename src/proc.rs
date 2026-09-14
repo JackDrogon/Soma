@@ -1,11 +1,17 @@
 unsafe extern "C" {
     pub type event_base;
     pub type msgbuf;
+    #[link_name = "soma_legacy_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_get_version"]
     unsafe fn event_get_version() -> *const ::core::ffi::c_char;
+    #[link_name = "soma_legacy_event_loop"]
     unsafe fn event_loop(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_event_get_method"]
     unsafe fn event_get_method() -> *const ::core::ffi::c_char;
+    #[link_name = "soma_legacy_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -48,8 +54,9 @@ unsafe extern "C" {
 }
 use crate::libc_bindings::{
     close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
-    setproctitle, sigemptyset, socketpair, uname,
+    setproctitle, sigemptyset, sigprocmask, socketpair, uname,
 };
+use crate::runtime::legacy::soma_legacy_event_release as event_release;
 pub use crate::libc_bindings::{
     __clock_t, __gid_t, __pid_t, __sighandler_t, __sigset_t, __sigval_t, __suseconds_t,
     __time_t, __uid_t, __uint32_t, gid_t, pid_t, sigaction,
@@ -61,99 +68,9 @@ pub use crate::libc_bindings::{
     siginfo_t, siginfo_timer_fields as C2Rust_Unnamed_7, sigset_t, sigval, size_t, timeval,
     AF_UNIX, PF_LOCAL, PF_UNIX, PF_UNSPEC, SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGPIPE,
     SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, SIG_DFL, SIGINT,
-    __socket_type, uid_t, uint8_t, uint32_t, utsname,
+    SIG_SETMASK, __socket_type, uid_t, uint8_t, uint32_t, utsname,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_15,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed_10,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_10 {
-    pub ev_io: C2Rust_Unnamed_13,
-    pub ev_signal: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub ev_signal_next: C2Rust_Unnamed_12,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_12 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub ev_io_next: C2Rust_Unnamed_14,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_15 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_16,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_16 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_18,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_17,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_17 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_18 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
+pub use crate::runtime::event;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -277,6 +194,7 @@ pub struct tmuxproc {
     pub ev_sigusr1: event,
     pub ev_sigusr2: event,
     pub ev_sigwinch: event,
+    pub original_signal_mask: sigset_t,
     pub peers: C2Rust_Unnamed_21,
 }
 #[derive(Copy, Clone)]
@@ -471,7 +389,6 @@ pub unsafe extern "C" fn proc_send(
 pub unsafe extern "C" fn proc_start(
     mut name: *const ::core::ffi::c_char,
 ) -> *mut tmuxproc {
-    let mut tp: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
     let mut u: utsname = utsname {
         sysname: [0; 65],
         nodename: [0; 65],
@@ -504,21 +421,43 @@ pub unsafe extern "C" fn proc_start(
         &raw mut u.release as *mut ::core::ffi::c_char,
         &raw mut u.version as *mut ::core::ffi::c_char,
     );
-    log_debug(
-        b"using libevent %s %s\0".as_ptr() as *const ::core::ffi::c_char,
-        event_get_version(),
-        event_get_method(),
-    );
+    proc_report_legacy_backend();
     log_debug(
         b"using ncurses %s %06u\0".as_ptr() as *const ::core::ffi::c_char,
         NCURSES_VERSION.as_ptr(),
         NCURSES_VERSION_PATCH,
     );
+    return proc_prepare(name);
+}
+unsafe fn proc_report_legacy_backend() {
+    log_debug(
+        b"using libevent %s %s\0".as_ptr() as *const ::core::ffi::c_char,
+        event_get_version(),
+        event_get_method(),
+    );
+}
+unsafe fn proc_prepare(
+    mut name: *const ::core::ffi::c_char,
+) -> *mut tmuxproc {
+    let mut tp: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
     tp = xcalloc(1 as size_t, ::core::mem::size_of::<tmuxproc>()) as *mut tmuxproc;
     (*tp).name = xstrdup(name);
+    sigprocmask(
+        SIG_SETMASK,
+        ::core::ptr::null::<sigset_t>(),
+        &raw mut (*tp).original_signal_mask,
+    );
     (*tp).peers.tqh_first = ::core::ptr::null_mut::<tmuxpeer>();
     (*tp).peers.tqh_last = &raw mut (*tp).peers.tqh_first;
     return tp;
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn proc_restore_signal_mask(mut tp: *mut tmuxproc) {
+    sigprocmask(
+        SIG_SETMASK,
+        &raw mut (*tp).original_signal_mask,
+        ::core::ptr::null_mut::<sigset_t>(),
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_loop(
@@ -546,8 +485,32 @@ pub unsafe extern "C" fn proc_exit(mut tp: *mut tmuxproc) {
     }
     (*tp).exit = 1 as ::core::ffi::c_int;
 }
+pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[::core::ffi::c_int] = &[SIGPIPE, SIGTSTP];
+pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[
+    SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
+];
+
+pub(crate) unsafe fn reset_signal_dispositions(
+    signals: &[::core::ffi::c_int],
+    action: &sigaction,
+) {
+    let mut signal = signals.as_ptr();
+    let end = signal.add(signals.len());
+    while signal != end {
+        sigaction(*signal, action, ::core::ptr::null_mut::<sigaction>());
+        signal = signal.add(1);
+    }
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_set_signals(
+    mut tp: *mut tmuxproc,
+    mut signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
+) {
+    proc_prepare_signals(tp, signalcb);
+    proc_activate_signals(tp);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn proc_prepare_signals(
     mut tp: *mut tmuxproc,
     mut signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
 ) {
@@ -576,6 +539,9 @@ pub unsafe extern "C" fn proc_set_signals(
     sigaction(SIGTTIN, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
     sigaction(SIGTTOU, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
     sigaction(SIGQUIT, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn proc_activate_signals(mut tp: *mut tmuxproc) {
     event_set(
         &raw mut (*tp).ev_sigint,
         2 as ::core::ffi::c_int,
@@ -718,8 +684,7 @@ pub unsafe extern "C" fn proc_clear_signals(
     sigemptyset(&raw mut sa.sa_mask);
     sa.sa_flags = SA_RESTART;
     sa.__sigaction_handler.sa_handler = SIG_DFL;
-    sigaction(SIGPIPE, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-    sigaction(SIGTSTP, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
+    reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &sa);
     event_del(&raw mut (*tp).ev_sigint);
     event_del(&raw mut (*tp).ev_sighup);
     event_del(&raw mut (*tp).ev_sigchld);
@@ -729,15 +694,7 @@ pub unsafe extern "C" fn proc_clear_signals(
     event_del(&raw mut (*tp).ev_sigusr2);
     event_del(&raw mut (*tp).ev_sigwinch);
     if defaults != 0 {
-        sigaction(SIGINT, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGQUIT, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGHUP, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGCHLD, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGCONT, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGTERM, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGUSR1, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGUSR2, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
-        sigaction(SIGWINCH, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
+        reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &sa);
     }
 }
 #[unsafe(no_mangle)]
@@ -800,7 +757,7 @@ pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
     }
     *(*peer).entry.tqe_prev = (*peer).entry.tqe_next;
     log_debug(b"remove peer %p\0".as_ptr() as *const ::core::ffi::c_char, peer);
-    event_del(&raw mut (*peer).event);
+    event_release(&raw mut (*peer).event);
     imsgbuf_clear(&raw mut (*peer).ibuf);
     close((*peer).ibuf.fd);
     free(peer as *mut ::core::ffi::c_void);

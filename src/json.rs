@@ -4,19 +4,25 @@ use crate::libc_bindings::{
 
 unsafe extern "C" {
     pub type evbuffer;
+    #[link_name = "soma_legacy_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
+    #[link_name = "soma_legacy_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_evbuffer_add"]
     unsafe fn evbuffer_add(
         buf: *mut evbuffer,
         data: *const ::core::ffi::c_void,
         datlen: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_add_printf"]
     unsafe fn evbuffer_add_printf(
         buf: *mut evbuffer,
         fmt: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,

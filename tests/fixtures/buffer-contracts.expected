@@ -1,0 +1,59 @@
+case=buffer-basics stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=buffer-basics stage=empty-buffer length=0
+case=buffer-basics stage=zero-append result=0 length=0
+case=buffer-basics stage=binary-append result=0 length=4
+case=buffer-basics stage=binary-bytes data_len=4 data_hex=0001ff7f
+case=pullup stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=pullup stage=pullup-empty-zero nonnull=0 length=0
+case=pullup stage=pullup-empty-negative nonnull=0 length=0
+case=pullup stage=pullup-zero nonnull=0 length=6
+case=pullup stage=pullup-negative data_len=6 data_hex=616263646566
+case=pullup stage=pullup-oversized nonnull=0 requested=7 length=6
+case=pullup stage=pullup-prefix data_len=3 data_hex=616263
+case=drain stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=drain stage=drain-clamped result=0 requested=999 remaining=0
+case=drain stage=drain-full result=0 requested=3 remaining=0
+case=readln-eol stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-eol stage=readln-any-fragment-1 line_len=1 line_hex=61
+case=readln-eol stage=readln-any-fragment-2 line_len=0 line_hex=
+case=readln-eol stage=readln-any-partial line=none n_read=0 remaining=1
+case=readln-eol stage=readln-crlf-fragment-1 line=none n_read=0 remaining=2
+case=readln-eol stage=readln-crlf-line-1 line_len=1 line_hex=61
+case=readln-eol stage=readln-crlf-line-2 line_len=1 line_hex=62
+case=readln-eol stage=readln-crlf-partial line=none n_read=0 remaining=4
+case=readln-eol stage=readln-strict-fragment-1 line=none n_read=0 remaining=2
+case=readln-eol stage=readln-strict-line-1 line_len=1 line_hex=61
+case=readln-eol stage=readln-strict-line-2 line_len=3 line_hex=620a63
+case=readln-eol stage=readln-strict-partial line=none n_read=0 remaining=4
+case=readln-eol stage=readln-lf-fragment-1 line=none n_read=0 remaining=2
+case=readln-eol stage=readln-lf-line-1 line_len=2 line_hex=610d
+case=readln-eol stage=readln-lf-line-2 line_len=1 line_hex=62
+case=readln-eol stage=readln-lf-partial line=none n_read=0 remaining=4
+case=readln-eol stage=readln-nul-fragment-1 line=none n_read=0 remaining=1
+case=readln-eol stage=readln-nul-line-1 line_len=1 line_hex=61
+case=readln-eol stage=readln-nul-line-2 line_len=1 line_hex=62
+case=readln-eol stage=readln-nul-partial line=none n_read=0 remaining=1
+case=readln-runs stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-runs stage=readln-any-run-line line_len=1 line_hex=61
+case=readln-runs stage=readln-any-run-remaining line=none n_read=0 remaining=1
+case=readln-runs stage=readln-crlf-run-line-1 line_len=1 line_hex=61
+case=readln-runs stage=readln-crlf-run-line-2 line_len=0 line_hex=
+case=readln-runs stage=readln-crlf-run-line-3 line_len=1 line_hex=62
+case=readln-binary stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-binary stage=readln-binary-line line_len=4 line_hex=6100ff80
+case=readln-binary stage=readln-binary-remaining data_len=1 data_hex=7f
+case=readln-empty-owner stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-empty-owner stage=readln-empty-owner nonnull=1 n_read=0 terminator_nul=1 malloc_calls=1 caller_frees=1 allocator_frees=0 remaining=1
+case=readln-invalid stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-invalid stage=readln-invalid-eol nonnull=0 n_read=0 remaining=5
+case=readln-invalid stage=readln-no-line nonnull=0 n_read=0 remaining=7
+case=readln-allocation-failure stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=readln-allocation-failure stage=readln-allocation-failure nonnull=0 failure_fired=1 errno=12 n_read=0 remaining=13 preserved=1
+case=readln-allocation-failure stage=readln-allocation-retry line_len=8 line_hex=74776f206c696e65
+case=readln-allocation-failure stage=readln-allocation-retry-state failure_fired=1 remaining=4
+case=append-allocation-failure stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=append-allocation-failure stage=append-allocation-failure result=-1 failure_fired=1 errno=12 length=4 preserved=1
+case=append-allocation-failure stage=append-allocation-retry result=0 length=4100 prefix_hex=73656564 tail_hex=a5a5a5a5
+case=zeroappend-allocation-failure stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=zeroappend-allocation-failure stage=zeroappend-allocation-failure fresh_empty=1 result=-1 failure_fired=1 errno=12 length=0
+case=zeroappend-allocation-failure stage=zeroappend-allocation-retry result=0 failure_fired=1 length=0

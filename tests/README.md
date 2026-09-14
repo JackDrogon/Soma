@@ -11,14 +11,20 @@
 | `argv_bytes.rs` | Cargo 集成测试；验证 Unix 非 UTF-8 argv 原始字节。此文件保持原样。 |
 | `libc_abi.rs`、`fixtures/libc_abi.c` | Cargo 集成测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `libc_bindings_source.rs` | Cargo source audit；阻止 `src` 直接引用第三方 `libc` crate，并按独立 provider 分类阻止 canonical 文件外重复声明 libc-family 接口。 |
+| `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
+| `process_spawn_source.rs`、`process_spawn_pane_source.rs`、`process_bootstrap_source.rs` | WP3 源码边界守卫：父侧准备和原资源顺序、child trampoline 限定操作、信号准备/激活分离及 self-exec mask 恢复。源码断言不代替真实进程、信号和失败注入验证。 |
+| `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。报告保留历史验证过的 32 个 facts。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
+| `upstream/adapt_tty_keys.py`、`upstream/test_adapt_tty_keys.py` | 用户授权的 `tty-keys.sh` disposable-copy 同步适配及单元测试；以当前唯一 prompt marker 的可见性替代固定 50ms 等待。 |
 | `upstream/partition_cases.py`、`upstream/test_partition_cases.py` | 按表记录的精确形状，仅在 disposable copy 中把 `alerts.sh`、`osc-11colours.sh`、`customize-mode.sh` 拆成完整场景组并发执行；验证逐字节重构、场景完整性、隔离及逐组失败传播。 |
 | `upstream/case-durations.tsv` | 各 case 的历史耗时（毫秒），只作为 driver 从长到短启动 case 的顺序提示。 |
 | `upstream/tmux-regress.sha256` | 冻结 `regress/` 的 299 文件 canonical tree SHA-256、151 case 数、`tmux.c` SHA-256 和来源 commit。 |
+| `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | 固定 libevent `2.1.13-stable` 的隔离 native 合约；默认保留原 109 行 suite，`--reactor-suite` 选择 WP4 的 126 行 suite，`--buffer-suite` 选择 WP5 首个纯 byte-buffer suite。 |
 | `lib/sandbox.sh` | 三个运行时入口共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
+| `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 `cargo test` 替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
 
 ## 前提与隔离
 
@@ -43,6 +49,28 @@ ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数
 
 该路径是已验证基线的运行库身份，不是脚本中的跨主机默认值。
 
+## libevent native 合约
+
+三个互斥 suite 复用同一 runner、固定 Cellar `2.1.13` headers/runtime 和版本断言：
+
+```bash
+bash tests/runtime/check-libevent-contracts.sh
+bash tests/runtime/check-libevent-contracts.sh --reactor-suite
+bash tests/runtime/check-libevent-contracts.sh --buffer-suite
+```
+
+runner 在 bwrap 私有环境中以 `-Werror` 编译，每个 case 最多运行 5 秒，整体最多 90 秒；
+两次独立 trace 必须相同，normal mode 还必须逐字节匹配对应 golden。`--observe` 只用于首次
+采集新的 native baseline，不会写 golden；应通过唯一的 `--run-root` 保存实际
+`evidence/observed.trace`，人工核对后再创建 fixture，随后使用 normal mode 验证。
+
+`--buffer-suite` 的 11 个逐进程 case 覆盖 empty/zero/binary append 与长度、pullup、clamped/full
+drain、五种 EOL 的原分块 stimuli、连续 CR/LF、嵌入 NUL/非法 UTF-8、空行 C malloc/free
+所有权、无行与非法 EOL、readln/append allocation failure 后的数据保留和后续成功，以及 fresh
+empty buffer 的 zero-length append allocation failure。allocation hooks 仅存在于对应的私有
+probe 进程。该 suite 不覆盖 fd read/write、bufferevent、buffer move、printf、registry/handle、
+readiness 或生产接线，也不构成 WP5 批准。
+
 ## 统一验证入口
 
 日常使用默认 quick scope：
@@ -51,14 +79,17 @@ ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数
 just verify
 ```
 
-它先构建 `target/debug/tmux`；只有该构建通过才运行运行时阶段。随后并行运行
+它先构建 `target/debug/tmux`，再把成功产物复制到本次 `verify-*` 目录中的独立
+只读 executable 并记录 SHA-256；构建或快照准备任一失败都会令 `cargo-build` 阶段失败，
+且运行时阶段只会 `SKIP`，不会回退到 target 或旧 binary。`config.txt` 分别记录原 build path、
+快照路径和哈希。准备通过后，并行运行
 全部 Cargo targets（包含 libc ABI 与 source audit）、upstream runner 的
 Python 结构与失败传播测试、CLI/server smoke、32-fact 真实 PTY 生命周期检查，
 以及四项明确的代表性上游回归：`control-client-sanity`、`pane-ops`、
 `format-modifiers`、`new-session-environment`。这四项分别覆盖 control mode、
 pane/session 操作、格式展开和受控环境传递；**quick scope 不是完整 151 项回归**。
-Cargo 测试复用刚构建的库和二进制，不会重新链接已是最新的 `target/debug/tmux`，
-因此与运行时阶段并行不改变被测二进制；每个阶段仍全部执行并单独汇报。
+Cargo 测试即使并行重新链接 `target/debug/tmux`，CLI、PTY 和 upstream `--binary` 也始终指向
+准备阶段冻结的同一快照；每个阶段仍全部执行并单独汇报。
 
 完整回归必须显式请求：
 
@@ -132,11 +163,23 @@ bwrap private overlay 获得独立可写视图以及独立的 `HOME`、`TMPDIR`�
 namespace，不共享可变 case work。成功 case 的 overlay 被清理，失败差异与 argv、shell
 trace、结果及耗时日志保留在本次 run root。独立调用默认仍写入
 `_ref/tmp/soma-upstream-regress-*`。case 只运行一次；没有 skip、retry-to-pass、fixture
-修改或 golden 更新。
+源文件修改或 golden 更新。
 
 原测试中只有 `terminal-feature-utf8.sh` 和 `new-session-environment.sh` 的内层
 `env -i` 会丢弃隔离所需环境。driver 校验原输入后，只在 disposable copy 中沿用历史
 适配：额外透传 `LD_LIBRARY_PATH`、`TMUX_TMPDIR`；其余 fixture 与断言不变。
+
+`tty-keys.sh` 也不是未经修改直接执行的上游脚本。经用户知情授权，driver 只在 manifest
+校验并复制出的 disposable copy 中运行精确形状适配：原 background `command-prompt -k` 为
+每次 `assert_key` 调用增加单调递增的短 ASCII prompt marker，并在 outer nested tmux 的
+`capture-pane` 明确看到本次 marker 后才执行原 `$TMUX send-keys`。每次 capture 命令有 1 秒
+上限，readiness 轮询窗口为 2 秒；窗口内已开始的最后一次 capture 最多另用 1 秒及 0.1 秒
+终止宽限。capture 错误或 marker 未就绪都令 case nonzero，整个 case 仍受原单项最大 180 秒
+wall limit 约束。适配器只接受固定源 SHA-256 及唯一原同步块，重复、已适配
+或其他形状在写入前失败；精确移除生成块即可逐字节恢复冻结原文。完整按键集合、调用行、
+format string、background/wait、`actual_name` 与 `expected_name` 比较、递归、其他等待和断言
+均保持不变。这是测试同步纠正，不是产品算法或超时策略变更，也不把既有 `tty-keys` TIMEOUT
+记录改写为 PASS。
 
 `upstream/partition_cases.py` 表中的三个最慢 case 仍各占 151 项中的一个原始 case
 identity，但它们不是未经修改直接执行的上游脚本。source manifest 校验和复制完成后，

@@ -6,7 +6,7 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 ROOT=$(readlink -f "$SCRIPT_DIR/..")
 OUTPUT_ROOT="$ROOT/_ref/tmp"
 SOURCE="$ROOT/_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source"
-BINARY="$ROOT/target/debug/tmux"
+BUILD_BINARY="$ROOT/target/debug/tmux"
 SCOPE=quick
 JOBS=64
 QUICK_CASES=(
@@ -63,7 +63,7 @@ if [[ ! $JOBS =~ ^[0-9]+$ ]] || ((JOBS < 1 || JOBS > 64)); then
     printf 'ERROR --jobs must be an integer from 1 through 64\n' >&2
     exit 2
 fi
-for command in /usr/bin/python3 /usr/bin/timeout cargo; do
+for command in /usr/bin/python3 /usr/bin/sha256sum /usr/bin/timeout cargo; do
     if ! command -v "$command" >/dev/null 2>&1; then
         printf 'ERROR missing required command: %s\n' "$command" >&2
         exit 2
@@ -77,9 +77,11 @@ done
 mkdir -p "$OUTPUT_ROOT"
 RUN_ROOT=$(mktemp -d "$OUTPUT_ROOT/verify-XXXXXXXX") || exit 2
 mkdir "$RUN_ROOT/logs" "$RUN_ROOT/stages"
+BINARY="$RUN_ROOT/bin/tmux"
 STARTED_NS=$(date +%s%N)
-printf 'scope=%s\njobs=%s\nsource=%s\nbinary=%s\n' \
-    "$SCOPE" "$JOBS" "$SOURCE" "$BINARY" >"$RUN_ROOT/config.txt"
+printf 'scope=%s\njobs=%s\nsource=%s\nbuild_binary=%s\nbinary=%s\n' \
+    "$SCOPE" "$JOBS" "$SOURCE" "$BUILD_BINARY" "$BINARY" \
+    >"$RUN_ROOT/config.txt"
 
 run_stage() {
     local label=$1 limit=$2 log started_ns ended_ns elapsed_ms exit_code stage_status
@@ -115,13 +117,22 @@ skip_stage() {
 }
 
 printf 'VERIFY scope=%s jobs=%d artifacts=%s\n' "$SCOPE" "$JOBS" "$RUN_ROOT"
-run_stage cargo-build 180 cargo build --workspace --locked || :
+run_stage cargo-build 180 /bin/bash -c "
+    cargo build --workspace --locked || exit \$?
+    mkdir -- \"\$1\" || exit \$?
+    cp -- \"\$2\" \"\$3\" || exit \$?
+    chmod 0555 \"\$3\" || exit \$?
+    binary_hash=\$(/usr/bin/sha256sum \"\$3\") || exit \$?
+    printf \"%s\\n\" \"\$binary_hash\" >\"\$4\" || exit \$?
+    printf \"binary_sha256=%s\\n\" \"\${binary_hash%% *}\" >>\"\$5\" || exit \$?
+    chmod 0555 \"\$1\"
+" verify-build-and-snapshot "$RUN_ROOT/bin" "$BUILD_BINARY" "$BINARY" \
+    "$RUN_ROOT/binary.sha256" "$RUN_ROOT/config.txt" || :
 IFS=$'\t' read -r _ build_status _ <"$RUN_ROOT/stages/cargo-build.tsv"
 
-# Only the binary gates the runtime stages. cargo-test reuses the library and
-# binary cargo-build just produced (it does not relink an up-to-date binary),
-# so it and the runner tests compile and run alongside the runtime stages
-# instead of ahead of them; every stage is still run and reported.
+# The build stage also freezes and hashes the runtime binary before any
+# parallel stage starts. Cargo may relink its target while the immutable
+# snapshot continues through every runtime consumer.
 run_stage cargo-test 180 cargo test --workspace --locked --all-targets &
 cargo_test_pid=$!
 run_stage upstream-runner-tests 15 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
@@ -157,9 +168,9 @@ if [[ $build_status == PASS ]]; then
     wait "$pty_pid" || :
     wait "$regress_pid" || :
 else
-    skip_stage cli-smoke 'cargo-build did not pass; refusing to test a stale binary'
-    skip_stage pty-32-facts 'cargo-build did not pass; refusing to test a stale binary'
-    skip_stage upstream-regress 'cargo-build did not pass; refusing to test a stale binary'
+    skip_stage cli-smoke 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
+    skip_stage pty-32-facts 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
+    skip_stage upstream-regress 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
 fi
 wait "$cargo_test_pid" || :
 wait "$runner_tests_pid" || :

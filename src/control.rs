@@ -4,8 +4,6 @@ use crate::libc_bindings::{
 
 unsafe extern "C" {
     pub type event_base;
-    pub type evbuffer;
-    pub type bufferevent_ops;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -30,57 +28,76 @@ unsafe extern "C" {
     pub type monitor_set;
     pub type cmdq_list;
     pub type cmdq_state;
+    #[link_name = "soma_legacy_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
+    #[link_name = "soma_legacy_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
+    #[link_name = "soma_legacy_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
+    #[link_name = "soma_legacy_evbuffer_add"]
     unsafe fn evbuffer_add(
         buf: *mut evbuffer,
         data: *const ::core::ffi::c_void,
         datlen: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_readln"]
     unsafe fn evbuffer_readln(
         buffer: *mut evbuffer,
         n_read_out: *mut size_t,
         eol_style: evbuffer_eol_style,
     ) -> *mut ::core::ffi::c_char;
+    #[link_name = "soma_legacy_evbuffer_add_printf"]
     unsafe fn evbuffer_add_printf(
         buf: *mut evbuffer,
         fmt: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_read"]
     unsafe fn evbuffer_read(
         buffer: *mut evbuffer,
         fd: ::core::ffi::c_int,
         howmuch: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
+    #[link_name = "soma_legacy_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
+    #[link_name = "soma_legacy_bufferevent_get_input"]
+    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_get_output"]
+    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[link_name = "soma_legacy_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
         data: *const ::core::ffi::c_void,
         size: size_t,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_write_buffer"]
     unsafe fn bufferevent_write_buffer(
         bufev: *mut bufferevent,
         buf: *mut evbuffer,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_disable"]
     unsafe fn bufferevent_disable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
+    #[link_name = "soma_legacy_bufferevent_setwatermark"]
     unsafe fn bufferevent_setwatermark(
         bufev: *mut bufferevent,
         events: ::core::ffi::c_short,
         lowmark: size_t,
         highmark: size_t,
     );
+    #[link_name = "soma_legacy_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,
@@ -163,142 +180,7 @@ pub use crate::libc_bindings::{
     termios_input_speed as C2Rust_Unnamed_9, termios_output_speed as C2Rust_Unnamed_8, time_t,
     timeval, u_char, u_int, u_short, uint64_t, uint8_t, va_list,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event {
-    pub ev_evcallback: event_callback,
-    pub ev_timeout_pos: C2Rust_Unnamed_4,
-    pub ev_fd: ::core::ffi::c_int,
-    pub ev_base: *mut event_base,
-    pub ev_: C2Rust_Unnamed,
-    pub ev_events: ::core::ffi::c_short,
-    pub ev_res: ::core::ffi::c_short,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed {
-    pub ev_io: C2Rust_Unnamed_2,
-    pub ev_signal: C2Rust_Unnamed_0,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_0 {
-    pub ev_signal_next: C2Rust_Unnamed_1,
-    pub ev_ncalls: ::core::ffi::c_short,
-    pub ev_pncalls: *mut ::core::ffi::c_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_1 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_2 {
-    pub ev_io_next: C2Rust_Unnamed_3,
-    pub ev_timeout: timeval,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_3 {
-    pub le_next: *mut event,
-    pub le_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_4 {
-    pub ev_next_with_common_timeout: C2Rust_Unnamed_5,
-    pub min_heap_idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_5 {
-    pub tqe_next: *mut event,
-    pub tqe_prev: *mut *mut event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_callback {
-    pub evcb_active_next: C2Rust_Unnamed_7,
-    pub evcb_flags: ::core::ffi::c_short,
-    pub evcb_pri: uint8_t,
-    pub evcb_closure: uint8_t,
-    pub evcb_cb_union: C2Rust_Unnamed_6,
-    pub evcb_arg: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_6 {
-    pub evcb_callback: Option<
-        unsafe extern "C" fn(
-            ::core::ffi::c_int,
-            ::core::ffi::c_short,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    pub evcb_selfcb: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_evfinalize: Option<
-        unsafe extern "C" fn(*mut event, *mut ::core::ffi::c_void) -> (),
-    >,
-    pub evcb_cbfinalize: Option<
-        unsafe extern "C" fn(*mut event_callback, *mut ::core::ffi::c_void) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_7 {
-    pub tqe_next: *mut event_callback,
-    pub tqe_prev: *mut *mut event_callback,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct evbuffer_eol_style(pub ::core::ffi::c_uint);
-impl evbuffer_eol_style {
-    pub const EVBUFFER_EOL_ANY: Self = Self(0);
-    pub const EVBUFFER_EOL_CRLF: Self = Self(1);
-    pub const EVBUFFER_EOL_CRLF_STRICT: Self = Self(2);
-    pub const EVBUFFER_EOL_LF: Self = Self(3);
-    pub const EVBUFFER_EOL_NUL: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct bufferevent {
-    pub ev_base: *mut event_base,
-    pub be_ops: *const bufferevent_ops,
-    pub ev_read: event,
-    pub ev_write: event,
-    pub input: *mut evbuffer,
-    pub output: *mut evbuffer,
-    pub wm_read: event_watermark,
-    pub wm_write: event_watermark,
-    pub readcb: bufferevent_data_cb,
-    pub writecb: bufferevent_data_cb,
-    pub errorcb: bufferevent_event_cb,
-    pub cbarg: *mut ::core::ffi::c_void,
-    pub timeout_read: timeval,
-    pub timeout_write: timeval,
-    pub enabled: ::core::ffi::c_short,
-}
-pub type bufferevent_event_cb = Option<
-    unsafe extern "C" fn(
-        *mut bufferevent,
-        ::core::ffi::c_short,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type bufferevent_data_cb = Option<
-    unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_watermark {
-    pub low: size_t,
-    pub high: size_t,
-}
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 pub use crate::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -2812,7 +2694,7 @@ pub unsafe extern "C" fn control_pane_offset(
         *off = 1 as ::core::ffi::c_int;
         return ::core::ptr::null_mut::<window_pane_offset>();
     }
-    *off = (evbuffer_get_length((*(*cs).write_event).output as *const evbuffer)
+    *off = (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)
         >= CONTROL_BUFFER_LOW as size_t) as ::core::ffi::c_int;
     return &raw mut (*cp).offset;
 }
@@ -2934,7 +2816,7 @@ unsafe extern "C" fn control_check_reply_buffer(
     if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_DISCARD != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    size = evbuffer_get_length((*(*cs).write_event).output as *const evbuffer);
+    size = evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
     size = size.wrapping_add((*cs).queued_reply_bytes);
     size = size.wrapping_add(added);
     if size < CONTROL_MAXIMUM_REPLY_BUFFER as size_t {
@@ -3277,7 +3159,7 @@ unsafe extern "C" fn control_read_callback(
 ) {
     let mut c: *mut client = data as *mut client;
     let mut cs: *mut control_state = (*c).control_state;
-    let mut buffer: *mut evbuffer = (*(*cs).read_event).input;
+    let mut buffer: *mut evbuffer = bufferevent_get_input((*cs).read_event);
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
         ::core::ffi::c_char,
     >();
@@ -3345,7 +3227,7 @@ pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> ::core::ffi::c_
     if !(*cs).all_blocks.tqh_first.is_null() {
         return 0 as ::core::ffi::c_int;
     }
-    return (evbuffer_get_length((*(*cs).write_event).output as *const evbuffer)
+    return (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)
         == 0 as size_t) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -3629,7 +3511,7 @@ unsafe extern "C" fn control_write_callback(
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
     let mut cp1: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut evb: *mut evbuffer = (*(*cs).write_event).output;
+    let mut evb: *mut evbuffer = bufferevent_get_output((*cs).write_event);
     let mut space: size_t = 0;
     let mut limit: size_t = 0;
     control_flush_all_blocks(c);
