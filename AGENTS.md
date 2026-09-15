@@ -3,82 +3,25 @@
 ## 项目与当前阶段
 
 Soma 是一个终端复用器，长期方向是 AI 辅助的工作流。
-**第一阶段是用 C2Rust 对固定 tmux 基线做 1:1 Rust 翻译。** 先保留 C 的结构、
-语义、资源管理和依赖，跑通可构建、可运行、可对照验证的翻译结果；
-AI 集成属于后续工作，不是当前阶段的隐含要求。
+工程以固定 tmux 基线的 C2Rust 翻译为基础，正在进行已授权的 Tokio 事件后端迁移。
+AI 集成属于后续工作，不是当前任务的隐含要求。
 
 - 用 Rust 实现复用器，而不是把 tmux 二进制当作运行时引擎的包装层。
-- 当前翻译阶段以保留 tmux 的 C 结构和语义为目标，不借迁移进行 Rust 化重构。
+- 翻译与迁移保留 tmux 的用户可见语义，不借迁移进行无关 Rust 化重构。
 - 核心必须在没有 AI 模型、服务或网络连接的情况下仍可独立使用。
 - 不要加入投机性的 AI 抽象、插件框架或模型提供方依赖。
 - AI 方向不构成收集或上传终端内容、命令或 session 数据的授权。
 
-## 仓库状态
+## 工作边界与文档入口
 
-项目根目录以用户初始化的 Cargo 工程为基础，已集成已验证的 157 个 C2Rust
-翻译模块：`src/*.rs`、`src/compat/*.rs`。`src/lib.rs` 保留单库及生成模块命名空间，
-`src/main.rs` 为 `tmux` 薄入口；原始转换归档保持只读。根工程 locked check、
-debug/release build、全部 target 测试（2 passed）和两个二进制的 `-V` 已通过。
-步骤五已完成：`just b` 入口已修复，C/Rust CLI/server 与三次真实 PTY 生命周期
-检查各 32/32 通过，固定 151 项上游回归三边完整遍历，两处首次失败
-（release `screen-redraw-menus`、C 基准 `cursor-test2`）原样保留。上游回归发现的
-非 UTF-8 argv 入口 panic 已最小修复并新增集成测试；该结果已通过一次独立只读
-gate 复核（APPROVE，无 blocker）。首次验收归档中 156 个生成模块字节未变，
-`tmux.rs` 只修正参数读取，不把已完成的对照当作完整行为兼容。
+- 使用原版 Tokio，不维护 Tokio/mio fork；兼容性以固定 C 版的用户可见行为为准。
+- 开发方法、绑定约束与迁移边界遵循[开发指南](docs/devguide.md)。
+- 测试入口及已授权的定向同步适配见 [tests/README.md](tests/README.md)；不得扩大例外。
+- 用户可见行为差异以 [DIFF.md](DIFF.md) 为准。
+- 当前迁移任务按[计划](_ref/progress/tokio-migration/plan.md)执行；阶段进度、验收结果和证据
+  只查[主题记录](_ref/progress/tokio-migration/README.md)，不在本文件复制。
 
-当前另有用户明确授权的 libc-family 声明聚合：将已有生成的 C runtime 类型、常量和
-外部声明集中到 `src/libc_bindings.rs`，包含由 system libc、libm、libresolv 以及
-`src/compat` 中 BSD libc-compatible 实现提供的接口；原模块通过显式引用保留原名称。
-不得替换为第三方 `libc` crate 定义；仅允许必要的绑定路径和类型引用替换，不得改动业务逻辑
-或整合 libevent、ncurses、tmux 类型。
-匿名类型必须按原父结构和字段对应，不能仅按 `C2Rust_Unnamed_N` 的名字合并。
-对共享类型运行 `tests/libc_abi.rs` 的 C/Rust 布局对照，并继续执行隔离运行时测试。
-
-用户随后明确授权按同样方式聚合 libevent：全部现有 libevent 声明、类型、常量及外部变量
-集中到 `src/libevent_bindings.rs`，复用 `libc_bindings` 类型；各模块显式引用保留原名称。
-保留固定 libevent 2.1.13 的生成布局、回调签名与原生依赖，不改业务函数体或事件循环，
-不引入第三方绑定 crate。匿名类型仍按父结构/字段归属映射；不得混入 tmux 自身的
-events API 或 ncurses。验收包含完整残留审计、固定版本 C/Rust ABI 对照与隔离运行。
-
-上述 libevent 声明聚合现已暂停。用户已授权在完成
-`_ref/progress/tokio-migration/plan.md` 后，按计划实施 libevent 到 Tokio 的迁移，
-最终移除 libevent 依赖和链接，并通过 `just verify --full`。
-该授权仅允许事件基础设施替换、必要的进程/资源边界整理，**不得改变 tmux 现有业务算法、
-调度/消费规则、水位与超时策略**。相关资源尽量采用 RAII/Drop，但不是强制全量改造；
-无法保证原语义时保留现状，禁止向仍由 calloc/free 管理的对象直接嵌入需要 Drop 的字段。
-不借迁移进行无关重构、改测试算法或引入 AI 功能；不自动提交或操作宿主 server。
-
-用户另已知情授权一项定向测试例外：仅在 `tty-keys.sh` 的一次性回归副本中，以显式
-prompt-ready 同步替代不可靠的固定 50ms 等待。原始冻结源码、产品算法、按键集合、断言与
-超时上限必须保持不变；不得据此调整其他测试或用重跑覆盖首次失败。
-
-用户另已知情授权环境预构造 OOM 的定向行为差异：完整环境准备失败时，成功 fork 的 child
-异步退出 1，不带部分环境继续执行，不终止 server 或新增父侧同步启动错误。范围、原行为与
-验证要求以根目录 `DIFF.md` 为准；不得扩张为其他算法或资源耗尽策略变更。
-
-Tokio 迁移当前阶段：WP3 的合并进程边界（pipe-pane、job、pane、client/server bootstrap）
-已通过独立门禁 **APPROVE / HIGH、blocker NONE**，见
-`_ref/progress/tokio-migration/evidence/wp3-process-gate-review.md`。该裁定只允许进入 WP4，
-**不批准在生产启用 Tokio，也不宣告迁移完成**；生产事件路径仍完全是 legacy libevent，
-依赖与链接都还在。裁定条件限于 Linux x86_64 GNU、固定 glibc 与已审计的
-`fork`/`forkpty`/`closefrom`/exec 调用图，假设变化须重新审计。WP4 的共享 `TokenSlots` 提取已通过
-定向测试和 quick 验证，native 契约已逐次追加并验证至126行，真实 driver 交接探针已通过。
-隔离 reactor 的automatic rearm失败callback/errno语义已限定修正；负责人新debug/release runtime
-各51项通过，`just verify --full`（`_ref/tmp/verify-bTz7zNQa`）151/151与CLI/32PTY全部通过。
-验证入口已增加并发前只读binary快照。旧门禁`bg_65d68af5`的errno REJECT与旧PASS只读保留；
-新源码/QA见`wp4-reactor-errno-source.sha256`、`wp4-reactor-errno-qa.md`。独立复审`bg_fdc87781`
-已返回**APPROVE / HIGH、blocker NONE**，见主题`evidence/wp4-reactor-gate-review.md`；WP4隔离
-组件门禁完成。该批准不允许生产接线，不代表整体迁移完成；libevent依赖与链接仍在。
-WP5首个纯字节buffer切片已交付并获**LIMITED SLICE APPROVED**：仅Rust-owned Vec存储、基础字节
-操作与C malloc/free行所有权；不包含registry/C handle/FD/BufferedIo/printf/move或生产接线。
-负责人QA见主题`evidence/wp5-buffer-manual-qa.md`，独立门禁`bg_ee784cd8`返回
-**APPROVE / HIGH、blocker NONE**，见主题`evidence/wp5-buffer-gate-review.md`，边界见
-`evidence/wp5-buffer-slice.md`。该批准只覆盖该受限切片，不得视为完整WP5、生产Tokio接线或
-迁移完成；libevent依赖与链接仍在。
-WP5 cached-readiness 的潜在行为取舍见 `evidence/wp5-readiness-decision-pending.md`（位于
-`_ref/progress/tokio-migration/`）；用户已明确选择严格保真，不批准该EAGAIN过滤差异，未证明等价前不得接线。
-WP0 性能噪声/自动 watermark/内部计数与 WP7 信号计数缺口
-仍未完成，release 完整回归的 `prompt-words-history` 失败原样保留。最终验收条件不变。
+## 基线与参考边界
 
 - `_ref/code/tmux/` 存放的是上游 tmux 参考源码，不是 Soma 的实现。
   除非任务明确要求改动该参考检出，否则按只读对待。
@@ -108,6 +51,9 @@ WP0 性能噪声/自动 watermark/内部计数与 WP7 信号计数缺口
 
 权威上游是 <https://github.com/tmux/tmux>。手册、源码和观察到的行为要取自
 同一个已记录的基线；不要混用不同版本，也不要不声不响地跟随最新版。
+用户另提供`/data/C/Source/GitHub/Projects/ProgrammingLanguage/Rust/rmux`作为只读Rust设计参考。
+它不是1:1 tmux实现，不能直接搬用代码、继承其行为假设或当作兼容性基准；参考的实现思路仍须
+在Soma中对照固定C tmux的用户面验证，不修改该参考仓库。
 改编上游代码时，保留必需的版权/许可声明，并记录来源。
 逐文件确认许可条款；仓库中存在 tmux 参考源码并不等于选定了 Soma 的许可证。
 
@@ -131,10 +77,8 @@ WP0 性能噪声/自动 watermark/内部计数与 WP7 信号计数缺口
 
 ## Rust 与终端工程
 
-- 本节的 idiomatic Rust、safe Rust、RAII 和替代依赖指导不作为当前 1:1 C2Rust
-  翻译阶段的门槛。当前阶段保留生成器布局、原始指针、`unsafe`、C 风格资源管理
-  和原生依赖；除上述明确授权的 libc/libevent 声明聚合外，仅依据实际转换、编译、链接或
-  行为差异做必要修正。
+- 不把 idiomatic Rust、safe Rust 或全面 RAII 改造作为 C2Rust 翻译的门槛。
+  生成代码保留原始结构；手写运行时与已授权迁移按开发指南整理资源边界，不做无关重构。
 - 根 `unused_must_use = "deny"` 保留；生成模块命名空间按已复现的 C 表达式
   丢弃值告警使用 `warn`，不会为消除这些告警改写原始生成模块。其他手写代码仍为 deny。
 - 写地道的 Rust，对 client、session、PTY、socket 和子进程有明确的所有权。
@@ -158,6 +102,8 @@ WP0 性能噪声/自动 watermark/内部计数与 WP7 信号计数缺口
 
 行为变更要补针对性的回归测试，并与已记录的 tmux 基线对比。
 修 bug 时，只要可行，就先建立一个失败的复现再动实现。
+
+- 性能分析与优化遵循[开发指南的性能规范](docs/devguide.md#性能分析与优化)，不在此重复维护。
 
 - 使用隔离的 server、明确的测试 socket 路径、受控配置和一次性 session。
   绝不要把测试挂到开发者正在使用的 server 上，也不要对共享/默认 socket 做清理。
@@ -189,6 +135,7 @@ cargo build --workspace
 
 ## 工作纪律
 
+- 按已授权计划持续推进；中间切片完成不是自行停工的理由，不擅自缩小任务终点。
 - 没有新信息或可执行动作时，结束当前响应并交回控制权；不得在模型内部持续生成 thinking
   来模拟等待，也不得反复输出“等待通知”。后台任务结果只在真实完成通知到达后收取。
 - 每次改动都要能追溯到当前的移植任务。不要夹带 AI 的前期铺垫、无关重构，
@@ -202,4 +149,5 @@ cargo build --workspace
 - 跨会话的调查证据放在 `_ref/progress/<topic>/` 下，用 `README.md` 记录当前结论，
   用 `exploration.md` 按日期记录行动与结果。这些是工作证据，不能替代已入库的产品契约、
   回归 fixture 或贡献者文档。
-- 保持本文件与项目实际状态一致；随着决定落地，替换其中的暂定说法。
+- 本文件只维护稳定规则与文档入口。测试成绩、运行 hash、后台任务 ID、门禁裁定、临时路径
+  和逐轮修复流水写入主题进度与证据文档，不得再追加到本文件。

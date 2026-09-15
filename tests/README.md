@@ -14,14 +14,18 @@
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_spawn_source.rs`、`process_spawn_pane_source.rs`、`process_bootstrap_source.rs` | WP3 源码边界守卫：父侧准备和原资源顺序、child trampoline 限定操作、信号准备/激活分离及 self-exec mask 恢复。源码断言不代替真实进程、信号和失败注入验证。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
+| `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压或生产 Tokio 通过。 |
+| `src/runtime/reactor_tests.rs` | 隔离 EventHost 的真实 socket I/O：无 cache 与实际 WouldBlock、方向校验、部分写/反向读 cache、EOF/真实 errno；新 PTY 尾数据后 EIO 在 bwrap 子进程中验证。应用 TTY/IPC 仍未接入该边界。 |
+| `src/runtime/signal_tests.rs` | 7 个 fresh bwrap 子场景核对计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister。隔离 receiver 尚未接入 EventHost/生产 bootstrap，不代表完整 WP7 通过。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。报告保留历史验证过的 32 个 facts。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
 | `upstream/adapt_tty_keys.py`、`upstream/test_adapt_tty_keys.py` | 用户授权的 `tty-keys.sh` disposable-copy 同步适配及单元测试；以当前唯一 prompt marker 的可见性替代固定 50ms 等待。 |
+| `upstream/adapt_prompt_history.py`、`upstream/test_adapt_prompt_history.py` | 用户授权的 prompt history 同步适配：在一次性副本中等待 Escape 清除旧 prompt，再继续 M-r；保存并恢复正常 status format，保留原按键、断言与 case deadline。与 tty-keys 共用 `frozen_adapter.py` 的 source hash/唯一块校验。 |
 | `upstream/partition_cases.py`、`upstream/test_partition_cases.py` | 按表记录的精确形状，仅在 disposable copy 中把 `alerts.sh`、`osc-11colours.sh`、`customize-mode.sh` 拆成完整场景组并发执行；验证逐字节重构、场景完整性、隔离及逐组失败传播。 |
 | `upstream/case-durations.tsv` | 各 case 的历史耗时（毫秒），只作为 driver 从长到短启动 case 的顺序提示。 |
 | `upstream/tmux-regress.sha256` | 冻结 `regress/` 的 299 文件 canonical tree SHA-256、151 case 数、`tmux.c` SHA-256 和来源 commit。 |
-| `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | 固定 libevent `2.1.13-stable` 的隔离 native 合约；默认保留原 109 行 suite，`--reactor-suite` 选择 WP4 的 126 行 suite，`--buffer-suite` 选择 WP5 首个纯 byte-buffer suite。 |
+| `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | 固定 libevent `2.1.13-stable` 的隔离 native 合约；默认保留原 109 行 suite，`--reactor-suite` 选择 WP4 的 126 行 suite，`--buffer-suite` 选择 WP5 首个纯 byte-buffer suite，`--signal-suite` 选择 WP7 的 47 行混合信号 suite。 |
 | `lib/sandbox.sh` | 三个运行时入口共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
 | `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 `cargo test` 替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
@@ -51,12 +55,13 @@ ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数
 
 ## libevent native 合约
 
-三个互斥 suite 复用同一 runner、固定 Cellar `2.1.13` headers/runtime 和版本断言：
+四个互斥 suite 复用同一 runner、固定 Cellar `2.1.13` headers/runtime 和版本断言：
 
 ```bash
 bash tests/runtime/check-libevent-contracts.sh
 bash tests/runtime/check-libevent-contracts.sh --reactor-suite
 bash tests/runtime/check-libevent-contracts.sh --buffer-suite
+bash tests/runtime/check-libevent-contracts.sh --signal-suite
 ```
 
 runner 在 bwrap 私有环境中以 `-Werror` 编译，每个 case 最多运行 5 秒，整体最多 90 秒；
@@ -70,6 +75,12 @@ drain、五种 EOL 的原分块 stimuli、连续 CR/LF、嵌入 NUL/非法 UTF-8
 empty buffer 的 zero-length append allocation failure。allocation hooks 仅存在于对应的私有
 probe 进程。该 suite 不覆盖 fd read/write、bufferevent、buffer move、printf、registry/handle、
 readiness 或生产接线，也不构成 WP5 批准。
+
+`--signal-suite` 的 5 个逐进程 case 覆盖角色信号集合的混合派发顺序、已完成的 handler 交付计数与
+POSIX 屏蔽期间的合并区别，以及 callback 内 del/rearm/free 对旧批次剩余回调的取消。每个 probe
+只向自身发送已安装 handler 的信号，固定使用 `poll` 后端；`SIGCHLD` 只参与一次相对排序观察，
+不据此改为计数处理。该 suite 不覆盖同 signum 多 watcher、计数竞争/溢出、在途 handler teardown
+或完整 bootstrap，也不代表 Rust 信号后端已实现或可接入生产。
 
 ## 统一验证入口
 
@@ -124,6 +135,7 @@ just runtime-smoke
 ```bash
 bash tests/e2e/cli-smoke.sh --binary "$PWD/target/release/tmux"
 bash tests/e2e/run-pty.sh --binary "$PWD/target/release/tmux"
+bash tests/e2e/control-disconnect.sh --binary "$PWD/target/release/tmux"
 ```
 
 CLI smoke 精确断言：`tmux next-3.9\n`、`$0 port-smoke 1 0\n`、
@@ -180,6 +192,15 @@ wall limit 约束。适配器只接受固定源 SHA-256 及唯一原同步块，
 format string、background/wait、`actual_name` 与 `expected_name` 比较、递归、其他等待和断言
 均保持不变。这是测试同步纠正，不是产品算法或超时策略变更，也不把既有 `tty-keys` TIMEOUT
 记录改写为 PASS。
+
+`prompt-words-history.sh` 也有单独授权的 disposable-copy 适配：原先发送 Escape 后立即进入下一次
+M-r，终端可把相邻字节解为 Meta-Escape 和普通 r，得到 `show-r`。debug/release/固定 C 在受控
+合批下都能出现这一结果，因此不改产品解码。适配器只在该唯一位置临时设置正常 status marker，
+发送原 Escape，并等待 marker 可见且旧 `(word)` prompt 不可见，再恢复原 status format。
+等待窗口为2秒，每次 capture 最多0.5秒（另有0.1秒终止宽限），status 查询/修改各最多1秒；
+原 case 的总超时、按键集合、history/结果断言及其他固定等待均不变。工具通过 PATH 调用。
+原文件 SHA 与唯一同步块必须匹配，已适配或其他形状在写入前拒绝；反向替换可逐字节恢复原文。
+每次记录 `prompt-history-adaptation.log`，不修改冻结来源或覆盖首次失败。
 
 `upstream/partition_cases.py` 表中的三个最慢 case 仍各占 151 项中的一个原始 case
 identity，但它们不是未经修改直接执行的上游脚本。source manifest 校验和复制完成后，
