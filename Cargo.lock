@@ -99,6 +99,7 @@ name = "soma"
 version = "0.1.0"
 dependencies = [
  "c2rust-bitfields",
+ "signal-hook-registry",
  "tokio",
 ]
 

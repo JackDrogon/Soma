@@ -35,23 +35,23 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type tmuxproc;
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[link_name = "soma_legacy_bufferevent_get_output"]
+    #[link_name = "soma_bufferevent_get_output"]
     unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_legacy_bufferevent_enable"]
+    #[link_name = "soma_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_bufferevent_disable"]
+    #[link_name = "soma_bufferevent_disable"]
     unsafe fn bufferevent_disable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_bufferevent_new"]
+    #[link_name = "soma_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,

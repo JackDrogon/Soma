@@ -25,15 +25,15 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type options_entry;
     pub type tmuxproc;
-    #[link_name = "soma_legacy_event_reinit"]
+    #[link_name = "soma_event_reinit"]
     unsafe fn event_reinit(base: *mut event_base) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -131,6 +131,8 @@ use crate::libc_bindings::{
     socket, strlcpy, strerror, strsignal, time, umask, unlink, waitpid,
 };
 use crate::src::proc::{proc_activate_signals, proc_prepare_signals};
+#[cfg(feature = "tokio-backend")]
+use crate::src::proc::proc_set_original_signal_mask;
 pub use crate::libc_bindings::{
     _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __CONST_SOCKADDR_ARG,
     __SOCKADDR_ARG, __blksize_t, __blkcnt_t, __builtin_va_list, __dev_t, __gid_t,
@@ -143,7 +145,7 @@ pub use crate::libc_bindings::{
     sockaddr_ns, sockaddr_storage, sockaddr_un, sockaddr_x25, socklen_t, speed_t, stat,
     tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_1,
     termios_output_speed as C2Rust_Unnamed_0, time_t, timespec, timeval, u_char, u_int,
-    AF_UNIX, EAGAIN, ECHILD, ECONNABORTED, EINTR, EMFILE, ENAMETOOLONG, ENFILE, PF_LOCAL,
+    AF_UNIX, EAGAIN, ECHILD, ECONNABORTED, EINTR, EINVAL, EMFILE, ENAMETOOLONG, ENFILE, PF_LOCAL,
     PF_UNIX, S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IRWXU, S_IXGRP, S_IXOTH,
     S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2,
     SIG_BLOCK, SIG_SETMASK, WAIT_ANY, WNOHANG, WUNTRACED, __S_IEXEC, __S_IREAD, __S_IWRITE,
@@ -1438,10 +1440,14 @@ pub unsafe extern "C" fn server_start(
         tv_sec: 3600 as __time_t,
         tv_usec: 0,
     };
-    sigfillset(&raw mut set);
-    sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset);
+    #[cfg(not(feature = "tokio-backend"))]
+    {
+        sigfillset(&raw mut set);
+        sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset);
+    }
     if !flags & CLIENT_NOFORK as uint64_t != 0 {
         if proc_fork_and_daemon(&raw mut fd) != 0 as ::core::ffi::c_int {
+            #[cfg(not(feature = "tokio-backend"))]
             sigprocmask(
                 SIG_SETMASK,
                 &raw mut oldset,
@@ -1452,16 +1458,38 @@ pub unsafe extern "C" fn server_start(
     }
     proc_clear_signals(client, 0 as ::core::ffi::c_int);
     server_client_flags = flags;
+    #[cfg(not(feature = "tokio-backend"))]
     if event_reinit(base) != 0 as ::core::ffi::c_int {
         fatalx(b"event_reinit failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
+    #[cfg(feature = "tokio-backend")]
+    if let Err(error) = crate::runtime::selected_backend::start() {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"starting Tokio server backend failed\0".as_ptr()
+            as *const ::core::ffi::c_char);
+    }
     server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
+    #[cfg(feature = "tokio-backend")]
+    proc_set_original_signal_mask(
+        server_proc as *mut crate::src::proc::tmuxproc,
+        crate::runtime::bootstrap::original_mask()
+            .expect("Tokio server created outside bootstrap signal guard"),
+    );
     proc_prepare_signals(
         server_proc as *mut crate::src::proc::tmuxproc,
         Some(server_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
     proc_activate_signals(server_proc as *mut crate::src::proc::tmuxproc);
+    #[cfg(feature = "tokio-backend")]
+    server_signal(SIGCHLD);
+    #[cfg(not(feature = "tokio-backend"))]
     sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+    #[cfg(feature = "tokio-backend")]
+    if let Err(error) = crate::runtime::bootstrap::restore_signals() {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"restoring Tokio server signals failed\0".as_ptr()
+            as *const ::core::ffi::c_char);
+    }
     if log_get_level() > 1 as ::core::ffi::c_int {
         tty_create_log();
     }
@@ -1532,7 +1560,7 @@ pub unsafe extern "C" fn server_start(
     );
     job_kill_all();
     prompt_save_history();
-    crate::runtime::legacy::shutdown();
+    crate::runtime::selected_backend::shutdown();
     exit(0 as ::core::ffi::c_int);
 }
 unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {

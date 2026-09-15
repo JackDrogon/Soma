@@ -25,19 +25,19 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    #[link_name = "soma_legacy_evbuffer_new"]
+    #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_legacy_evbuffer_free"]
+    #[link_name = "soma_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_legacy_evbuffer_add_printf"]
+    #[link_name = "soma_evbuffer_add_printf"]
     unsafe fn evbuffer_add_printf(
         buf: *mut evbuffer,
         fmt: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_pullup"]
+    #[link_name = "soma_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,

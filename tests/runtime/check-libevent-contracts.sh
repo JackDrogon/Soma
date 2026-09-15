@@ -10,20 +10,22 @@ LIBEVENT_PREFIX=/home/linuxbrew/.linuxbrew/Cellar/libevent/2.1.13
 
 usage() {
     cat >&2 <<'EOF'
-usage: tests/runtime/check-libevent-contracts.sh [--reactor-suite | --buffer-suite] [--observe] [--run-root PATH]
+usage: tests/runtime/check-libevent-contracts.sh [--reactor-suite | --buffer-suite | --signal-suite] [--observe] [--run-root PATH]
 
 Compiles and runs the fixed libevent 2.1.13 C behavior probes in a private
 bwrap sandbox. Each probe has its own deadline, and two independent runs must
 produce identical logical traces. Normal mode also compares the trace with the
 checked-in fixture. --reactor-suite selects the fixed WP4 reference fixture;
---buffer-suite selects the fixed WP5 pure-buffer fixture. --observe is only
-for collecting a new native baseline.
+--buffer-suite selects the fixed WP5 pure-buffer fixture; --signal-suite
+selects the fixed WP7 native signal fixture. --observe is only for collecting
+a new native baseline.
 EOF
 }
 
 observe=0
 reactor_suite=0
 buffer_suite=0
+signal_suite=0
 run_root=
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -33,6 +35,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --buffer-suite)
             buffer_suite=1
+            shift
+            ;;
+        --signal-suite)
+            signal_suite=1
             shift
             ;;
         --observe)
@@ -55,8 +61,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ $reactor_suite -eq 1 && $buffer_suite -eq 1 ]]; then
-    printf 'ERROR: --reactor-suite and --buffer-suite are mutually exclusive\n' >&2
+if ((reactor_suite + buffer_suite + signal_suite > 1)); then
+    printf 'ERROR: --reactor-suite, --buffer-suite, and --signal-suite are mutually exclusive\n' >&2
     usage
     exit 2
 fi
@@ -75,6 +81,11 @@ elif [[ $buffer_suite -eq 1 ]]; then
     EXPECTED_TRACE="$SOMA_TEST_ROOT/tests/fixtures/buffer-contracts.expected"
     run_prefix=soma-libevent-buffer-contracts
     contract_label='libevent buffer contracts'
+elif [[ $signal_suite -eq 1 ]]; then
+    PROBE_SOURCE="$SOMA_TEST_ROOT/tests/fixtures/signal_contract.c"
+    EXPECTED_TRACE="$SOMA_TEST_ROOT/tests/fixtures/signal-contracts.expected"
+    run_prefix=wp7-native-signal
+    contract_label='libevent native signal contracts'
 fi
 
 sandbox_require_tools || exit $?

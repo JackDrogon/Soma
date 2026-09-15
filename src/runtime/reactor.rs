@@ -25,7 +25,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-//! Isolated Tokio event host. Production continues to use `runtime::legacy`.
+//! Tokio event host used when the compile-time backend feature selects it.
 
 use std::cell::RefCell;
 #[cfg(test)]
@@ -35,6 +35,7 @@ use std::future::{Future, poll_fn};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
+use std::rc::{Rc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -45,9 +46,14 @@ use tokio::io::Interest;
 use tokio::runtime::Runtime;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use crate::libc_bindings::{__errno_location, ENOMEM, iovec, readv, write};
+use crate::libc_bindings::{
+    __errno_location, ENOMEM, EOVERFLOW, SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1,
+    SIGUSR2, SIGWINCH, iovec, readv, write,
+};
 use crate::runtime::{EventCallback, EventToken, build_current_thread, event};
 
+use super::fd::{FdClass, ImmediateKind, classify};
+use super::signal::SignalReceiver;
 use super::slots::TokenSlots;
 
 pub(super) const EV_TIMEOUT: c_short = 0x01;
@@ -57,6 +63,9 @@ pub(super) const EV_SIGNAL: c_short = 0x08;
 pub(super) const EV_PERSIST: c_short = 0x10;
 
 const IO_EVENTS: c_short = EV_READ | EV_WRITE;
+const ROLE_SIGNALS: [c_int; 8] = [
+    SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGTERM, SIGCHLD, SIGCONT, SIGWINCH,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum WaitMode {
@@ -71,9 +80,17 @@ pub(super) enum LoopOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum IoDirection {
+pub(crate) enum IoDirection {
     Read,
     Write,
+}
+
+#[derive(Debug)]
+pub(crate) enum IoAttempt<T> {
+    NoReadiness,
+    WouldBlock,
+    Ready(T),
+    Error(io::Error),
 }
 
 /// A borrowed descriptor identity. Dropping it never closes the descriptor.
@@ -82,7 +99,7 @@ pub(super) enum IoDirection {
 /// `arm` until `before_fd_change` returns, and must call that gateway before
 /// close, dup-overwrite, or ownership transfer.
 #[derive(Debug)]
-pub(super) struct RawFdRef(RawFd);
+pub(crate) struct RawFdRef(RawFd);
 
 impl AsRawFd for RawFdRef {
     fn as_raw_fd(&self) -> RawFd {
@@ -138,13 +155,14 @@ struct TimerState {
 struct EventState {
     config: EventConfig,
     revision: u64,
+    retained_registration: Option<u64>,
     io_pending: bool,
     signal_pending: bool,
     timer: Option<TimerState>,
     queued_mask: c_short,
-    queued_calls: c_short,
+    queued_calls: usize,
     inflight_mask: c_short,
-    inflight_calls: c_short,
+    inflight_calls: usize,
     once: bool,
 }
 
@@ -153,6 +171,7 @@ impl EventState {
         Self {
             config,
             revision: 1,
+            retained_registration: None,
             io_pending: false,
             signal_pending: false,
             timer: None,
@@ -189,22 +208,63 @@ enum FdBinding {
         revision: u64,
         interests: c_short,
     },
+    Retained(EventToken),
     QueuedHold(EventToken),
     DispatchHold(EventToken),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IdleBindingSnapshot {
+    MissingRegistration,
+    MissingBinding,
+    Pending { revision: u64, interests: c_short },
+    Retained,
+    QueuedHold,
+    DispatchHold,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum IdleSnapshot {
+    MissingEvent {
+        token: EventToken,
+        captured_now: Option<Instant>,
+        ready_contains: bool,
+    },
+    Event {
+        token: EventToken,
+        revision: u64,
+        queued_mask: c_short,
+        io_pending: bool,
+        timer_pending: bool,
+        timer_deadline: Option<Instant>,
+        captured_now: Option<Instant>,
+        timer_due: bool,
+        ready_contains: bool,
+        binding: IdleBindingSnapshot,
+    },
 }
 
 impl FdBinding {
     fn token(&self) -> EventToken {
         match *self {
-            Self::Pending { token, .. } | Self::QueuedHold(token) | Self::DispatchHold(token) => {
-                token
-            }
+            Self::Pending { token, .. }
+            | Self::Retained(token)
+            | Self::QueuedHold(token)
+            | Self::DispatchHold(token) => token,
         }
     }
 }
 
+enum FdSource {
+    Pollable(AsyncFd<RawFdRef>),
+    Immediate { fd: RawFdRef, kind: ImmediateKind },
+}
+
 struct FdRegistration {
-    io: AsyncFd<RawFdRef>,
+    id: u64,
+    source: FdSource,
     bindings: Vec<FdBinding>,
 }
 
@@ -216,15 +276,32 @@ struct PreparedFdBinding {
     registration: Option<FdRegistration>,
 }
 
+#[derive(Debug)]
+pub(super) struct RegistrationLease {
+    core: Weak<RefCell<HostCore>>,
+    fd: RawFd,
+    registration_id: u64,
+    owners: [EventToken; 2],
+}
+
 struct PreparedPersistentTimerRearm {
     revision: u64,
     deadline: Instant,
     binding: Option<PreparedFdBinding>,
 }
 
+struct RoleSignalSource {
+    signum: c_int,
+    receiver: SignalReceiver,
+}
+
 impl FdRegistration {
-    fn new(io: AsyncFd<RawFdRef>, bindings: Vec<FdBinding>) -> Self {
-        Self { io, bindings }
+    fn new(id: u64, source: FdSource, bindings: Vec<FdBinding>) -> Self {
+        Self {
+            id,
+            source,
+            bindings,
+        }
     }
 
     fn watches(&self, interest: c_short) -> bool {
@@ -254,21 +331,49 @@ impl FdRegistration {
         }
         true
     }
+
+    fn authorizes(&self, token: EventToken, direction: c_short) -> bool {
+        self.bindings.iter().any(|binding| match *binding {
+            FdBinding::Pending {
+                token: bound,
+                interests,
+                ..
+            } => bound == token && interests & direction != 0,
+            FdBinding::QueuedHold(bound) | FdBinding::DispatchHold(bound) => bound == token,
+            FdBinding::Retained(_) => false,
+        })
+    }
+}
+
+impl Drop for RegistrationLease {
+    fn drop(&mut self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        core.borrow_mut()
+            .release_retained_registration(self.fd, self.registration_id, self.owners);
+    }
 }
 
 #[derive(Default)]
 struct HostCore {
     events: TokenSlots<EventState>,
     registrations: HashMap<RawFd, FdRegistration>,
+    last_registration_id: u64,
     ready: VecDeque<EventToken>,
-    activations: Vec<(EventToken, u64, c_short)>,
+    activations: Vec<(EventToken, u64, c_short, usize)>,
     timers: Vec<(Instant, EventToken, u64)>,
+    role_signals: Option<Vec<RoleSignalSource>>,
     in_loop: bool,
     turn_now: Option<Instant>,
     #[cfg(test)]
     fail_next_capacity: Cell<bool>,
     #[cfg(test)]
     before_yield: Option<Box<dyn FnOnce()>>,
+    #[cfg(test)]
+    idle_snapshot_token: Option<EventToken>,
+    #[cfg(test)]
+    last_idle_snapshot: Option<IdleSnapshot>,
 }
 
 impl HostCore {
@@ -314,6 +419,7 @@ impl HostCore {
             registration,
         } = prepared;
         if let Some(registration) = registration {
+            self.last_registration_id = registration.id;
             self.registrations.insert(fd, registration);
             return;
         }
@@ -355,11 +461,47 @@ impl HostCore {
         }
         event.queued_mask = mask;
         event.queued_calls = if event.config.events & EV_SIGNAL != 0 {
-            calls.max(0)
+            calls.max(0) as usize
         } else {
             1
         };
         self.ready.push_back(token);
+        Ok(())
+    }
+
+    fn queue_counted_delivery(
+        &mut self,
+        token: EventToken,
+        revision: u64,
+        calls: usize,
+    ) -> io::Result<()> {
+        if calls == 0 {
+            return Ok(());
+        }
+        let event = self.event(token)?;
+        if event.revision != revision || !event.signal_pending {
+            return Ok(());
+        }
+
+        let already_queued = event.queued_mask != 0;
+        let merged_calls = if already_queued {
+            event
+                .queued_calls
+                .checked_add(calls)
+                .ok_or_else(delivery_count_overflow)?
+        } else {
+            calls
+        };
+        if !already_queued && self.ready.len() == self.ready.capacity() {
+            return Err(out_of_memory());
+        }
+
+        let event = self.event_mut(token)?;
+        event.queued_mask |= EV_SIGNAL;
+        event.queued_calls = merged_calls;
+        if !already_queued {
+            self.ready.push_back(token);
+        }
         Ok(())
     }
 
@@ -394,11 +536,22 @@ impl HostCore {
         self.queue_activation(token, EV_TIMEOUT, 1)
     }
 
-    fn remove_bindings(&mut self, fd: RawFd, token: EventToken) {
+    fn release_io_binding(&mut self, fd: RawFd, token: EventToken, retain: bool) {
         let Some(registration) = self.registrations.get_mut(&fd) else {
             return;
         };
-        registration.bindings.retain(|binding| binding.token() != token);
+        let Some(index) = registration
+            .bindings
+            .iter()
+            .position(|binding| binding.token() == token)
+        else {
+            return;
+        };
+        if retain {
+            registration.bindings[index] = FdBinding::Retained(token);
+        } else {
+            registration.bindings.remove(index);
+        }
         if registration.bindings.is_empty() {
             self.registrations.remove(&fd);
         }
@@ -431,12 +584,23 @@ impl HostCore {
     }
 
     fn release_dispatch_hold(&mut self, fd: RawFd, token: EventToken) {
+        let retained_registration = self
+            .events
+            .get(token)
+            .and_then(|event| event.retained_registration);
         let Some(registration) = self.registrations.get_mut(&fd) else {
             return;
         };
-        registration.bindings.retain(|binding| {
-            !matches!(binding, FdBinding::DispatchHold(held) if *held == token)
-        });
+        let Some(index) = registration.bindings.iter().position(
+            |binding| matches!(binding, FdBinding::DispatchHold(held) if *held == token),
+        ) else {
+            return;
+        };
+        if retained_registration == Some(registration.id) {
+            registration.bindings[index] = FdBinding::Retained(token);
+        } else {
+            registration.bindings.remove(index);
+        }
         if registration.bindings.is_empty() {
             self.registrations.remove(&fd);
         }
@@ -454,6 +618,7 @@ impl HostCore {
         };
         let fd = event.config.fd;
         let has_io_config = event.config.events & IO_EVENTS != 0;
+        let retained_registration = event.retained_registration;
         event.io_pending = false;
         event.signal_pending = false;
         if let Some(timer) = event.timer.as_mut() {
@@ -463,7 +628,12 @@ impl HostCore {
         event.inflight_calls = 0;
         self.cancel_queued(token);
         if has_io_config {
-            self.remove_bindings(fd, token);
+            let retain = retained_registration.is_some_and(|id| {
+                self.registrations
+                    .get(&fd)
+                    .is_some_and(|registration| registration.id == id)
+            });
+            self.release_io_binding(fd, token, retain);
         }
     }
 
@@ -476,7 +646,15 @@ impl HostCore {
     }
 
     fn has_poll_sources(&self) -> bool {
-        !self.registrations.is_empty()
+        self.registrations
+            .values()
+            .any(|registration| registration.watches(IO_EVENTS))
+            || (self.role_signals.is_some()
+                && self.events.tokens().any(|token| {
+                    self.events
+                        .get(token)
+                        .is_some_and(|event| event.signal_pending)
+                }))
             || self
                 .events
                 .tokens()
@@ -487,12 +665,30 @@ impl HostCore {
                 })
     }
 
-    fn has_unwakeable_signal(&self) -> bool {
-        self.events.tokens().any(|token| {
+    fn signal_configuration_error(&self) -> Option<io::Error> {
+        let mut pending_signals = self.events.tokens().filter_map(|token| {
             self.events
                 .get(token)
-                .is_some_and(|event| event.signal_pending)
-        })
+                .and_then(|event| event.signal_pending.then_some(event.config.fd))
+        });
+        let first = pending_signals.next()?;
+        let Some(sources) = self.role_signals.as_ref() else {
+            return Some(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "role signal receivers are not installed",
+            ));
+        };
+        if std::iter::once(first)
+            .chain(pending_signals)
+            .all(|signum| sources.iter().any(|source| source.signum == signum))
+        {
+            None
+        } else {
+            Some(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "signal event is outside the installed tmux role set",
+            ))
+        }
     }
 
     fn shutdown(&mut self) {
@@ -501,23 +697,134 @@ impl HostCore {
         self.activations.clear();
         self.timers.clear();
         while self.events.take_next().is_some() {}
+        drop(self.role_signals.take());
+    }
+
+    fn release_retained_registration(
+        &mut self,
+        fd: RawFd,
+        registration_id: u64,
+        owners: [EventToken; 2],
+    ) {
+        for token in owners {
+            if self
+                .events
+                .get(token)
+                .is_some_and(|event| event.retained_registration == Some(registration_id))
+            {
+                self.events
+                    .get_mut(token)
+                    .expect("checked retained event disappeared")
+                    .retained_registration = None;
+            }
+        }
+
+        let Some(registration) = self.registrations.get_mut(&fd) else {
+            return;
+        };
+        if registration.id != registration_id {
+            return;
+        }
+        registration.bindings.retain(|binding| {
+            !matches!(binding, FdBinding::Retained(token) if owners.contains(token))
+        });
+        if registration.bindings.is_empty() {
+            self.registrations.remove(&fd);
+        }
+    }
+
+    fn stop_io_interest(&mut self, fd: RawFd, token: EventToken) {
+        let Some(retained_registration) = self
+            .events
+            .get(token)
+            .map(|event| event.retained_registration)
+        else {
+            return;
+        };
+        let retain = retained_registration.is_some_and(|id| {
+            self.registrations
+                .get(&fd)
+                .is_some_and(|registration| registration.id == id)
+        });
+        self.events
+            .get_mut(token)
+            .expect("checked I/O event disappeared")
+            .io_pending = false;
+        self.cancel_queued(token);
+        self.release_io_binding(fd, token, retain);
+    }
+
+    #[cfg(test)]
+    fn capture_idle_snapshot(&mut self) {
+        let Some(token) = self.idle_snapshot_token else {
+            return;
+        };
+        let captured_now = self.turn_now;
+        let ready_contains = self.ready.contains(&token);
+        let Some(event) = self.events.get(token) else {
+            self.last_idle_snapshot = Some(IdleSnapshot::MissingEvent {
+                token,
+                captured_now,
+                ready_contains,
+            });
+            return;
+        };
+        let timer_pending = event.timer.as_ref().is_some_and(|timer| timer.pending);
+        let timer_deadline = event.timer.as_ref().map(|timer| timer.deadline);
+        let timer_due = timer_pending
+            && captured_now
+                .zip(timer_deadline)
+                .is_some_and(|(now, deadline)| deadline <= now);
+        let binding = match self.registrations.get(&event.config.fd) {
+            None => IdleBindingSnapshot::MissingRegistration,
+            Some(registration) => match registration
+                .bindings
+                .iter()
+                .find(|binding| binding.token() == token)
+            {
+                None => IdleBindingSnapshot::MissingBinding,
+                Some(FdBinding::Pending {
+                    revision,
+                    interests,
+                    ..
+                }) => IdleBindingSnapshot::Pending {
+                    revision: *revision,
+                    interests: *interests,
+                },
+                Some(FdBinding::Retained(_)) => IdleBindingSnapshot::Retained,
+                Some(FdBinding::QueuedHold(_)) => IdleBindingSnapshot::QueuedHold,
+                Some(FdBinding::DispatchHold(_)) => IdleBindingSnapshot::DispatchHold,
+            },
+        };
+        self.last_idle_snapshot = Some(IdleSnapshot::Event {
+            token,
+            revision: event.revision,
+            queued_mask: event.queued_mask,
+            io_pending: event.io_pending,
+            timer_pending,
+            timer_deadline,
+            captured_now,
+            timer_due,
+            ready_contains,
+            binding,
+        });
     }
 }
 
-/// Isolated, synchronous-dispatch host for WP4 component tests.
+/// Isolated, synchronous-dispatch host for Tokio migration components.
 ///
-/// It owns one current-thread runtime outside all C-allocated PODs. It does not
-/// install OS signal watchers; `EV_SIGNAL` is supported only as counted manual
-/// activation state until WP7.
+/// It owns one current-thread runtime and optional process-role signal receivers
+/// outside all C-allocated PODs. Production does not use this host yet.
 pub(super) struct EventHost {
-    core: RefCell<HostCore>,
+    core: Rc<RefCell<HostCore>>,
     runtime: Runtime,
 }
 
 impl EventHost {
     pub(super) fn new() -> io::Result<Self> {
+        let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
         Ok(Self {
-            core: RefCell::new(HostCore::default()),
+            core,
             runtime: build_current_thread()?,
         })
     }
@@ -531,10 +838,44 @@ impl EventHost {
             .enable_time()
             .start_paused(true)
             .build()?;
-        Ok(Self {
-            core: RefCell::new(HostCore::default()),
-            runtime,
-        })
+        let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
+        Ok(Self { core, runtime })
+    }
+
+    /// Installs the fixed tmux role signal sources in this host's runtime.
+    ///
+    /// Production must call this exactly once after the final daemon fork and
+    /// before blocking on signal events. Dropping the host unregisters this
+    /// component's delivery counters; it does not restore OS signal dispositions.
+    pub(super) fn install_role_signals(&self) -> io::Result<()> {
+        {
+            let core = self.core.borrow();
+            if core.role_signals.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "role signal receivers are already installed",
+                ));
+            }
+            if core.in_loop {
+                return Err(io::Error::other(
+                    "role signal receivers cannot be installed inside the event loop",
+                ));
+            }
+        }
+
+        let mut sources = Vec::new();
+        sources
+            .try_reserve_exact(ROLE_SIGNALS.len())
+            .map_err(|_| out_of_memory())?;
+        let _entered = self.runtime.enter();
+        for signum in ROLE_SIGNALS {
+            sources.push(RoleSignalSource {
+                signum,
+                receiver: SignalReceiver::new(signum)?,
+            });
+        }
+        self.core.borrow_mut().role_signals = Some(sources);
+        Ok(())
     }
 
     /// Assigns callback and source metadata to an event owner.
@@ -585,6 +926,111 @@ impl EventHost {
         self.arm_token(owner.token, timeout)
     }
 
+    pub(super) fn retain_registration(
+        &self,
+        fd: RawFd,
+        owners: [EventToken; 2],
+    ) -> io::Result<RegistrationLease> {
+        if owners[0] == owners[1] {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "retained read and write owners must be distinct",
+            ));
+        }
+
+        {
+            let core = self.core.borrow();
+            for (token, direction) in owners.into_iter().zip([EV_READ, EV_WRITE]) {
+                let event = core.event(token)?;
+                if event.config.fd != fd || event.config.events & direction == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "retained owner does not match the FD and I/O direction",
+                    ));
+                }
+                if event.retained_registration.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "event owner already has a retained registration",
+                    ));
+                }
+                if core.registrations.get(&fd).is_some_and(|registration| {
+                    registration
+                        .bindings
+                        .iter()
+                        .any(|binding| binding.token() == token)
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "event owner already has an FD binding",
+                    ));
+                }
+            }
+        }
+
+        let needs_registration = !self.core.borrow().registrations.contains_key(&fd);
+        let prepared = if needs_registration {
+            self.core.borrow().fail_capacity_if_requested()?;
+            let mut bindings = Vec::new();
+            bindings.try_reserve_exact(2).map_err(|_| out_of_memory())?;
+            bindings.extend(owners.into_iter().map(FdBinding::Retained));
+            self.core
+                .borrow_mut()
+                .registrations
+                .try_reserve(1)
+                .map_err(|_| out_of_memory())?;
+            let id = self
+                .core
+                .borrow()
+                .last_registration_id
+                .checked_add(1)
+                .ok_or_else(registration_id_exhausted)?;
+            Some(FdRegistration::new(id, self.create_fd_source(fd)?, bindings))
+        } else {
+            self.core.borrow().fail_capacity_if_requested()?;
+            self.core
+                .borrow_mut()
+                .registrations
+                .get_mut(&fd)
+                .expect("checked registration disappeared")
+                .bindings
+                .try_reserve_exact(2)
+                .map_err(|_| out_of_memory())?;
+            None
+        };
+
+        let registration_id = {
+            let mut core = self.core.borrow_mut();
+            if let Some(registration) = prepared {
+                let id = registration.id;
+                core.last_registration_id = id;
+                core.registrations.insert(fd, registration);
+                id
+            } else {
+                let registration = core
+                    .registrations
+                    .get_mut(&fd)
+                    .expect("retained registration disappeared");
+                registration
+                    .bindings
+                    .extend(owners.into_iter().map(FdBinding::Retained));
+                registration.id
+            }
+        };
+
+        let mut core = self.core.borrow_mut();
+        for token in owners {
+            core.event_mut(token)?.retained_registration = Some(registration_id);
+        }
+        drop(core);
+        Ok(RegistrationLease {
+            core: Rc::downgrade(&self.core),
+            fd,
+            registration_id,
+            owners,
+        })
+    }
+
     fn prepare_fd_binding(
         &self,
         fd: RawFd,
@@ -619,11 +1065,13 @@ impl EventHost {
                 .registrations
                 .try_reserve(1)
                 .map_err(|_| out_of_memory())?;
-            let _entered = self.runtime.enter();
-            Some(FdRegistration::new(
-                AsyncFd::new(RawFdRef(fd))?,
-                bindings,
-            ))
+            let id = self
+                .core
+                .borrow()
+                .last_registration_id
+                .checked_add(1)
+                .ok_or_else(registration_id_exhausted)?;
+            Some(FdRegistration::new(id, self.create_fd_source(fd)?, bindings))
         } else {
             if needs_binding {
                 self.core.borrow().fail_capacity_if_requested()?;
@@ -646,6 +1094,19 @@ impl EventHost {
             interests,
             registration,
         })
+    }
+
+    fn create_fd_source(&self, fd: RawFd) -> io::Result<FdSource> {
+        match classify(fd)? {
+            FdClass::Pollable => {
+                let _entered = self.runtime.enter();
+                Ok(FdSource::Pollable(AsyncFd::new(RawFdRef(fd))?))
+            }
+            FdClass::Immediate(kind) => Ok(FdSource::Immediate {
+                fd: RawFdRef(fd),
+                kind,
+            }),
+        }
     }
 
     fn arm_token(&self, token: EventToken, timeout: Option<Duration>) -> io::Result<()> {
@@ -818,6 +1279,7 @@ impl EventHost {
             if let Some(timer) = event.timer.as_mut() {
                 timer.pending = false;
             }
+            event.retained_registration = None;
             event.queued_mask = 0;
             event.queued_calls = 0;
             event.inflight_mask = 0;
@@ -832,39 +1294,102 @@ impl EventHost {
         Ok(())
     }
 
-    /// Runs one real syscall against the registered descriptor and direction.
+    pub(super) fn shutdown(&self) {
+        self.core.borrow_mut().shutdown();
+    }
+
+    pub(super) fn has_pending_sources(&self) -> bool {
+        let core = self.core.borrow();
+        !core.ready.is_empty() || core.has_poll_sources()
+    }
+
+    /// Runs one real syscall against the owner's registered descriptor and direction.
     ///
-    /// The operation must use the supplied `RawFdRef` for that direction. In
-    /// particular, it must not fabricate `WouldBlock`: Tokio clears cached
-    /// readiness only when the actual syscall returns that error.
+    /// The operation must use the supplied `RawFdRef` for exactly one syscall in
+    /// `direction`. It must not fabricate `WouldBlock`: Tokio clears only that
+    /// direction's cached readiness when the actual syscall returns it. Because
+    /// the host core is borrowed during the operation, the closure must not run a
+    /// parser, drain an application buffer, transfer or replace an FD, mutate the
+    /// host, rearm an event, or invoke a business callback. Caller continuation
+    /// runs only after the core borrow has ended.
+    ///
+    /// The outer error is reserved for owner/registration contract failures.
+    /// Actual syscall results, including EOF, partial progress, and fatal errors,
+    /// are represented by `IoAttempt`.
     pub(super) fn try_io<R>(
         &self,
         owner: &event,
         direction: IoDirection,
         operation: impl FnOnce(&RawFdRef) -> io::Result<R>,
-    ) -> io::Result<R> {
-        let core = self.core.borrow();
-        let fd = core.event(owner.token)?.config.fd;
-        let registration = core.registrations.get(&fd).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotConnected, "event FD is not registered")
-        })?;
-        if !registration
-            .bindings
-            .iter()
-            .any(|binding| binding.token() == owner.token)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "event FD binding is not registered",
-            ));
+    ) -> io::Result<IoAttempt<R>> {
+        enum SourceAttempt<T> {
+            Pollable(io::Result<T>, bool),
+            Immediate(io::Result<T>),
         }
-        registration.io.try_io(
-            match direction {
-                IoDirection::Read => Interest::READABLE,
-                IoDirection::Write => Interest::WRITABLE,
-            },
-            operation,
-        )
+
+        let (fd, result) = {
+            let core = self.core.borrow();
+            let event = core.event(owner.token)?;
+            let (configured_event, interest) = match direction {
+                IoDirection::Read => (EV_READ, Interest::READABLE),
+                IoDirection::Write => (EV_WRITE, Interest::WRITABLE),
+            };
+            if event.config.events & configured_event == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "I/O direction is not configured for event owner",
+                ));
+            }
+
+            let registration = core.registrations.get(&event.config.fd).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotConnected, "event FD is not registered")
+            })?;
+            if !registration.authorizes(owner.token, configured_event) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "event FD binding is not armed",
+                ));
+            }
+            let result = match &registration.source {
+                FdSource::Pollable(io) => {
+                    let mut operation_called = false;
+                    let result = io.try_io(interest, |fd| {
+                        operation_called = true;
+                        operation(fd)
+                    });
+                    SourceAttempt::Pollable(result, operation_called)
+                }
+                FdSource::Immediate { fd, kind: _ } => {
+                    SourceAttempt::Immediate(operation(fd))
+                }
+            };
+            (event.config.fd, result)
+        };
+
+        Ok(match result {
+            SourceAttempt::Pollable(Ok(value), _) | SourceAttempt::Immediate(Ok(value)) => {
+                IoAttempt::Ready(value)
+            }
+            SourceAttempt::Pollable(Err(error), true)
+                if error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                IoAttempt::WouldBlock
+            }
+            SourceAttempt::Pollable(Err(error), false)
+                if error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                IoAttempt::NoReadiness
+            }
+            SourceAttempt::Immediate(Err(error))
+                if error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                self.core.borrow_mut().stop_io_interest(fd, owner.token);
+                IoAttempt::Error(error)
+            }
+            SourceAttempt::Pollable(Err(error), _) | SourceAttempt::Immediate(Err(error)) => {
+                IoAttempt::Error(error)
+            }
+        })
     }
 
     pub(super) fn event_loop(&self, mode: WaitMode) -> io::Result<LoopOutcome> {
@@ -882,6 +1407,13 @@ impl EventHost {
             Err(error) => Err(error),
         };
         let mut core = self.core.borrow_mut();
+        #[cfg(test)]
+        if result
+            .as_ref()
+            .is_ok_and(|outcome| *outcome == LoopOutcome::Idle)
+        {
+            core.capture_idle_snapshot();
+        }
         core.turn_now = None;
         core.in_loop = false;
         result
@@ -1073,7 +1605,7 @@ impl EventHost {
                 let Some(event) = core.events.get_mut(token) else {
                     break;
                 };
-                if event.inflight_calls <= 0 {
+                if event.inflight_calls == 0 {
                     event.inflight_mask = 0;
                     break;
                 }
@@ -1104,9 +1636,31 @@ impl EventHost {
     }
 
     #[cfg(test)]
-    fn live_counts(&self) -> (usize, usize, usize) {
+    pub(super) fn live_counts(&self) -> (usize, usize, usize) {
         let core = self.core.borrow();
         (core.events.len(), core.registrations.len(), core.ready.len())
+    }
+
+    #[cfg(test)]
+    fn registration_binding_count_for_test(&self, fd: RawFd) -> usize {
+        self.core
+            .borrow()
+            .registrations
+            .get(&fd)
+            .map_or(0, |registration| registration.bindings.len())
+    }
+
+    #[cfg(test)]
+    fn set_fd_source_immediate_for_test(&self, fd: RawFd, kind: ImmediateKind) {
+        self.core
+            .borrow_mut()
+            .registrations
+            .get_mut(&fd)
+            .expect("test registration disappeared")
+            .source = FdSource::Immediate {
+            fd: RawFdRef(fd),
+            kind,
+        };
     }
 
     #[cfg(test)]
@@ -1140,19 +1694,53 @@ impl EventHost {
     }
 
     #[cfg(test)]
+    pub(super) fn watch_idle_snapshot_for_test(&self, owner: &event) {
+        let mut core = self.core.borrow_mut();
+        core.idle_snapshot_token = Some(owner.token);
+        core.last_idle_snapshot = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_idle_snapshot_for_test(&self) -> Option<IdleSnapshot> {
+        self.core.borrow().last_idle_snapshot
+    }
+
+    #[cfg(test)]
+    fn role_signal_count_for_test(&self, signum: c_int) -> usize {
+        self.core
+            .borrow()
+            .role_signals
+            .as_ref()
+            .and_then(|sources| sources.iter().find(|source| source.signum == signum))
+            .map_or(0, |source| source.receiver.count_for_test())
+    }
+
+    #[cfg(test)]
+    fn set_role_signal_count_for_test(&self, signum: c_int, count: usize) {
+        self.core
+            .borrow()
+            .role_signals
+            .as_ref()
+            .and_then(|sources| sources.iter().find(|source| source.signum == signum))
+            .expect("role signal receiver is not installed")
+            .receiver
+            .set_count_for_test(count);
+    }
+
+    #[cfg(test)]
     fn advance_for_test(&self, duration: Duration) {
         self.runtime.block_on(tokio::time::advance(duration));
     }
 
     #[cfg(test)]
     fn shutdown_for_test(&self) {
-        self.core.borrow_mut().shutdown();
+        self.shutdown();
     }
 }
 
 impl Drop for EventHost {
     fn drop(&mut self) {
-        self.core.get_mut().shutdown();
+        self.core.borrow_mut().shutdown();
     }
 }
 
@@ -1213,11 +1801,8 @@ async fn wait_batch(core: &RefCell<HostCore>, mode: WaitMode) -> io::Result<()> 
     if !core.borrow().ready.is_empty() || mode == WaitMode::NonBlock {
         return Ok(());
     }
-    if core.borrow().has_unwakeable_signal() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "OS signal subscriptions are deferred to WP7",
-        ));
+    if let Some(error) = core.borrow().signal_configuration_error() {
+        return Err(error);
     }
     if !core.borrow().has_poll_sources() {
         return Ok(());
@@ -1235,11 +1820,14 @@ async fn pre_poll_sources(core: &RefCell<HostCore>) -> io::Result<()> {
     poll_fn(|cx| {
         let core = core.borrow();
         for registration in core.registrations.values() {
+            let FdSource::Pollable(io) = &registration.source else {
+                continue;
+            };
             if registration.watches(EV_READ) {
-                retain_poll_result(registration.io.poll_read_ready(cx))?;
+                retain_poll_result(io.poll_read_ready(cx))?;
             }
             if registration.watches(EV_WRITE) {
-                retain_poll_result(registration.io.poll_write_ready(cx))?;
+                retain_poll_result(io.poll_write_ready(cx))?;
             }
         }
         Poll::Ready(Ok(()))
@@ -1273,27 +1861,42 @@ fn scan_and_queue(core: &RefCell<HostCore>, cx: &mut Context<'_>) -> io::Result<
             ..
         } = &mut *core;
         for registration in registrations.values() {
-            let mut ready = 0;
-            if registration.watches(EV_READ) {
-                match registration.io.poll_read_ready(cx) {
-                    Poll::Ready(Ok(mut guard)) => {
-                        guard.retain_ready();
-                        ready |= EV_READ;
+            let mut ready = match &registration.source {
+                FdSource::Immediate { .. } => {
+                    let mut interests = 0;
+                    if registration.watches(EV_READ) {
+                        interests |= EV_READ;
                     }
-                    Poll::Ready(Err(error)) => return Err(error),
-                    Poll::Pending => {}
-                }
-            }
-            if registration.watches(EV_WRITE) {
-                match registration.io.poll_write_ready(cx) {
-                    Poll::Ready(Ok(mut guard)) => {
-                        guard.retain_ready();
-                        ready |= EV_WRITE;
+                    if registration.watches(EV_WRITE) {
+                        interests |= EV_WRITE;
                     }
-                    Poll::Ready(Err(error)) => return Err(error),
-                    Poll::Pending => {}
+                    interests
                 }
-            }
+                FdSource::Pollable(io) => {
+                    let mut ready = 0;
+                    if registration.watches(EV_READ) {
+                        match io.poll_read_ready(cx) {
+                            Poll::Ready(Ok(mut guard)) => {
+                                guard.retain_ready();
+                                ready |= EV_READ;
+                            }
+                            Poll::Ready(Err(error)) => return Err(error),
+                            Poll::Pending => {}
+                        }
+                    }
+                    if registration.watches(EV_WRITE) {
+                        match io.poll_write_ready(cx) {
+                            Poll::Ready(Ok(mut guard)) => {
+                                guard.retain_ready();
+                                ready |= EV_WRITE;
+                            }
+                            Poll::Ready(Err(error)) => return Err(error),
+                            Poll::Pending => {}
+                        }
+                    }
+                    ready
+                }
+            };
             if ready == 0 {
                 continue;
             }
@@ -1308,21 +1911,24 @@ fn scan_and_queue(core: &RefCell<HostCore>, cx: &mut Context<'_>) -> io::Result<
                 };
                 let mask = interests & ready;
                 if mask != 0 {
-                    activations.push((token, revision, mask));
+                    activations.push((token, revision, mask, 1));
                 }
             }
         }
     }
 
     for index in 0..core.activations.len() {
-        let (token, revision, mask) = core.activations[index];
+        let (token, revision, mask, calls) = core.activations[index];
         let current = core.events.get(token).is_some_and(|event| {
             event.revision == revision && mask & IO_EVENTS != 0 && event.io_pending
         });
         if current {
+            debug_assert_eq!(calls, 1);
             core.queue_activation(token, mask, 1)?;
         }
     }
+
+    scan_role_signals(&mut core, cx)?;
 
     core.timers.clear();
     {
@@ -1357,6 +1963,61 @@ fn scan_and_queue(core: &RefCell<HostCore>, cx: &mut Context<'_>) -> io::Result<
     Ok(!core.ready.is_empty())
 }
 
+fn scan_role_signals(core: &mut HostCore, cx: &mut Context<'_>) -> io::Result<()> {
+    let Some(sources) = core.role_signals.as_mut() else {
+        return Ok(());
+    };
+
+    let mut batches = [0_usize; ROLE_SIGNALS.len()];
+    let mut overflowed = false;
+    for (index, source) in sources.iter_mut().enumerate() {
+        let wake_ready = source.receiver.poll_ready(cx).is_ready();
+        let delivered = source.receiver.take_deliveries();
+        overflowed |= delivered.overflowed;
+        batches[index] = if source.signum == SIGCHLD {
+            usize::from(wake_ready)
+        } else {
+            delivered.count
+        };
+    }
+    if overflowed {
+        return Err(delivery_count_overflow());
+    }
+
+    core.activations.clear();
+    {
+        let HostCore {
+            events,
+            activations,
+            role_signals: Some(sources),
+            ..
+        } = core
+        else {
+            unreachable!("installed role signal sources disappeared")
+        };
+        for (source, calls) in sources.iter().zip(batches) {
+            if calls == 0 {
+                continue;
+            }
+            for token in events.tokens() {
+                let event = events.get(token).expect("signal token disappeared");
+                if event.config.fd == source.signum
+                    && event.config.events & EV_SIGNAL != 0
+                    && event.signal_pending
+                {
+                    activations.push((token, event.revision, EV_SIGNAL, calls));
+                }
+            }
+        }
+    }
+
+    for index in 0..core.activations.len() {
+        let (token, revision, _, calls) = core.activations[index];
+        core.queue_counted_delivery(token, revision, calls)?;
+    }
+    Ok(())
+}
+
 fn out_of_memory() -> io::Error {
     io::Error::from_raw_os_error(ENOMEM)
 }
@@ -1365,6 +2026,22 @@ fn revision_exhausted() -> io::Error {
     io::Error::other("event rearm revision exhausted")
 }
 
+fn registration_id_exhausted() -> io::Error {
+    io::Error::other("FD registration generation exhausted")
+}
+
+fn delivery_count_overflow() -> io::Error {
+    io::Error::from_raw_os_error(EOVERFLOW)
+}
+
 #[cfg(test)]
 #[path = "reactor_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reactor_fd_tests.rs"]
+mod fd_tests;
+
+#[cfg(test)]
+#[path = "reactor_signal_tests.rs"]
+mod signal_tests;

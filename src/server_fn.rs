@@ -25,7 +25,7 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type event_payload;
     pub type screen_write_citem;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,

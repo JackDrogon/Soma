@@ -23,19 +23,19 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_pending"]
+    #[link_name = "soma_event_pending"]
     unsafe fn event_pending(
         ev: *const event,
         events: ::core::ffi::c_short,
         tv: *mut timeval,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,

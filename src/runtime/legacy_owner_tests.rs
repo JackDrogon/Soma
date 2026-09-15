@@ -80,7 +80,7 @@ fn wp2b_real_owner_child() {
 }
 
 unsafe fn real_owner_lifecycles_reclaim_sidecars() {
-    let base = unsafe { soma_legacy_event_init() };
+    let base = unsafe { soma_event_init() };
     assert!(!base.is_null(), "native event base initialization failed");
     assert_eq!(live_counts(), (0, 0, 0, 0));
 
@@ -196,10 +196,10 @@ unsafe fn input_owner_cycles(baseline: LiveCounts) {
 
         let bytes = b"owner";
         assert_eq!(
-            unsafe { soma_legacy_evbuffer_add(pending, bytes.as_ptr().cast(), bytes.len()) },
+            unsafe { soma_evbuffer_add(pending, bytes.as_ptr().cast(), bytes.len()) },
             0,
         );
-        assert_eq!(unsafe { soma_legacy_evbuffer_get_length(pending) }, bytes.len());
+        assert_eq!(unsafe { soma_evbuffer_get_length(pending) }, bytes.len());
         unsafe { input_reset(input, 0) };
         assert_eq!(live_counts(), with_delta(baseline, (2, 1, 0, 0)));
 
@@ -232,10 +232,10 @@ unsafe fn monitor_owner_cycles(baseline: LiveCounts) {
         let token = (*monitor).timer.token;
         let identity = native_event_pointer(token).expect("monitor event sidecar was not installed");
         assert_eq!(live_counts(), with_delta(baseline, (1, 0, 0, 0)));
-        assert_eq!(unsafe { soma_legacy_event_initialized(&raw const (*monitor).timer) }, 1);
+        assert_eq!(unsafe { soma_event_initialized(&raw const (*monitor).timer) }, 1);
         assert_ne!(
             unsafe {
-                soma_legacy_event_pending(
+                soma_event_pending(
                     &raw const (*monitor).timer,
                     EV_TIMEOUT,
                     std::ptr::null_mut(),
@@ -248,10 +248,10 @@ unsafe fn monitor_owner_cycles(baseline: LiveCounts) {
         assert!((*monitor).items.rbh_root.is_null());
         assert_eq!((*monitor).timer.token, token);
         assert_eq!(native_event_pointer(token), Some(identity));
-        assert_eq!(unsafe { soma_legacy_event_initialized(&raw const (*monitor).timer) }, 1);
+        assert_eq!(unsafe { soma_event_initialized(&raw const (*monitor).timer) }, 1);
         assert_eq!(
             unsafe {
-                soma_legacy_event_pending(
+                soma_event_pending(
                     &raw const (*monitor).timer,
                     EV_TIMEOUT,
                     std::ptr::null_mut(),

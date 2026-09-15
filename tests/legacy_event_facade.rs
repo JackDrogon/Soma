@@ -1,5 +1,6 @@
 #![feature(c_variadic)]
 #![feature(extern_types)]
+#![cfg(not(feature = "tokio-backend"))]
 
 extern crate soma;
 
@@ -30,11 +31,11 @@ unsafe extern "C" {
     type LocalEvbuffer;
     type LocalBufferevent;
 
-    #[link_name = "soma_legacy_event_init"]
+    #[link_name = "soma_event_init"]
     fn facade_event_init() -> *mut LocalEventBase;
-    #[link_name = "soma_legacy_event_loop"]
+    #[link_name = "soma_event_loop"]
     fn facade_event_loop(flags: c_int) -> c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     fn facade_event_set(
         event: *mut event,
         fd: c_int,
@@ -42,51 +43,51 @@ unsafe extern "C" {
         callback: EventCallback,
         argument: *mut c_void,
     );
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     fn facade_event_add(event: *mut event, timeout: *const timeval) -> c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     fn facade_event_del(event: *mut event) -> c_int;
-    #[link_name = "soma_legacy_event_release"]
+    #[link_name = "soma_event_release"]
     fn facade_event_release(event: *mut event);
-    #[link_name = "soma_legacy_event_active"]
+    #[link_name = "soma_event_active"]
     fn facade_event_active(event: *mut event, result: c_int, calls: c_short);
-    #[link_name = "soma_legacy_event_pending"]
+    #[link_name = "soma_event_pending"]
     fn facade_event_pending(
         event: *const event,
         events: c_short,
         timeout: *mut timeval,
     ) -> c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     fn facade_event_initialized(event: *const event) -> c_int;
-    #[link_name = "soma_legacy_evbuffer_new"]
+    #[link_name = "soma_evbuffer_new"]
     fn facade_evbuffer_new() -> *mut LocalEvbuffer;
-    #[link_name = "soma_legacy_evbuffer_free"]
+    #[link_name = "soma_evbuffer_free"]
     fn facade_evbuffer_free(buffer: *mut LocalEvbuffer);
-    #[link_name = "soma_legacy_evbuffer_add"]
+    #[link_name = "soma_evbuffer_add"]
     fn facade_evbuffer_add(
         buffer: *mut LocalEvbuffer,
         data: *const c_void,
         length: usize,
     ) -> c_int;
-    #[link_name = "soma_legacy_evbuffer_add_printf"]
+    #[link_name = "soma_evbuffer_add_printf"]
     fn facade_evbuffer_add_printf(
         buffer: *mut LocalEvbuffer,
         format: *const c_char,
         ...
     ) -> c_int;
-    #[link_name = "soma_legacy_evbuffer_add_vprintf"]
+    #[link_name = "soma_evbuffer_add_vprintf"]
     fn facade_evbuffer_add_vprintf(
         buffer: *mut LocalEvbuffer,
         format: *const c_char,
         arguments: VaList,
     ) -> c_int;
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     fn facade_evbuffer_get_length(buffer: *const LocalEvbuffer) -> usize;
-    #[link_name = "soma_legacy_evbuffer_pullup"]
+    #[link_name = "soma_evbuffer_pullup"]
     fn facade_evbuffer_pullup(buffer: *mut LocalEvbuffer, size: isize) -> *mut c_uchar;
-    #[link_name = "soma_legacy_evbuffer_drain"]
+    #[link_name = "soma_evbuffer_drain"]
     fn facade_evbuffer_drain(buffer: *mut LocalEvbuffer, length: usize) -> c_int;
-    #[link_name = "soma_legacy_bufferevent_new"]
+    #[link_name = "soma_bufferevent_new"]
     fn facade_bufferevent_new(
         fd: c_int,
         read_callback: DataCallback,
@@ -94,23 +95,23 @@ unsafe extern "C" {
         event_callback: BuffereventEventCallback,
         argument: *mut c_void,
     ) -> *mut LocalBufferevent;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     fn facade_bufferevent_free(buffer_event: *mut LocalBufferevent);
-    #[link_name = "soma_legacy_bufferevent_get_input"]
+    #[link_name = "soma_bufferevent_get_input"]
     fn facade_bufferevent_get_input(
         buffer_event: *mut LocalBufferevent,
     ) -> *mut LocalEvbuffer;
-    #[link_name = "soma_legacy_bufferevent_get_output"]
+    #[link_name = "soma_bufferevent_get_output"]
     fn facade_bufferevent_get_output(
         buffer_event: *mut LocalBufferevent,
     ) -> *mut LocalEvbuffer;
-    #[link_name = "soma_legacy_bufferevent_write"]
+    #[link_name = "soma_bufferevent_write"]
     fn facade_bufferevent_write(
         buffer_event: *mut LocalBufferevent,
         data: *const c_void,
         length: usize,
     ) -> c_int;
-    #[link_name = "soma_legacy_bufferevent_enable"]
+    #[link_name = "soma_bufferevent_enable"]
     fn facade_bufferevent_enable(
         buffer_event: *mut LocalBufferevent,
         events: c_short,

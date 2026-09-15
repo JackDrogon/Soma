@@ -35,11 +35,13 @@ use std::alloc::AllocError;
 use std::collections::TryReserveError;
 use std::ptr::NonNull;
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{VaList, c_char, c_int, c_void};
 
-use crate::libc_bindings::{free, malloc};
+use crate::libc_bindings::{free, malloc, vsnprintf};
 
 use super::evbuffer_eol_style;
+
+const MINIMUM_FORMAT_SPACE: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Buffer {
@@ -62,12 +64,74 @@ impl Buffer {
         self.storage.len() - self.front
     }
 
+    #[inline(always)]
     pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), TryReserveError> {
         let required = if bytes.is_empty() && self.storage.capacity() == 0 {
             1
         } else {
             bytes.len()
         };
+        self.try_reserve_append(required)?;
+        if let [byte] = bytes {
+            self.storage.push(*byte);
+        } else {
+            self.storage.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    pub(super) fn append_buffer(&mut self, source: &mut Self) -> Result<(), TryReserveError> {
+        if source.len() == 0 {
+            return Ok(());
+        }
+        if self.len() == 0 {
+            self.storage = std::mem::take(&mut source.storage);
+            self.front = std::mem::take(&mut source.front);
+            return Ok(());
+        }
+
+        self.append(source.as_bytes())?;
+        source.drain(usize::MAX);
+        Ok(())
+    }
+
+    /// `format` and every value in `arguments` must satisfy the C `vsnprintf`
+    /// contract. The list is consumed synchronously and never retained. A
+    /// negative formatter result is returned as `Ok(-1)` with libc's errno
+    /// untouched; `Err` is reserved for storage growth failure.
+    pub(super) unsafe fn append_vprintf(
+        &mut self,
+        format: *const c_char,
+        arguments: VaList,
+    ) -> Result<c_int, TryReserveError> {
+        self.try_reserve_append(MINIMUM_FORMAT_SPACE)?;
+
+        loop {
+            let old_length = self.storage.len();
+            let space = self.storage.capacity() - old_length;
+            let output = unsafe {
+                vsnprintf(
+                    self.storage.as_mut_ptr().add(old_length).cast(),
+                    space,
+                    format,
+                    arguments.clone(),
+                )
+            };
+            if output < 0 {
+                return Ok(-1);
+            }
+
+            let output_length = output as usize;
+            if output_length < space {
+                unsafe { self.storage.set_len(old_length + output_length) };
+                return Ok(output);
+            }
+            self.try_reserve_append(output_length + 1)?;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn try_reserve_append(&mut self, required: usize) -> Result<(), TryReserveError> {
         if required == 0 {
             return Ok(());
         }
@@ -87,8 +151,14 @@ impl Buffer {
             self.fail_growth_if_requested()?;
             self.storage.try_reserve(required)?;
         }
-        self.storage.extend_from_slice(bytes);
         Ok(())
+    }
+
+    /// Commits bytes after a successful reservation of at least this length.
+    /// No intervening mutation may consume that reservation; this keeps the
+    /// post-read commit infallible without allocating after destructive I/O.
+    pub(super) fn append_reserved(&mut self, bytes: &[u8]) {
+        self.storage.extend_from_slice(bytes);
     }
 
     pub(super) fn pullup(&self, size: isize) -> Option<&[u8]> {
@@ -101,7 +171,12 @@ impl Buffer {
         if requested == 0 || requested > available {
             return None;
         }
-        Some(&self.bytes()[..requested])
+        Some(&self.as_bytes()[..requested])
+    }
+
+    pub(super) fn pullup_mut(&mut self, size: isize) -> Option<&mut [u8]> {
+        let length = self.pullup(size)?.len();
+        Some(&mut self.storage[self.front..self.front + length])
     }
 
     pub(super) fn drain(&mut self, length: usize) {
@@ -121,7 +196,7 @@ impl Buffer {
         &mut self,
         style: evbuffer_eol_style,
     ) -> Result<Option<OwnedLine>, AllocError> {
-        let Some((line_length, terminator_length)) = find_eol(self.bytes(), style) else {
+        let Some((line_length, terminator_length)) = find_eol(self.as_bytes(), style) else {
             return Ok(None);
         };
 
@@ -133,7 +208,7 @@ impl Buffer {
             .ok_or(AllocError)?;
         unsafe {
             std::ptr::copy_nonoverlapping(
-                self.bytes().as_ptr(),
+                self.as_bytes().as_ptr(),
                 pointer.cast::<u8>().as_ptr(),
                 line_length,
             );
@@ -147,7 +222,7 @@ impl Buffer {
         }))
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(super) fn as_bytes(&self) -> &[u8] {
         &self.storage[self.front..]
     }
 

@@ -153,7 +153,7 @@ fn wp2b_core_contract_child() {
 }
 
 unsafe fn event_set_reuses_native_allocation_and_updates_callback() {
-    assert!(!unsafe { soma_legacy_event_init() }.is_null());
+    assert!(!unsafe { soma_event_init() }.is_null());
     let (reader, mut writer) = UnixStream::pair().expect("failed to create socketpair");
     reader
         .set_nonblocking(true)
@@ -166,7 +166,7 @@ unsafe fn event_set_reuses_native_allocation_and_updates_callback() {
     let mut new_calls = 0_usize;
     let mut watched = event::ZERO;
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             &raw mut watched,
             reader.as_raw_fd(),
             EV_READ,
@@ -176,11 +176,11 @@ unsafe fn event_set_reuses_native_allocation_and_updates_callback() {
     }
     let token = watched.token;
     let native_before = native_event_pointer(token).expect("event sidecar was not installed");
-    assert_eq!(unsafe { soma_legacy_event_add(&raw mut watched, std::ptr::null()) }, 0);
-    assert_eq!(unsafe { soma_legacy_event_del(&raw mut watched) }, 0);
+    assert_eq!(unsafe { soma_event_add(&raw mut watched, std::ptr::null()) }, 0);
+    assert_eq!(unsafe { soma_event_del(&raw mut watched) }, 0);
 
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             &raw mut watched,
             reader.as_raw_fd(),
             EV_READ,
@@ -194,13 +194,13 @@ unsafe fn event_set_reuses_native_allocation_and_updates_callback() {
         Some(native_before),
         "event_set replaced the native event instead of resetting it in place"
     );
-    assert_eq!(unsafe { soma_legacy_event_add(&raw mut watched, std::ptr::null()) }, 0);
+    assert_eq!(unsafe { soma_event_add(&raw mut watched, std::ptr::null()) }, 0);
     writer.write_all(b"ready").expect("failed to prime event");
-    assert_eq!(unsafe { soma_legacy_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
+    assert_eq!(unsafe { soma_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
     assert_eq!(old_calls, 0, "event_set retained the old callback or cbarg");
     assert_eq!(new_calls, 1, "event_set did not install the new callback and cbarg");
 
-    unsafe { soma_legacy_event_release(&raw mut watched) };
+    unsafe { soma_event_release(&raw mut watched) };
     shutdown();
 }
 
@@ -221,9 +221,9 @@ struct ResetCallbackState {
 unsafe extern "C" fn reset_event_callback(_: c_int, _: c_short, argument: *mut c_void) {
     let state = unsafe { &mut *argument.cast::<CallbackResetState>() };
     state.calls += 1;
-    state.delete_result = unsafe { soma_legacy_event_del(state.event) };
+    state.delete_result = unsafe { soma_event_del(state.event) };
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             state.event,
             -1,
             0,
@@ -231,7 +231,7 @@ unsafe extern "C" fn reset_event_callback(_: c_int, _: c_short, argument: *mut c
             state.next_argument,
         )
     };
-    state.add_result = unsafe { soma_legacy_event_add(state.event, std::ptr::null()) };
+    state.add_result = unsafe { soma_event_add(state.event, std::ptr::null()) };
 }
 
 unsafe extern "C" fn count_reset_callback(_: c_int, _: c_short, argument: *mut c_void) {
@@ -241,7 +241,7 @@ unsafe extern "C" fn count_reset_callback(_: c_int, _: c_short, argument: *mut c
 }
 
 unsafe fn callback_can_reset_and_rearm_its_event() {
-    assert!(!unsafe { soma_legacy_event_init() }.is_null());
+    assert!(!unsafe { soma_event_init() }.is_null());
     let mut watched = event::ZERO;
     let mut next = ResetCallbackState::default();
     let next_argument = (&raw mut next).cast();
@@ -253,7 +253,7 @@ unsafe fn callback_can_reset_and_rearm_its_event() {
         add_result: -99,
     };
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             &raw mut watched,
             -1,
             0,
@@ -263,10 +263,10 @@ unsafe fn callback_can_reset_and_rearm_its_event() {
     };
     let token = watched.token;
     let native = native_event_pointer(token).expect("event sidecar was not installed");
-    assert_eq!(unsafe { soma_legacy_event_add(&raw mut watched, std::ptr::null()) }, 0);
+    assert_eq!(unsafe { soma_event_add(&raw mut watched, std::ptr::null()) }, 0);
 
-    unsafe { soma_legacy_event_active(&raw mut watched, 1, 1) };
-    assert_eq!(unsafe { soma_legacy_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
+    unsafe { soma_event_active(&raw mut watched, 1, 1) };
+    assert_eq!(unsafe { soma_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
     assert_eq!(reset.calls, 1);
     assert_eq!(reset.delete_result, 0);
     assert_eq!(reset.add_result, 0);
@@ -277,13 +277,13 @@ unsafe fn callback_can_reset_and_rearm_its_event() {
         "callback reset replaced the native event"
     );
 
-    unsafe { soma_legacy_event_active(&raw mut watched, 1, 1) };
-    assert_eq!(unsafe { soma_legacy_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
+    unsafe { soma_event_active(&raw mut watched, 1, 1) };
+    assert_eq!(unsafe { soma_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK) }, 0);
     assert_eq!(reset.calls, 1, "old callback was redelivered after reset");
     assert_eq!(next.calls, 1, "updated callback was not delivered");
     assert_eq!(next.received_argument, next_argument, "updated cbarg was not delivered");
 
-    unsafe { soma_legacy_event_release(&raw mut watched) };
+    unsafe { soma_event_release(&raw mut watched) };
     shutdown();
 }
 
@@ -326,7 +326,7 @@ fn registry_failpoint_is_lazy_and_rolls_back_new_slot() {
 fn allocation_failure_returns_null_and_rolls_back_base() {
     let baseline = live_counts();
     unsafe { *__errno_location() = 0 };
-    assert!(unsafe { soma_legacy_event_init() }.is_null());
+    assert!(unsafe { soma_event_init() }.is_null());
     assert_eq!(unsafe { *__errno_location() }, ENOMEM);
     assert_eq!(live_counts(), baseline);
     assert_eq!(native_base_pointer(), None);
@@ -335,7 +335,7 @@ fn allocation_failure_returns_null_and_rolls_back_base() {
 unsafe fn allocation_failure_returns_null_and_rolls_back_buffer() {
     let baseline = live_counts();
     unsafe { *__errno_location() = 0 };
-    let buffer = unsafe { soma_legacy_evbuffer_new() };
+    let buffer = unsafe { soma_evbuffer_new() };
     assert!(buffer.is_null());
     assert_eq!(unsafe { *__errno_location() }, ENOMEM);
     assert_eq!(live_counts(), baseline);
@@ -343,12 +343,12 @@ unsafe fn allocation_failure_returns_null_and_rolls_back_buffer() {
 }
 
 unsafe fn allocation_failure_returns_null_and_rolls_back_bufferevent() {
-    assert!(!unsafe { soma_legacy_event_init() }.is_null());
+    assert!(!unsafe { soma_event_init() }.is_null());
     let (reader, _writer) = UnixStream::pair().expect("failed to create socketpair");
     let baseline = live_counts();
     unsafe { *__errno_location() = 0 };
     let buffer_event = unsafe {
-        soma_legacy_bufferevent_new(
+        soma_bufferevent_new(
             reader.as_raw_fd(),
             None,
             None,
@@ -363,10 +363,10 @@ unsafe fn allocation_failure_returns_null_and_rolls_back_bufferevent() {
 }
 
 unsafe fn allocation_failure_aborts_first_event_sidecar() {
-    assert!(!unsafe { soma_legacy_event_init() }.is_null());
+    assert!(!unsafe { soma_event_init() }.is_null());
     let mut watched = event::ZERO;
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             &raw mut watched,
             -1,
             0,
@@ -386,14 +386,14 @@ fn open_fd_count() -> usize {
 unsafe fn shutdown_drains_sidecars_before_freeing_base_and_closes_fds() {
     let (reader, _writer) = UnixStream::pair().expect("failed to create socketpair");
     let baseline_fds = open_fd_count();
-    let base = unsafe { soma_legacy_event_init() };
+    let base = unsafe { soma_event_init() };
     assert!(!base.is_null());
-    assert_eq!(unsafe { soma_legacy_event_init() }, base, "event_init replaced its owned base");
+    assert_eq!(unsafe { soma_event_init() }, base, "event_init replaced its owned base");
     assert!(open_fd_count() > baseline_fds, "native base did not open observable FDs");
 
     let mut watched = event::ZERO;
     unsafe {
-        soma_legacy_event_set(
+        soma_event_set(
             &raw mut watched,
             reader.as_raw_fd(),
             EV_READ,
@@ -401,10 +401,10 @@ unsafe fn shutdown_drains_sidecars_before_freeing_base_and_closes_fds() {
             std::ptr::null_mut(),
         )
     };
-    let buffer = unsafe { soma_legacy_evbuffer_new() };
+    let buffer = unsafe { soma_evbuffer_new() };
     assert!(!buffer.is_null());
     let buffer_event = unsafe {
-        soma_legacy_bufferevent_new(reader.as_raw_fd(), None, None, None, std::ptr::null_mut())
+        soma_bufferevent_new(reader.as_raw_fd(), None, None, None, std::ptr::null_mut())
     };
     assert!(!buffer_event.is_null());
     let generations = REGISTRY.with(|registry| {

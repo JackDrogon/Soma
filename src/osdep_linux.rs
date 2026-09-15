@@ -1,6 +1,7 @@
 unsafe extern "C" {
     pub type event_base;
-    #[link_name = "soma_legacy_event_init"]
+    #[cfg(not(feature = "tokio-backend"))]
+    #[link_name = "soma_event_init"]
     unsafe fn event_init() -> *mut event_base;
     unsafe fn xrealloc(
         _: *mut ::core::ffi::c_void,
@@ -122,6 +123,12 @@ pub unsafe extern "C" fn osdep_get_cwd(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn osdep_event_init() -> *mut event_base {
+    #[cfg(feature = "tokio-backend")]
+    {
+        return ::core::ptr::NonNull::<u8>::dangling().as_ptr() as *mut event_base;
+    }
+    #[cfg(not(feature = "tokio-backend"))]
+    {
     let mut base: *mut event_base = ::core::ptr::null_mut::<event_base>();
     setenv(
         b"EVENT_NOEPOLL\0".as_ptr() as *const ::core::ffi::c_char,
@@ -131,4 +138,5 @@ pub unsafe extern "C" fn osdep_event_init() -> *mut event_base {
     base = event_init() as *mut event_base;
     unsetenv(b"EVENT_NOEPOLL\0".as_ptr() as *const ::core::ffi::c_char);
     return base;
+    }
 }

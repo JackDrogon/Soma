@@ -1,5 +1,5 @@
 use crate::libc_bindings::strtonum;
-use crate::runtime::legacy::soma_legacy_event_release as event_release;
+use crate::runtime::selected_backend::soma_event_release as event_release;
 
 unsafe extern "C" {
     pub type event_base;
@@ -27,13 +27,13 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type event_payload;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_once"]
+    #[link_name = "soma_event_once"]
     unsafe fn event_once(
         _: ::core::ffi::c_int,
         _: ::core::ffi::c_short,
@@ -47,7 +47,7 @@ unsafe extern "C" {
         _: *mut ::core::ffi::c_void,
         _: *const timeval,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,

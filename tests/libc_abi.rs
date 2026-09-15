@@ -4,8 +4,8 @@ use soma::libc_bindings::{
     __sighandler_t, bitstr_t, cc_t, cmsghdr, gid_t, glob_t, group, in6_addr, in_addr,
     intptr_t, iovec, msghdr, passwd, pollfd, regex_t, regmatch_t, sigaction, siginfo_t,
     sigset_t, size_t, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage, sockaddr_un,
-    socklen_t, speed_t, stat, tcflag_t, timespec, timeval, tm, ucred, uid_t, utsname, winsize,
-    FILE,
+    socklen_t, speed_t, stat, tcflag_t, timespec, timeval, tm, ucred, uid_t, utsname,
+    winsize, FILE, S_IFCHR, S_IFREG,
 };
 use std::fmt::Write as _;
 use std::fs;
@@ -280,6 +280,11 @@ fn rust_abi() -> String {
         std::mem::transmute::<__sighandler_t, intptr_t>(ignore_handler)
     };
     writeln!(&mut output, "SIG_IGN {ignore_representation}").unwrap();
+    writeln!(
+        &mut output,
+        "runtime_descriptor_extensions {S_IFCHR} {S_IFREG}",
+    )
+    .unwrap();
 
     output
 }

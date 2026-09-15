@@ -1158,6 +1158,8 @@ pub const _PATH_VI: [::core::ffi::c_char; 12] = unsafe {
     ::core::mem::transmute::<[u8; 12], [::core::ffi::c_char; 12]>(*b"/usr/bin/vi\0")
 };
 pub const __S_IFMT: ::core::ffi::c_int = 0o170000 as ::core::ffi::c_int;
+pub const S_IFCHR: ::core::ffi::c_int = 0o20000 as ::core::ffi::c_int;
+pub const S_IFREG: ::core::ffi::c_int = 0o100000 as ::core::ffi::c_int;
 pub const __S_IREAD: ::core::ffi::c_int = 0o400 as ::core::ffi::c_int;
 pub const __S_IWRITE: ::core::ffi::c_int = 0o200 as ::core::ffi::c_int;
 pub const __S_IEXEC: ::core::ffi::c_int = 0o100 as ::core::ffi::c_int;
@@ -1508,6 +1510,10 @@ unsafe extern "C" {
         __s: *const ::core::ffi::c_char,
         __stream: *mut FILE,
     ) -> ::core::ffi::c_int;
+    pub(crate) fn fstat(
+        __fd: ::core::ffi::c_int,
+        __buf: *mut stat,
+    ) -> ::core::ffi::c_int;
     pub(crate) fn fread(
         __ptr: *mut ::core::ffi::c_void,
         __size: size_t,
@@ -1563,6 +1569,8 @@ unsafe extern "C" {
         __tz: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int;
     pub(crate) fn getuid() -> __uid_t;
+    pub(crate) fn gnu_dev_major(__dev: __dev_t) -> ::core::ffi::c_uint;
+    pub(crate) fn gnu_dev_minor(__dev: __dev_t) -> ::core::ffi::c_uint;
     pub(crate) fn glob(
         __pattern: *const ::core::ffi::c_char,
         __flags: ::core::ffi::c_int,

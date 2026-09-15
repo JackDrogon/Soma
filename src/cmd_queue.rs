@@ -26,11 +26,11 @@ unsafe extern "C" {
     pub type control_state;
     pub type event_payload;
     pub type args_entry;
-    #[link_name = "soma_legacy_evbuffer_new"]
+    #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_legacy_evbuffer_free"]
+    #[link_name = "soma_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_legacy_evbuffer_add_vprintf"]
+    #[link_name = "soma_evbuffer_add_vprintf"]
     unsafe fn evbuffer_add_vprintf(
         buf: *mut evbuffer,
         fmt: *const ::core::ffi::c_char,

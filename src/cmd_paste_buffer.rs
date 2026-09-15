@@ -26,7 +26,7 @@ unsafe extern "C" {
     pub type control_state;
     pub type cmdq_list;
     pub type cmd;
-    #[link_name = "soma_legacy_bufferevent_write"]
+    #[link_name = "soma_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
         data: *const ::core::ffi::c_void,

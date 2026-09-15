@@ -193,7 +193,7 @@ fn normal_process_gateways_shutdown_after_application_cleanup() {
             "proc_loop(",
             "job_kill_all()",
             "prompt_save_history()",
-            "crate::runtime::legacy::shutdown()",
+            "crate::runtime::selected_backend::shutdown()",
             "exit(0 as ::core::ffi::c_int)",
         ],
     );
@@ -201,7 +201,7 @@ fn normal_process_gateways_shutdown_after_application_cleanup() {
         section(TMUX, "unsafe fn main_0", "pub const TMUX_VERSION"),
         &[
             "let retval = client_main(osdep_event_init(), argc, argv, flags, feat)",
-            "crate::runtime::legacy::shutdown()",
+            "crate::runtime::selected_backend::shutdown()",
             "exit(retval)",
         ],
     );

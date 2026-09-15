@@ -1,5 +1,5 @@
 use crate::libc_bindings::{free, memcpy, strtod, toupper};
-use crate::runtime::legacy::soma_legacy_event_release as event_release;
+use crate::runtime::selected_backend::soma_event_release as event_release;
 
 unsafe extern "C" {
     pub type event_base;
@@ -30,17 +30,17 @@ unsafe extern "C" {
     pub type cmd;
     pub type cmdq_state;
     pub type job;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_active"]
+    #[link_name = "soma_event_active"]
     unsafe fn event_active(
         ev: *mut event,
         res: ::core::ffi::c_int,
         ncalls: ::core::ffi::c_short,
     );
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -54,20 +54,20 @@ unsafe extern "C" {
         >,
         _: *mut ::core::ffi::c_void,
     );
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_legacy_evbuffer_readln"]
+    #[link_name = "soma_evbuffer_readln"]
     unsafe fn evbuffer_readln(
         buffer: *mut evbuffer,
         n_read_out: *mut size_t,
         eol_style: evbuffer_eol_style,
     ) -> *mut ::core::ffi::c_char;
-    #[link_name = "soma_legacy_evbuffer_pullup"]
+    #[link_name = "soma_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_legacy_bufferevent_get_input"]
+    #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;

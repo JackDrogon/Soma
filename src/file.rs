@@ -28,7 +28,7 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    #[link_name = "soma_legacy_event_once"]
+    #[link_name = "soma_event_once"]
     unsafe fn event_once(
         _: ::core::ffi::c_int,
         _: ::core::ffi::c_short,
@@ -42,49 +42,49 @@ unsafe extern "C" {
         _: *mut ::core::ffi::c_void,
         _: *const timeval,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_new"]
+    #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_legacy_evbuffer_free"]
+    #[link_name = "soma_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_legacy_evbuffer_add"]
+    #[link_name = "soma_evbuffer_add"]
     unsafe fn evbuffer_add(
         buf: *mut evbuffer,
         data: *const ::core::ffi::c_void,
         datlen: size_t,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_add_vprintf"]
+    #[link_name = "soma_evbuffer_add_vprintf"]
     unsafe fn evbuffer_add_vprintf(
         buf: *mut evbuffer,
         fmt: *const ::core::ffi::c_char,
         ap: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_drain"]
+    #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_pullup"]
+    #[link_name = "soma_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(
         buf: *mut evbuffer,
         size: ssize_t,
     ) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[link_name = "soma_legacy_bufferevent_get_input"]
+    #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_legacy_bufferevent_get_output"]
+    #[link_name = "soma_bufferevent_get_output"]
     unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_legacy_bufferevent_write"]
+    #[link_name = "soma_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
         data: *const ::core::ffi::c_void,
         size: size_t,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_bufferevent_enable"]
+    #[link_name = "soma_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
         event: ::core::ffi::c_short,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_bufferevent_new"]
+    #[link_name = "soma_bufferevent_new"]
     unsafe fn bufferevent_new(
         fd: ::core::ffi::c_int,
         readcb: bufferevent_data_cb,

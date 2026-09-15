@@ -1,5 +1,5 @@
 use crate::libc_bindings::__b64_ntop;
-use crate::runtime::legacy::soma_legacy_event_release as event_release;
+use crate::runtime::selected_backend::soma_event_release as event_release;
 
 unsafe extern "C" {
     pub type hyperlinks;
@@ -26,19 +26,19 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_pending"]
+    #[link_name = "soma_event_pending"]
     unsafe fn event_pending(
         ev: *const event,
         events: ::core::ffi::c_short,
         tv: *mut timeval,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -52,28 +52,43 @@ unsafe extern "C" {
         >,
         _: *mut ::core::ffi::c_void,
     );
-    #[link_name = "soma_legacy_evbuffer_new"]
+    #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_legacy_evbuffer_free"]
+    #[link_name = "soma_evbuffer_free"]
     unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_legacy_evbuffer_get_length"]
+    #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_legacy_evbuffer_add"]
+    #[link_name = "soma_evbuffer_add"]
     unsafe fn evbuffer_add(
         buf: *mut evbuffer,
         data: *const ::core::ffi::c_void,
         datlen: size_t,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_drain"]
+    #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_write"]
+    #[link_name = "soma_evbuffer_write"]
     unsafe fn evbuffer_write(
         buffer: *mut evbuffer,
         fd: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_evbuffer_read"]
+    #[cfg(feature = "tokio-backend")]
+    #[link_name = "soma_evbuffer_write_event"]
+    unsafe fn evbuffer_write_event(
+        buffer: *mut evbuffer,
+        owner: *const event,
+        fd: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int;
+    #[link_name = "soma_evbuffer_read"]
     unsafe fn evbuffer_read(
         buffer: *mut evbuffer,
+        fd: ::core::ffi::c_int,
+        howmuch: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int;
+    #[cfg(feature = "tokio-backend")]
+    #[link_name = "soma_evbuffer_read_event"]
+    unsafe fn evbuffer_read_event(
+        buffer: *mut evbuffer,
+        owner: *const event,
         fd: ::core::ffi::c_int,
         howmuch: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
@@ -227,7 +242,7 @@ use crate::libc_bindings::{
 };
 pub use crate::libc_bindings::{
     __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, __useconds_t, cc_t,
-    EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, FD_CLOEXEC, F_SETFD, ICANON,
+    EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, EINTR, FD_CLOEXEC, F_SETFD, ICANON,
     ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP, IXOFF, IXON, OCRNL,
     ONLCR, ONLRET, OPOST, O_CREAT, O_TRUNC, O_WRONLY, TCOFLUSH, TCSANOW, TIOCGWINSZ,
     UINT_MAX, VMIN, VTIME, __INT_MAX__, pid_t, size_t, speed_t, ssize_t, tcflag_t, termios,
@@ -1814,7 +1829,25 @@ unsafe extern "C" fn tty_read_callback(
     let mut name: *const ::core::ffi::c_char = (*c).name;
     let mut size: size_t = evbuffer_get_length((*tty).r#in as *const evbuffer);
     let mut nread: ::core::ffi::c_int = 0;
-    nread = evbuffer_read((*tty).r#in, (*c).fd, -1 as ::core::ffi::c_int);
+    #[cfg(feature = "tokio-backend")]
+    {
+        nread = evbuffer_read_event(
+            (*tty).r#in,
+            &raw const (*tty).event_in,
+            (*c).fd,
+            -1 as ::core::ffi::c_int,
+        );
+    }
+    #[cfg(not(feature = "tokio-backend"))]
+    {
+        nread = evbuffer_read((*tty).r#in, (*c).fd, -1 as ::core::ffi::c_int);
+    }
+    #[cfg(feature = "tokio-backend")]
+    if nread == -1 as ::core::ffi::c_int
+        && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
+    {
+        return;
+    }
     if nread == 0 as ::core::ffi::c_int || nread == -1 as ::core::ffi::c_int {
         if nread == 0 as ::core::ffi::c_int {
             log_debug(b"%s: read closed\0".as_ptr() as *const ::core::ffi::c_char, name);
@@ -1910,7 +1943,25 @@ unsafe extern "C" fn tty_write_callback(
     let mut c: *mut client = (*tty).client;
     let mut size: size_t = evbuffer_get_length((*tty).out as *const evbuffer);
     let mut nwrite: ::core::ffi::c_int = 0;
-    nwrite = evbuffer_write((*tty).out, (*c).fd);
+    #[cfg(feature = "tokio-backend")]
+    {
+        nwrite = evbuffer_write_event(
+            (*tty).out,
+            &raw const (*tty).event_out,
+            (*c).fd,
+        );
+    }
+    #[cfg(not(feature = "tokio-backend"))]
+    {
+        nwrite = evbuffer_write((*tty).out, (*c).fd);
+    }
+    #[cfg(feature = "tokio-backend")]
+    if nwrite == -1 as ::core::ffi::c_int
+        && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
+    {
+        event_add(&raw mut (*tty).event_out, ::core::ptr::null::<timeval>());
+        return;
+    }
     if nwrite == -1 as ::core::ffi::c_int {
         return;
     }

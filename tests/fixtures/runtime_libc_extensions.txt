@@ -1,0 +1,11 @@
+# Additive runtime declarations derived from the fixed GNU/Linux headers.
+# This is checked together with, not folded into, the frozen C2Rust inventory.
+
+[functions.system-libc]
+fstat
+gnu_dev_major
+gnu_dev_minor
+
+[root-constants]
+S_IFCHR
+S_IFREG

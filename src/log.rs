@@ -1,5 +1,5 @@
 unsafe extern "C" {
-    #[link_name = "soma_legacy_event_set_log_callback"]
+    #[link_name = "soma_event_set_log_callback"]
     unsafe fn event_set_log_callback(cb: event_log_cb);
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,

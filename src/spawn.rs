@@ -33,7 +33,7 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type event_payload;
     pub type options_entry;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
     unsafe fn fdforkpty(
         _: ::core::ffi::c_int,

@@ -4,9 +4,20 @@ use core::ffi::{c_int, c_short, c_uint, c_void};
 
 use tokio::runtime::{Builder, Runtime};
 
+#[cfg(feature = "tokio-backend")]
+pub(crate) mod backend;
+#[cfg(feature = "tokio-backend")]
+pub(crate) mod bootstrap;
+#[cfg(not(feature = "tokio-backend"))]
 pub(crate) mod legacy;
+#[cfg(feature = "tokio-backend")]
+pub(crate) use backend as selected_backend;
+#[cfg(not(feature = "tokio-backend"))]
+pub(crate) use legacy as selected_backend;
 mod buffer;
-mod reactor;
+mod fd;
+pub(crate) mod reactor;
+mod signal;
 mod slots;
 
 pub(super) type EventCallback =

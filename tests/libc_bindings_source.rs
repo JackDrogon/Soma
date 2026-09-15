@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const INVENTORY_SOURCE: &str = include_str!("fixtures/libc_bindings_inventory.txt");
+const EXTENSION_INVENTORY_SOURCE: &str =
+    include_str!("fixtures/runtime_libc_extensions.txt");
 
 #[derive(Debug, Default)]
 struct ExpectedInventory {
@@ -30,70 +32,85 @@ struct CanonicalSurface {
 }
 
 fn expected_inventory() -> ExpectedInventory {
+    expected_inventory_from_sources(&[
+        ("libc_bindings_inventory.txt", INVENTORY_SOURCE),
+        ("runtime_libc_extensions.txt", EXTENSION_INVENTORY_SOURCE),
+    ])
+}
+
+fn expected_inventory_from_sources(sources: &[(&str, &str)]) -> ExpectedInventory {
     let mut inventory = ExpectedInventory::default();
-    let mut section = "";
 
-    for (index, raw_line) in INVENTORY_SOURCE.lines().enumerate() {
-        let line = raw_line.split('#').next().unwrap().trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
+    for &(source_name, source) in sources {
+        let mut section = "";
+        for (index, raw_line) in source.lines().enumerate() {
+            let line = raw_line.split('#').next().unwrap().trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
 
-        match section {
-            "[functions.system-libc]"
-            | "[functions.system-libm]"
-            | "[functions.system-libresolv]"
-            | "[functions.local-compat]" => {
-                let (name, symbol) = line.split_once('=').unwrap_or((line, line));
-                let previous = inventory.functions.insert(
-                    name.to_string(),
-                    FunctionProvider {
-                        family: section.to_string(),
-                        symbol: symbol.to_string(),
-                    },
-                );
-                assert!(previous.is_none(), "duplicate inventory function {name}");
+            match section {
+                "[functions.system-libc]"
+                | "[functions.system-libm]"
+                | "[functions.system-libresolv]"
+                | "[functions.local-compat]" => {
+                    let (name, symbol) = line.split_once('=').unwrap_or((line, line));
+                    let previous = inventory.functions.insert(
+                        name.to_string(),
+                        FunctionProvider {
+                            family: section.to_string(),
+                            symbol: symbol.to_string(),
+                        },
+                    );
+                    assert!(previous.is_none(), "duplicate inventory function {name}");
+                }
+                "[statics.system-libc]" | "[statics.local-compat]" => {
+                    let previous = inventory.statics.insert(line.to_string(), section.to_string());
+                    assert!(previous.is_none(), "duplicate inventory static {line}");
+                }
+                "[types]" => {
+                    assert!(
+                        inventory.types.insert(line.to_string()),
+                        "duplicate inventory type {line}"
+                    );
+                }
+                "[root-constants]" => {
+                    assert!(
+                        inventory.root_constants.insert(line.to_string()),
+                        "duplicate inventory root constant {line}"
+                    );
+                }
+                "[associated-constants]" => {
+                    let mut fields = line.split_whitespace();
+                    let parent = fields.next().expect("missing associated-constant parent");
+                    let count = fields
+                        .next()
+                        .expect("missing associated-constant count")
+                        .parse()
+                        .expect("invalid associated-constant count");
+                    let fingerprint = u64::from_str_radix(
+                        fields.next().expect("missing associated-constant fingerprint"),
+                        16,
+                    )
+                    .expect("invalid associated-constant fingerprint");
+                    assert!(fields.next().is_none(), "extra associated-constant inventory field");
+                    assert!(
+                        inventory
+                            .associated_constants
+                            .insert(parent.to_string(), (count, fingerprint))
+                            .is_none(),
+                        "duplicate associated-constant parent {parent}"
+                    );
+                }
+                _ => panic!(
+                    "unknown inventory section in {source_name} at line {}: {section}",
+                    index + 1
+                ),
             }
-            "[statics.system-libc]" | "[statics.local-compat]" => {
-                let previous = inventory.statics.insert(line.to_string(), section.to_string());
-                assert!(previous.is_none(), "duplicate inventory static {line}");
-            }
-            "[types]" => {
-                assert!(inventory.types.insert(line.to_string()), "duplicate inventory type {line}");
-            }
-            "[root-constants]" => {
-                assert!(
-                    inventory.root_constants.insert(line.to_string()),
-                    "duplicate inventory root constant {line}"
-                );
-            }
-            "[associated-constants]" => {
-                let mut fields = line.split_whitespace();
-                let parent = fields.next().expect("missing associated-constant parent");
-                let count = fields
-                    .next()
-                    .expect("missing associated-constant count")
-                    .parse()
-                    .expect("invalid associated-constant count");
-                let fingerprint = u64::from_str_radix(
-                    fields.next().expect("missing associated-constant fingerprint"),
-                    16,
-                )
-                .expect("invalid associated-constant fingerprint");
-                assert!(fields.next().is_none(), "extra associated-constant inventory field");
-                assert!(
-                    inventory
-                        .associated_constants
-                        .insert(parent.to_string(), (count, fingerprint))
-                        .is_none(),
-                    "duplicate associated-constant parent {parent}"
-                );
-            }
-            _ => panic!("unknown inventory section at line {}: {section}", index + 1),
         }
     }
 
@@ -424,14 +441,14 @@ fn expected_inventory_matches_the_complete_canonical_surface() {
     .expect("failed to read libc_bindings.rs");
     let surface = canonical_surface(&canonical);
 
-    assert_eq!(inventory.functions.len(), 192);
+    assert_eq!(inventory.functions.len(), 195);
     assert_eq!(
         inventory
             .functions
             .values()
             .filter(|provider| provider.family == "[functions.system-libc]")
             .count(),
-        174
+        177
     );
     assert_eq!(
         inventory
@@ -499,6 +516,39 @@ fn expected_inventory_matches_the_complete_canonical_surface() {
             "associated constant names changed for {parent}"
         );
     }
+}
+
+#[test]
+fn runtime_extension_inventory_is_exact_and_provider_classified() {
+    let inventory = expected_inventory_from_sources(&[(
+        "runtime_libc_extensions.txt",
+        EXTENSION_INVENTORY_SOURCE,
+    )]);
+    let expected_functions = ["fstat", "gnu_dev_major", "gnu_dev_minor"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                FunctionProvider {
+                    family: "[functions.system-libc]".to_string(),
+                    symbol: name.to_string(),
+                },
+            )
+        })
+        .collect();
+
+    assert_eq!(inventory.functions, expected_functions);
+    assert_eq!(
+        inventory
+            .root_constants
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["S_IFCHR", "S_IFREG"]
+    );
+    assert!(inventory.statics.is_empty());
+    assert!(inventory.types.is_empty());
+    assert!(inventory.associated_constants.is_empty());
 }
 
 #[test]

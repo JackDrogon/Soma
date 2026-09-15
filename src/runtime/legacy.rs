@@ -490,7 +490,7 @@ unsafe extern "C" fn bufferevent_event_bridge(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_init() -> *mut c_void {
+pub unsafe extern "C" fn soma_event_init() -> *mut c_void {
     REGISTRY.with(|registry| {
         if let Some(base) = registry.borrow().base.as_ref() {
             return base.0;
@@ -509,12 +509,12 @@ pub unsafe extern "C" fn soma_legacy_event_init() -> *mut c_void {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_reinit(base: *mut c_void) -> c_int {
+pub unsafe extern "C" fn soma_event_reinit(base: *mut c_void) -> c_int {
     unsafe { native_event_reinit(base) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_set(
+pub unsafe extern "C" fn soma_event_set(
     event: *mut event,
     fd: c_int,
     events: c_short,
@@ -589,7 +589,7 @@ pub unsafe extern "C" fn soma_legacy_event_set(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_add(
+pub unsafe extern "C" fn soma_event_add(
     event: *mut event,
     timeout: *const timeval,
 ) -> c_int {
@@ -608,7 +608,7 @@ pub unsafe extern "C" fn soma_legacy_event_add(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_del(event: *mut event) -> c_int {
+pub unsafe extern "C" fn soma_event_del(event: *mut event) -> c_int {
     let token = unsafe { (*event).token };
     let native = REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
@@ -624,14 +624,14 @@ pub unsafe extern "C" fn soma_legacy_event_del(event: *mut event) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_release(event: *mut event) {
+pub unsafe extern "C" fn soma_event_release(event: *mut event) {
     let token = unsafe { (*event).token };
     unsafe { (*event).token = EventToken::INVALID };
     drop(take(token));
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_active(
+pub unsafe extern "C" fn soma_event_active(
     event: *mut event,
     result: c_int,
     calls: c_short,
@@ -653,7 +653,7 @@ pub unsafe extern "C" fn soma_legacy_event_active(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_once(
+pub unsafe extern "C" fn soma_event_once(
     fd: c_int,
     events: c_short,
     callback: EventCallback,
@@ -664,7 +664,7 @@ pub unsafe extern "C" fn soma_legacy_event_once(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_initialized(event: *const event) -> c_int {
+pub unsafe extern "C" fn soma_event_initialized(event: *const event) -> c_int {
     let token = unsafe { (*event).token };
     native_event_pointer(token).map_or(0, |native| unsafe {
         native_event_initialized(native)
@@ -672,7 +672,7 @@ pub unsafe extern "C" fn soma_legacy_event_initialized(event: *const event) -> c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_pending(
+pub unsafe extern "C" fn soma_event_pending(
     event: *const event,
     events: c_short,
     timeout: *mut timeval,
@@ -684,22 +684,22 @@ pub unsafe extern "C" fn soma_legacy_event_pending(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_loop(flags: c_int) -> c_int {
+pub unsafe extern "C" fn soma_event_loop(flags: c_int) -> c_int {
     unsafe { native_event_loop(flags) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_get_version() -> *const c_char {
+pub unsafe extern "C" fn soma_event_get_version() -> *const c_char {
     unsafe { native_event_get_version() }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_get_method() -> *const c_char {
+pub unsafe extern "C" fn soma_event_get_method() -> *const c_char {
     unsafe { native_event_get_method() }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_event_set_log_callback(callback: EventLogCallback) {
+pub unsafe extern "C" fn soma_event_set_log_callback(callback: EventLogCallback) {
     unsafe { native_event_set_log_callback(callback) };
 }
 
@@ -732,7 +732,7 @@ fn allocate_buffer(native: *mut c_void, owned: bool) -> *mut evbuffer {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_new() -> *mut evbuffer {
+pub unsafe extern "C" fn soma_evbuffer_new() -> *mut evbuffer {
     let native = if allocation_failpoint(AllocationStage::BufferNative) {
         allocation_failed();
         std::ptr::null_mut()
@@ -743,7 +743,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_new() -> *mut evbuffer {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_free(buffer: *mut evbuffer) {
+pub unsafe extern "C" fn soma_evbuffer_free(buffer: *mut evbuffer) {
     if buffer.is_null() {
         return;
     }
@@ -752,7 +752,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_free(buffer: *mut evbuffer) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_add(
+pub unsafe extern "C" fn soma_evbuffer_add(
     buffer: *mut evbuffer,
     data: *const c_void,
     length: size_t,
@@ -763,16 +763,16 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_add(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_add_printf(
+pub unsafe extern "C" fn soma_evbuffer_add_printf(
     buffer: *mut evbuffer,
     format: *const c_char,
     mut arguments: ...,
 ) -> c_int {
-    unsafe { soma_legacy_evbuffer_add_vprintf(buffer, format, arguments.clone()) }
+    unsafe { soma_evbuffer_add_vprintf(buffer, format, arguments.clone()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_add_vprintf(
+pub unsafe extern "C" fn soma_evbuffer_add_vprintf(
     buffer: *mut evbuffer,
     format: *const c_char,
     arguments: VaList,
@@ -784,7 +784,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_add_vprintf(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_get_length(buffer: *const evbuffer) -> size_t {
+pub unsafe extern "C" fn soma_evbuffer_get_length(buffer: *const evbuffer) -> size_t {
     let token = unsafe { (*buffer).token };
     native_buffer_pointer(token).map_or(0, |native| unsafe {
         native_evbuffer_get_length(native)
@@ -792,7 +792,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_get_length(buffer: *const evbuffer
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_pullup(
+pub unsafe extern "C" fn soma_evbuffer_pullup(
     buffer: *mut evbuffer,
     size: ssize_t,
 ) -> *mut c_uchar {
@@ -803,7 +803,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_pullup(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_readln(
+pub unsafe extern "C" fn soma_evbuffer_readln(
     buffer: *mut evbuffer,
     read_length: *mut size_t,
     eol_style: c_uint,
@@ -815,7 +815,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_readln(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_readline(buffer: *mut evbuffer) -> *mut c_char {
+pub unsafe extern "C" fn soma_evbuffer_readline(buffer: *mut evbuffer) -> *mut c_char {
     let token = unsafe { (*buffer).token };
     native_buffer_pointer(token).map_or(std::ptr::null_mut(), |native| unsafe {
         native_evbuffer_readline(native)
@@ -823,7 +823,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_readline(buffer: *mut evbuffer) ->
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_drain(
+pub unsafe extern "C" fn soma_evbuffer_drain(
     buffer: *mut evbuffer,
     length: size_t,
 ) -> c_int {
@@ -834,7 +834,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_drain(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_read(
+pub unsafe extern "C" fn soma_evbuffer_read(
     buffer: *mut evbuffer,
     fd: c_int,
     amount: c_int,
@@ -846,7 +846,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_read(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_evbuffer_write(
+pub unsafe extern "C" fn soma_evbuffer_write(
     buffer: *mut evbuffer,
     fd: c_int,
 ) -> c_int {
@@ -857,7 +857,7 @@ pub unsafe extern "C" fn soma_legacy_evbuffer_write(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_new(
+pub unsafe extern "C" fn soma_bufferevent_new(
     fd: c_int,
     read_callback: BufferDataCallback,
     write_callback: BufferDataCallback,
@@ -946,7 +946,7 @@ pub unsafe extern "C" fn soma_legacy_bufferevent_new(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_free(buffer_event: *mut bufferevent) {
+pub unsafe extern "C" fn soma_bufferevent_free(buffer_event: *mut bufferevent) {
     if buffer_event.is_null() {
         return;
     }
@@ -978,21 +978,21 @@ fn bufferevent_child(buffer_event: *mut bufferevent, input: bool) -> *mut evbuff
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_get_input(
+pub unsafe extern "C" fn soma_bufferevent_get_input(
     buffer_event: *mut bufferevent,
 ) -> *mut evbuffer {
     bufferevent_child(buffer_event, true)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_get_output(
+pub unsafe extern "C" fn soma_bufferevent_get_output(
     buffer_event: *mut bufferevent,
 ) -> *mut evbuffer {
     bufferevent_child(buffer_event, false)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_write(
+pub unsafe extern "C" fn soma_bufferevent_write(
     buffer_event: *mut bufferevent,
     data: *const c_void,
     length: size_t,
@@ -1004,7 +1004,7 @@ pub unsafe extern "C" fn soma_legacy_bufferevent_write(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_write_buffer(
+pub unsafe extern "C" fn soma_bufferevent_write_buffer(
     buffer_event: *mut bufferevent,
     buffer: *mut evbuffer,
 ) -> c_int {
@@ -1028,7 +1028,7 @@ pub unsafe extern "C" fn soma_legacy_bufferevent_write_buffer(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_enable(
+pub unsafe extern "C" fn soma_bufferevent_enable(
     buffer_event: *mut bufferevent,
     events: c_short,
 ) -> c_int {
@@ -1039,7 +1039,7 @@ pub unsafe extern "C" fn soma_legacy_bufferevent_enable(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_disable(
+pub unsafe extern "C" fn soma_bufferevent_disable(
     buffer_event: *mut bufferevent,
     events: c_short,
 ) -> c_int {
@@ -1050,7 +1050,7 @@ pub unsafe extern "C" fn soma_legacy_bufferevent_disable(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_legacy_bufferevent_setwatermark(
+pub unsafe extern "C" fn soma_bufferevent_setwatermark(
     buffer_event: *mut bufferevent,
     events: c_short,
     low_mark: size_t,

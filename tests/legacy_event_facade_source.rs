@@ -279,7 +279,7 @@ fn has_pointer_field_access(source: &str, field: &str) -> bool {
 }
 
 #[test]
-fn all_application_declarations_route_to_the_legacy_facade() {
+fn all_application_declarations_route_to_the_project_facade() {
     let root = source_root();
     let expected_modules = DECLARATION_MODULES
         .into_iter()
@@ -304,7 +304,7 @@ fn all_application_declarations_route_to_the_legacy_facade() {
 
             actual_modules.insert(module.clone());
             declared_apis.insert(name.to_string());
-            let expected_link_name = format!("soma_legacy_{name}");
+            let expected_link_name = format!("soma_{name}");
             assert_eq!(
                 declaration.link_name,
                 Some(expected_link_name.as_str()),
@@ -334,12 +334,12 @@ fn only_legacy_rs_resolves_native_libevent_symbols() {
             );
         }
         assert!(
-            legacy.contains(&format!("soma_legacy_{api}")),
-            "legacy facade does not export soma_legacy_{api}"
+            legacy.contains(&format!("soma_{api}")),
+            "legacy facade does not export soma_{api}"
         );
     }
     assert!(legacy.contains("#[link_name = \"bufferevent_get_input\"]"));
-    assert!(legacy.contains("soma_legacy_bufferevent_get_input"));
+    assert!(legacy.contains("soma_bufferevent_get_input"));
     assert!(legacy.contains("#[link_name = \"event_new\"]"));
     assert!(legacy.contains("#[link_name = \"event_free\"]"));
     assert!(legacy.contains("#[link_name = \"event_base_free\"]"));
@@ -418,9 +418,9 @@ fn native_ffi_audit_covers_every_guarded_resolution() {
 #[test]
 fn native_ffi_audit_allows_project_prefixed_routing() {
     let source = r#"unsafe extern "C" {
-        #[link_name = "soma_legacy_event_add"]
+        #[link_name = "soma_event_add"]
         unsafe fn event_add();
-        #[link_name = "soma_legacy_bufferevent_get_input"]
+        #[link_name = "soma_bufferevent_get_input"]
         fn renamed_input_accessor();
         fn unrelated_native_api();
     }"#;
@@ -431,11 +431,11 @@ fn native_ffi_audit_allows_project_prefixed_routing() {
         [
             ForeignFunction {
                 name: "event_add",
-                link_name: Some("soma_legacy_event_add"),
+                link_name: Some("soma_event_add"),
             },
             ForeignFunction {
                 name: "renamed_input_accessor",
-                link_name: Some("soma_legacy_bufferevent_get_input"),
+                link_name: Some("soma_bufferevent_get_input"),
             },
             ForeignFunction {
                 name: "unrelated_native_api",
@@ -504,7 +504,7 @@ fn direct_bufferevent_fields_are_replaced_by_accessors() {
     for module in BUFFER_FIELD_MODULES {
         let source = fs::read_to_string(root.join(module)).expect("failed to read field module");
         assert!(source.contains(
-            "#[link_name = \"soma_legacy_bufferevent_get_input\"]\n    unsafe fn bufferevent_get_input"
+            "#[link_name = \"soma_bufferevent_get_input\"]\n    unsafe fn bufferevent_get_input"
         ));
         assert!(
             !has_pointer_field_access(&source, "input"),

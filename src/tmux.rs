@@ -996,7 +996,7 @@ unsafe fn main_0(
     socket_path = path;
     free(label as *mut ::core::ffi::c_void);
     let retval = client_main(osdep_event_init(), argc, argv, flags, feat);
-    crate::runtime::legacy::shutdown();
+    crate::runtime::selected_backend::shutdown();
     exit(retval);
 }
 pub const TMUX_VERSION: [::core::ffi::c_char; 9] = unsafe {

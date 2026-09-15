@@ -1,4 +1,4 @@
-use crate::runtime::legacy::soma_legacy_event_release as event_release;
+use crate::runtime::selected_backend::soma_event_release as event_release;
 
 unsafe extern "C" {
     pub type event_base;
@@ -28,13 +28,13 @@ unsafe extern "C" {
     pub type options_array_item;
     pub type options_entry;
     pub type screen_write_citem;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_initialized"]
+    #[link_name = "soma_event_initialized"]
     unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,

@@ -6,6 +6,8 @@ use crate::libc_bindings::{
     socket, unlink, waitpid,
 };
 use crate::src::proc::{proc_activate_signals, proc_prepare_signals, proc_restore_signal_mask};
+#[cfg(feature = "tokio-backend")]
+use crate::src::proc::proc_set_original_signal_mask;
 unsafe extern "C" {
     pub type event_base;
     pub type args;
@@ -1322,7 +1324,7 @@ impl C2Rust_Unnamed_50 {
     pub const CLIENT_EXIT_MESSAGE_PROVIDED: Self = Self(8);
 }
 pub use crate::libc_bindings::{
-    AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, ENAMETOOLONG, ENOENT, HUPCL,
+    AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, EINVAL, ENAMETOOLONG, ENOENT, HUPCL,
     ICRNL, IXANY, LOCK_EX, LOCK_NB, ONLCR, OPOST, O_CREAT, O_WRONLY, PF_LOCAL, PF_UNIX,
     SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGWINCH, SIG_DFL, STDERR_FILENO,
     STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY, WNOHANG,
@@ -1641,11 +1643,24 @@ pub unsafe extern "C" fn client_main(
         args_free_values(values, argc as u_int);
         free(values as *mut ::core::ffi::c_void);
     }
+    #[cfg(feature = "tokio-backend")]
+    if let Err(error) = crate::runtime::bootstrap::block_signals() {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"blocking signals for Tokio bootstrap failed\0".as_ptr()
+            as *const ::core::ffi::c_char);
+    }
     client_proc = proc_start(b"client\0".as_ptr() as *const ::core::ffi::c_char);
+    #[cfg(feature = "tokio-backend")]
+    proc_set_original_signal_mask(
+        client_proc as *mut crate::src::proc::tmuxproc,
+        crate::runtime::bootstrap::original_mask()
+            .expect("Tokio client created outside bootstrap signal guard"),
+    );
     proc_prepare_signals(
         client_proc as *mut crate::src::proc::tmuxproc,
         Some(client_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
+    #[cfg(not(feature = "tokio-backend"))]
     proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc);
     client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
     log_debug(
@@ -1654,6 +1669,12 @@ pub unsafe extern "C" fn client_main(
     );
     fd = client_connect(base, socket_path, client_flags);
     if fd == -1 as ::core::ffi::c_int {
+        #[cfg(feature = "tokio-backend")]
+        if let Err(error) = crate::runtime::bootstrap::restore_signals() {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"restoring signals after Tokio connect failed\0".as_ptr()
+                as *const ::core::ffi::c_char);
+        }
         if *__errno_location() == ECONNREFUSED {
             fprintf(
                 stderr,
@@ -1670,6 +1691,21 @@ pub unsafe extern "C" fn client_main(
             );
         }
         return 1 as ::core::ffi::c_int;
+    }
+    #[cfg(feature = "tokio-backend")]
+    {
+        if let Err(error) = crate::runtime::selected_backend::start() {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"starting Tokio client backend failed\0".as_ptr()
+                as *const ::core::ffi::c_char);
+        }
+        proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc);
+        client_signal(SIGCHLD);
+        if let Err(error) = crate::runtime::bootstrap::restore_signals() {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"restoring Tokio client signals failed\0".as_ptr()
+                as *const ::core::ffi::c_char);
+        }
     }
     client_peer = proc_add_peer(
         client_proc,

@@ -165,7 +165,7 @@ fn legacy_client_and_server_keep_their_bootstrap_order() {
         entry,
         &[
             "client_main(osdep_event_init(), argc, argv, flags, feat)",
-            "crate::runtime::legacy::shutdown()",
+            "crate::runtime::selected_backend::shutdown()",
             "exit(retval)",
         ],
     );

@@ -32,10 +32,10 @@ use crate::src::job::{
     JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_get_event, job_get_status,
     job_run, job_transfer,
 };
-use crate::runtime::legacy::{
-    soma_legacy_bufferevent_get_input as test_bufferevent_get_input,
-    soma_legacy_evbuffer_get_length as test_evbuffer_get_length,
-    soma_legacy_event_loop as test_event_loop,
+use crate::runtime::selected_backend::{
+    soma_bufferevent_get_input as test_bufferevent_get_input,
+    soma_evbuffer_get_length as test_evbuffer_get_length,
+    soma_event_loop as test_event_loop,
 };
 
 const CHILD_TEST: &str = "process_spawn_tests::process_spawn_contract_child";
@@ -1096,6 +1096,8 @@ fn job_preparation_contracts() {
 
 unsafe fn initialize_job_globals() -> *mut TmuxEnvironment {
     assert!(!crate::src::osdep_linux::osdep_event_init().is_null());
+    #[cfg(feature = "tokio-backend")]
+    crate::runtime::selected_backend::start().expect("failed to start Tokio test backend");
     let environment = environ_create();
     crate::src::tmux::global_environ = environment as *mut crate::src::tmux::environ;
     crate::src::tmux::socket_path = c"/tmp/wp3-job-test".as_ptr();
@@ -1106,7 +1108,7 @@ unsafe fn initialize_job_globals() -> *mut TmuxEnvironment {
 unsafe fn release_job_globals(environment: *mut TmuxEnvironment) {
     crate::src::tmux::global_environ = std::ptr::null_mut();
     environ_free(environment);
-    crate::runtime::legacy::shutdown();
+    crate::runtime::selected_backend::shutdown();
 }
 
 unsafe fn run_raw_job(

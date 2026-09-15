@@ -1,17 +1,17 @@
 unsafe extern "C" {
     pub type event_base;
     pub type msgbuf;
-    #[link_name = "soma_legacy_event_add"]
+    #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_del"]
+    #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_get_version"]
+    #[link_name = "soma_event_get_version"]
     unsafe fn event_get_version() -> *const ::core::ffi::c_char;
-    #[link_name = "soma_legacy_event_loop"]
+    #[link_name = "soma_event_loop"]
     unsafe fn event_loop(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    #[link_name = "soma_legacy_event_get_method"]
+    #[link_name = "soma_event_get_method"]
     unsafe fn event_get_method() -> *const ::core::ffi::c_char;
-    #[link_name = "soma_legacy_event_set"]
+    #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
         _: ::core::ffi::c_int,
@@ -29,6 +29,16 @@ unsafe extern "C" {
     unsafe fn imsgbuf_allow_fdpass(imsgbuf: *mut imsgbuf);
     unsafe fn imsgbuf_read(_: *mut imsgbuf) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_write(_: *mut imsgbuf) -> ::core::ffi::c_int;
+    #[cfg(feature = "tokio-backend")]
+    unsafe fn imsgbuf_read_event(
+        _: *mut imsgbuf,
+        _: *const event,
+    ) -> ::core::ffi::c_int;
+    #[cfg(feature = "tokio-backend")]
+    unsafe fn imsgbuf_write_event(
+        _: *mut imsgbuf,
+        _: *const event,
+    ) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_flush(_: *mut imsgbuf) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_clear(_: *mut imsgbuf);
     unsafe fn imsgbuf_queuelen(_: *mut imsgbuf) -> uint32_t;
@@ -56,7 +66,7 @@ use crate::libc_bindings::{
     close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
     setproctitle, sigemptyset, sigprocmask, socketpair, uname,
 };
-use crate::runtime::legacy::soma_legacy_event_release as event_release;
+use crate::runtime::selected_backend::soma_event_release as event_release;
 pub use crate::libc_bindings::{
     __clock_t, __gid_t, __pid_t, __sighandler_t, __sigset_t, __sigval_t, __suseconds_t,
     __time_t, __uid_t, __uint32_t, gid_t, pid_t, sigaction,
@@ -233,7 +243,14 @@ unsafe extern "C" fn proc_event_cb(
         buf: ::core::ptr::null_mut::<ibuf>(),
     };
     if (*peer).flags & PEER_BAD == 0 && events as ::core::ffi::c_int & EV_READ != 0 {
-        if imsgbuf_read(&raw mut (*peer).ibuf) != 1 as ::core::ffi::c_int {
+        #[cfg(feature = "tokio-backend")]
+        let read_result = imsgbuf_read_event(
+            &raw mut (*peer).ibuf,
+            &raw const (*peer).event,
+        );
+        #[cfg(not(feature = "tokio-backend"))]
+        let read_result = imsgbuf_read(&raw mut (*peer).ibuf);
+        if read_result != 1 as ::core::ffi::c_int {
             (*peer)
                 .dispatchcb
                 .expect(
@@ -271,7 +288,14 @@ unsafe extern "C" fn proc_event_cb(
         }
     }
     if events as ::core::ffi::c_int & EV_WRITE != 0 {
-        if imsgbuf_write(&raw mut (*peer).ibuf) == -1 as ::core::ffi::c_int {
+        #[cfg(feature = "tokio-backend")]
+        let write_result = imsgbuf_write_event(
+            &raw mut (*peer).ibuf,
+            &raw const (*peer).event,
+        );
+        #[cfg(not(feature = "tokio-backend"))]
+        let write_result = imsgbuf_write(&raw mut (*peer).ibuf);
+        if write_result == -1 as ::core::ffi::c_int {
             (*peer)
                 .dispatchcb
                 .expect(
@@ -450,6 +474,10 @@ unsafe fn proc_prepare(
     (*tp).peers.tqh_first = ::core::ptr::null_mut::<tmuxpeer>();
     (*tp).peers.tqh_last = &raw mut (*tp).peers.tqh_first;
     return tp;
+}
+#[cfg(feature = "tokio-backend")]
+pub(crate) unsafe fn proc_set_original_signal_mask(mut tp: *mut tmuxproc, mask: sigset_t) {
+    (*tp).original_signal_mask = mask;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_restore_signal_mask(mut tp: *mut tmuxproc) {

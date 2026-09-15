@@ -22,8 +22,13 @@ debug = 1
 lto = "thin"
 codegen-units = 1
 
+[features]
+default = []
+tokio-backend = []
+
 [dependencies]
 c2rust-bitfields = "0.22.1"
+signal-hook-registry = "=1.4.8"
 tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal"] }
 
 [dev-dependencies]

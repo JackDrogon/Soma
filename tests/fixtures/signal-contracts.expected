@@ -1,0 +1,47 @@
+case=mixed-order stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=mixed-order stage=base method=poll
+case=mixed-order stage=mixed-order-registration sequence=IHCOT12W signums=2,1,17,18,15,10,12,28
+case=mixed-order stage=mixed-order-before-dispatch raise_sequence=W2THO1CI callbacks_inline=0 sequence=
+case=mixed-order stage=signal-callback phase=mixed-order name=HUP signum=1 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=H
+case=mixed-order stage=signal-callback phase=mixed-order name=INT signum=2 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI
+case=mixed-order stage=signal-callback phase=mixed-order name=USR1 signum=10 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI1
+case=mixed-order stage=signal-callback phase=mixed-order name=USR2 signum=12 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI12
+case=mixed-order stage=signal-callback phase=mixed-order name=TERM signum=15 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI12T
+case=mixed-order stage=signal-callback phase=mixed-order name=CHLD signum=17 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI12TC
+case=mixed-order stage=signal-callback phase=mixed-order name=CONT signum=18 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI12TCO
+case=mixed-order stage=signal-callback phase=mixed-order name=WINCH signum=28 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=HI12TCOW
+case=mixed-order stage=mixed-order-after-dispatch loop_result=0 dispatch_sequence=HI12TCOW total_calls=8
+case=count-and-coalescing stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=count-and-coalescing stage=base method=poll
+case=count-and-coalescing stage=count-registration sequence=T21 signums=15,12,10
+case=count-and-coalescing stage=completed-before-dispatch raise_sequence=2T2121 raises=6 callbacks_inline=0 sequence=
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=USR1 signum=10 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=1
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=USR1 signum=10 phase_call=2 total_call=2 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=11
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=USR2 signum=12 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=112
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=USR2 signum=12 phase_call=2 total_call=2 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=1122
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=USR2 signum=12 phase_call=3 total_call=3 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=11222
+case=count-and-coalescing stage=signal-callback phase=completed-deliveries name=TERM signum=15 phase_call=1 total_call=1 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=11222T
+case=count-and-coalescing stage=completed-after-dispatch loop_result=0 dispatch_sequence=11222T usr1_calls=2 usr2_calls=3 term_calls=1 total_calls=6
+case=count-and-coalescing stage=blocked-before-release raise_sequence=2T2121 raises=6 pending_usr1=1 pending_usr2=1 pending_term=1 callbacks_inline=0 total_calls=6
+case=count-and-coalescing stage=blocked-after-release pending_usr1=0 pending_usr2=0 pending_term=0 callbacks_inline=0 total_calls=6
+case=count-and-coalescing stage=signal-callback phase=blocked-coalesced name=USR1 signum=10 phase_call=1 total_call=3 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=1
+case=count-and-coalescing stage=signal-callback phase=blocked-coalesced name=USR2 signum=12 phase_call=1 total_call=4 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=12
+case=count-and-coalescing stage=signal-callback phase=blocked-coalesced name=TERM signum=15 phase_call=1 total_call=2 action=none attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=12T
+case=count-and-coalescing stage=blocked-after-dispatch loop_result=0 dispatch_sequence=12T usr1_calls=1 usr2_calls=1 term_calls=1 total_calls=9
+case=callback-delete stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=callback-delete stage=base method=poll
+case=callback-delete stage=callback-delete-before raises=3 callbacks_inline=0 pending_signal=8
+case=callback-delete stage=signal-callback phase=callback-delete name=USR1 signum=10 phase_call=1 total_call=1 action=delete attempted=1 delete_result=0 add_result=-99 pending_signal=0 sequence=1
+case=callback-delete stage=callback-delete-after loop_result=0 sequence=1 calls=1 pending_signal=0
+case=callback-rearm stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=callback-rearm stage=base method=poll
+case=callback-rearm stage=callback-rearm-before raises=3 callbacks_inline=0 pending_signal=8
+case=callback-rearm stage=signal-callback phase=callback-rearm-old-generation name=USR2 signum=12 phase_call=1 total_call=1 action=rearm attempted=1 delete_result=0 add_result=0 pending_signal=8 sequence=2
+case=callback-rearm stage=callback-rearm-after-old loop_result=0 sequence=2 calls=1 pending_signal=8
+case=callback-rearm stage=signal-callback phase=callback-rearm-new-generation name=USR2 signum=12 phase_call=1 total_call=2 action=rearm attempted=0 delete_result=-99 add_result=-99 pending_signal=8 sequence=2
+case=callback-rearm stage=callback-rearm-after-new loop_result=0 sequence=2 phase_calls=1 total_calls=2 pending_signal=8
+case=callback-release stage=version compile=2.1.13-stable runtime=2.1.13-stable test_only=1
+case=callback-release stage=base method=poll
+case=callback-release stage=callback-release-before raises=3 callbacks_inline=0 pending_signal=8
+case=callback-release stage=signal-callback phase=callback-release name=TERM signum=15 phase_call=1 total_call=1 action=release attempted=1 delete_result=-99 add_result=-99 pending_signal=0 sequence=T
+case=callback-release stage=callback-release-after loop_result=0 sequence=T calls=1 event_released=1

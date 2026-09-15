@@ -7,7 +7,7 @@ use std::time::Duration;
 use core::ffi::{c_int, c_short, c_void};
 
 use super::*;
-use crate::libc_bindings::EINVAL;
+use crate::libc_bindings::{EAGAIN, EINVAL, iovec, readv};
 use crate::runtime::event;
 
 #[derive(Default)]
@@ -27,6 +27,79 @@ fn socketpair() -> io::Result<(UnixStream, UnixStream)> {
     reader.set_nonblocking(true)?;
     writer.set_nonblocking(true)?;
     Ok((reader, writer))
+}
+
+struct NaiveReadState {
+    host: *const EventHost,
+    owner: *const event,
+    calls: usize,
+    bytes: Vec<u8>,
+    failure: Option<(io::ErrorKind, Option<c_int>)>,
+}
+
+unsafe extern "C" fn naive_read_callback(fd: c_int, _: c_short, argument: *mut c_void) {
+    let state = unsafe { &mut *argument.cast::<NaiveReadState>() };
+    state.calls += 1;
+    let mut byte = 0_u8;
+    let vector = iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let result = unsafe { readv(fd, &raw const vector, 1) };
+    if result == 1 {
+        state.bytes.push(byte);
+    } else if result < 0 {
+        let error = io::Error::last_os_error();
+        state.failure = Some((error.kind(), error.raw_os_error()));
+    }
+
+    if state.failure.is_none() {
+        let host = unsafe { &*state.host };
+        let owner = unsafe { &*state.owner };
+        host.arm(owner, None).expect("naive callback rearm failed");
+    }
+}
+
+#[test]
+fn naive_nonpersistent_read_mistakes_retained_readiness_for_peer_failure() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let (reader, mut writer) = socketpair()?;
+    let mut watched = event::ZERO;
+    let mut state = NaiveReadState {
+        host: &raw const host,
+        owner: std::ptr::null(),
+        calls: 0,
+        bytes: Vec::new(),
+        failure: None,
+    };
+    // SAFETY: the reader and callback state outlive both synchronous dispatch turns.
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ,
+            Some(naive_read_callback),
+            (&raw mut state).cast(),
+        )
+    }?;
+    state.owner = &raw const watched;
+    host.arm(&watched, None)?;
+    writer.write_all(b"A")?;
+
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!((state.calls, state.bytes.as_slice(), state.failure), (1, b"A".as_slice(), None));
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        (state.calls, state.bytes.as_slice(), state.failure),
+        (
+            2,
+            b"A".as_slice(),
+            Some((io::ErrorKind::WouldBlock, Some(EAGAIN))),
+        )
+    );
+
+    host.release(&mut watched);
+    Ok(())
 }
 
 #[test]
@@ -135,44 +208,264 @@ fn try_io_clears_only_after_a_real_would_block() -> io::Result<()> {
 
     let mut closure_calls = 0;
     let mut byte = [0; 1];
-    assert_eq!(
+    assert!(matches!(
         host.try_io(&watched, IoDirection::Read, |fd| {
             closure_calls += 1;
             let mut reader = fd;
             reader.read(&mut byte)
         })?,
-        1
-    );
+        IoAttempt::Ready(1)
+    ));
     assert_eq!(byte, [b'x']);
-    assert_eq!(
+    assert!(matches!(
         host.try_io(&watched, IoDirection::Read, |fd| {
             closure_calls += 1;
             let mut reader = fd;
             reader.read(&mut byte)
-        })
-        .expect_err("empty socket read did not return WouldBlock")
-        .kind(),
-        io::ErrorKind::WouldBlock
-    );
+        })?,
+        IoAttempt::WouldBlock
+    ));
     assert_eq!(closure_calls, 2);
-    assert_eq!(
+    assert!(matches!(
         host.try_io(&watched, IoDirection::Read, |_| {
             closure_calls += 1;
             Ok(0)
-        })
-        .expect_err("read readiness was not cleared")
-        .kind(),
-        io::ErrorKind::WouldBlock
-    );
+        })?,
+        IoAttempt::NoReadiness
+    ));
     assert_eq!(closure_calls, 2, "closure ran without cached readiness");
 
     let mut write_calls = 0;
-    host.try_io(&watched, IoDirection::Write, |fd| {
-        write_calls += 1;
-        let mut stream = fd;
-        stream.write(b"y")
-    })?;
+    assert!(matches!(
+        host.try_io(&watched, IoDirection::Write, |fd| {
+            write_calls += 1;
+            let mut stream = fd;
+            stream.write(b"y")
+        })?,
+        IoAttempt::Ready(1)
+    ));
     assert_eq!(write_calls, 1, "clearing read also cleared write readiness");
+
+    host.release(&mut watched);
+    Ok(())
+}
+
+#[test]
+fn try_io_contract_errors_never_attempt_a_syscall() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let (reader, _writer) = socketpair()?;
+    let mut bound = event::ZERO;
+    // SAFETY: the reader remains open through every probe and explicit release.
+    unsafe {
+        host.initialize(
+            &mut bound,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    host.arm(&bound, None)?;
+
+    let mut calls = 0;
+    let wrong_direction = host
+        .try_io(&bound, IoDirection::Write, |_| {
+            calls += 1;
+            Ok(())
+        })
+        .expect_err("unconfigured write direction was accepted");
+    assert_eq!(wrong_direction.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(calls, 0);
+
+    let mut unbound = event::ZERO;
+    // SAFETY: this owner borrows the same live reader but is deliberately not armed.
+    unsafe {
+        host.initialize(
+            &mut unbound,
+            reader.as_raw_fd(),
+            EV_READ,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    let missing_binding = host
+        .try_io(&unbound, IoDirection::Read, |_| {
+            calls += 1;
+            Ok(())
+        })
+        .expect_err("unarmed owner borrowed another owner's registration");
+    assert_eq!(missing_binding.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(calls, 0);
+
+    let stale = bound;
+    host.release(&mut bound);
+    let stale_error = host
+        .try_io(&stale, IoDirection::Read, |_| {
+            calls += 1;
+            Ok(())
+        })
+        .expect_err("stale owner attempted I/O");
+    assert_eq!(stale_error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(calls, 0);
+
+    let missing_registration = host
+        .try_io(&unbound, IoDirection::Read, |_| {
+            calls += 1;
+            Ok(())
+        })
+        .expect_err("unregistered descriptor attempted I/O");
+    assert_eq!(missing_registration.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(calls, 0);
+
+    host.release(&mut unbound);
+    Ok(())
+}
+
+#[test]
+fn fatal_read_error_is_not_pending_and_does_not_clear_readiness() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let (reader, mut writer) = socketpair()?;
+    let mut watched = event::ZERO;
+    // SAFETY: the reader remains open through the real syscall probes and release.
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    host.arm(&watched, None)?;
+    writer.write_all(b"e")?;
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+
+    let invalid = host.try_io(&watched, IoDirection::Read, |fd| {
+        let result = unsafe { readv(fd.as_raw_fd(), std::ptr::null(), -1) };
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result as usize)
+        }
+    })?;
+    match invalid {
+        IoAttempt::Error(error) => assert_eq!(error.raw_os_error(), Some(EINVAL)),
+        _ => panic!("EINVAL syscall was treated as readiness state"),
+    }
+
+    let mut byte = [0];
+    assert!(matches!(
+        host.try_io(&watched, IoDirection::Read, |fd| {
+            let mut stream = fd;
+            stream.read(&mut byte)
+        })?,
+        IoAttempt::Ready(1)
+    ));
+    assert_eq!(byte, [b'e']);
+
+    host.release(&mut watched);
+    Ok(())
+}
+
+#[test]
+fn partial_writes_recover_without_loss_and_preserve_reverse_read_cache() -> io::Result<()> {
+    const PAYLOAD_LEN: usize = 2 * 1024 * 1024;
+    const MAX_TURNS: usize = 4096;
+
+    let host = EventHost::new()?;
+    let (mut receiver, sender) = socketpair()?;
+    let mut watched = event::ZERO;
+    // SAFETY: sender remains open and keeps the same identity through explicit release.
+    unsafe {
+        host.initialize(
+            &mut watched,
+            sender.as_raw_fd(),
+            EV_READ | EV_WRITE | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    host.arm(&watched, None)?;
+    receiver.write_all(b"r")?;
+
+    let payload: Vec<u8> = (0..PAYLOAD_LEN).map(|index| (index % 251) as u8).collect();
+    let mut sent = 0;
+    let mut received = Vec::with_capacity(PAYLOAD_LEN);
+    let mut saw_partial = false;
+    let mut would_block_count = 0;
+    let mut reverse_cache_checked = false;
+
+    for _ in 0..MAX_TURNS {
+        assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
+        match host.try_io(&watched, IoDirection::Write, |fd| {
+            let mut stream = fd;
+            stream.write(&payload[sent..])
+        })? {
+            IoAttempt::Ready(count) => {
+                assert!(count > 0, "nonempty socket write made no progress");
+                saw_partial |= count < payload.len() - sent;
+                sent += count;
+                if sent == payload.len() {
+                    break;
+                }
+            }
+            IoAttempt::WouldBlock => {
+                would_block_count += 1;
+                if !reverse_cache_checked {
+                    let mut marker = [0];
+                    assert!(matches!(
+                        host.try_io(&watched, IoDirection::Read, |fd| {
+                            let mut stream = fd;
+                            stream.read(&mut marker)
+                        })?,
+                        IoAttempt::Ready(1)
+                    ));
+                    assert_eq!(marker, [b'r'], "clearing write also cleared read readiness");
+                    assert!(matches!(
+                        host.try_io(&watched, IoDirection::Read, |fd| {
+                            let mut stream = fd;
+                            stream.read(&mut marker)
+                        })?,
+                        IoAttempt::WouldBlock
+                    ));
+                    reverse_cache_checked = true;
+                }
+
+                let mut chunk = [0; 64 * 1024];
+                loop {
+                    match receiver.read(&mut chunk) {
+                        Ok(0) => panic!("receiver reached EOF while sender remained open"),
+                        Ok(count) => received.extend_from_slice(&chunk[..count]),
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            IoAttempt::NoReadiness => panic!("dispatched write turn had no cached readiness"),
+            IoAttempt::Error(error) => return Err(error),
+        }
+    }
+    assert_eq!(sent, payload.len(), "bounded write turns did not finish payload");
+
+    for _ in 0..MAX_TURNS {
+        if received.len() == payload.len() {
+            break;
+        }
+        let mut chunk = [0; 64 * 1024];
+        match receiver.read(&mut chunk) {
+            Ok(0) => panic!("receiver reached EOF before complete payload"),
+            Ok(count) => received.extend_from_slice(&chunk[..count]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                panic!("completed sender left receiver without the full payload")
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    assert!(saw_partial, "finite payload never exceeded the socket send capacity");
+    assert!(would_block_count > 0, "ordinary socket backpressure was not observed");
+    assert!(reverse_cache_checked);
+    assert_eq!(received, payload, "partial writes lost, duplicated, or reordered bytes");
 
     host.release(&mut watched);
     Ok(())
@@ -624,6 +917,68 @@ fn activation_merging_counting_and_rearm_match_native_sequences() -> io::Result<
     Ok(())
 }
 
+#[test]
+fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io::Result<()> {
+    let host = EventHost::new_paused_for_test()?;
+    let mut record = CallbackRecord::default();
+    let mut signal = event::ZERO;
+    // SAFETY: callback storage outlives every queued batch and explicit release.
+    unsafe {
+        host.initialize(
+            &mut signal,
+            crate::libc_bindings::SIGUSR1,
+            EV_SIGNAL | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
+    host.arm(&signal, None)?;
+    let first_revision = host.core.borrow().event(signal.token)?.revision;
+    host.disarm(&signal)?;
+    host.arm(&signal, None)?;
+    let current_revision = host.core.borrow().event(signal.token)?.revision;
+
+    host.core
+        .borrow_mut()
+        .queue_counted_delivery(signal.token, first_revision, 7)?;
+    assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
+    assert_eq!(host.live_counts().2, 0, "stale batch entered the ready queue");
+
+    host.core
+        .borrow_mut()
+        .queue_counted_delivery(signal.token, current_revision, 2)?;
+    host.core
+        .borrow_mut()
+        .queue_counted_delivery(signal.token, current_revision, 3)?;
+    assert_eq!(host.core.borrow().event(signal.token)?.queued_calls, 5);
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(record.calls, 5, "the second completed delivery batch was lost");
+
+    let above_short = c_short::MAX as usize + 1;
+    host.core
+        .borrow_mut()
+        .queue_counted_delivery(signal.token, current_revision, above_short)?;
+    assert_eq!(
+        host.core.borrow().event(signal.token)?.queued_calls,
+        above_short,
+        "kernel delivery count was truncated to c_short"
+    );
+    let overflow = host
+        .core
+        .borrow_mut()
+        .queue_counted_delivery(signal.token, current_revision, usize::MAX)
+        .expect_err("queued delivery count overflow was accepted");
+    assert_eq!(overflow.raw_os_error(), Some(crate::libc_bindings::EOVERFLOW));
+    host.disarm(&signal)?;
+
+    host.activate(&signal, EV_SIGNAL, -1)?;
+    host.activate(&signal, EV_READ, 3)?;
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(record.calls, 5, "negative manual calls were not clamped to zero");
+    host.release(&mut signal);
+    Ok(())
+}
+
 struct TurnState {
     host: *const EventHost,
     owner: *const event,
@@ -683,6 +1038,69 @@ fn immediate_once_runs_later_same_turn_while_zero_rearm_waits_next_turn() -> io:
     assert_eq!(trace, ['S', 'O', 'S']);
     assert_eq!(host.live_counts().0, 1, "one-shot owner was retained");
     host.release(&mut timer);
+    Ok(())
+}
+
+#[test]
+fn retained_same_fd_callback_zero_rearm_dispatches_timeout_next_turn() -> io::Result<()> {
+    let host = EventHost::new_paused_for_test()?;
+    let (stream, _peer) = socketpair()?;
+    let mut trace = Vec::new();
+    let mut masks = Vec::new();
+    let mut read_owner = event::ZERO;
+    let mut write_owner = event::ZERO;
+    let mut state = HeldRearmState {
+        host: &raw const host,
+        owner: std::ptr::null(),
+        trace: &raw mut trace,
+        masks: &raw mut masks,
+        trigger: EV_READ,
+        timeout: Some(Duration::ZERO),
+        rearms: 0,
+    };
+    // SAFETY: both owners, the retained FD, and callback state outlive dispatch and release.
+    unsafe {
+        host.initialize(
+            &mut read_owner,
+            stream.as_raw_fd(),
+            EV_READ,
+            Some(rearm_held_a),
+            (&raw mut state).cast(),
+        )?;
+        host.initialize(
+            &mut write_owner,
+            stream.as_raw_fd(),
+            EV_WRITE,
+            None,
+            std::ptr::null_mut(),
+        )?;
+    }
+    state.owner = &raw const read_owner;
+    let lease = host.retain_registration(
+        stream.as_raw_fd(),
+        [read_owner.token, write_owner.token],
+    )?;
+
+    host.activate(&read_owner, EV_READ, 1)?;
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(trace, ['A']);
+    assert_eq!(masks, [('A', EV_READ)]);
+    assert_eq!(state.rearms, 1);
+    assert_eq!(
+        host.pending(&read_owner, EV_READ | EV_TIMEOUT),
+        EV_READ | EV_TIMEOUT
+    );
+
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(trace, ['A', 'A']);
+    assert_eq!(masks, [('A', EV_READ), ('A', EV_TIMEOUT)]);
+    assert_eq!(host.pending(&read_owner, EV_READ | EV_TIMEOUT), 0);
+    assert_eq!(host.registration_binding_count_for_test(stream.as_raw_fd()), 2);
+
+    drop(lease);
+    host.release(&mut read_owner);
+    host.release(&mut write_owner);
+    assert_eq!(host.live_counts(), (0, 0, 0));
     Ok(())
 }
 
@@ -756,8 +1174,20 @@ fn callbacks_may_self_free_and_recursive_loop_is_rejected() -> io::Result<()> {
 struct IoCallbackState {
     host: *const EventHost,
     owner: *const event,
-    byte: u8,
-    result: Option<io::Result<usize>>,
+    calls: usize,
+    syscall_calls: usize,
+    bytes: Vec<u8>,
+    outcomes: Vec<CallbackIoOutcome>,
+    eof_calls: usize,
+    failed: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum CallbackIoOutcome {
+    NoReadiness,
+    WouldBlock,
+    Ready(usize),
+    Error(io::ErrorKind, Option<c_int>),
 }
 
 unsafe extern "C" fn read_in_callback(_: c_int, _: c_short, argument: *mut c_void) {
@@ -765,26 +1195,62 @@ unsafe extern "C" fn read_in_callback(_: c_int, _: c_short, argument: *mut c_voi
     let host = unsafe { &*state.host };
     let owner = unsafe { &*state.owner };
     let mut byte = [0];
-    state.result = Some(host.try_io(owner, IoDirection::Read, |fd| {
+    let mut syscall_called = false;
+    let attempt = host.try_io(owner, IoDirection::Read, |fd| {
+        syscall_called = true;
         let mut stream = fd;
-        let result = stream.read(&mut byte);
-        state.byte = byte[0];
-        result
-    }));
+        stream.read(&mut byte)
+    });
+    state.calls += 1;
+    state.syscall_calls += usize::from(syscall_called);
+    match attempt {
+        Ok(IoAttempt::NoReadiness) => state.outcomes.push(CallbackIoOutcome::NoReadiness),
+        Ok(IoAttempt::WouldBlock) => state.outcomes.push(CallbackIoOutcome::WouldBlock),
+        Ok(IoAttempt::Ready(0)) => {
+            state.outcomes.push(CallbackIoOutcome::Ready(0));
+            state.eof_calls += 1;
+            return;
+        }
+        Ok(IoAttempt::Ready(count)) => {
+            state.outcomes.push(CallbackIoOutcome::Ready(count));
+            state.bytes.extend_from_slice(&byte[..count]);
+        }
+        Ok(IoAttempt::Error(error)) => {
+            state
+                .outcomes
+                .push(CallbackIoOutcome::Error(error.kind(), error.raw_os_error()));
+            state.failed = true;
+            return;
+        }
+        Err(error) => {
+            state
+                .outcomes
+                .push(CallbackIoOutcome::Error(error.kind(), error.raw_os_error()));
+            state.failed = true;
+            return;
+        }
+    }
+
+    host.arm(owner, None)
+        .expect("callback continuation could not rearm after try_io");
 }
 
 #[test]
-fn nonpersistent_callback_retains_real_io_boundary_until_return() -> io::Result<()> {
+fn nonpersistent_callback_distinguishes_backpressure_data_and_eof() -> io::Result<()> {
     let host = EventHost::new()?;
     let (reader, mut writer) = socketpair()?;
     let mut watched = event::ZERO;
     let mut state = IoCallbackState {
         host: &raw const host,
         owner: std::ptr::null(),
-        byte: 0,
-        result: None,
+        calls: 0,
+        syscall_calls: 0,
+        bytes: Vec::new(),
+        outcomes: Vec::new(),
+        eof_calls: 0,
+        failed: false,
     };
-    // SAFETY: the reader and callback state outlive synchronous dispatch and release.
+    // SAFETY: the reader and callback state outlive every synchronous dispatch and release.
     unsafe { host.initialize(
         &mut watched,
         reader.as_raw_fd(),
@@ -794,13 +1260,158 @@ fn nonpersistent_callback_retains_real_io_boundary_until_return() -> io::Result<
     ) }?;
     state.owner = &raw const watched;
     host.arm(&watched, None)?;
-    writer.write_all(b"q")?;
-    host.event_loop(WaitMode::NonBlock)?;
-    assert_eq!(state.result.take().expect("callback did not run")?, 1);
-    assert_eq!(state.byte, b'q');
+    writer.write_all(b"A")?;
+
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(state.outcomes, [CallbackIoOutcome::Ready(1)]);
+    assert_eq!(state.bytes, b"A");
+
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        state.outcomes,
+        [CallbackIoOutcome::Ready(1), CallbackIoOutcome::WouldBlock]
+    );
+    assert!(!state.failed, "ordinary backpressure marked the peer failed");
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+
+    writer.write_all(b"B")?;
+    assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
+    assert_eq!(state.bytes, b"AB");
+    assert_eq!(state.outcomes.last(), Some(&CallbackIoOutcome::Ready(1)));
+
+    // Sibling test children may briefly inherit this FD before exec closes it.
+    writer.shutdown(std::net::Shutdown::Write)?;
+    drop(writer);
+    assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
+    assert_eq!(state.outcomes.last(), Some(&CallbackIoOutcome::Ready(0)));
+    assert_eq!(state.eof_calls, 1);
+    assert_eq!(state.calls, 4);
+    assert_eq!(state.syscall_calls, 4);
+    assert!(!state.failed);
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+    assert_eq!(state.eof_calls, 1, "EOF callback was delivered more than once");
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts().1, 0);
     host.release(&mut watched);
+    Ok(())
+}
+
+#[test]
+fn pty_tail_precedes_eio_in_private_process() {
+    let executable = std::env::current_exe().expect("missing unit-test executable");
+    let status = Command::new("/usr/bin/prlimit")
+        .args([
+            "--core=0",
+            "--",
+            "/usr/bin/timeout",
+            "--signal=TERM",
+            "--kill-after=1s",
+            "5s",
+            "/bin/bash",
+            "-c",
+            r#"
+source "$1/tests/lib/sandbox.sh"
+sandbox_require_tools || exit $?
+sandbox_new_run wp5-pty-eio || exit $?
+printf 'TRACE PTY EIO run_root=%s\n' "$SANDBOX_RUN_ROOT"
+sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
+exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_WP5_PTY_EIO_CHILD 1 \
+    --chdir /tmp/work -- "$2" --exact \
+    runtime::reactor::tests::pty_tail_precedes_eio_child --nocapture --test-threads=1
+"#,
+            "wp5-pty-eio",
+        ])
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .arg(executable)
+        .status()
+        .expect("failed to launch PTY EIO child");
+    assert!(status.success(), "PTY EIO child failed: {status}");
+}
+
+#[test]
+fn pty_tail_precedes_eio_child() -> io::Result<()> {
+    use std::fs::File;
+    use std::os::fd::FromRawFd;
+
+    use crate::libc_bindings::{
+        _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid,
+        write,
+    };
+
+    if std::env::var_os("SOMA_WP5_PTY_EIO_CHILD").is_none() {
+        return Ok(());
+    }
+
+    let mut master = -1;
+    let pid = unsafe {
+        forkpty(
+            &raw mut master,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if pid == 0 {
+        let tail = b"pty-tail";
+        let result = unsafe { write(STDOUT_FILENO, tail.as_ptr().cast(), tail.len()) };
+        unsafe { _exit(i32::from(result != tail.len() as isize)) };
+    }
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: this branch exclusively owns the master returned by forkpty.
+    let master_file = unsafe { File::from_raw_fd(master) };
+    let flags = unsafe { fcntl(master, F_GETFL) };
+    if flags < 0 || unsafe { fcntl(master, F_SETFL, flags | O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let host = EventHost::new()?;
+    let mut watched = event::ZERO;
+    // SAFETY: master_file remains open with the same identity through the FD gateway below.
+    unsafe {
+        host.initialize(
+            &mut watched,
+            master_file.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    host.arm(&watched, None)?;
+
+    let mut received = Vec::new();
+    let mut saw_eio = false;
+    for _ in 0..16 {
+        assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
+        let mut bytes = [0; 128];
+        match host.try_io(&watched, IoDirection::Read, |fd| {
+            let mut stream = fd;
+            stream.read(&mut bytes)
+        })? {
+            IoAttempt::Ready(0) => panic!("PTY hangup was flattened into EOF"),
+            IoAttempt::Ready(count) => received.extend_from_slice(&bytes[..count]),
+            IoAttempt::WouldBlock => {}
+            IoAttempt::NoReadiness => panic!("dispatched PTY read had no readiness"),
+            IoAttempt::Error(error) if error.raw_os_error() == Some(EIO) => {
+                saw_eio = true;
+                break;
+            }
+            IoAttempt::Error(error) => return Err(error),
+        }
+    }
+
+    assert_eq!(received, b"pty-tail");
+    assert!(saw_eio, "PTY tail was not followed by EIO");
+    host.before_fd_change(master_file.as_raw_fd())?;
+    host.release(&mut watched);
+
+    let mut child_status = 0;
+    if unsafe { waitpid(pid, &raw mut child_status, 0) } != pid {
+        return Err(io::Error::last_os_error());
+    }
+    assert_eq!(child_status, 0, "PTY writer child failed");
     Ok(())
 }
 
@@ -823,6 +1434,89 @@ fn wait_batch_recollects_bytes_written_between_pre_poll_and_yield() -> io::Resul
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
     assert_eq!(record.calls, 1);
     host.release(&mut watched);
+    Ok(())
+}
+
+struct FairReadRecord {
+    host: *const EventHost,
+    owner: *const event,
+    calls: usize,
+    bytes: Vec<u8>,
+}
+
+unsafe extern "C" fn drain_one_ready_byte(_: c_int, _: c_short, argument: *mut c_void) {
+    let record = unsafe { &mut *argument.cast::<FairReadRecord>() };
+    let host = unsafe { &*record.host };
+    let owner = unsafe { &*record.owner };
+    let mut byte = [0];
+    match host
+        .try_io(owner, IoDirection::Read, |fd| {
+            let mut reader = fd;
+            reader.read(&mut byte)
+        })
+        .expect("fairness callback lost its registration")
+    {
+        IoAttempt::Ready(1) => record.bytes.push(byte[0]),
+        other => panic!("fairness callback did not read exactly one byte: {other:?}"),
+    }
+    record.calls += 1;
+}
+
+#[test]
+fn wait_batch_advances_cold_fd_while_hot_fd_remains_ready() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let (hot_reader, mut hot_writer) = socketpair()?;
+    let (cold_reader, mut cold_writer) = socketpair()?;
+    let mut hot_owner = event::ZERO;
+    let mut cold_owner = event::ZERO;
+    let mut hot = FairReadRecord {
+        host: &raw const host,
+        owner: std::ptr::null(),
+        calls: 0,
+        bytes: Vec::new(),
+    };
+    let mut cold = FairReadRecord {
+        host: &raw const host,
+        owner: std::ptr::null(),
+        calls: 0,
+        bytes: Vec::new(),
+    };
+    // SAFETY: both nonblocking readers, owners, and callback records outlive release.
+    unsafe {
+        host.initialize(
+            &mut hot_owner,
+            hot_reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(drain_one_ready_byte),
+            (&raw mut hot).cast(),
+        )?;
+        host.initialize(
+            &mut cold_owner,
+            cold_reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(drain_one_ready_byte),
+            (&raw mut cold).cast(),
+        )?;
+    }
+    hot.owner = &raw const hot_owner;
+    cold.owner = &raw const cold_owner;
+    host.arm(&hot_owner, None)?;
+    host.arm(&cold_owner, None)?;
+
+    hot_writer.write_all(b"AAA")?;
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!((hot.calls, hot.bytes.as_slice(), cold.calls), (1, b"A".as_slice(), 0));
+
+    cold_writer.write_all(b"B")?;
+    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        (hot.calls, hot.bytes.as_slice(), cold.calls, cold.bytes.as_slice()),
+        (2, b"AA".as_slice(), 1, b"B".as_slice()),
+        "the cold FD did not advance on the next loop while the hot FD retained backlog"
+    );
+
+    host.release(&mut hot_owner);
+    host.release(&mut cold_owner);
     Ok(())
 }
 
@@ -890,17 +1584,17 @@ fn disarm_keeps_initialization_and_failures_roll_back() -> io::Result<()> {
 #[test]
 fn fd_registration_error_is_exact_and_does_not_commit_pending_state() -> io::Result<()> {
     let host = EventHost::new()?;
-    let file = std::fs::File::open("Cargo.toml")?;
+    let directory = std::fs::File::open(".")?;
     let mut watched = event::ZERO;
-    // SAFETY: the file remains open through the rejected arm and explicit release.
+    // SAFETY: the directory remains open through the rejected arm and explicit release.
     unsafe { host.initialize(
         &mut watched,
-        file.as_raw_fd(),
+        directory.as_raw_fd(),
         EV_READ,
         None,
         std::ptr::null_mut(),
     ) }?;
-    let error = host.arm(&watched, None).expect_err("regular file registered with epoll");
+    let error = host.arm(&watched, None).expect_err("directory registered with epoll");
     assert_eq!(error.raw_os_error(), Some(1));
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts(), (1, 0, 0));
@@ -1900,7 +2594,7 @@ fn callback_exact_fd_reuse_child() -> io::Result<()> {
 }
 
 #[test]
-fn blocking_with_unimplemented_signal_and_other_sources_is_unsupported() -> io::Result<()> {
+fn blocking_signal_without_explicit_role_installation_is_rejected() -> io::Result<()> {
     let host = EventHost::new_paused_for_test()?;
     let (reader, _writer) = socketpair()?;
     let mut signal = event::ZERO;
@@ -1936,8 +2630,9 @@ fn blocking_with_unimplemented_signal_and_other_sources_is_unsupported() -> io::
 
     let error = host
         .event_loop(WaitMode::Block)
-        .expect_err("Block waited despite an unimplemented signal source");
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        .expect_err("Block waited despite missing role signal installation");
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(error.to_string(), "role signal receivers are not installed");
     assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
     assert_eq!(host.pending(&watched, EV_READ), EV_READ);
     assert_eq!(host.pending(&timer, EV_TIMEOUT), EV_TIMEOUT);

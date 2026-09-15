@@ -1,3 +1,5 @@
+#![cfg(not(feature = "tokio-backend"))]
+
 use std::ffi::{CStr, c_void};
 use std::io::{Read, Write};
 use std::mem::size_of;
@@ -29,11 +31,11 @@ struct FreeCallbackData {
 }
 
 unsafe extern "C" {
-    #[link_name = "soma_legacy_event_init"]
+    #[link_name = "soma_event_init"]
     fn facade_event_init() -> *mut c_void;
-    #[link_name = "soma_legacy_event_loop"]
+    #[link_name = "soma_event_loop"]
     fn facade_event_loop(flags: c_int) -> c_int;
-    #[link_name = "soma_legacy_bufferevent_new"]
+    #[link_name = "soma_bufferevent_new"]
     fn facade_bufferevent_new(
         fd: c_int,
         read_callback: Option<unsafe extern "C" fn(*mut bufferevent, *mut c_void)>,
@@ -41,9 +43,9 @@ unsafe extern "C" {
         event_callback: Option<unsafe extern "C" fn(*mut bufferevent, c_short, *mut c_void)>,
         argument: *mut c_void,
     ) -> *mut bufferevent;
-    #[link_name = "soma_legacy_bufferevent_free"]
+    #[link_name = "soma_bufferevent_free"]
     fn facade_bufferevent_free(buffer_event: *mut bufferevent);
-    #[link_name = "soma_legacy_bufferevent_enable"]
+    #[link_name = "soma_bufferevent_enable"]
     fn facade_bufferevent_enable(buffer_event: *mut bufferevent, events: c_short) -> c_int;
 }
 

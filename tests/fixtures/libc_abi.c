@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -268,6 +269,13 @@ main(void)
     printf(" %d", (intptr_t)-1 < 0);
     TYPE_END();
     printf("SIG_IGN %ld\n", (long)(intptr_t)SIG_IGN);
+    int (*checked_fstat)(int, struct stat *) = fstat;
+    unsigned int (*checked_major)(dev_t) = gnu_dev_major;
+    unsigned int (*checked_minor)(dev_t) = gnu_dev_minor;
+    printf("runtime_descriptor_extensions %d %d\n", S_IFCHR, S_IFREG);
+    (void)checked_fstat;
+    (void)checked_major;
+    (void)checked_minor;
 
     return ferror(stdout) ? 1 : 0;
 }
