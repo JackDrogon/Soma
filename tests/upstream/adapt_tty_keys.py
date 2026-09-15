@@ -1,8 +1,9 @@
 """Replace tty-keys' fixed prompt delay in a validated disposable copy."""
 
-import hashlib
 import pathlib
 import sys
+
+from frozen_adapter import replace_sync_block
 
 FIXED_SOURCE_SHA256 = (
     "53909ef664b55815128ba3d3f5abc15708246d112b0beac6d19849f7a6296980"
@@ -42,23 +43,9 @@ ADAPTER_BLOCK = b"""\
 
 
 def transform(source):
-    if ADAPTER_BLOCK in source:
-        raise ValueError("tty-keys.sh is already adapted")
-
-    occurrences = source.count(ORIGINAL_BLOCK)
-    if occurrences != 1:
-        shape = "duplicate" if occurrences > 1 else "unexpected"
-        raise ValueError(
-            f"{shape} tty-keys.sh synchronization block: found {occurrences}"
-        )
-
-    digest = hashlib.sha256(source).hexdigest()
-    if digest != FIXED_SOURCE_SHA256:
-        raise ValueError(
-            "unexpected tty-keys.sh source hash: "
-            f"expected {FIXED_SOURCE_SHA256}, found {digest}"
-        )
-    return source.replace(ORIGINAL_BLOCK, ADAPTER_BLOCK)
+    return replace_sync_block(
+        source, "tty-keys.sh", FIXED_SOURCE_SHA256, ORIGINAL_BLOCK, ADAPTER_BLOCK
+    )
 
 
 def adapt(regress_dir):
