@@ -4,7 +4,6 @@ use crate::libc_bindings::{
 use crate::process_spawn::{pipe_pane_child_exec, PipePaneSpawnData};
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -42,6 +41,9 @@ unsafe extern "C" {
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
     #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[cfg(soma_internal_resource_probe)]
+    #[link_name = "soma_bufferevent_get_output"]
+    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
     #[link_name = "soma_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
@@ -1278,6 +1280,11 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
     }
     old_fd = (*wp).pipe_fd;
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_pipe_before_free(
+            (*wp).id,
+            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
+        );
         bufferevent_free((*wp).pipe_event);
         close((*wp).pipe_fd);
         (*wp).pipe_fd = -1 as ::core::ffi::c_int;
@@ -1302,6 +1309,8 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
         r#in = 0 as ::core::ffi::c_int;
         out = 1 as ::core::ffi::c_int;
     }
+    #[cfg(feature = "usdt-probes")]
+    crate::trace::probes::spawn__start!(|| crate::trace::SPAWN_PIPE_PANE);
     if socketpair(
         AF_UNIX,
         __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int,
@@ -1309,10 +1318,17 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
         &raw mut pipe_fd as *mut ::core::ffi::c_int,
     ) != 0 as ::core::ffi::c_int
     {
+        let spawn_error = *__errno_location();
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::spawn__parent!(|| (
+            crate::trace::SPAWN_PIPE_PANE,
+            -1,
+            spawn_error,
+        ));
         cmdq_error(
             item,
             b"socketpair error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            strerror(*__errno_location()),
+            strerror(spawn_error),
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -1331,6 +1347,13 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
     (*wp).pipe_pid = fork() as pid_t;
     match (*wp).pipe_pid {
         -1 => {
+            let spawn_error = *__errno_location();
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_PIPE_PANE,
+                -1,
+                spawn_error,
+            ));
             sigprocmask(
                 SIG_SETMASK,
                 &raw mut oldset,
@@ -1339,7 +1362,7 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
             cmdq_error(
                 item,
                 b"fork error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                strerror(*__errno_location()),
+                strerror(spawn_error),
             );
             close(pipe_fd[0usize]);
             close(pipe_fd[1usize]);
@@ -1348,6 +1371,12 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
         }
         0 => pipe_pane_child_exec(&spawn_data),
         _ => {
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_PIPE_PANE,
+                (*wp).pipe_pid,
+                0,
+            ));
             sigprocmask(
                 SIG_SETMASK,
                 &raw mut oldset,
@@ -1445,6 +1474,11 @@ unsafe extern "C" fn cmd_pipe_pane_error_callback(
 ) {
     let mut wp: *mut window_pane = data as *mut window_pane;
     log_debug(b"%%%u pipe error\0".as_ptr() as *const ::core::ffi::c_char, (*wp).id);
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_pipe_before_free(
+        (*wp).id,
+        evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
+    );
     bufferevent_free((*wp).pipe_event);
     close((*wp).pipe_fd);
     (*wp).pipe_fd = -1 as ::core::ffi::c_int;

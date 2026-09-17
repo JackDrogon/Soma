@@ -9,6 +9,8 @@
 - 本指南：开发方法、工程约定与性能分析流程，不堆放具体运行结果。
 - [tests/README.md](../tests/README.md)：测试入口、隔离前提及经授权的 fixture 适配规则。
 - [DIFF.md](../DIFF.md)：已授权的用户可见行为差异及适用边界。
+- [Tokio 性能根因与原生执行模型](tokio-architecture-performance.md)：按日期冻结的架构分析快照，
+  记录当时的证据边界、预期收益与风险；它不描述当前代码状态，也不替代迁移计划或验收。
 - `_ref/progress/<topic>/README.md`：主题当前结论与证据索引；`exploration.md`：行动与失败路径；
   `evidence/`：测试成绩、门禁裁定、二进制 hash、原始观测和运行路径。
 
@@ -21,8 +23,13 @@
 - libc-family 类型、常量和声明统一在 `src/libc_bindings.rs`，包括 system libc、libm、libresolv
   和 `src/compat` 提供的兼容接口，不替换为第三方 `libc` crate 定义。匿名类型按父结构和字段
   对应，不能仅凭生成名称合并；共享类型改动须核对 C/Rust ABI。
-- libevent 声明聚合已由 Tokio 替换任务取代，不再推进旧聚合方案。迁移允许替换事件基础设施
-  和必要的进程/资源边界，但使用原版 Tokio，不维护 Tokio/mio fork。
+- 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
+  `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
+  后端选择开关或运行时 fallback；`tests/tokio_event_facade_source.rs` 会固定这一点。
+  使用原版 Tokio，不维护 Tokio/mio fork；旧的 libevent 声明聚合方案不再推进。
+- 仓库中保留的 libevent 只出现在 `tests/runtime/check-libevent-contracts.sh` 这类固定 C 参考
+  对照工具中，它们是采集 native 行为的依据，不是 Soma 的构建或运行依赖，也不构成对 Rust
+  实现的验收。
 - 兼容性以固定 C 版的用户可见行为为准，不要求内部接口、缓存、回调次数或分配步骤逐项相同。
   不改变 CLI、配置、按键、control mode 协议、数据顺序、终端表现、生命周期、错误、水位、
   超时、公平性或退出策略；正常 WouldBlock/Pending 不得变成断连或丢数据，真实错误不得吞掉。
@@ -33,8 +40,11 @@
   不扩展到其他 case，不用新结果覆盖首次失败。
 - 环境预构造 OOM 的定向例外以 [DIFF.md](../DIFF.md) 为准，不扩展为其他资源耗尽策略。
 - 按[已授权迁移计划](../_ref/progress/tokio-migration/plan.md)持续推进，不把中间切片视为
-  整体完成；默认切换与 legacy 删除必须满足计划前置条件。具体进展只查
-  [主题记录](../_ref/progress/tokio-migration/README.md)，不从旧验收摘录推断当前状态。
+  整体完成。默认切换与 legacy 删除已经完成；本轮授权要求先完成功能验收，性能预算与原生
+  async/actor 最佳实践改造安排在之后。功能、内存/FD 安全、生命周期、背压正确性、无饥饿和
+  资源回收仍是门槛。删除后的功能验收结果和历史性能 FAIL 只查
+  [主题记录](../_ref/progress/tokio-migration/README.md)，不从旧验收摘录推断当前状态，
+  也不把历史证据改写为通过。
 
 ## 性能分析与优化
 
@@ -51,6 +61,9 @@
   基线噪声过大时先改善测量条件，不能据此宣称性能通过。
 
 ### 观测工具与流程
+
+仓库内可复用的 PID-scoped USDT、PTY/BCC 入口、精确命令和输出 contract 见
+[`scripts/perf/README.md`](../scripts/perf/README.md)。
 
 1. 检查 `perf`、eBPF/BCC/bpftrace 及 FlameGraph 工具的可用性、版本、权限和内核支持。
    工具通过 `PATH` 或显式传入的配置定位，不写死发行版、包管理器或个人安装目录。

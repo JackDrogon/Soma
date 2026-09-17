@@ -5,7 +5,10 @@
 fstat
 gnu_dev_major
 gnu_dev_minor
+posix_memalign
 
 [root-constants]
+POLLNVAL
+POLLOUT
 S_IFCHR
 S_IFREG

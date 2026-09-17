@@ -5,7 +5,6 @@ use crate::libc_bindings::{
 };
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;

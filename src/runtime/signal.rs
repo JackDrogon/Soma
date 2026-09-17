@@ -1,4 +1,4 @@
-//! Isolated signal delivery counter. Production signal routing remains legacy.
+//! Isolated signal delivery counter used by the Tokio reactor.
 
 use std::io;
 use std::sync::Arc;

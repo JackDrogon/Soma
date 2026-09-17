@@ -1,5 +1,4 @@
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -27,6 +26,12 @@ unsafe extern "C" {
     pub type screen_write_citem;
     #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
+    #[cfg(soma_internal_resource_probe)]
+    #[link_name = "soma_bufferevent_get_output"]
+    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[cfg(soma_internal_resource_probe)]
+    #[link_name = "soma_evbuffer_get_length"]
+    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -2076,6 +2081,11 @@ pub unsafe extern "C" fn server_destroy_pane(
         (*wp).fd = -1 as ::core::ffi::c_int;
     }
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_pipe_before_free(
+            (*wp).id,
+            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
+        );
         bufferevent_free((*wp).pipe_event);
         (*wp).pipe_event = ::core::ptr::null_mut::<bufferevent>();
         close((*wp).pipe_fd);

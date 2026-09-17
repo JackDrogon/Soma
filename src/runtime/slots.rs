@@ -112,7 +112,7 @@ impl<T> TokenSlots<T> {
             .position(|slot| slot.value.is_none() && slot.generation != u32::MAX)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, soma_internal_resource_probe))]
     pub(super) fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }

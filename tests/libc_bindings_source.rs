@@ -441,14 +441,14 @@ fn expected_inventory_matches_the_complete_canonical_surface() {
     .expect("failed to read libc_bindings.rs");
     let surface = canonical_surface(&canonical);
 
-    assert_eq!(inventory.functions.len(), 195);
+    assert_eq!(inventory.functions.len(), 196);
     assert_eq!(
         inventory
             .functions
             .values()
             .filter(|provider| provider.family == "[functions.system-libc]")
             .count(),
-        177
+        178
     );
     assert_eq!(
         inventory
@@ -524,7 +524,7 @@ fn runtime_extension_inventory_is_exact_and_provider_classified() {
         "runtime_libc_extensions.txt",
         EXTENSION_INVENTORY_SOURCE,
     )]);
-    let expected_functions = ["fstat", "gnu_dev_major", "gnu_dev_minor"]
+    let expected_functions = ["fstat", "gnu_dev_major", "gnu_dev_minor", "posix_memalign"]
         .into_iter()
         .map(|name| {
             (
@@ -544,7 +544,7 @@ fn runtime_extension_inventory_is_exact_and_provider_classified() {
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["S_IFCHR", "S_IFREG"]
+        ["POLLNVAL", "POLLOUT", "S_IFCHR", "S_IFREG"]
     );
     assert!(inventory.statics.is_empty());
     assert!(inventory.types.is_empty());

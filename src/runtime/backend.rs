@@ -34,7 +34,8 @@
 
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::io::{self, Read, Write};
-use std::os::fd::RawFd;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, RawFd};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -116,9 +117,18 @@ struct Watermark {
     high: usize,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum EmptyWriteEligibility {
+    #[default]
+    None,
+    BatchTail,
+    AwaitingReadiness,
+}
+
 struct BufferedIoState {
     enabled: c_short,
     armed: c_short,
+    empty_write_eligibility: EmptyWriteEligibility,
     read: Watermark,
     write: Watermark,
     read_terminal: Option<(c_short, Option<io::Error>)>,
@@ -185,6 +195,7 @@ impl Default for BufferedIoState {
         Self {
             enabled: EV_WRITE,
             armed: 0,
+            empty_write_eligibility: EmptyWriteEligibility::None,
             read: Watermark::default(),
             write: Watermark::default(),
             read_terminal: None,
@@ -499,6 +510,29 @@ impl Backend {
         drop(removed);
     }
 
+    #[cfg(soma_internal_resource_probe)]
+    fn resource_snapshot(&self) -> crate::runtime::probe::ResourceSnapshot {
+        let objects = self.objects.borrow();
+        let mut snapshot = crate::runtime::probe::ResourceSnapshot {
+            backend: "tokio",
+            tokio_objects: objects.len(),
+            ..crate::runtime::probe::ResourceSnapshot::default()
+        };
+        for object in objects.values() {
+            match object {
+                Object::Reserved => snapshot.tokio_reserved += 1,
+                Object::Buffer(_) => snapshot.tokio_buffers += 1,
+                Object::BufferedIo(_) => snapshot.tokio_buffered_ios += 1,
+            }
+        }
+        drop(objects);
+        let (events, registrations, ready) = self.host.live_counts();
+        snapshot.host_events = events;
+        snapshot.host_registrations = registrations;
+        snapshot.host_ready = ready;
+        snapshot
+    }
+
     #[cfg(not(test))]
     fn check_allocation(&self, _stage: AllocationStage) -> io::Result<()> {
         Ok(())
@@ -593,15 +627,19 @@ fn arm_direction(
     backend: &Backend,
     sidecar: &BufferedIoSidecar,
     direction: BufferDirection,
-    future_data: bool,
 ) -> io::Result<bool> {
     let bit = match direction {
         BufferDirection::Input => EV_READ,
         BufferDirection::Output => EV_WRITE,
     };
-    let terminal_pending = {
+    let (terminal_pending, replace_empty_write_eligibility) = {
         let state = sidecar.state.borrow();
-        if state.enabled & bit == 0 || state.armed & bit != 0 {
+        if state.enabled & bit == 0 {
+            return Ok(false);
+        }
+        let replace_empty_write_eligibility = direction == BufferDirection::Output
+            && state.empty_write_eligibility != EmptyWriteEligibility::None;
+        if state.armed & bit != 0 && !replace_empty_write_eligibility {
             return Ok(false);
         }
         if direction == BufferDirection::Input {
@@ -610,22 +648,50 @@ fn arm_direction(
                 return Ok(false);
             }
         }
-        direction == BufferDirection::Input && state.read_terminal.is_some()
+        (
+            direction == BufferDirection::Input && state.read_terminal.is_some(),
+            replace_empty_write_eligibility,
+        )
     };
 
     let owner = sidecar.bridge.owner(direction);
+    if replace_empty_write_eligibility {
+        backend.host.disarm(&owner)?;
+        let mut state = sidecar.state.borrow_mut();
+        state.armed &= !EV_WRITE;
+        state.empty_write_eligibility = EmptyWriteEligibility::None;
+    }
     if terminal_pending {
         // A zero timer crosses the application maintenance boundary, unlike activation.
         backend.host.arm(&owner, Some(Duration::ZERO))?;
-    } else if direction == BufferDirection::Output
-        && !future_data
-        && sidecar.output.bytes.borrow().len() == 0
-    {
-        backend.host.activate(&owner, EV_WRITE, 1)?;
     } else {
         backend.host.arm(&owner, None)?;
     }
     sidecar.state.borrow_mut().armed |= bit;
+    Ok(true)
+}
+
+fn arm_empty_write_eligibility(
+    backend: &Backend,
+    sidecar: &BufferedIoSidecar,
+) -> io::Result<bool> {
+    {
+        let state = sidecar.state.borrow();
+        if state.enabled & EV_WRITE == 0 || sidecar.lease.borrow().is_none() {
+            return Ok(false);
+        }
+        // Keep the pending batch-tail notification: repeated requests from a
+        // hot pane must not cancel it before control mode can refill output.
+        if state.empty_write_eligibility == EmptyWriteEligibility::BatchTail {
+            return Ok(false);
+        }
+    }
+
+    let owner = sidecar.bridge.owner(BufferDirection::Output);
+    backend.host.arm_at_io_batch_tail(&owner)?;
+    let mut state = sidecar.state.borrow_mut();
+    state.armed |= EV_WRITE;
+    state.empty_write_eligibility = EmptyWriteEligibility::BatchTail;
     Ok(true)
 }
 
@@ -643,7 +709,11 @@ fn disarm_direction(
     }
     let owner = sidecar.bridge.owner(direction);
     backend.host.disarm(&owner)?;
-    sidecar.state.borrow_mut().armed &= !bit;
+    let mut state = sidecar.state.borrow_mut();
+    state.armed &= !bit;
+    if direction == BufferDirection::Output {
+        state.empty_write_eligibility = EmptyWriteEligibility::None;
+    }
     Ok(())
 }
 
@@ -665,7 +735,7 @@ fn reserve_and_prepare_append(
 
     if length != 0 {
         if let Some((parent, BufferDirection::Output)) = parent_buffered_io(backend, buffer) {
-            arm_direction(backend, &parent, BufferDirection::Output, true)?;
+            arm_direction(backend, &parent, BufferDirection::Output)?;
         }
     }
     Ok(())
@@ -710,7 +780,6 @@ fn notify_after_input_drain(backend: &Backend, buffer: &BufferSidecar) {
         backend,
         &parent,
         BufferDirection::Input,
-        false,
     ));
 }
 
@@ -733,7 +802,7 @@ fn move_buffer(
         .try_reserve_append(source_length)
         .map_err(|_| out_of_memory())?;
     if let Some((parent, BufferDirection::Output)) = parent_buffered_io(backend, destination) {
-        arm_direction(backend, &parent, BufferDirection::Output, true)?;
+        arm_direction(backend, &parent, BufferDirection::Output)?;
     }
 
     destination
@@ -766,6 +835,9 @@ fn disable_after_io_failure(
         let mut state = sidecar.state.borrow_mut();
         state.enabled &= !bit;
         state.armed &= !bit;
+        if direction == BufferDirection::Output {
+            state.empty_write_eligibility = EmptyWriteEligibility::None;
+        }
     }
     let owner = sidecar.bridge.owner(direction);
     drop(backend.host.disarm(&owner));
@@ -857,15 +929,41 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         return;
     }
 
+    let token = sidecar.bridge.token;
     let owner = sidecar.bridge.owner(BufferDirection::Input);
-    let mut staging = [0_u8; MAX_SINGLE_IO];
+    let mut staging = MaybeUninit::<[u8; MAX_SINGLE_IO]>::uninit();
     let mut length = 0;
+    let mut confirm_short_read = false;
     let mut terminal: Option<(c_short, Option<io::Error>)> = None;
     while length < limit {
         let requested = limit - length;
         let attempt = backend.host.try_io(&owner, IoDirection::Read, |fd| {
-            let mut reader = fd;
-            reader.read(&mut staging[length..limit])
+            let result = unsafe {
+                // readv initializes only its returned byte count. No reference
+                // to the uninitialized tail is formed, and only successful
+                // contiguous reads contribute to the published prefix below.
+                let vector = iovec {
+                    iov_base: staging.as_mut_ptr().cast::<u8>().add(length).cast(),
+                    iov_len: requested,
+                };
+                let read = readv(fd.as_raw_fd(), &vector, 1);
+                if read < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(read as usize)
+                }
+            };
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::buffer__read!(|| {
+                let (result, errno) = crate::trace::io_result(&result);
+                (
+                    crate::trace::pack_token(owner.token),
+                    fd.as_raw_fd(),
+                    result,
+                    errno,
+                )
+            });
+            result
         });
         #[cfg(test)]
         {
@@ -900,17 +998,23 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
             Ok(IoAttempt::Ready(read)) => {
                 length += read;
                 if read < requested {
+                    confirm_short_read = true;
                     break;
                 }
             }
         }
     }
     if length != 0 {
+        // SAFETY: each successful readv initialized the next contiguous part
+        // of this prefix; EOF/errors never increase length, which is <= limit.
+        let initialized = unsafe {
+            std::slice::from_raw_parts(staging.as_ptr().cast::<u8>(), length)
+        };
         sidecar
             .input
             .bytes
             .borrow_mut()
-            .append_reserved(&staging[..length]);
+            .append_reserved(initialized);
     }
     let input_length = sidecar.input.bytes.borrow().len();
     let low = sidecar.state.borrow().read.low;
@@ -921,7 +1025,7 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
     }
     if terminal.is_none()
         && (high == 0 || input_length < high)
-        && let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Input, false)
+        && let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Input)
     {
         terminal = Some((BEV_EVENT_READING | BEV_EVENT_ERROR, Some(error)));
     }
@@ -929,8 +1033,30 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         invoke_data_callback(Rc::clone(&sidecar), BufferDirection::Input);
     }
 
+    // Even poll(0) can wait for TTY work. Deliver the bytes before probing, then
+    // recheck ownership because the callback may have disabled or freed us.
+    let should_confirm = confirm_short_read
+        && terminal.is_none()
+        && backend.buffered_io(token).is_some_and(|current| {
+            let state = current.state.borrow();
+            Rc::ptr_eq(&current, &sidecar)
+                && state.enabled & EV_READ != 0
+                && state.armed & EV_READ != 0
+                && state.read_terminal.is_none()
+        });
+    if should_confirm
+        && let Err(error) | Ok(IoAttempt::Error(error)) =
+            backend.host.confirm_io_ready(&owner, IoDirection::Read)
+    {
+        sidecar.state.borrow_mut().read_terminal =
+            Some((BEV_EVENT_READING | BEV_EVENT_ERROR, Some(error)));
+        // Replace the existing wait so this terminal condition crosses a turn.
+        if let Err(error) = backend.host.arm(&owner, Some(Duration::ZERO)) {
+            terminal = Some((BEV_EVENT_READING | BEV_EVENT_ERROR, Some(error)));
+        }
+    }
+
     if let Some((condition, error)) = terminal {
-        let token = sidecar.bridge.token;
         let still_enabled = backend.buffered_io(token).is_some_and(|current| {
             Rc::ptr_eq(&current, &sidecar) && current.state.borrow().enabled & EV_READ != 0
         });
@@ -958,7 +1084,11 @@ unsafe extern "C" fn buffered_write_ready(_: c_int, _: c_short, argument: *mut c
 }
 
 fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
-    sidecar.state.borrow_mut().armed &= !EV_WRITE;
+    let empty_write_eligibility = {
+        let mut state = sidecar.state.borrow_mut();
+        state.armed &= !EV_WRITE;
+        std::mem::take(&mut state.empty_write_eligibility)
+    };
     if sidecar.state.borrow().enabled & EV_WRITE == 0 {
         return;
     }
@@ -970,17 +1100,57 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         staging[..length].copy_from_slice(&bytes.as_bytes()[..length]);
         length
     };
+    let owner = sidecar.bridge.owner(BufferDirection::Output);
     if staged == 0 {
-        let owner = sidecar.bridge.owner(BufferDirection::Output);
-        drop(backend.host.disarm(&owner));
-        invoke_data_callback(sidecar, BufferDirection::Output);
+        if empty_write_eligibility == EmptyWriteEligibility::None {
+            return;
+        }
+        let attempt = backend
+            .host
+            .confirm_io_ready(&owner, IoDirection::Write);
+        match attempt {
+            Err(error) | Ok(IoAttempt::Error(error)) => disable_after_io_failure(
+                backend,
+                sidecar,
+                BufferDirection::Output,
+                BEV_EVENT_WRITING | BEV_EVENT_ERROR,
+                Some(&error),
+            ),
+            Ok(IoAttempt::NoReadiness | IoAttempt::WouldBlock) => {
+                if let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Output) {
+                    disable_after_io_failure(
+                        backend,
+                        sidecar,
+                        BufferDirection::Output,
+                        BEV_EVENT_WRITING | BEV_EVENT_ERROR,
+                        Some(&error),
+                    );
+                } else {
+                    sidecar.state.borrow_mut().empty_write_eligibility =
+                        EmptyWriteEligibility::AwaitingReadiness;
+                }
+            }
+            Ok(IoAttempt::Ready(())) => {
+                invoke_data_callback(sidecar, BufferDirection::Output);
+            }
+        }
         return;
     }
 
-    let owner = sidecar.bridge.owner(BufferDirection::Output);
     let attempt = backend.host.try_io(&owner, IoDirection::Write, |fd| {
         let mut writer = fd;
-        writer.write(&staging[..staged])
+        let result = writer.write(&staging[..staged]);
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::buffer__write!(|| {
+            let (result, errno) = crate::trace::io_result(&result);
+            (
+                crate::trace::pack_token(owner.token),
+                fd.as_raw_fd(),
+                result,
+                errno,
+            )
+        });
+        result
     });
     let attempt = match attempt {
         Ok(attempt) => attempt,
@@ -998,7 +1168,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
 
     match attempt {
         IoAttempt::NoReadiness | IoAttempt::WouldBlock => {
-            if let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Output, true) {
+            if let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Output) {
                 disable_after_io_failure(
                     backend,
                     sidecar,
@@ -1010,7 +1180,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         }
         IoAttempt::Error(error) if error.raw_os_error() == Some(EINTR) => {
             if let Err(rearm_error) =
-                arm_direction(backend, &sidecar, BufferDirection::Output, true)
+                arm_direction(backend, &sidecar, BufferDirection::Output)
             {
                 disable_after_io_failure(
                     backend,
@@ -1046,7 +1216,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
                     BufferDirection::Output,
                 ));
             } else if let Err(error) =
-                arm_direction(backend, &sidecar, BufferDirection::Output, true)
+                arm_direction(backend, &sidecar, BufferDirection::Output)
             {
                 disable_after_io_failure(
                     backend,
@@ -1084,22 +1254,27 @@ pub(crate) fn shutdown() {
     let Some(backend) = backend else {
         return;
     };
+    #[cfg(soma_internal_resource_probe)]
+    let before = backend.resource_snapshot();
     backend.host.shutdown();
     loop {
         let object = backend.objects.borrow_mut().take_next();
         let Some(object) = object else { break };
         drop(object);
     }
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::record_shutdown(before, backend.resource_snapshot());
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_event_init() -> *mut c_void {
-    std::ptr::NonNull::<u8>::dangling().as_ptr().cast()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_event_reinit(_base: *mut c_void) -> c_int {
-    0
+#[cfg(soma_internal_resource_probe)]
+pub(crate) fn resource_snapshot() -> crate::runtime::probe::ResourceSnapshot {
+    active().map_or_else(
+        || crate::runtime::probe::ResourceSnapshot {
+            backend: "tokio-inactive",
+            ..crate::runtime::probe::ResourceSnapshot::default()
+        },
+        |backend| backend.resource_snapshot(),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -1227,16 +1402,6 @@ pub unsafe extern "C" fn soma_event_loop(flags: c_int) -> c_int {
             }
         }
     }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_event_get_version() -> *const c_char {
-    c"Tokio".as_ptr()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn soma_event_get_method() -> *const c_char {
-    c"current-thread".as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -1718,12 +1883,18 @@ pub unsafe extern "C" fn soma_bufferevent_enable(
     sidecar.state.borrow_mut().enabled |= events & (EV_READ | EV_WRITE);
 
     if events & EV_READ != 0 {
-        if let Err(error) = arm_direction(&backend, &sidecar, BufferDirection::Input, false) {
+        if let Err(error) = arm_direction(&backend, &sidecar, BufferDirection::Input) {
             return failed(error);
         }
     }
     if events & EV_WRITE != 0 {
-        if let Err(error) = arm_direction(&backend, &sidecar, BufferDirection::Output, false) {
+        let output_empty = sidecar.output.bytes.borrow().len() == 0;
+        let result = if output_empty {
+            arm_empty_write_eligibility(&backend, &sidecar)
+        } else {
+            arm_direction(&backend, &sidecar, BufferDirection::Output)
+        };
+        if let Err(error) = result {
             return failed(error);
         }
     }
@@ -1788,7 +1959,7 @@ pub unsafe extern "C" fn soma_bufferevent_setwatermark(
                 failed(error);
             }
         } else if let Err(error) =
-            arm_direction(&backend, &sidecar, BufferDirection::Input, false)
+            arm_direction(&backend, &sidecar, BufferDirection::Input)
         {
             failed(error);
         }

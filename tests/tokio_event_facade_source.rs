@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LIBEVENT_APIS: [&str; 33] = [
-    "event_init",
-    "event_reinit",
+const PROJECT_FACADE_APIS: [&str; 31] = [
     "event_set",
     "event_add",
     "event_del",
@@ -13,8 +11,6 @@ const LIBEVENT_APIS: [&str; 33] = [
     "event_initialized",
     "event_pending",
     "event_loop",
-    "event_get_version",
-    "event_get_method",
     "event_set_log_callback",
     "evbuffer_new",
     "evbuffer_free",
@@ -27,9 +23,11 @@ const LIBEVENT_APIS: [&str; 33] = [
     "evbuffer_readline",
     "evbuffer_drain",
     "evbuffer_read",
-    "evbuffer_write",
+    "evbuffer_read_event",
+    "evbuffer_write_event",
     "bufferevent_new",
     "bufferevent_free",
+    "bufferevent_get_input",
     "bufferevent_get_output",
     "bufferevent_write",
     "bufferevent_write_buffer",
@@ -38,14 +36,25 @@ const LIBEVENT_APIS: [&str; 33] = [
     "bufferevent_setwatermark",
 ];
 
-const ADDITIONAL_NATIVE_LIBEVENT_APIS: [&str; 4] = [
+const BACKEND_ONLY_FACADE_APIS: [&str; 3] = [
+    "event_release",
+    "evbuffer_add_buffer",
+    "evbuffer_write",
+];
+
+const NATIVE_ONLY_LIBEVENT_APIS: [&str; 9] = [
+    "event_init",
+    "event_reinit",
+    "event_get_version",
+    "event_get_method",
     "event_new",
     "event_free",
     "event_base_free",
-    "bufferevent_get_input",
+    "event_base_new",
+    "evbuffer_add_buffer",
 ];
 
-const LEGACY_NATIVE_LAYOUT_TYPES: [&str; 7] = [
+const SHARED_LAYOUT_TYPES: [&str; 7] = [
     "event",
     "event_callback",
     "bufferevent",
@@ -55,7 +64,7 @@ const LEGACY_NATIVE_LAYOUT_TYPES: [&str; 7] = [
     "evbuffer_eol_style",
 ];
 
-const DECLARATION_MODULES: [&str; 37] = [
+const DECLARATION_MODULES: [&str; 36] = [
     "alerts.rs",
     "cmd_capture_pane.rs",
     "cmd_display_message.rs",
@@ -77,7 +86,6 @@ const DECLARATION_MODULES: [&str; 37] = [
     "log.rs",
     "monitor.rs",
     "names.rs",
-    "osdep_linux.rs",
     "popup.rs",
     "proc.rs",
     "screen_write.rs",
@@ -224,7 +232,7 @@ fn native_layout_declarations(source: &str) -> Vec<String> {
         .filter_map(item_declaration)
         .filter(|(kind, name)| {
             (*kind == "mod" && *name == "native_event_layout")
-                || LEGACY_NATIVE_LAYOUT_TYPES.contains(name)
+                || SHARED_LAYOUT_TYPES.contains(name)
         })
         .map(|(kind, name)| format!("{kind} {name}"))
         .collect()
@@ -255,16 +263,14 @@ fn foreign_functions(source: &str) -> Vec<ForeignFunction<'_>> {
         .collect()
 }
 
-fn native_libevent_resolutions(path: &Path, source: &str) -> Vec<String> {
-    if path == Path::new("runtime/legacy.rs") {
-        return Vec::new();
-    }
-
+fn native_libevent_resolutions(_path: &Path, source: &str) -> Vec<String> {
     foreign_functions(source)
         .into_iter()
         .filter_map(|declaration| {
             let symbol = declaration.link_name.unwrap_or(declaration.name);
-            (LIBEVENT_APIS.contains(&symbol) || ADDITIONAL_NATIVE_LIBEVENT_APIS.contains(&symbol))
+            (PROJECT_FACADE_APIS.contains(&symbol)
+                || BACKEND_ONLY_FACADE_APIS.contains(&symbol)
+                || NATIVE_ONLY_LIBEVENT_APIS.contains(&symbol))
                 .then(|| format!("{} -> {symbol}", declaration.name))
         })
         .collect()
@@ -298,7 +304,7 @@ fn all_application_declarations_route_to_the_project_facade() {
 
         for declaration in foreign_functions(&source) {
             let name = declaration.name;
-            if !LIBEVENT_APIS.contains(&name) {
+            if !PROJECT_FACADE_APIS.contains(&name) {
                 continue;
             }
 
@@ -316,44 +322,107 @@ fn all_application_declarations_route_to_the_project_facade() {
     assert_eq!(actual_modules, expected_modules);
     assert_eq!(
         declared_apis,
-        LIBEVENT_APIS.into_iter().map(str::to_string).collect()
+        PROJECT_FACADE_APIS
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
 }
 
 #[test]
-fn only_legacy_rs_resolves_native_libevent_symbols() {
+fn sole_backend_has_no_legacy_or_feature_selected_fallback() {
     let root = source_root();
-    let legacy = fs::read_to_string(root.join("runtime/legacy.rs"))
-        .expect("failed to read legacy facade");
+    assert!(!root.join("runtime/legacy.rs").exists());
+    assert!(!root.join("runtime/legacy_tests.rs").exists());
+    assert!(!root.join("runtime/legacy_owner_tests.rs").exists());
 
-    for api in LIBEVENT_APIS {
-        if api != "evbuffer_add_printf" {
-            assert!(
-                legacy.contains(&format!("#[link_name = \"{api}\"]")),
-                "legacy facade does not resolve {api}"
-            );
-        }
+    let runtime = fs::read_to_string(root.join("runtime/mod.rs"))
+        .expect("failed to read runtime module");
+    assert!(runtime.contains("pub(crate) mod backend;"));
+    assert!(runtime.contains("pub(crate) mod bootstrap;"));
+    for forbidden in ["tokio-backend", "selected_backend", "mod legacy"] {
         assert!(
-            legacy.contains(&format!("soma_{api}")),
-            "legacy facade does not export soma_{api}"
+            !runtime.contains(forbidden),
+            "runtime module retains backend selection `{forbidden}`"
         );
     }
-    assert!(legacy.contains("#[link_name = \"bufferevent_get_input\"]"));
-    assert!(legacy.contains("soma_bufferevent_get_input"));
-    assert!(legacy.contains("#[link_name = \"event_new\"]"));
-    assert!(legacy.contains("#[link_name = \"event_free\"]"));
-    assert!(legacy.contains("#[link_name = \"event_base_free\"]"));
+
+    let backend = fs::read_to_string(root.join("runtime/backend.rs"))
+        .expect("failed to read Tokio backend facade");
+    for removed in [
+        "fn soma_event_init(",
+        "fn soma_event_reinit(",
+        "fn soma_event_get_version(",
+        "fn soma_event_get_method(",
+    ] {
+        assert!(
+            !backend.contains(removed),
+            "Tokio backend retains obsolete hook `{removed}`"
+        );
+    }
+    for api in PROJECT_FACADE_APIS
+        .into_iter()
+        .chain(BACKEND_ONLY_FACADE_APIS)
+    {
+        assert!(
+            backend.contains(&format!("fn soma_{api}(")),
+            "Tokio backend does not export soma_{api}"
+        );
+    }
+}
+
+#[test]
+fn production_sources_have_no_native_libevent_resolution_or_backend_fallback() {
+    let root = source_root();
 
     for path in rust_sources(&root) {
         let relative_path = path.strip_prefix(&root).expect("Rust source is outside src");
         let source = fs::read_to_string(&path).expect("failed to read Rust source");
+        for forbidden in [
+            "tokio-backend",
+            "selected_backend",
+            "runtime::legacy",
+            "#[link(name = \"event\")]",
+            "#[link(name=\"event\")]",
+            "#[link(name = \"event_core\")]",
+            "#[link(name=\"event_core\")]",
+            "#[link(name = \"event_extra\")]",
+            "#[link(name=\"event_extra\")]",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{} retains backend fallback `{forbidden}`",
+                path.display()
+            );
+        }
         let resolutions = native_libevent_resolutions(relative_path, &source);
         assert!(
             resolutions.is_empty(),
-            "{} resolves native libevent symbols outside legacy.rs: {}",
+            "{} resolves native libevent symbols: {}",
             path.display(),
             resolutions.join(", ")
         );
+    }
+}
+
+#[test]
+fn native_libevent_dependency_metadata_is_absent() {
+    for (path, source) in [
+        ("Cargo.toml", include_str!("../Cargo.toml")),
+        ("build.rs", include_str!("../build.rs")),
+    ] {
+        for forbidden in [
+            "tokio-backend",
+            "CARGO_FEATURE_TOKIO_BACKEND",
+            "libevent",
+            "event_core",
+            "event_extra",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{path} retains native-libevent fallback `{forbidden}`"
+            );
+        }
     }
 }
 
@@ -400,9 +469,10 @@ fn native_ffi_audit_rejects_bare_nested_and_renamed_declarations() {
 
 #[test]
 fn native_ffi_audit_covers_every_guarded_resolution() {
-    for symbol in LIBEVENT_APIS
+    for symbol in PROJECT_FACADE_APIS
         .into_iter()
-        .chain(ADDITIONAL_NATIVE_LIBEVENT_APIS)
+        .chain(BACKEND_ONLY_FACADE_APIS)
+        .chain(NATIVE_ONLY_LIBEVENT_APIS)
     {
         let source = format!(
             "unsafe extern \"C\" {{\n#[link_name = \"{symbol}\"]\nfn private_resolution();\n}}"
@@ -521,7 +591,8 @@ fn direct_bufferevent_fields_are_replaced_by_accessors() {
     }
 
     assert_eq!(input_accessors, 17);
-    assert_eq!(output_accessors, 8);
+    // The private resource probe adds 15 observations to the 8 original uses.
+    assert_eq!(output_accessors, 23);
 }
 
 #[test]

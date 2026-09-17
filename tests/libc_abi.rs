@@ -267,6 +267,13 @@ fn rust_abi() -> String {
     .unwrap();
     writeln!(
         &mut output,
+        "poll_write_flags {} {}",
+        soma::libc_bindings::POLLOUT,
+        soma::libc_bindings::POLLNVAL,
+    )
+    .unwrap();
+    writeln!(
+        &mut output,
         "intptr_t {} {} {}",
         size_of::<intptr_t>(),
         align_of::<intptr_t>(),

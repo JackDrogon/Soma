@@ -8,7 +8,6 @@ pub use crate::libc_bindings::{
 };
 pub use crate::libc_bindings::CTypeMask as C2Rust_Unnamed;
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;

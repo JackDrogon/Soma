@@ -39,7 +39,7 @@ fn assert_order(source: &str, fragments: &[&str]) {
 }
 
 #[test]
-fn process_preparation_is_state_only_and_backend_reporting_stays_in_place() {
+fn process_preparation_is_state_only_and_start_keeps_logging_order() {
     let prepare = function(PROC, "fn proc_prepare(");
     for forbidden in ["event_", "soma_legacy", "runtime", "tokio"] {
         assert!(
@@ -59,9 +59,13 @@ fn process_preparation_is_state_only_and_backend_reporting_stays_in_place() {
         assert!(prepare.contains(required), "process preparation omits `{required}`");
     }
 
-    let report = function(PROC, "fn proc_report_legacy_backend(");
-    assert!(report.contains("event_get_version()"));
-    assert!(report.contains("event_get_method()"));
+    for removed in [
+        "proc_report_legacy_backend",
+        "event_get_version",
+        "event_get_method",
+    ] {
+        assert!(!PROC.contains(removed), "process source retains `{removed}`");
+    }
 
     let start = function(PROC, "fn proc_start(");
     assert_order(
@@ -72,7 +76,6 @@ fn process_preparation_is_state_only_and_backend_reporting_stays_in_place() {
             "uname(&raw mut u)",
             "started (%ld)",
             "on %s %s %s",
-            "proc_report_legacy_backend()",
             "using ncurses",
             "proc_prepare(name)",
         ],
@@ -80,7 +83,7 @@ fn process_preparation_is_state_only_and_backend_reporting_stays_in_place() {
 }
 
 #[test]
-fn signal_disposition_preparation_is_separate_from_legacy_watchers() {
+fn signal_disposition_preparation_is_separate_from_backend_watchers() {
     let prepare = function(PROC, "fn proc_prepare_signals(");
     assert!(prepare.contains("(*tp).signalcb = signalcb"));
     for signal in ["SIGPIPE", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGQUIT"] {
@@ -122,17 +125,37 @@ fn signal_disposition_preparation_is_separate_from_legacy_watchers() {
 }
 
 #[test]
-fn legacy_client_and_server_keep_their_bootstrap_order() {
+fn client_and_server_keep_tokio_bootstrap_and_error_order() {
     let client = function(CLIENT, "fn client_main(");
     assert_order(
         client,
         &[
+            "crate::runtime::bootstrap::block_signals()",
             "client_proc = proc_start(",
+            "proc_set_original_signal_mask(",
             "proc_prepare_signals(",
-            "proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc)",
             "client_flags =",
-            "client_connect(base, socket_path, client_flags)",
+            "client_connect(socket_path, client_flags)",
+            "crate::runtime::backend::start()",
+            "proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc)",
+            "client_signal(SIGCHLD)",
+            "crate::runtime::bootstrap::restore_signals()",
             "proc_add_peer(",
+        ],
+    );
+    let connect_failure = client
+        .split_once("if fd == -1")
+        .expect("missing client connect failure")
+        .1
+        .split_once("return 1 as")
+        .expect("missing client connect failure return")
+        .0;
+    assert_order(
+        connect_failure,
+        &[
+            "crate::runtime::bootstrap::restore_signals()",
+            "if *__errno_location() == ECONNREFUSED",
+            "error connecting to %s (%s)",
         ],
     );
 
@@ -140,15 +163,15 @@ fn legacy_client_and_server_keep_their_bootstrap_order() {
     assert_order(
         server,
         &[
-            "sigfillset(&raw mut set)",
-            "sigprocmask(SIG_BLOCK",
             "proc_fork_and_daemon(&raw mut fd)",
             "proc_clear_signals(client, 0",
-            "event_reinit(base)",
+            "crate::runtime::backend::start()",
             "server_proc = proc_start(",
+            "proc_set_original_signal_mask(",
             "proc_prepare_signals(",
             "proc_activate_signals(server_proc as *mut crate::src::proc::tmuxproc)",
-            "sigprocmask(SIG_SETMASK, &raw mut oldset",
+            "server_signal(SIGCHLD)",
+            "crate::runtime::bootstrap::restore_signals()",
             "tty_create_log()",
             "server_create_socket(",
             "server_client_create(fd)",
@@ -164,11 +187,17 @@ fn legacy_client_and_server_keep_their_bootstrap_order() {
     assert_order(
         entry,
         &[
-            "client_main(osdep_event_init(), argc, argv, flags, feat)",
-            "crate::runtime::selected_backend::shutdown()",
+            "client_main(argc, argv, flags, feat)",
+            "crate::runtime::backend::shutdown()",
             "exit(retval)",
         ],
     );
+
+    for removed in ["event_reinit", "osdep_event_init", "selected_backend"] {
+        assert!(!client.contains(removed), "client bootstrap retains `{removed}`");
+        assert!(!server.contains(removed), "server bootstrap retains `{removed}`");
+        assert!(!entry.contains(removed), "main bootstrap retains `{removed}`");
+    }
 }
 
 #[test]

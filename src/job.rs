@@ -1,6 +1,6 @@
 use crate::libc_bindings::{
-    close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset, sigprocmask, socketpair,
-    strlcpy,
+    __errno_location, close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset,
+    sigprocmask, socketpair, strlcpy,
 };
 use crate::process_spawn::{
     ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment,
@@ -10,7 +10,6 @@ use crate::process_spawn::{
 use crate::src::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -1420,6 +1419,8 @@ pub unsafe extern "C" fn job_run(
     let signal_state = ExecSignalState::prepare(oldset);
     '_fail: {
         let spawn_data: JobSpawnData;
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::spawn__start!(|| crate::trace::SPAWN_JOB);
         if flags & JOB_PTY != 0 {
             memset(
                 &raw mut ws as *mut ::core::ffi::c_void,
@@ -1456,6 +1457,13 @@ pub unsafe extern "C" fn job_run(
             &raw mut out as *mut ::core::ffi::c_int,
         ) != 0 as ::core::ffi::c_int
         {
+            let spawn_error = *__errno_location();
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_JOB,
+                -1,
+                spawn_error,
+            ));
             break '_fail;
         } else {
             spawn_data = JobSpawnData::prepare(
@@ -1473,6 +1481,15 @@ pub unsafe extern "C" fn job_run(
                 use_late_shell,
             );
             pid = fork() as pid_t;
+        }
+        #[cfg(feature = "usdt-probes")]
+        if pid == -1 {
+            let spawn_error = *__errno_location();
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_JOB,
+                -1,
+                spawn_error,
+            ));
         }
         if pid != 0 {
             if cmd.is_null() {
@@ -1518,6 +1535,12 @@ pub unsafe extern "C" fn job_run(
                 job_child_exec(&spawn_data);
             }
             _ => {
+                #[cfg(feature = "usdt-probes")]
+                crate::trace::probes::spawn__parent!(|| (
+                    crate::trace::SPAWN_JOB,
+                    pid,
+                    0,
+                ));
                 sigprocmask(
                     SIG_SETMASK,
                     &raw mut oldset,

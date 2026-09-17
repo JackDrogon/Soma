@@ -1,7 +1,6 @@
 use crate::libc_bindings::{__ctype_b_loc, free, strchr, strcspn, strlcat, strlen, strtonum};
 
 unsafe extern "C" {
-    pub type event_base;
     pub type cmds;
     pub type window_pane_prompt;
     pub type prompt;

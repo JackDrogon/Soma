@@ -1,12 +1,11 @@
 use crate::libc_bindings::__b64_ntop;
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
     pub type hyperlinks;
     pub type screen_write_cline;
     pub type screen_sel;
     pub type screen_titles;
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type environ;
@@ -66,25 +65,12 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_write"]
-    unsafe fn evbuffer_write(
-        buffer: *mut evbuffer,
-        fd: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     #[link_name = "soma_evbuffer_write_event"]
     unsafe fn evbuffer_write_event(
         buffer: *mut evbuffer,
         owner: *const event,
         fd: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_read"]
-    unsafe fn evbuffer_read(
-        buffer: *mut evbuffer,
-        fd: ::core::ffi::c_int,
-        howmuch: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     #[link_name = "soma_evbuffer_read_event"]
     unsafe fn evbuffer_read_event(
         buffer: *mut evbuffer,
@@ -1829,20 +1815,12 @@ unsafe extern "C" fn tty_read_callback(
     let mut name: *const ::core::ffi::c_char = (*c).name;
     let mut size: size_t = evbuffer_get_length((*tty).r#in as *const evbuffer);
     let mut nread: ::core::ffi::c_int = 0;
-    #[cfg(feature = "tokio-backend")]
-    {
-        nread = evbuffer_read_event(
-            (*tty).r#in,
-            &raw const (*tty).event_in,
-            (*c).fd,
-            -1 as ::core::ffi::c_int,
-        );
-    }
-    #[cfg(not(feature = "tokio-backend"))]
-    {
-        nread = evbuffer_read((*tty).r#in, (*c).fd, -1 as ::core::ffi::c_int);
-    }
-    #[cfg(feature = "tokio-backend")]
+    nread = evbuffer_read_event(
+        (*tty).r#in,
+        &raw const (*tty).event_in,
+        (*c).fd,
+        -1 as ::core::ffi::c_int,
+    );
     if nread == -1 as ::core::ffi::c_int
         && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
     {
@@ -1943,19 +1921,11 @@ unsafe extern "C" fn tty_write_callback(
     let mut c: *mut client = (*tty).client;
     let mut size: size_t = evbuffer_get_length((*tty).out as *const evbuffer);
     let mut nwrite: ::core::ffi::c_int = 0;
-    #[cfg(feature = "tokio-backend")]
-    {
-        nwrite = evbuffer_write_event(
-            (*tty).out,
-            &raw const (*tty).event_out,
-            (*c).fd,
-        );
-    }
-    #[cfg(not(feature = "tokio-backend"))]
-    {
-        nwrite = evbuffer_write((*tty).out, (*c).fd);
-    }
-    #[cfg(feature = "tokio-backend")]
+    nwrite = evbuffer_write_event(
+        (*tty).out,
+        &raw const (*tty).event_out,
+        (*c).fd,
+    );
     if nwrite == -1 as ::core::ffi::c_int
         && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
     {

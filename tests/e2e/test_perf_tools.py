@@ -1,0 +1,479 @@
+import importlib.util
+import inspect
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[2]
+USDT_PATH = ROOT / "scripts/perf/collect-soma-usdt-bcc.py"
+PTY_PATH = ROOT / "scripts/perf/trace-pty-syscalls-bcc.py"
+PTY_COMPAT_PATH = (
+    ROOT / "_ref/progress/tokio-migration/script/trace-pty-syscalls-bcc.py"
+)
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+USDT = load_module("collect_soma_usdt_bcc", USDT_PATH)
+
+FAKE_TYPE_LAYOUT = {
+    "u8": (1, False),
+    "u64": (8, False),
+    "i16": (2, True),
+    "i32": (4, True),
+    "i64": (8, True),
+}
+
+
+class ArrayTable:
+    def __init__(self, size):
+        self.values = [SimpleNamespace(value=0) for _ in range(size)]
+
+    def __getitem__(self, key):
+        return self.values[key.value]
+
+
+class HashTable:
+    def __init__(self, items=()):
+        self.entries = list(items)
+
+    def items(self):
+        return list(self.entries)
+
+
+class FakeUsdt:
+    def __init__(self, probes):
+        self.probes = probes
+
+    def enumerate_probes(self):
+        return iter(self.probes)
+
+
+class FakeArgument:
+    def __init__(self, size, signed, *, dereferenced=False):
+        self.size = size
+        self.signed = signed
+        self.valid = 2 if dereferenced else 8
+        self.base_register_name = b"di"
+        if dereferenced:
+            self.deref_offset = 0
+
+    def __str__(self):
+        return "fake dereference" if hasattr(self, "deref_offset") else "fake register"
+
+
+class FakeLocation:
+    def __init__(self, binary, arguments, address=0x1000):
+        self.bin_path = binary.encode("utf-8")
+        self.address = address
+        self.arguments = arguments
+
+    def get_argument(self, index):
+        return self.arguments[index]
+
+
+class FakeProbe:
+    def __init__(self, name, *, provider="soma", binary="/owned/soma"):
+        arguments = [
+            FakeArgument(*FAKE_TYPE_LAYOUT[argument_type])
+            for _argument_name, argument_type in USDT.PROBE_CONTRACT[name]
+        ]
+        self.provider = provider.encode("ascii")
+        self.name = name.encode("ascii")
+        self.bin_path = binary.encode("utf-8")
+        self.num_arguments = len(arguments)
+        self.locations = [FakeLocation(binary, arguments)]
+        self.num_locations = len(self.locations)
+
+    def get_location(self, index):
+        return self.locations[index]
+
+
+class PerfToolTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / "_ref/tmp")
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_cli(self, path, *arguments):
+        return subprocess.run(
+            [sys.executable, str(path), *arguments],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+
+    def test_help_works_without_importing_bcc(self):
+        usdt = self.run_cli(USDT_PATH, "--help")
+        pty = self.run_cli(PTY_PATH, "--help")
+
+        self.assertEqual(usdt.returncode, 0, usdt.stderr)
+        self.assertIn("--duration", usdt.stdout)
+        self.assertEqual(pty.returncode, 0, pty.stderr)
+        self.assertIn("--ack", pty.stdout)
+
+    def test_probe_groups_keep_pairs_and_gate_the_entire_collection_window(self):
+        args = USDT.parse_args([
+            "--pid", "123", "--duration", "1", "--output", str(self.root / "capture"),
+            "--group", "spawn", "--group", "wait",
+        ])
+        self.assertEqual(args.group, ["spawn", "wait"])
+        for group in USDT.PROBE_GROUPS:
+            self.assertIn(f"#ifdef SOMA_TRACE_{group.upper()}", USDT.BPF_SOURCE)
+        for handler in USDT.HANDLERS.values():
+            self.assertIn(
+                f"int {handler}(struct pt_regs *ctx) {{\n    if (!collecting()) return 0;",
+                USDT.BPF_SOURCE,
+            )
+        self.assertIn("now < window->end_ns", USDT.BPF_SOURCE)
+        source = inspect.getsource(USDT.run)
+        self.assertLess(source.index("window.Leaf("), source.index('"event": "ready"'))
+        self.assertLess(source.index("finished_monotonic_ns = min"), source.index("detach_uprobes(bpf)"))
+
+    def test_required_and_bounded_arguments_fail_before_bcc(self):
+        missing = self.run_cli(USDT_PATH)
+        invalid_pid = self.run_cli(
+            USDT_PATH,
+            "--pid",
+            "1",
+            "--duration",
+            "1",
+            "--output",
+            str(self.root / "invalid-pid"),
+        )
+        invalid_duration = self.run_cli(
+            USDT_PATH,
+            "--pid",
+            str(os.getpid()),
+            "--duration",
+            "3601",
+            "--output",
+            str(self.root / "invalid-duration"),
+        )
+
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("--pid", missing.stderr)
+        self.assertEqual(invalid_pid.returncode, 2)
+        self.assertIn("greater than 1", invalid_pid.stderr)
+        self.assertEqual(invalid_duration.returncode, 2)
+        self.assertIn("at most 3600", invalid_duration.stderr)
+
+    def test_output_must_be_new_and_below_project_ref(self):
+        outside = self.run_cli(
+            USDT_PATH,
+            "--pid",
+            str(os.getpid()),
+            "--duration",
+            "0.01",
+            "--output",
+            "/tmp/soma-usdt-outside-ref",
+        )
+        existing_path = self.root / "existing"
+        existing_path.mkdir()
+        existing = self.run_cli(
+            USDT_PATH,
+            "--pid",
+            str(os.getpid()),
+            "--duration",
+            "0.01",
+            "--output",
+            str(existing_path),
+        )
+
+        self.assertNotEqual(outside.returncode, 0)
+        self.assertIn("output must be below", outside.stderr)
+        self.assertNotEqual(existing.returncode, 0)
+        self.assertIn("refusing to overwrite", existing.stderr)
+
+    def test_process_identity_records_hash_without_argv(self):
+        identity = USDT.process_identity(os.getpid())
+
+        self.assertEqual(identity["pid"], os.getpid())
+        self.assertGreater(int(identity["start_time_ticks"]), 0)
+        self.assertEqual(len(identity["executable_sha256"]), 64)
+        self.assertNotIn("argv", identity)
+        self.assertNotIn("cmdline", identity)
+
+    def test_probe_contract_requires_exact_provider_and_hyphenated_names(self):
+        expected = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        available = USDT.available_probe_records(FakeUsdt(expected))
+        valid = USDT.contract_report(available, "/owned/soma")
+
+        self.assertTrue(valid["valid"])
+        self.assertEqual(valid["missing_required"], [])
+        self.assertIn("runtime-start", {item["name"] for item in valid["required"]})
+        self.assertEqual(valid["validation_errors"], [])
+        runtime_start = next(
+            item for item in available if item["name"] == "runtime-start"
+        )
+        self.assertEqual(runtime_start["locations"][0]["arguments"][0]["size"], 1)
+
+        wrong_provider = list(expected)
+        wrong_provider[0] = FakeProbe(next(iter(USDT.PROBE_CONTRACT)), provider="other")
+        invalid = USDT.contract_report(
+            USDT.available_probe_records(FakeUsdt(wrong_provider)), "/owned/soma"
+        )
+        self.assertFalse(invalid["valid"])
+        self.assertIn(next(iter(USDT.PROBE_CONTRACT)), invalid["missing_required"])
+        self.assertIn(
+            next(iter(USDT.PROBE_CONTRACT)),
+            invalid["ambiguous_names_from_other_providers"],
+        )
+
+        qualified_other_provider = USDT.contract_report(
+            USDT.available_probe_records(
+                FakeUsdt(expected + [FakeProbe("runtime-start", provider="other")])
+            ),
+            "/owned/soma",
+        )
+        self.assertTrue(qualified_other_provider["valid"])
+
+    def test_probe_contract_rejects_duplicate_origin_and_argument_abi_mismatches(self):
+        cases = {}
+
+        duplicate = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        duplicate.append(FakeProbe("runtime-start"))
+        cases["duplicate"] = duplicate
+
+        wrong_probe_binary = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        wrong_probe_binary[0] = FakeProbe("runtime-start", binary="/other/soma")
+        cases["target executable"] = wrong_probe_binary
+
+        wrong_location_binary = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        wrong_location_binary[0].locations[0].bin_path = b"/other/soma"
+        cases["multiple origins"] = wrong_location_binary
+
+        wrong_width = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        second_location = FakeProbe("runtime-start").locations[0]
+        second_location.address = 0x2000
+        second_location.arguments[0].size = 8
+        wrong_width[0].locations.append(second_location)
+        wrong_width[0].num_locations = 2
+        cases["width"] = wrong_width
+
+        wrong_count = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        wrong_count[0].num_arguments = 0
+        cases["argument count"] = wrong_count
+
+        wrong_signedness = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        wrong_signedness[0].locations[0].arguments[0].signed = True
+        cases["signedness"] = wrong_signedness
+
+        dereferenced = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        dereferenced[0].locations[0].arguments[0].deref_offset = 0
+        cases["dereferenced operand"] = dereferenced
+
+        vector_register = [FakeProbe(name) for name in USDT.PROBE_CONTRACT]
+        vector_register[0].locations[0].arguments[0].base_register_name = b"xmm0"
+        cases["vector register"] = vector_register
+
+        for expected_error, probes in cases.items():
+            with self.subTest(expected_error=expected_error):
+                report = USDT.contract_report(
+                    USDT.available_probe_records(FakeUsdt(probes)), "/owned/soma"
+                )
+                self.assertFalse(report["valid"])
+                self.assertTrue(
+                    any(expected_error in error for error in report["validation_errors"]),
+                    report["validation_errors"],
+                )
+
+    def test_summary_exposes_failures_histograms_and_incomplete_pairs(self):
+        counters = ArrayTable(len(USDT.COUNTER_NAMES))
+        counters.values[USDT.COUNTER_NAMES.index("map_update_failure")].value = 3
+        histograms = ArrayTable(len(USDT.PAIR_NAMES) * USDT.HISTOGRAM_BUCKETS)
+        histograms.values[2].value = 4
+        buffer_bytes = ArrayTable(2)
+        buffer_bytes.values[0].value = 128
+        argument_key = SimpleNamespace(group=3, first=2, second=0)
+        bpf = {
+            "counters": counters,
+            "argument_counts": HashTable(
+                [(argument_key, SimpleNamespace(value=7))]
+            ),
+            "duration_histograms": histograms,
+            "buffer_bytes": buffer_bytes,
+            "wait_inflight": HashTable(
+                [
+                    (
+                        SimpleNamespace(value=0x1234),
+                        SimpleNamespace(started_ns=10, mode=1),
+                    )
+                ]
+            ),
+            "dispatch_inflight": HashTable(),
+            "spawn_inflight": HashTable(),
+            "runtime_inflight": HashTable(),
+        }
+
+        summary = USDT.summarize_bpf(bpf)
+
+        self.assertEqual(summary["counters"]["map_update_failure"], 3)
+        self.assertEqual(summary["duration_histograms_log2_us"]["wait"]["4-7us"], 4)
+        self.assertEqual(summary["buffer_positive_bytes"]["read"], 128)
+        self.assertEqual(summary["argument_counts"][0]["group"], "wait_done_outcome")
+        self.assertEqual(summary["incomplete_pair_count"], 1)
+        self.assertEqual(summary["incomplete_pairs"]["wait"][0]["mode"], 1)
+
+        bpf["argument_counts"] = HashTable(
+            [(SimpleNamespace(group=99, first=0, second=0), SimpleNamespace(value=1))]
+        )
+        with self.assertRaisesRegex(ValueError, "unknown argument group"):
+            USDT.summarize_bpf(bpf)
+
+    def test_usdt_argument_reads_match_contract_widths_in_attached_handlers(self):
+        c_types = {"u8": "u8", "u64": "u64", "i16": "s16", "i32": "s32", "i64": "s64"}
+        for probe, arguments in USDT.PROBE_CONTRACT.items():
+            handler = USDT.HANDLERS[probe]
+            match = re.search(
+                rf"int {handler}\(struct pt_regs \*ctx\) \{{(.*?)\n\}}",
+                USDT.BPF_SOURCE,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(match, handler)
+            body = match.group(1)
+            declarations = {
+                name: c_type
+                for c_type, name in re.findall(r"\b(u8|u64|s16|s32|s64) (\w+) =", body)
+            }
+            reads = re.findall(r"bpf_usdt_readarg\((\d+), ctx, &(\w+)\)", body)
+            for index, name in reads:
+                expected = c_types[arguments[int(index) - 1][1]]
+                self.assertEqual(declarations[name], expected, (probe, index, name))
+                checked_read = re.compile(
+                    rf"if \(bpf_usdt_readarg\({index}, ctx, &{name}\) != 0\) \{{\s*"
+                    r"increment_counter\(COUNTER_ARGUMENT_READ_FAILURE\);\s*return 0;\s*\}"
+                )
+                self.assertRegex(body, checked_read, (probe, index, name))
+        for helper in re.findall(
+            r"static inline .*?\n\}", USDT.BPF_SOURCE, re.DOTALL
+        ):
+            self.assertNotIn("bpf_usdt_readarg", helper)
+        self.assertIn("argument_read_failure", USDT.COUNTER_NAMES)
+
+    def test_integrity_failures_are_nonzero_but_boundary_pairs_are_allowed(self):
+        summary = {
+            "counters": {
+                name: 0 for name in USDT.COUNTER_NAMES
+            },
+            "incomplete_pair_count": 2,
+        }
+        summary["counters"]["wait_orphan_done"] = 1
+        self.assertEqual(USDT.integrity_failures(summary), {})
+        self.assertEqual(
+            USDT.result_status("duration_complete", True, summary),
+            "duration_complete",
+        )
+
+        for counter in USDT.INTEGRITY_COUNTERS:
+            with self.subTest(counter=counter):
+                summary["counters"][counter] = 1
+                self.assertEqual(
+                    USDT.result_status("duration_complete", True, summary),
+                    "integrity_failure",
+                )
+                self.assertNotEqual(USDT.result_exit_code("integrity_failure"), 0)
+                summary["counters"][counter] = 0
+
+    def test_nested_spawn_kinds_have_distinct_inflight_keys(self):
+        self.assertIn("BPF_HASH(spawn_inflight, struct spawn_key_t,", USDT.BPF_SOURCE)
+        for handler in ("trace_spawn_start", "trace_spawn_parent"):
+            body = re.search(
+                rf"int {handler}\(struct pt_regs \*ctx\) \{{(.*?)\n\}}",
+                USDT.BPF_SOURCE, re.S,
+            ).group(1)
+            self.assertIn(
+                "struct spawn_key_t key = {.pid_tgid = bpf_get_current_pid_tgid(), .kind = kind};",
+                body,
+            )
+        self.assertTrue({"wait_overwrite", "dispatch_overwrite", "spawn_overwrite", "runtime_overwrite"}
+                        <= set(USDT.INTEGRITY_COUNTERS))
+
+    def test_target_exit_and_interrupt_status_are_not_overwritten_by_identity_change(self):
+        clean_summary = {"counters": {name: 0 for name in USDT.COUNTER_NAMES}}
+
+        self.assertEqual(
+            USDT.result_status("target_exited", False, clean_summary),
+            "target_exited",
+        )
+        self.assertEqual(
+            USDT.result_status("interrupted", False, clean_summary),
+            "interrupted",
+        )
+        self.assertEqual(USDT.result_exit_code("interrupted", signal.SIGINT), 130)
+        self.assertEqual(USDT.result_exit_code("interrupted", signal.SIGTERM), 143)
+        self.assertEqual(
+            USDT.result_status("duration_complete", False, clean_summary),
+            "target_identity_changed",
+        )
+
+    def test_failure_metadata_and_bcc_reader_evidence_are_persisted(self):
+        output = self.root / "failure-evidence"
+        output.mkdir()
+        metadata = {"schema": 1}
+
+        USDT.write_failure(output, metadata, "attach", RuntimeError("compile failed"))
+
+        persisted = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted["status"], "failed")
+        self.assertEqual(persisted["failure_stage"], "attach")
+        self.assertIn("finished_wall_ns", persisted)
+
+        source = USDT_PATH.read_text(encoding="utf-8")
+        self.assertIn("bcc.__version__", source)
+        self.assertIn("usdt.get_text()", source)
+        self.assertIn("bcc-usdt-readers.c", source)
+        self.assertIn('probe=f"{PROVIDER}:{name}"', source)
+
+    def test_detach_precedes_snapshot_and_signal_handlers_cover_persistence(self):
+        class FakeBpf:
+            def __init__(self):
+                self.uprobe_fds = {"probe-a": object(), "probe-b": object()}
+                self.detached = []
+
+            def detach_uprobe_event(self, event):
+                self.detached.append(event)
+
+        bpf = FakeBpf()
+        USDT.detach_uprobes(bpf)
+        self.assertEqual(bpf.detached, ["probe-a", "probe-b"])
+
+        run_source = inspect.getsource(USDT.run)
+        self.assertLess(run_source.index("install_stop_handlers"), run_source.index("USDT(pid="))
+        self.assertLess(run_source.index("detach_uprobes(bpf)"), run_source.index("summarize_bpf(bpf)"))
+        self.assertLess(
+            run_source.index('write_json(output / "summary.json"'),
+            run_source.rindex("restore_stop_handlers"),
+        )
+
+    def test_recorded_pty_entry_is_a_thin_compatible_wrapper(self):
+        canonical = self.run_cli(PTY_PATH, "--help")
+        compatibility = self.run_cli(PTY_COMPAT_PATH, "--help")
+        wrapper_source = PTY_COMPAT_PATH.read_text(encoding="utf-8")
+
+        self.assertEqual(compatibility.returncode, canonical.returncode)
+        self.assertEqual(compatibility.stdout, canonical.stdout)
+        self.assertEqual(compatibility.stderr, canonical.stderr)
+        self.assertIn("runpy.run_path", wrapper_source)
+        self.assertNotIn("BPF_SOURCE", wrapper_source)
+        self.assertNotIn("_ref/progress", PTY_PATH.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

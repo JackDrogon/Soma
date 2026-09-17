@@ -6,10 +6,8 @@ use crate::libc_bindings::{
     socket, unlink, waitpid,
 };
 use crate::src::proc::{proc_activate_signals, proc_prepare_signals, proc_restore_signal_mask};
-#[cfg(feature = "tokio-backend")]
 use crate::src::proc::proc_set_original_signal_mask;
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -138,7 +136,6 @@ unsafe extern "C" {
     unsafe fn server_start(
         _: *mut tmuxproc,
         _: uint64_t,
-        _: *mut event_base,
         _: ::core::ffi::c_int,
         _: *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
@@ -1398,7 +1395,6 @@ unsafe extern "C" fn client_get_lock(
     return lockfd;
 }
 unsafe extern "C" fn client_connect(
-    mut base: *mut event_base,
     mut path: *const ::core::ffi::c_char,
     mut flags: uint64_t,
 ) -> ::core::ffi::c_int {
@@ -1496,7 +1492,7 @@ unsafe extern "C" fn client_connect(
                     close(lockfd);
                     return -1 as ::core::ffi::c_int;
                 }
-                fd = server_start(client_proc, flags, base, lockfd, lockfile);
+                fd = server_start(client_proc, flags, lockfd, lockfile);
                 break;
             }
         }
@@ -1570,7 +1566,6 @@ unsafe extern "C" fn client_exit() {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_main(
-    mut base: *mut event_base,
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
     mut flags: uint64_t,
@@ -1643,14 +1638,12 @@ pub unsafe extern "C" fn client_main(
         args_free_values(values, argc as u_int);
         free(values as *mut ::core::ffi::c_void);
     }
-    #[cfg(feature = "tokio-backend")]
     if let Err(error) = crate::runtime::bootstrap::block_signals() {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
         fatal(b"blocking signals for Tokio bootstrap failed\0".as_ptr()
             as *const ::core::ffi::c_char);
     }
     client_proc = proc_start(b"client\0".as_ptr() as *const ::core::ffi::c_char);
-    #[cfg(feature = "tokio-backend")]
     proc_set_original_signal_mask(
         client_proc as *mut crate::src::proc::tmuxproc,
         crate::runtime::bootstrap::original_mask()
@@ -1660,16 +1653,13 @@ pub unsafe extern "C" fn client_main(
         client_proc as *mut crate::src::proc::tmuxproc,
         Some(client_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
-    #[cfg(not(feature = "tokio-backend"))]
-    proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc);
     client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
     log_debug(
         b"flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char,
         client_flags as ::core::ffi::c_ulonglong,
     );
-    fd = client_connect(base, socket_path, client_flags);
+    fd = client_connect(socket_path, client_flags);
     if fd == -1 as ::core::ffi::c_int {
-        #[cfg(feature = "tokio-backend")]
         if let Err(error) = crate::runtime::bootstrap::restore_signals() {
             *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
             fatal(b"restoring signals after Tokio connect failed\0".as_ptr()
@@ -1692,9 +1682,10 @@ pub unsafe extern "C" fn client_main(
         }
         return 1 as ::core::ffi::c_int;
     }
-    #[cfg(feature = "tokio-backend")]
+    #[cfg(feature = "usdt-probes")]
+    crate::trace::probes::runtime__start!(|| crate::trace::ROLE_CLIENT);
     {
-        if let Err(error) = crate::runtime::selected_backend::start() {
+        if let Err(error) = crate::runtime::backend::start() {
             *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
             fatal(b"starting Tokio client backend failed\0".as_ptr()
                 as *const ::core::ffi::c_char);
@@ -1707,6 +1698,8 @@ pub unsafe extern "C" fn client_main(
                 as *const ::core::ffi::c_char);
         }
     }
+    #[cfg(feature = "usdt-probes")]
+    crate::trace::probes::runtime__ready!(|| crate::trace::ROLE_CLIENT);
     client_peer = proc_add_peer(
         client_proc,
         fd,

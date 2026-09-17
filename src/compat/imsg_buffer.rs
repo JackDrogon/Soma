@@ -1,6 +1,4 @@
-#[cfg(feature = "tokio-backend")]
 use std::io;
-#[cfg(feature = "tokio-backend")]
 use std::os::fd::AsRawFd;
 
 use crate::libc_bindings::{
@@ -9,10 +7,8 @@ use crate::libc_bindings::{
     strlcpy, strndup, writev,
 };
 use crate::runtime::event;
-#[cfg(feature = "tokio-backend")]
 use crate::runtime::reactor::{IoAttempt, IoDirection};
-#[cfg(feature = "tokio-backend")]
-use crate::runtime::selected_backend::try_io_event;
+use crate::runtime::backend::try_io_event;
 pub use crate::libc_bindings::{
     __caddr_t, __socklen_t, caddr_t, cmsghdr, iovec, msghdr, size_t, socklen_t, ssize_t,
     EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL,
@@ -81,7 +77,6 @@ pub union C2Rust_Unnamed_3 {
 }
 pub const IBUF_READ_SIZE: ::core::ffi::c_int = 65535 as ::core::ffi::c_int;
 pub const IBUF_FD_MARK_ON_STACK: ::core::ffi::c_int = -2 as ::core::ffi::c_int;
-#[cfg(feature = "tokio-backend")]
 unsafe fn map_event_io_attempt(
     result: io::Result<IoAttempt<ssize_t>>,
 ) -> ssize_t {
@@ -103,7 +98,6 @@ unsafe fn writev_transport(
     iovcnt: ::core::ffi::c_int,
     owner: Option<&event>,
 ) -> ssize_t {
-    #[cfg(feature = "tokio-backend")]
     if let Some(owner) = owner {
         return map_event_io_attempt(try_io_event(owner, IoDirection::Write, |registered_fd| {
             let n = writev(registered_fd.as_raw_fd(), iov, iovcnt);
@@ -121,7 +115,6 @@ unsafe fn sendmsg_transport(
     msg: *const msghdr,
     owner: Option<&event>,
 ) -> ssize_t {
-    #[cfg(feature = "tokio-backend")]
     if let Some(owner) = owner {
         return map_event_io_attempt(try_io_event(owner, IoDirection::Write, |registered_fd| {
             let n = sendmsg(registered_fd.as_raw_fd(), msg, 0 as ::core::ffi::c_int);
@@ -140,7 +133,6 @@ unsafe fn readv_transport(
     iovcnt: ::core::ffi::c_int,
     owner: Option<&event>,
 ) -> ssize_t {
-    #[cfg(feature = "tokio-backend")]
     if let Some(owner) = owner {
         return map_event_io_attempt(try_io_event(owner, IoDirection::Read, |registered_fd| {
             let n = readv(registered_fd.as_raw_fd(), iov, iovcnt);
@@ -158,7 +150,6 @@ unsafe fn recvmsg_transport(
     msg: *mut msghdr,
     owner: Option<&event>,
 ) -> ssize_t {
-    #[cfg(feature = "tokio-backend")]
     if let Some(owner) = owner {
         return map_event_io_attempt(try_io_event(owner, IoDirection::Read, |registered_fd| {
             let n = recvmsg(registered_fd.as_raw_fd(), msg, 0 as ::core::ffi::c_int);
@@ -953,7 +944,6 @@ pub unsafe extern "C" fn ibuf_write(
 ) -> ::core::ffi::c_int {
     return ibuf_write_inner(fd, msgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ibuf_write_event(
     mut fd: ::core::ffi::c_int,
@@ -1027,7 +1017,6 @@ pub unsafe extern "C" fn msgbuf_write(
 ) -> ::core::ffi::c_int {
     return msgbuf_write_inner(fd, msgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn msgbuf_write_event(
     mut fd: ::core::ffi::c_int,
@@ -1248,7 +1237,6 @@ pub unsafe extern "C" fn ibuf_read(
 ) -> ::core::ffi::c_int {
     return ibuf_read_inner(fd, msgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ibuf_read_event(
     mut fd: ::core::ffi::c_int,
@@ -1312,7 +1300,6 @@ pub unsafe extern "C" fn msgbuf_read(
 ) -> ::core::ffi::c_int {
     return msgbuf_read_inner(fd, msgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn msgbuf_read_event(
     mut fd: ::core::ffi::c_int,

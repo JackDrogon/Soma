@@ -47,8 +47,8 @@ use tokio::runtime::Runtime;
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::libc_bindings::{
-    __errno_location, ENOMEM, EOVERFLOW, SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1,
-    SIGUSR2, SIGWINCH, iovec, readv, write,
+    __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, SIGHUP, SIGCHLD,
+    SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, iovec, poll, pollfd, readv, write,
 };
 use crate::runtime::{EventCallback, EventToken, build_current_thread, event};
 
@@ -818,6 +818,10 @@ impl HostCore {
 pub(super) struct EventHost {
     core: Rc<RefCell<HostCore>>,
     runtime: Runtime,
+    #[cfg(test)]
+    fd_source_creations: Cell<usize>,
+    #[cfg(test)]
+    next_readiness_error: Cell<Option<c_int>>,
 }
 
 impl EventHost {
@@ -826,6 +830,10 @@ impl EventHost {
         Ok(Self {
             core,
             runtime: build_current_thread()?,
+            #[cfg(test)]
+            fd_source_creations: Cell::new(0),
+            #[cfg(test)]
+            next_readiness_error: Cell::new(None),
         })
     }
 
@@ -839,7 +847,12 @@ impl EventHost {
             .start_paused(true)
             .build()?;
         let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
-        Ok(Self { core, runtime })
+        Ok(Self {
+            core,
+            runtime,
+            fd_source_creations: Cell::new(0),
+            next_readiness_error: Cell::new(None),
+        })
     }
 
     /// Installs the fixed tmux role signal sources in this host's runtime.
@@ -1097,16 +1110,61 @@ impl EventHost {
     }
 
     fn create_fd_source(&self, fd: RawFd) -> io::Result<FdSource> {
-        match classify(fd)? {
+        let class = match classify(fd) {
+            Ok(class) => class,
+            Err(error) => {
+                #[cfg(feature = "usdt-probes")]
+                crate::trace::probes::fd__register!(|| (
+                    fd,
+                    crate::trace::FD_UNKNOWN,
+                    error.raw_os_error().unwrap_or(0),
+                ));
+                return Err(error);
+            }
+        };
+        let source = match class {
             FdClass::Pollable => {
                 let _entered = self.runtime.enter();
-                Ok(FdSource::Pollable(AsyncFd::new(RawFdRef(fd))?))
+                AsyncFd::new(RawFdRef(fd)).map(FdSource::Pollable)
             }
             FdClass::Immediate(kind) => Ok(FdSource::Immediate {
                 fd: RawFdRef(fd),
                 kind,
             }),
-        }
+        };
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::fd__register!(|| (
+            fd,
+            match class {
+                FdClass::Pollable => crate::trace::FD_POLLABLE,
+                FdClass::Immediate(ImmediateKind::RegularFile) => {
+                    crate::trace::FD_REGULAR_FILE
+                }
+                FdClass::Immediate(ImmediateKind::Null) => crate::trace::FD_NULL,
+                FdClass::Immediate(ImmediateKind::Full) => crate::trace::FD_FULL,
+                FdClass::Immediate(ImmediateKind::Zero) => crate::trace::FD_ZERO,
+            },
+            source
+                .as_ref()
+                .err()
+                .and_then(io::Error::raw_os_error)
+                .unwrap_or(0),
+        ));
+        let source = source?;
+        #[cfg(test)]
+        self.fd_source_creations
+            .set(self.fd_source_creations.get() + 1);
+        Ok(source)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fd_source_creations_for_test(&self) -> usize {
+        self.fd_source_creations.get()
+    }
+
+    #[cfg(test)]
+    pub(super) fn registration_scan_order_for_test(&self) -> Vec<RawFd> {
+        self.core.borrow().registrations.keys().copied().collect()
     }
 
     fn arm_token(&self, token: EventToken, timeout: Option<Duration>) -> io::Result<()> {
@@ -1173,6 +1231,14 @@ impl EventHost {
         if cancel_timeout_activation {
             core.cancel_queued(token);
         }
+        Ok(())
+    }
+
+    /// Replaces an old activation only after fallible timer/binding preparation
+    /// succeeds. A failed replacement must leave the existing wait intact.
+    pub(super) fn arm_at_io_batch_tail(&self, owner: &event) -> io::Result<()> {
+        self.arm_token(owner.token, Some(Duration::ZERO))?;
+        self.core.borrow_mut().cancel_queued(owner.token);
         Ok(())
     }
 
@@ -1392,6 +1458,68 @@ impl EventHost {
         })
     }
 
+    /// Confirms current kernel readiness without consuming application data.
+    ///
+    /// Unlike `try_io`, this method is only a readiness probe. It always performs
+    /// `poll(2)` with a zero timeout and clears only the requested direction's
+    /// stale Tokio cache when the descriptor is not currently ready.
+    pub(super) fn confirm_io_ready(
+        &self,
+        owner: &event,
+        direction: IoDirection,
+    ) -> io::Result<IoAttempt<()>> {
+        let core = self.core.borrow();
+        let event = core.event(owner.token)?;
+        let configured_event = match direction {
+            IoDirection::Read => EV_READ,
+            IoDirection::Write => EV_WRITE,
+        };
+        if event.config.events & configured_event == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "I/O direction is not configured for event owner",
+            ));
+        }
+        let registration = core.registrations.get(&event.config.fd).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "event FD is not registered")
+        })?;
+        if !registration.authorizes(owner.token, configured_event) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "event FD binding is not armed",
+            ));
+        }
+
+        let fd = match &registration.source {
+            FdSource::Pollable(io) => io.get_ref().as_raw_fd(),
+            FdSource::Immediate { fd, kind: _ } => fd.as_raw_fd(),
+        };
+        #[cfg(test)]
+        let result = match self.next_readiness_error.take() {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => poll_io_ready(fd, direction),
+        };
+        #[cfg(not(test))]
+        let result = poll_io_ready(fd, direction);
+        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+            && let FdSource::Pollable(source) = &registration.source
+        {
+            let interest = match direction {
+                IoDirection::Read => Interest::READABLE,
+                IoDirection::Write => Interest::WRITABLE,
+            };
+            let _ = source.try_io(interest, |_| Err::<(), _>(io::ErrorKind::WouldBlock.into()));
+        }
+        drop(core);
+
+        Ok(match result {
+            Ok(()) => IoAttempt::Ready(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => IoAttempt::WouldBlock,
+            Err(error) if error.raw_os_error() == Some(EINTR) => IoAttempt::NoReadiness,
+            Err(error) => IoAttempt::Error(error),
+        })
+    }
+
     pub(super) fn event_loop(&self, mode: WaitMode) -> io::Result<LoopOutcome> {
         {
             let mut core = self.core.borrow_mut();
@@ -1401,7 +1529,18 @@ impl EventHost {
             core.in_loop = true;
         }
 
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::wait__start!(|| match mode {
+            WaitMode::Block => crate::trace::WAIT_BLOCK,
+            WaitMode::NonBlock => crate::trace::WAIT_NONBLOCK,
+        });
         let wait_result = self.runtime.block_on(wait_batch(&self.core, mode));
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::wait__done!(|| if wait_result.is_ok() {
+            crate::trace::WAIT_COMPLETED
+        } else {
+            crate::trace::WAIT_ERROR
+        });
         let result = match wait_result {
             Ok(()) => self.dispatch_ready(),
             Err(error) => Err(error),
@@ -1443,7 +1582,15 @@ impl EventHost {
                     if let Some(errno) = dispatch.callback_errno {
                         unsafe { *__errno_location() = errno };
                     }
+                    #[cfg(feature = "usdt-probes")]
+                    crate::trace::probes::dispatch__start!(|| (
+                        crate::trace::pack_token(token),
+                        dispatch.fd,
+                        dispatch.mask,
+                    ));
                     unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
+                    #[cfg(feature = "usdt-probes")]
+                    crate::trace::probes::dispatch__done!(|| crate::trace::pack_token(token));
                 }
                 self.finish_dispatch(token, dispatch);
             }
@@ -1618,7 +1765,15 @@ impl EventHost {
             dispatch.argument = snapshot.2;
             dispatch.mask = snapshot.3;
             if let Some(callback) = dispatch.callback {
+                #[cfg(feature = "usdt-probes")]
+                crate::trace::probes::dispatch__start!(|| (
+                    crate::trace::pack_token(token),
+                    dispatch.fd,
+                    dispatch.mask,
+                ));
                 unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
+                #[cfg(feature = "usdt-probes")]
+                crate::trace::probes::dispatch__done!(|| crate::trace::pack_token(token));
             }
         }
         self.finish_dispatch(token, dispatch);
@@ -1635,7 +1790,7 @@ impl EventHost {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, soma_internal_resource_probe))]
     pub(super) fn live_counts(&self) -> (usize, usize, usize) {
         let core = self.core.borrow();
         (core.events.len(), core.registrations.len(), core.ready.len())
@@ -1674,8 +1829,13 @@ impl EventHost {
     }
 
     #[cfg(test)]
-    fn fail_next_capacity_for_test(&self) {
+    pub(super) fn fail_next_capacity_for_test(&self) {
         self.core.borrow().fail_next_capacity.set(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_readiness_for_test(&self, errno: c_int) {
+        self.next_readiness_error.set(Some(errno));
     }
 
     #[cfg(test)]
@@ -2032,6 +2192,30 @@ fn registration_id_exhausted() -> io::Error {
 
 fn delivery_count_overflow() -> io::Error {
     io::Error::from_raw_os_error(EOVERFLOW)
+}
+
+fn poll_io_ready(fd: RawFd, direction: IoDirection) -> io::Result<()> {
+    let events = match direction {
+        IoDirection::Read => POLLIN as c_short,
+        IoDirection::Write => POLLOUT as c_short,
+    };
+    let mut status = pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: status is live writable storage for one descriptor; timeout zero
+    // never blocks or takes ownership of the borrowed descriptor.
+    if unsafe { poll(&mut status, 1, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if status.revents & POLLNVAL as c_short != 0 {
+        return Err(io::Error::from_raw_os_error(EBADF));
+    }
+    if status.revents == 0 {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

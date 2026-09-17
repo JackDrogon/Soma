@@ -1,11 +1,10 @@
 use crate::libc_bindings::{
-    __b64_ntop, __b64_pton, bsearch, free, memcpy, memset, strchr, strcmp, strlen, strncmp,
-    strpbrk, strsep, strtonum, strstr, strtol, time,
+    __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
+    strchr, strcmp, strlen, strncmp, strpbrk, strsep, strtonum, strstr, strtol, time,
 };
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -342,6 +341,7 @@ unsafe extern "C" {
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_isvalid(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
+    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn hyperlinks_put(
         _: *mut hyperlinks,
@@ -3957,6 +3957,28 @@ unsafe extern "C" fn input_restore_state(mut ictx: *mut input_ctx) {
         0 as ::core::ffi::c_int,
     );
 }
+// Keep the hot 32-byte cell accesses within a cache line without changing C layout.
+// input_free still owns this allocation and releases it with libc free.
+const INPUT_CTX_ALIGNMENT: size_t = 64;
+unsafe fn input_calloc() -> *mut input_ctx {
+    let size = ::core::mem::size_of::<input_ctx>();
+    let mut allocation = ::core::ptr::null_mut::<::core::ffi::c_void>();
+    let error = posix_memalign(&raw mut allocation, INPUT_CTX_ALIGNMENT, size);
+    if error != 0 {
+        *__errno_location() = error;
+        fatal(
+            b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
+            size,
+        );
+    }
+    memset(allocation, 0, size);
+    allocation as *mut input_ctx
+}
+
+#[cfg(test)]
+#[path = "input_allocation_tests.rs"]
+mod input_allocation_tests;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_init(
     mut wp: *mut window_pane,
@@ -3965,7 +3987,7 @@ pub unsafe extern "C" fn input_init(
     mut c: *mut client,
 ) -> *mut input_ctx {
     let mut ictx: *mut input_ctx = ::core::ptr::null_mut::<input_ctx>();
-    ictx = xcalloc(1 as size_t, ::core::mem::size_of::<input_ctx>()) as *mut input_ctx;
+    ictx = input_calloc();
     (*ictx).wp = wp;
     (*ictx).event = bev;
     (*ictx).palette = palette;

@@ -1,5 +1,4 @@
 unsafe extern "C" {
-    pub type event_base;
     pub type environ;
     pub type options;
     pub type options_entry;
@@ -70,7 +69,6 @@ unsafe extern "C" {
         _: *mut ::core::ffi::c_int,
     );
     unsafe fn client_main(
-        _: *mut event_base,
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
         _: uint64_t,
@@ -82,7 +80,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> size_t;
-    unsafe fn osdep_event_init() -> *mut event_base;
     unsafe fn log_add_level();
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
@@ -995,8 +992,12 @@ unsafe fn main_0(
     }
     socket_path = path;
     free(label as *mut ::core::ffi::c_void);
-    let retval = client_main(osdep_event_init(), argc, argv, flags, feat);
-    crate::runtime::selected_backend::shutdown();
+    let retval = client_main(argc, argv, flags, feat);
+    #[cfg(feature = "usdt-probes")]
+    crate::trace::probes::runtime__stop!(|| ());
+    crate::runtime::backend::shutdown();
+    #[cfg(feature = "usdt-probes")]
+    crate::trace::probes::runtime__stopped!(|| ());
     exit(retval);
 }
 pub const TMUX_VERSION: [::core::ffi::c_char; 9] = unsafe {

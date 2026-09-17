@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Bounded real-PTY smoke check for the fixed tmux client lifecycle."""
 
 import argparse
@@ -12,6 +13,7 @@ import subprocess
 import termios
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 COMMAND_OUTPUT_LIMIT = 64 * 1024
@@ -28,6 +30,159 @@ class CheckTimeout(CheckFailure):
     pass
 
 
+class SystemClock:
+    @staticmethod
+    def monotonic():
+        return time.monotonic()
+
+    @staticmethod
+    def monotonic_ns():
+        return time.monotonic_ns()
+
+    @staticmethod
+    def utc_now():
+        return utc_now()
+
+
+class CommandOutput(bytes):
+    def __new__(cls, data, completed_monotonic_ns):
+        output = super().__new__(cls, data)
+        output.completed_monotonic_ns = completed_monotonic_ns
+        return output
+
+
+class EvidenceWriter:
+    def __init__(self, sink, relative_path):
+        self.sink = sink
+        self.relative_path = relative_path
+        self.closed = False
+        self.sink.write_bytes(relative_path, b"")
+
+    def write(self, data):
+        if self.closed:
+            raise ValueError("write to closed evidence writer")
+        self.sink.append_bytes(self.relative_path, data)
+        return len(data)
+
+    def flush(self):
+        if self.closed:
+            raise ValueError("flush of closed evidence writer")
+
+    def close(self):
+        self.closed = True
+
+
+class EvidenceSink:
+    def __init__(self, root, buffer_limit=None, persistence=None):
+        self.root = root
+        self.buffer_limit = buffer_limit
+        self.persistence = persistence or self._persist
+        self.deferred = False
+        self.pending = []
+        self.pending_bytes = 0
+
+    @staticmethod
+    def _persist(path, data, append):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab" if append else "wb") as output:
+            output.write(data)
+
+    def _path(self, relative_path):
+        relative = Path(relative_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"evidence path must be relative to its root: {relative}")
+        return self.root / relative
+
+    @staticmethod
+    def _operation_size(path, data):
+        return len(data) + len(os.fsencode(path)) + 32
+
+    def _write(self, relative_path, data, append):
+        path = self._path(relative_path)
+        payload = bytes(data)
+        if not self.deferred:
+            self.persistence(path, payload, append)
+            return
+
+        size = self._operation_size(path, payload)
+        if self.buffer_limit is not None and self.pending_bytes + size > self.buffer_limit:
+            errors = self._flush_errors()
+            try:
+                self.persistence(path, payload, append)
+            except Exception as error:  # noqa: BLE001 - report every persistence failure.
+                errors.append(f"{path}: {type(error).__name__}: {error}")
+            detail = f"evidence buffer limit {self.buffer_limit} bytes exceeded"
+            if errors:
+                detail += "; persistence failures: " + "; ".join(errors)
+            raise CheckFailure(detail)
+
+        self.pending.append((path, payload, append))
+        self.pending_bytes += size
+
+    def write_bytes(self, relative_path, data):
+        self._write(relative_path, data, False)
+
+    def append_bytes(self, relative_path, data):
+        self._write(relative_path, data, True)
+
+    def write_text(self, relative_path, text):
+        self.write_bytes(relative_path, text.encode("utf-8"))
+
+    def append_text(self, relative_path, text):
+        self.append_bytes(relative_path, text.encode("utf-8"))
+
+    def writer(self, relative_path):
+        return EvidenceWriter(self, relative_path)
+
+    def read_bytes(self, relative_path):
+        path = self._path(relative_path)
+        data = path.read_bytes() if path.exists() else b""
+        for pending_path, payload, append in self.pending:
+            if pending_path != path:
+                continue
+            data = data + payload if append else payload
+        return data
+
+    def _flush_errors(self):
+        pending, self.pending = self.pending, []
+        self.pending_bytes = 0
+        errors = []
+        for path, data, append in pending:
+            try:
+                self.persistence(path, data, append)
+            except Exception as error:  # noqa: BLE001 - attempt every owned write.
+                errors.append(f"{path}: {type(error).__name__}: {error}")
+        return errors
+
+    def flush(self):
+        errors = self._flush_errors()
+        if errors:
+            raise CheckFailure("evidence persistence failed: " + "; ".join(errors))
+
+    @contextmanager
+    def defer(self):
+        if self.buffer_limit is None:
+            raise CheckFailure("deferred evidence requires a buffer limit")
+        if self.deferred:
+            raise CheckFailure("nested deferred evidence windows are not supported")
+        self.deferred = True
+        try:
+            yield
+        except BaseException as error:
+            self.deferred = False
+            try:
+                self.flush()
+            except Exception as flush_error:  # noqa: BLE001 - report both failures.
+                raise CheckFailure(
+                    f"measurement failed with {type(error).__name__}: {error}; "
+                    f"evidence flush also failed: {flush_error}"
+                ) from error
+            raise
+        else:
+            self.deferred = False
+            self.flush()
+
+
 def utc_now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -41,14 +196,25 @@ def jsonable_termios(snapshot):
 
 
 class Check:
-    def __init__(self, binary, socket_path, evidence):
+    def __init__(
+        self,
+        binary,
+        socket_path,
+        evidence,
+        *,
+        evidence_buffer_limit=None,
+        persistence=None,
+        clock=None,
+    ):
         self.binary = str(binary)
         self.socket = str(socket_path)
         self.evidence = evidence
+        self.clock = clock or SystemClock()
+        self.sink = EvidenceSink(evidence, evidence_buffer_limit, persistence)
         self.commands_dir = evidence / "commands"
         self.commands_dir.mkdir()
-        self.started_wall = utc_now()
-        self.started = time.monotonic()
+        self.started_wall = self.clock.utc_now()
+        self.started = self.clock.monotonic()
         self.deadline = self.started + RUN_LIMIT_SECONDS
         self.command_number = 0
         self.facts = []
@@ -57,13 +223,21 @@ class Check:
 
     def trace(self, stage, **details):
         record = {
-            "timestamp": utc_now(),
-            "elapsed_seconds": round(time.monotonic() - self.started, 6),
+            "timestamp": self.clock.utc_now(),
+            "elapsed_seconds": round(self.clock.monotonic() - self.started, 6),
             "stage": stage,
             **details,
         }
-        with (self.evidence / "trace.jsonl").open("a", encoding="utf-8") as out:
-            out.write(json.dumps(record, sort_keys=True) + "\n")
+        self.sink.append_text("trace.jsonl", json.dumps(record, sort_keys=True) + "\n")
+
+    def evidence_writer(self, relative_path):
+        return self.sink.writer(relative_path)
+
+    def deferred_evidence(self):
+        return self.sink.defer()
+
+    def flush_evidence(self):
+        self.sink.flush()
 
     def fact(self, name, passed, **details):
         record = {"name": name, "passed": bool(passed), **details}
@@ -83,15 +257,15 @@ class Check:
         check=True,
         allow_expired=False,
     ):
-        if not allow_expired and time.monotonic() >= self.deadline:
+        if not allow_expired and self.clock.monotonic() >= self.deadline:
             raise CheckTimeout("overall check deadline reached before command")
         if not allow_expired:
-            timeout = min(timeout, max(0.1, self.deadline - time.monotonic()))
+            timeout = min(timeout, max(0.1, self.deadline - self.clock.monotonic()))
         argv = self.tmux_argv(*args)
         self.command_number += 1
         prefix = f"{self.command_number:04d}-{label}"
-        started_wall = utc_now()
-        started_mono = time.monotonic()
+        started_wall = self.clock.utc_now()
+        started_mono_ns = self.clock.monotonic_ns()
         timed_out = False
         process = subprocess.Popen(
             argv,
@@ -110,19 +284,24 @@ class Check:
             process.communicate(timeout=0.5)
             raise
 
-        (self.commands_dir / f"{prefix}.stdout").write_bytes(
-            stdout[:COMMAND_OUTPUT_LIMIT]
+        completed_mono_ns = self.clock.monotonic_ns()
+        finished_wall = self.clock.utc_now()
+        self.sink.write_bytes(
+            f"commands/{prefix}.stdout", stdout[:COMMAND_OUTPUT_LIMIT]
         )
-        (self.commands_dir / f"{prefix}.stderr").write_bytes(
-            stderr[:COMMAND_OUTPUT_LIMIT]
+        self.sink.write_bytes(
+            f"commands/{prefix}.stderr", stderr[:COMMAND_OUTPUT_LIMIT]
         )
         metadata = {
             "number": self.command_number,
             "label": label,
             "argv": argv,
             "started": started_wall,
-            "finished": utc_now(),
-            "duration_seconds": round(time.monotonic() - started_mono, 6),
+            "finished": finished_wall,
+            "duration_seconds": round(
+                (completed_mono_ns - started_mono_ns) / 1_000_000_000.0, 6
+            ),
+            "completed_monotonic_ns": completed_mono_ns,
             "exit_status": process.returncode,
             "timed_out": timed_out,
             "stdout_file": f"commands/{prefix}.stdout",
@@ -131,8 +310,9 @@ class Check:
             "stderr_bytes": len(stderr),
             "output_limit": COMMAND_OUTPUT_LIMIT,
         }
-        with (self.evidence / "commands.jsonl").open("a", encoding="utf-8") as out:
-            out.write(json.dumps(metadata, sort_keys=True) + "\n")
+        self.sink.append_text(
+            "commands.jsonl", json.dumps(metadata, sort_keys=True) + "\n"
+        )
 
         if len(stdout) > COMMAND_OUTPUT_LIMIT or len(stderr) > COMMAND_OUTPUT_LIMIT:
             raise CheckFailure(f"{label} exceeded the command output limit")
@@ -142,12 +322,12 @@ class Check:
             raise CheckFailure(
                 f"{label} exited {process.returncode}; see {prefix}.stderr"
             )
-        return stdout
+        return CommandOutput(stdout, completed_mono_ns)
 
     def poll(self, label, probe, timeout=5.0):
-        stop = min(self.deadline, time.monotonic() + timeout)
+        stop = min(self.deadline, self.clock.monotonic() + timeout)
         last = None
-        while time.monotonic() < stop:
+        while self.clock.monotonic() < stop:
             matched, last = probe()
             if matched:
                 self.trace("poll-matched", label=label, observed=last)
@@ -257,12 +437,14 @@ class AttachedClient:
         self.label = label
         self.master_fd, self.slave_fd = os.openpty()
         self.process = None
-        self.transcript = (check.evidence / f"pty-{label}.raw").open("wb")
+        self.transcript_path = f"pty-{label}.raw"
+        self.transcript = check.evidence_writer(self.transcript_path)
         self.transcript_bytes = 0
         self.set_winsize(rows, columns)
         self.before = termios.tcgetattr(self.slave_fd)
-        (check.evidence / f"termios-{label}-before.json").write_text(
-            json.dumps(jsonable_termios(self.before)) + "\n", encoding="utf-8"
+        check.sink.write_text(
+            f"termios-{label}-before.json",
+            json.dumps(jsonable_termios(self.before)) + "\n",
         )
         argv = check.tmux_argv("attach-session", "-t", target)
         check.trace(
@@ -334,8 +516,8 @@ class AttachedClient:
             self.transcript.flush()
 
     def wait_raw(self):
-        stop = min(self.check.deadline, time.monotonic() + 2.0)
-        while time.monotonic() < stop:
+        stop = min(self.check.deadline, self.check.clock.monotonic() + 2.0)
+        while self.check.clock.monotonic() < stop:
             current = termios.tcgetattr(self.slave_fd)
             if current != self.before:
                 self.check.fact(
@@ -366,8 +548,8 @@ class AttachedClient:
         )
 
     def wait_exit(self, timeout=5.0):
-        stop = min(self.check.deadline, time.monotonic() + timeout)
-        while self.process.poll() is None and time.monotonic() < stop:
+        stop = min(self.check.deadline, self.check.clock.monotonic() + timeout)
+        while self.process.poll() is None and self.check.clock.monotonic() < stop:
             readable, _, _ = select.select([self.master_fd], [], [], 0.05)
             if readable:
                 self.drain()
@@ -379,8 +561,9 @@ class AttachedClient:
                 self.drain()
         self.transcript.flush()
         after = termios.tcgetattr(self.slave_fd)
-        (self.check.evidence / f"termios-{self.label}-after.json").write_text(
-            json.dumps(jsonable_termios(after)) + "\n", encoding="utf-8"
+        self.check.sink.write_text(
+            f"termios-{self.label}-after.json",
+            json.dumps(jsonable_termios(after)) + "\n",
         )
         self.check.trace(
             "pty-client-exit",
@@ -393,7 +576,7 @@ class AttachedClient:
 
     def raw_transcript(self):
         self.transcript.flush()
-        return (self.check.evidence / f"pty-{self.label}.raw").read_bytes()
+        return self.check.sink.read_bytes(self.transcript_path)
 
     def close_fds(self):
         errors = []
@@ -651,7 +834,7 @@ def main():
             "socket": str(args.socket),
             "started": check.started_wall,
             "finished": utc_now(),
-            "duration_seconds": round(time.monotonic() - check.started, 6),
+            "duration_seconds": round(check.clock.monotonic() - check.started, 6),
             "facts": check.facts,
         }
         (args.evidence / "facts.json").write_text(

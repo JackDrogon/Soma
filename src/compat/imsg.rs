@@ -50,25 +50,21 @@ unsafe extern "C" {
     unsafe fn msgbuf_write(_: ::core::ffi::c_int, _: *mut msgbuf) -> ::core::ffi::c_int;
     unsafe fn ibuf_read(_: ::core::ffi::c_int, _: *mut msgbuf) -> ::core::ffi::c_int;
     unsafe fn msgbuf_read(_: ::core::ffi::c_int, _: *mut msgbuf) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn ibuf_write_event(
         _: ::core::ffi::c_int,
         _: *mut msgbuf,
         _: *const event,
     ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn msgbuf_write_event(
         _: ::core::ffi::c_int,
         _: *mut msgbuf,
         _: *const event,
     ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn ibuf_read_event(
         _: ::core::ffi::c_int,
         _: *mut msgbuf,
         _: *const event,
     ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn msgbuf_read_event(
         _: ::core::ffi::c_int,
         _: *mut msgbuf,
@@ -178,7 +174,6 @@ pub unsafe extern "C" fn imsgbuf_set_maxsize(
 pub unsafe extern "C" fn imsgbuf_read(mut imsgbuf: *mut imsgbuf) -> ::core::ffi::c_int {
     return imsgbuf_read_inner(imsgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imsgbuf_read_event(
     mut imsgbuf: *mut imsgbuf,
@@ -195,13 +190,11 @@ unsafe fn imsgbuf_read_inner(
     mut owner: Option<&event>,
 ) -> ::core::ffi::c_int {
     if (*imsgbuf).flags & IMSG_ALLOW_FDPASS != 0 {
-        #[cfg(feature = "tokio-backend")]
         if let Some(owner) = owner {
             return msgbuf_read_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
         return msgbuf_read((*imsgbuf).fd, (*imsgbuf).w)
     } else {
-        #[cfg(feature = "tokio-backend")]
         if let Some(owner) = owner {
             return ibuf_read_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
@@ -212,7 +205,6 @@ unsafe fn imsgbuf_read_inner(
 pub unsafe extern "C" fn imsgbuf_write(mut imsgbuf: *mut imsgbuf) -> ::core::ffi::c_int {
     return imsgbuf_write_inner(imsgbuf, None);
 }
-#[cfg(feature = "tokio-backend")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn imsgbuf_write_event(
     mut imsgbuf: *mut imsgbuf,
@@ -229,13 +221,11 @@ unsafe fn imsgbuf_write_inner(
     mut owner: Option<&event>,
 ) -> ::core::ffi::c_int {
     if (*imsgbuf).flags & IMSG_ALLOW_FDPASS != 0 {
-        #[cfg(feature = "tokio-backend")]
         if let Some(owner) = owner {
             return msgbuf_write_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
         return msgbuf_write((*imsgbuf).fd, (*imsgbuf).w)
     } else {
-        #[cfg(feature = "tokio-backend")]
         if let Some(owner) = owner {
             return ibuf_write_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }

@@ -1,8 +1,4 @@
 unsafe extern "C" {
-    pub type event_base;
-    #[cfg(not(feature = "tokio-backend"))]
-    #[link_name = "soma_event_init"]
-    unsafe fn event_init() -> *mut event_base;
     unsafe fn xrealloc(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -13,9 +9,7 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
 }
-use crate::libc_bindings::{
-    fclose, fgetc, fopen, free, ioctl, readlink, setenv, tcgetpgrp, unsetenv,
-};
+use crate::libc_bindings::{fclose, fgetc, fopen, free, ioctl, readlink, tcgetpgrp};
 pub use crate::libc_bindings::{
     _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __off_t, __off64_t,
     __pid_t, __uint64_t, EOF, MAXPATHLEN, PATH_MAX, TIOCGSID, pid_t, size_t, ssize_t,
@@ -120,23 +114,4 @@ pub unsafe extern "C" fn osdep_get_cwd(
         return &raw mut target as *mut ::core::ffi::c_char;
     }
     return ::core::ptr::null_mut::<::core::ffi::c_char>();
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn osdep_event_init() -> *mut event_base {
-    #[cfg(feature = "tokio-backend")]
-    {
-        return ::core::ptr::NonNull::<u8>::dangling().as_ptr() as *mut event_base;
-    }
-    #[cfg(not(feature = "tokio-backend"))]
-    {
-    let mut base: *mut event_base = ::core::ptr::null_mut::<event_base>();
-    setenv(
-        b"EVENT_NOEPOLL\0".as_ptr() as *const ::core::ffi::c_char,
-        b"1\0".as_ptr() as *const ::core::ffi::c_char,
-        1 as ::core::ffi::c_int,
-    );
-    base = event_init() as *mut event_base;
-    unsetenv(b"EVENT_NOEPOLL\0".as_ptr() as *const ::core::ffi::c_char);
-    return base;
-    }
 }

@@ -1,8 +1,10 @@
 # 运行时测试
 
 这里收纳从固定 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`
-（`next-3.9`）迁移出的可重复测试入口。它们用于当前 Linux x86_64、1:1 C2Rust
-对照阶段，不表示完整 tmux 兼容性。
+（`next-3.9`）迁移出的可重复测试入口。它们用于当前 Linux x86_64 的对照验证：
+生成模块仍是 1:1 C2Rust 翻译，事件基础设施则是 `src/runtime/` 这一唯一的 Tokio 后端。
+产品测试默认使用当前构建，没有后端选择参数，也不需要 libevent 运行时；固定 C 参考入口另见下文。
+通过不表示完整 tmux 兼容性。
 
 ## 清单
 
@@ -14,9 +16,16 @@
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_spawn_source.rs`、`process_spawn_pane_source.rs`、`process_bootstrap_source.rs` | WP3 源码边界守卫：父侧准备和原资源顺序、child trampoline 限定操作、信号准备/激活分离及 self-exec mask 恢复。源码断言不代替真实进程、信号和失败注入验证。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
-| `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压或生产 Tokio 通过。 |
-| `src/runtime/reactor_tests.rs` | 隔离 EventHost 的真实 socket I/O：无 cache 与实际 WouldBlock、方向校验、部分写/反向读 cache、EOF/真实 errno；新 PTY 尾数据后 EIO 在 bwrap 子进程中验证。应用 TTY/IPC 仍未接入该边界。 |
-| `src/runtime/signal_tests.rs` | 7 个 fresh bwrap 子场景核对计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister。隔离 receiver 尚未接入 EventHost/生产 bootstrap，不代表完整 WP7 通过。 |
+| `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |
+| `control_backpressure.rs`、`e2e/control-backpressure.sh`、`e2e/check-control-backpressure.py` | 隔离 control 背压回归：慢 reader 触发 pause、恢复后继续推进，且不影响同 server 的其他 client；另有负向控制，验证 harness 会拒绝伪造的通过证据。只操作本次私有 socket。 |
+| `tokio_event_facade_source.rs` | Tokio 唯一后端的源码审计：31 个应用侧事件/缓冲 API 必须走项目 facade，另保留 3 个 backend 侧接口；拒绝 `runtime/legacy.rs`、`mod legacy`、`selected_backend` 和 `tokio-backend` 等后端选择残留；确认生产源码没有 native libevent 解析，Cargo 元数据中没有 native libevent 依赖；直接 `bufferevent` 字段访问已改为 accessor，应用结构使用共享的 backend-neutral handle。审计自身另有负向控制，覆盖裸露、嵌套和重命名声明。 |
+| `event_owner_release_source.rs`、`layout_consistency.rs` | owner 释放与布局守卫：最终 owner 网关必须释放内嵌 event，`tty` 关闭在原有 terminal stop 之后释放，client lost 先取消再释放且早于 peer/FD 拆除，可恢复与进程角色操作仍只是 disarm；布局侧核对生成 suite 与 canonical peer、`proc` partial 及角色专属父结构的一致性。源码与布局断言不代替真实生命周期运行验证。 |
+| `usdt_source.rs` | 可选 `usdt-probes` 的埋点边界守卫：provider 保持稳定的标量参数契约，child trampoline 与 signal handler 内没有探针，server 的 runtime 探针包住后端与信号初始化，job fork 失败先快照 errno 再进入 lazy 闭包。 |
+| `internal_resource_probe_source.rs`、`e2e/resource-probe.sh`、`e2e/check-resource-probe.py` | 私有 `soma_internal_resource_probe` diagnostic cfg 的源码守卫与 bwrap 入口；用真实 server lifecycle、control 与 detached pipe 图生成精确分类和队列报告。它不进入普通构建，也不是永久 metrics API。 |
+| `src/runtime/reactor_tests.rs`、`reactor_fd_tests.rs`、`reactor_signal_tests.rs` | 唯一产品后端 `EventHost` 的 lib 测试：真实 socket I/O 的 readiness、方向校验、部分写/反向读、EOF 与真实 errno；注册保留/租约共享/回滚与 FD generation 误分类；信号只唤醒不饥饿、角色派发顺序、generation 取消、SIGCHLD 单次不计数、溢出与 shutdown 注销。PTY 尾数据后的 EIO 及 FD/signal 场景在 bwrap 子进程中执行。 |
+| `src/runtime/backend_tests.rs`、`backend_owner_tests.rs` | backend facade 与真实 owner 回收：pane、job、transient peer、input、monitor 的生命周期后 registry 与 FD 计数回到 baseline；已移植的 `job_transfer` 单独验证替换 watcher 时不转移原 FD 所有权，原 FD 仍可 I/O。 |
+| `src/runtime/buffer_tests.rs`、`fd_tests.rs`、`slots.rs` | Rust evbuffer 语义（追加、pullup、drain、五种 EOL、`printf`/`vprintf` 走 libc 格式化边界、可失败扩容）与 FD 分类契约：regular/`/dev/null` 等 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，非法 FD 报 `EBADF`，状态标志与调用方所有权不变。`slots.rs` 内含 token slot/generation 的单元测试。 |
+| `src/runtime/signal_tests.rs` | 7 个 fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。报告保留历史验证过的 32 个 facts。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
@@ -25,7 +34,8 @@
 | `upstream/partition_cases.py`、`upstream/test_partition_cases.py` | 按表记录的精确形状，仅在 disposable copy 中把 `alerts.sh`、`osc-11colours.sh`、`customize-mode.sh` 拆成完整场景组并发执行；验证逐字节重构、场景完整性、隔离及逐组失败传播。 |
 | `upstream/case-durations.tsv` | 各 case 的历史耗时（毫秒），只作为 driver 从长到短启动 case 的顺序提示。 |
 | `upstream/tmux-regress.sha256` | 冻结 `regress/` 的 299 文件 canonical tree SHA-256、151 case 数、`tmux.c` SHA-256 和来源 commit。 |
-| `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | 固定 libevent `2.1.13-stable` 的隔离 native 合约；默认保留原 109 行 suite，`--reactor-suite` 选择 WP4 的 126 行 suite，`--buffer-suite` 选择 WP5 首个纯 byte-buffer suite，`--signal-suite` 选择 WP7 的 47 行混合信号 suite。 |
+| `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | **固定 C 参考对照工具，不是 Soma 的构建或运行依赖。**用固定 libevent `2.1.13-stable` 采集 native 行为合约，供 Rust 实现逐项对照：默认 109 行 suite，`--reactor-suite` 为 126 行事件 suite，`--buffer-suite` 为纯 byte-buffer suite，`--signal-suite` 为 47 行混合信号 suite。 |
+| `e2e/test_resource_probe.py`、`e2e/test_control_backpressure.py`、`e2e/test_perf_tools.py`、`e2e/test_performance_measurement_boundary.py` | 确定性 Python 单元测试，直接 `python3` 运行即可，不需要真实 server、BCC 或 workload。它们只覆盖 driver 的数据处理、参数校验与失败传播；最后一项检查的是延期性能工作所用的测量边界脚本，不产生也不代表性能结论。 |
 | `lib/sandbox.sh` | 三个运行时入口共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
 | `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 `cargo test` 替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
@@ -44,8 +54,9 @@
 - 所有入口默认测试 `target/debug/tmux`，也可通过 `--binary` 显式指定其他二进制。
   `LD_LIBRARY_PATH` 不从宿主隐式继承；仅 `--ld-library-path` 会把指定值传入 sandbox。
 
-当前 Rust debug/release 二进制已有 RUNPATH，通常不需要 loader 参数。固定 C 基准使用
-ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数为：
+当前 Rust debug/release 二进制只保留 ncurses 的 RUNPATH，通常不需要 loader 参数；它不链接
+libevent。下面的 libevent 路径只属于**固定 C 基准二进制**，它使用 ncurses `6.6` 与 libevent
+`2.1.13`。在已记录的基线主机上，对照 C 基准时的显式参数为：
 
 ```bash
 --ld-library-path /home/linuxbrew/.linuxbrew/Cellar/ncurses/6.6/lib:/home/linuxbrew/.linuxbrew/Cellar/libevent/2.1.13/lib
@@ -53,7 +64,11 @@ ncurses `6.6` 与 libevent `2.1.13`；在已记录的基线主机上显式参数
 
 该路径是已验证基线的运行库身份，不是脚本中的跨主机默认值。
 
-## libevent native 合约
+## libevent native 合约（固定 C 参考）
+
+Soma 产品已不链接 libevent，也不在运行时需要它。这里的 suite 只用来采集固定 C 基线的
+native 行为，作为 Rust 实现的对照依据；运行它们需要本机存在固定 Cellar 的 libevent
+headers/runtime，那是这套参考工具的前提，不是构建或使用 Soma 的前提。
 
 四个互斥 suite 复用同一 runner、固定 Cellar `2.1.13` headers/runtime 和版本断言：
 
@@ -73,14 +88,15 @@ runner 在 bwrap 私有环境中以 `-Werror` 编译，每个 case 最多运行 
 drain、五种 EOL 的原分块 stimuli、连续 CR/LF、嵌入 NUL/非法 UTF-8、空行 C malloc/free
 所有权、无行与非法 EOL、readln/append allocation failure 后的数据保留和后续成功，以及 fresh
 empty buffer 的 zero-length append allocation failure。allocation hooks 仅存在于对应的私有
-probe 进程。该 suite 不覆盖 fd read/write、bufferevent、buffer move、printf、registry/handle、
-readiness 或生产接线，也不构成 WP5 批准。
+probe 进程。该 suite 不覆盖 fd read/write、bufferevent、buffer move、printf、registry/handle
+或 readiness；它是 native 对照，不构成对 Rust 实现的验收。
 
 `--signal-suite` 的 5 个逐进程 case 覆盖角色信号集合的混合派发顺序、已完成的 handler 交付计数与
 POSIX 屏蔽期间的合并区别，以及 callback 内 del/rearm/free 对旧批次剩余回调的取消。每个 probe
 只向自身发送已安装 handler 的信号，固定使用 `poll` 后端；`SIGCHLD` 只参与一次相对排序观察，
 不据此改为计数处理。该 suite 不覆盖同 signum 多 watcher、计数竞争/溢出、在途 handler teardown
-或完整 bootstrap，也不代表 Rust 信号后端已实现或可接入生产。
+或完整 bootstrap；Rust 侧的对应行为由 `src/runtime/signal_tests.rs` 与
+`reactor_signal_tests.rs` 验证，不由这份 native 对照代表。
 
 ## 统一验证入口
 
@@ -137,6 +153,23 @@ bash tests/e2e/cli-smoke.sh --binary "$PWD/target/release/tmux"
 bash tests/e2e/run-pty.sh --binary "$PWD/target/release/tmux"
 bash tests/e2e/control-disconnect.sh --binary "$PWD/target/release/tmux"
 ```
+
+内部资源诊断必须单独构建并立即冻结被测 binary；不得把插桩结果写回无插桩性能记录。
+后端只有 Tokio 一种，因此没有后端参数，也不再有第二次构建：
+
+```bash
+RUSTFLAGS="--cfg soma_internal_resource_probe" cargo build --locked
+bash tests/e2e/resource-probe.sh --binary "$PWD/target/debug/tmux"
+```
+
+runner 只接受 cfg build；每次复制只读 binary 后，在 owned bwrap server 中执行 20 次 pane、job、
+transient peer 和 delayed timer 生命周期，8 MiB control 水位场景，以及 1 MiB detached `pipe-pane -O`
+慢消费者场景。机器报告为 `evidence/report.json`（`schema` 3），逐观察点原始记录为
+`evidence/internal-resource-probe.log`：资源记录为 `schema` 2、`backend` 固定 `tokio`，control
+场景 summary 仍是原来的 `schema` 2。pane、job、peer、timer各阶段复用原有最多120次、间隔50ms的
+quiescence检查，必须连续3次完整分类精确回到baseline且reserved为0，全部原始样本保留。
+命令client退出不代表server已处理EOF和deferred free；阶段到达观察上限仍不等、trace丢弃或必需
+队列转换缺失均失败。pre-shutdown完整相等、shutdown后全零及原有总deadline保持不变。
 
 CLI smoke 精确断言：`tmux next-3.9\n`、`$0 port-smoke 1 0\n`、
 `%0 0 80x24\n`，以及无效命令 exit `1` 和 stderr

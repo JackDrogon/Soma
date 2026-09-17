@@ -5,7 +5,6 @@ unsafe extern "C" {
     pub type screen_write_cline;
     pub type screen_sel;
     pub type screen_titles;
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type environ;

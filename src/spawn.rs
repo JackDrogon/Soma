@@ -8,7 +8,6 @@ use crate::process_spawn::{
 };
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -2084,6 +2083,8 @@ pub unsafe extern "C" fn spawn_pane(
             signal_state,
             environment: environment_view,
         };
+        #[cfg(feature = "usdt-probes")]
+        crate::trace::probes::spawn__start!(|| crate::trace::SPAWN_PANE);
         (*new_wp).pid = fdforkpty(
             ptm_fd,
             &raw mut (*new_wp).fd,
@@ -2092,10 +2093,17 @@ pub unsafe extern "C" fn spawn_pane(
             &raw mut ws,
         );
         if (*new_wp).pid == -1 as ::core::ffi::c_int {
+            let spawn_error = *__errno_location();
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_PANE,
+                -1,
+                spawn_error,
+            ));
             xasprintf(
                 cause,
                 b"fork failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                strerror(*__errno_location()),
+                strerror(spawn_error),
             );
             (*new_wp).fd = -1 as ::core::ffi::c_int;
             if !(*sc).flags & SPAWN_RESPAWN != 0 {
@@ -2112,6 +2120,12 @@ pub unsafe extern "C" fn spawn_pane(
             return ::core::ptr::null_mut::<window_pane>();
         }
         if (*new_wp).pid != 0 as ::core::ffi::c_int {
+            #[cfg(feature = "usdt-probes")]
+            crate::trace::probes::spawn__parent!(|| (
+                crate::trace::SPAWN_PANE,
+                (*new_wp).pid,
+                0,
+            ));
             if !actual_cwd.is_null()
                 && chdir(&raw mut path as *mut ::core::ffi::c_char)
                     != 0 as ::core::ffi::c_int

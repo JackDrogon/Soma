@@ -1,8 +1,7 @@
 use crate::libc_bindings::strtonum;
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -5925,6 +5924,16 @@ pub unsafe extern "C" fn window_pane_destroy_ready(
     mut wp: *mut window_pane,
 ) -> ::core::ffi::c_int {
     let mut n: ::core::ffi::c_int = 0;
+    #[cfg(soma_internal_resource_probe)]
+    if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
+        crate::runtime::probe::observe_pipe_queue(
+            (*wp).id,
+            "destroy_ready",
+            evbuffer_get_length(
+                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
+            ),
+        );
+    }
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int
         && evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer)
             != 0 as size_t
@@ -7674,6 +7683,13 @@ unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
         (*wp).ictx = ::core::ptr::null_mut::<input_ctx>();
     }
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_pipe_before_free(
+            (*wp).id,
+            evbuffer_get_length(
+                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
+            ),
+        );
         bufferevent_free((*wp).pipe_event);
         (*wp).pipe_event = ::core::ptr::null_mut::<bufferevent>();
         close((*wp).pipe_fd);
@@ -7730,10 +7746,23 @@ unsafe extern "C" fn window_pane_read_callback(
         new_data = window_pane_get_new_data(wp, wpo, &raw mut new_size)
             as *mut ::core::ffi::c_char;
         if new_size > 0 as size_t {
+            #[cfg(soma_internal_resource_probe)]
+            let probe_pipe_before = evbuffer_get_length(
+                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
+            );
             bufferevent_write(
                 (*wp).pipe_event,
                 new_data as *const ::core::ffi::c_void,
                 new_size,
+            );
+            #[cfg(soma_internal_resource_probe)]
+            crate::runtime::probe::observe_pipe_enqueue(
+                (*wp).id,
+                new_size,
+                probe_pipe_before,
+                evbuffer_get_length(
+                    bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
+                ),
             );
             window_pane_update_used_data(wp, wpo, new_size);
         }

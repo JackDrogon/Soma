@@ -1,16 +1,17 @@
 unsafe extern "C" {
-    pub type event_base;
     pub type msgbuf;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
     unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_get_version"]
-    unsafe fn event_get_version() -> *const ::core::ffi::c_char;
+    #[link_name = "soma_event_pending"]
+    unsafe fn event_pending(
+        ev: *const event,
+        events: ::core::ffi::c_short,
+        timeout: *mut timeval,
+    ) -> ::core::ffi::c_int;
     #[link_name = "soma_event_loop"]
     unsafe fn event_loop(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_get_method"]
-    unsafe fn event_get_method() -> *const ::core::ffi::c_char;
     #[link_name = "soma_event_set"]
     unsafe fn event_set(
         _: *mut event,
@@ -27,14 +28,10 @@ unsafe extern "C" {
     );
     unsafe fn imsgbuf_init(_: *mut imsgbuf, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_allow_fdpass(imsgbuf: *mut imsgbuf);
-    unsafe fn imsgbuf_read(_: *mut imsgbuf) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_write(_: *mut imsgbuf) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn imsgbuf_read_event(
         _: *mut imsgbuf,
         _: *const event,
     ) -> ::core::ffi::c_int;
-    #[cfg(feature = "tokio-backend")]
     unsafe fn imsgbuf_write_event(
         _: *mut imsgbuf,
         _: *const event,
@@ -66,7 +63,7 @@ use crate::libc_bindings::{
     close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
     setproctitle, sigemptyset, sigprocmask, socketpair, uname,
 };
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::libc_bindings::{
     __clock_t, __gid_t, __pid_t, __sighandler_t, __sigset_t, __sigval_t, __suseconds_t,
     __time_t, __uid_t, __uint32_t, gid_t, pid_t, sigaction,
@@ -243,13 +240,10 @@ unsafe extern "C" fn proc_event_cb(
         buf: ::core::ptr::null_mut::<ibuf>(),
     };
     if (*peer).flags & PEER_BAD == 0 && events as ::core::ffi::c_int & EV_READ != 0 {
-        #[cfg(feature = "tokio-backend")]
         let read_result = imsgbuf_read_event(
             &raw mut (*peer).ibuf,
             &raw const (*peer).event,
         );
-        #[cfg(not(feature = "tokio-backend"))]
-        let read_result = imsgbuf_read(&raw mut (*peer).ibuf);
         if read_result != 1 as ::core::ffi::c_int {
             (*peer)
                 .dispatchcb
@@ -288,13 +282,10 @@ unsafe extern "C" fn proc_event_cb(
         }
     }
     if events as ::core::ffi::c_int & EV_WRITE != 0 {
-        #[cfg(feature = "tokio-backend")]
         let write_result = imsgbuf_write_event(
             &raw mut (*peer).ibuf,
             &raw const (*peer).event,
         );
-        #[cfg(not(feature = "tokio-backend"))]
-        let write_result = imsgbuf_write(&raw mut (*peer).ibuf);
         if write_result == -1 as ::core::ffi::c_int {
             (*peer)
                 .dispatchcb
@@ -387,6 +378,7 @@ pub unsafe extern "C" fn proc_send(
     if (*peer).flags & PEER_BAD != 0 {
         return -1 as ::core::ffi::c_int;
     }
+    let queue_was_empty = imsgbuf_queuelen(ibuf) == 0;
     log_debug(
         b"sending message %d to peer %p (%zu bytes)\0".as_ptr()
             as *const ::core::ffi::c_char,
@@ -406,7 +398,12 @@ pub unsafe extern "C" fn proc_send(
     if retval != 1 as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
-    proc_update_event(peer);
+    // Reuse existing write interest, but preserve recovery from a failed event_add.
+    if queue_was_empty
+        || event_pending(&raw const (*peer).event, EV_WRITE as ::core::ffi::c_short, ::core::ptr::null_mut()) == 0
+    {
+        proc_update_event(peer);
+    }
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -445,20 +442,12 @@ pub unsafe extern "C" fn proc_start(
         &raw mut u.release as *mut ::core::ffi::c_char,
         &raw mut u.version as *mut ::core::ffi::c_char,
     );
-    proc_report_legacy_backend();
     log_debug(
         b"using ncurses %s %06u\0".as_ptr() as *const ::core::ffi::c_char,
         NCURSES_VERSION.as_ptr(),
         NCURSES_VERSION_PATCH,
     );
     return proc_prepare(name);
-}
-unsafe fn proc_report_legacy_backend() {
-    log_debug(
-        b"using libevent %s %s\0".as_ptr() as *const ::core::ffi::c_char,
-        event_get_version(),
-        event_get_method(),
-    );
 }
 unsafe fn proc_prepare(
     mut name: *const ::core::ffi::c_char,
@@ -475,7 +464,6 @@ unsafe fn proc_prepare(
     (*tp).peers.tqh_last = &raw mut (*tp).peers.tqh_first;
     return tp;
 }
-#[cfg(feature = "tokio-backend")]
 pub(crate) unsafe fn proc_set_original_signal_mask(mut tp: *mut tmuxproc, mask: sigset_t) {
     (*tp).original_signal_mask = mask;
 }

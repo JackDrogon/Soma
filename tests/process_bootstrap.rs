@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
-fn current_bootstrap_satisfies_the_fixed_legacy_contracts() {
+fn current_bootstrap_satisfies_the_fixed_behavior_contracts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output_root = root.join("_ref/tmp");
     std::fs::create_dir_all(&output_root).expect("failed to create _ref/tmp");

@@ -1,7 +1,8 @@
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::process::Command;
 use std::rc::Rc;
 
@@ -30,6 +31,13 @@ impl Drop for ActiveBackend {
 
 fn socketpair() -> io::Result<(UnixStream, UnixStream)> {
     let (left, right) = UnixStream::pair()?;
+    left.set_nonblocking(true)?;
+    right.set_nonblocking(true)?;
+    Ok((left, right))
+}
+
+fn datagrampair() -> io::Result<(UnixDatagram, UnixDatagram)> {
+    let (left, right) = UnixDatagram::pair()?;
     left.set_nonblocking(true)?;
     right.set_nonblocking(true)?;
     Ok((left, right))
@@ -65,6 +73,32 @@ unsafe extern "C" fn record_write(_: *mut bufferevent, argument: *mut c_void) {
     unsafe { (*argument.cast::<CallbackRecord>()).writes += 1 };
 }
 
+struct EmptyWriteHandoffRecord {
+    output: *mut bufferevent,
+    reads: usize,
+    writes: usize,
+}
+
+unsafe extern "C" fn enable_empty_output(_: *mut bufferevent, argument: *mut c_void) {
+    let record = unsafe { &mut *argument.cast::<EmptyWriteHandoffRecord>() };
+    record.reads += 1;
+    assert_eq!(unsafe { soma_bufferevent_enable(record.output, EV_WRITE) }, 0);
+}
+
+unsafe extern "C" fn record_handoff_write(_: *mut bufferevent, argument: *mut c_void) {
+    unsafe { (*argument.cast::<EmptyWriteHandoffRecord>()).writes += 1 };
+}
+
+struct BatchTailRecord {
+    trace: *mut Vec<char>,
+    name: char,
+}
+
+unsafe extern "C" fn record_batch_tail(_: *mut bufferevent, argument: *mut c_void) {
+    let record = unsafe { &mut *argument.cast::<BatchTailRecord>() };
+    unsafe { (*record.trace).push(record.name) };
+}
+
 unsafe extern "C" fn record_event(
     _: *mut bufferevent,
     events: c_short,
@@ -79,6 +113,9 @@ struct OrderedReadRecord {
     events: Vec<c_short>,
     event_errno: c_int,
     free_on_data: bool,
+    disable_on_data: bool,
+    readiness_error: Option<c_int>,
+    fail_terminal_rearm: bool,
 }
 
 unsafe extern "C" fn record_ordered_read(
@@ -87,8 +124,17 @@ unsafe extern "C" fn record_ordered_read(
 ) {
     let record = unsafe { &mut *argument.cast::<OrderedReadRecord>() };
     record.trace.push('D');
+    if let Some(errno) = record.readiness_error {
+        let backend = active().expect("data callback has no active backend");
+        backend.host.fail_next_readiness_for_test(errno);
+        if record.fail_terminal_rearm {
+            backend.host.fail_next_capacity_for_test();
+        }
+    }
     if record.free_on_data {
         unsafe { soma_bufferevent_free(buffered_io) };
+    } else if record.disable_on_data {
+        assert_eq!(unsafe { soma_bufferevent_disable(buffered_io, EV_READ) }, 0);
     }
 }
 
@@ -201,6 +247,333 @@ fn direct_output_mutation_schedules_write_and_empty_enable_completes_once() -> i
 }
 
 #[test]
+fn empty_output_enable_from_callback_waits_for_the_next_loop_turn() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (input, mut input_peer) = socketpair()?;
+    let (output, _output_peer) = socketpair()?;
+    let mut record = EmptyWriteHandoffRecord {
+        output: std::ptr::null_mut(),
+        reads: 0,
+        writes: 0,
+    };
+    let output_event = unsafe {
+        soma_bufferevent_new(
+            output.as_raw_fd(),
+            None,
+            Some(record_handoff_write),
+            None,
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!output_event.is_null());
+    record.output = output_event;
+    let input_event = unsafe {
+        soma_bufferevent_new(
+            input.as_raw_fd(),
+            Some(enable_empty_output),
+            None,
+            None,
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!input_event.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(input_event, EV_READ) }, 0);
+    input_peer.write_all(b"x")?;
+
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(record.reads, 1);
+    assert_eq!(
+        record.writes, 0,
+        "empty output callback skipped the application maintenance boundary"
+    );
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(record.writes, 1);
+
+    unsafe { soma_bufferevent_free(input_event) };
+    unsafe { soma_bufferevent_free(output_event) };
+    Ok(())
+}
+
+#[test]
+fn repeated_empty_output_enable_does_not_starve_queued_notification() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (input, mut input_peer) = socketpair()?;
+    let (output, _output_peer) = socketpair()?;
+    let mut record = EmptyWriteHandoffRecord {
+        output: std::ptr::null_mut(),
+        reads: 0,
+        writes: 0,
+    };
+    let output_event = unsafe {
+        soma_bufferevent_new(
+            output.as_raw_fd(), None, Some(record_handoff_write), None,
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!output_event.is_null());
+    record.output = output_event;
+    let input_event = unsafe {
+        soma_bufferevent_new(
+            input.as_raw_fd(), Some(enable_empty_output), None, None,
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!input_event.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(input_event, EV_READ) }, 0);
+
+    // Each ready read requests the same empty-output notification, as control
+    // mode does while a pane is flooding. Later requests must not cancel it.
+    for _ in 0..4 {
+        input_peer.write_all(b"x")?;
+        assert_eq!(
+            active.backend.host.event_loop(WaitMode::NonBlock)?,
+            LoopOutcome::Dispatched,
+        );
+    }
+    assert_eq!(record.reads, 4);
+    assert!(record.writes > 0, "ready input repeatedly postponed the output notification");
+
+    unsafe { soma_bufferevent_free(input_event) };
+    unsafe { soma_bufferevent_free(output_event) };
+    Ok(())
+}
+
+#[test]
+fn empty_output_notification_runs_at_the_ready_io_batch_tail() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let mut trace = Vec::new();
+    let mut records = [
+        BatchTailRecord { trace: &raw mut trace, name: '?' },
+        BatchTailRecord { trace: &raw mut trace, name: '?' },
+        BatchTailRecord { trace: &raw mut trace, name: '?' },
+    ];
+    let mut streams = Vec::new();
+    let mut peers = Vec::new();
+    let mut buffered = Vec::new();
+    for record in &mut records {
+        let (stream, peer) = socketpair()?;
+        let event = unsafe {
+            soma_bufferevent_new(
+                stream.as_raw_fd(),
+                Some(record_batch_tail),
+                Some(record_batch_tail),
+                None,
+                (record as *mut BatchTailRecord).cast(),
+            )
+        };
+        assert!(!event.is_null());
+        streams.push(stream);
+        peers.push(peer);
+        buffered.push(event);
+    }
+
+    let scan_order = active.backend.host.registration_scan_order_for_test();
+    assert_eq!(scan_order.len(), 3);
+    let write_index = streams
+        .iter()
+        .position(|stream| stream.as_raw_fd() == scan_order[0])
+        .expect("first scanned registration was not one of the test streams");
+    records[write_index].name = 'W';
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered[write_index], EV_WRITE) }, 0);
+    for index in 0..buffered.len() {
+        if index == write_index {
+            continue;
+        }
+        records[index].name = 'R';
+        assert_eq!(unsafe { soma_bufferevent_enable(buffered[index], EV_READ) }, 0);
+        peers[index].write_all(b"x")?;
+    }
+
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(trace, ['R', 'R', 'W']);
+
+    for event in buffered {
+        unsafe { soma_bufferevent_free(event) };
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::Result<()> {
+    for cached in [false, true] {
+        let active = ActiveBackend::new()?;
+        let (mut stream, mut peer) = socketpair()?;
+        let mut record = CallbackRecord::default();
+        let buffered = unsafe {
+            soma_bufferevent_new(
+                stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+                (&raw mut record).cast(),
+            )
+        };
+        assert!(!buffered.is_null());
+        if cached {
+            // Retain the shared AsyncFd through its read registration while the
+            // previously observed writable state becomes stale.
+            assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) }, 0);
+            let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
+            assert_eq!(record.writes, 1);
+            assert_eq!(unsafe { soma_bufferevent_disable(buffered, EV_WRITE) }, 0);
+            record.writes = 0;
+        }
+        let mut full = false;
+        for _ in 0..1024 {
+            match stream.write(&[0_u8; 16384]) {
+                Ok(0) => panic!("socket closed while filling"),
+                Ok(_) => {},
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    full = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        assert!(full, "socket did not reach backpressure");
+        assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) }, 0);
+        for _ in 0..2 {
+            let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
+            assert_eq!(record.writes, 0, "empty callback on full socket; cached={cached}");
+        }
+        active.backend.host.fail_next_capacity_for_test();
+        assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, -1);
+        assert_eq!(unsafe { *__errno_location() }, ENOMEM);
+        loop {
+            match peer.read(&mut [0_u8; 16384]) {
+                Ok(0) => panic!("peer closed while draining"),
+                Ok(_) => {},
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+        }
+        for _ in 0..2 {
+            let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
+        }
+        assert_eq!(record.writes, 1, "write readiness was lost; cached={cached}");
+        assert!(record.events.is_empty());
+        unsafe { soma_bufferevent_free(buffered) };
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_empty_write_probe_preserves_the_wait_without_an_error_callback() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (stream, _peer) = socketpair()?;
+    let mut record = CallbackRecord::default();
+    let buffered = unsafe {
+        soma_bufferevent_new(
+            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered.is_null());
+    active.backend.host.fail_next_readiness_for_test(EINTR);
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
+    let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
+    assert!(record.events.is_empty(), "interrupted probe became a permanent I/O error");
+    assert_eq!(record.writes, 0);
+    let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
+    assert_eq!(record.writes, 1, "interrupted probe lost write readiness");
+    unsafe { soma_bufferevent_free(buffered) };
+    Ok(())
+}
+
+#[test]
+fn data_append_replaces_empty_write_eligibility_with_a_real_write() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (stream, mut peer) = socketpair()?;
+    let mut record = CallbackRecord::default();
+    let buffered = unsafe {
+        soma_bufferevent_new(
+            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
+    assert_eq!(unsafe { soma_bufferevent_write(buffered, c"data".as_ptr().cast(), 4) }, 0);
+
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    let mut received = [0_u8; 4];
+    peer.read_exact(&mut received)?;
+    assert_eq!(&received, b"data");
+    assert_eq!(record.writes, 1);
+    assert!(record.events.is_empty());
+
+    unsafe { soma_bufferevent_free(buffered) };
+    Ok(())
+}
+
+#[test]
+fn disable_and_free_cancel_empty_write_eligibility() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (stream, _peer) = socketpair()?;
+    let mut record = CallbackRecord::default();
+    let buffered = unsafe {
+        soma_bufferevent_new(
+            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
+    assert_eq!(unsafe { soma_bufferevent_disable(buffered, EV_WRITE) }, 0);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle
+    );
+    assert_eq!(record.writes, 0);
+    assert!(record.events.is_empty());
+
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
+    unsafe { soma_bufferevent_free(buffered) };
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle
+    );
+    assert_eq!(record.writes, 0);
+    assert!(record.events.is_empty());
+    Ok(())
+}
+
+#[test]
+fn data_arriving_during_eligibility_reports_the_real_write_error() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let full = OpenOptions::new().write(true).open("/dev/full")?;
+    let mut record = CallbackRecord::default();
+    let buffered = unsafe {
+        soma_bufferevent_new(
+            full.as_raw_fd(), None, Some(record_write), Some(record_event),
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
+    assert_eq!(unsafe { soma_bufferevent_write(buffered, c"x".as_ptr().cast(), 1) }, 0);
+
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(record.writes, 0);
+    assert_eq!(record.events, [BEV_EVENT_WRITING | BEV_EVENT_ERROR]);
+
+    unsafe { soma_bufferevent_free(buffered) };
+    Ok(())
+}
+
+#[test]
 fn read_high_watermark_stops_exactly_and_input_drain_resumes() -> io::Result<()> {
     let active = ActiveBackend::new()?;
     let (stream, mut peer) = socketpair()?;
@@ -276,6 +649,167 @@ fn buffered_read_stops_the_turn_after_a_short_read() -> io::Result<()> {
     );
     assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
     assert_eq!(record.reads, 1);
+
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle,
+        "a drained short read caused a second, stale-readiness callback"
+    );
+    assert_eq!(sidecar.state.borrow().read_attempt_trace.entries(), [ReadAttemptSnapshot::Ready(4)]);
+    peer.write_all(b"next")?;
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(record.reads, 2, "new data lost its readiness edge");
+    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tailnext");
+
+    unsafe { soma_bufferevent_free(buffered_io) };
+    Ok(())
+}
+
+#[test]
+fn buffered_short_read_preserves_readiness_for_unread_data() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (socket, peer) = datagrampair()?;
+    let mut record = CallbackRecord::default();
+    let buffered_io = unsafe {
+        soma_bufferevent_new(
+            socket.as_raw_fd(),
+            Some(record_read),
+            None,
+            Some(record_event),
+            (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered_io.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    // Datagram boundaries force a short read with another message still queued,
+    // without a concurrent sender or a new readiness edge between loop turns.
+    assert_eq!(peer.send(b"first")?, 5);
+    assert_eq!(peer.send(b"second")?, 6);
+    let input = unsafe { soma_bufferevent_get_input(buffered_io) };
+    let sidecar = active
+        .backend
+        .buffered_io(unsafe { (*buffered_io).token })
+        .expect("buffered I/O disappeared before its data callback");
+
+    for (reads, bytes, length) in [(1, b"first".as_slice(), 5), (2, b"firstsecond".as_slice(), 6)] {
+        assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+        assert_eq!(record.reads, reads);
+        assert_eq!(buffer_bytes(input), bytes);
+        assert_eq!(
+            sidecar.state.borrow().read_attempt_trace.entries(),
+            [ReadAttemptSnapshot::Ready(length)],
+            "each turn must stop after one short read without losing unread data"
+        );
+        assert!(record.events.is_empty());
+    }
+
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+    assert_eq!(record.reads, 2);
+    assert_eq!(sidecar.state.borrow().read_attempt_trace.entries(), [ReadAttemptSnapshot::Ready(6)]);
+    assert!(record.events.is_empty());
+
+    unsafe { soma_bufferevent_free(buffered_io) };
+    Ok(())
+}
+
+#[test]
+fn short_read_confirmation_follows_data_and_defers_its_error() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (socket, peer) = datagrampair()?;
+    let mut record = OrderedReadRecord {
+        readiness_error: Some(crate::libc_bindings::EIO),
+        ..OrderedReadRecord::default()
+    };
+    let buffered_io = unsafe {
+        soma_bufferevent_new(
+            socket.as_raw_fd(), Some(record_ordered_read), None,
+            Some(record_ordered_event), (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered_io.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    assert_eq!(peer.send(b"tail")?, 4);
+
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(record.trace, ['D']);
+    assert!(record.events.is_empty());
+    assert_later_terminal_turn(&active, buffered_io, "confirmation-after-data")?;
+    assert_eq!(record.trace, ['D', 'E']);
+    assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR]);
+    assert_eq!(record.event_errno, crate::libc_bindings::EIO);
+
+    unsafe { soma_bufferevent_free(buffered_io) };
+    Ok(())
+}
+
+#[test]
+fn short_read_confirmation_rearm_failure_keeps_the_original_error() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (socket, peer) = datagrampair()?;
+    let mut record = OrderedReadRecord {
+        readiness_error: Some(crate::libc_bindings::EIO),
+        fail_terminal_rearm: true,
+        ..OrderedReadRecord::default()
+    };
+    let buffered_io = unsafe {
+        soma_bufferevent_new(
+            socket.as_raw_fd(), Some(record_ordered_read), None,
+            Some(record_ordered_event), (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered_io.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    assert_eq!(peer.send(b"tail")?, 4);
+
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(record.trace, ['D', 'E']);
+    assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR]);
+    assert_eq!(record.event_errno, ENOMEM);
+
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    assert_later_terminal_turn(&active, buffered_io, "confirmation-rearm-failure")?;
+    assert_eq!(record.trace, ['D', 'E', 'E']);
+    assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR; 2]);
+    assert_eq!(record.event_errno, crate::libc_bindings::EIO);
+
+    unsafe { soma_bufferevent_free(buffered_io) };
+    Ok(())
+}
+
+#[test]
+fn short_read_data_callback_may_disable_with_unread_data() -> io::Result<()> {
+    let active = ActiveBackend::new()?;
+    let (socket, peer) = datagrampair()?;
+    let mut record = OrderedReadRecord {
+        disable_on_data: true,
+        ..OrderedReadRecord::default()
+    };
+    let buffered_io = unsafe {
+        soma_bufferevent_new(
+            socket.as_raw_fd(), Some(record_ordered_read), None,
+            Some(record_ordered_event), (&raw mut record).cast(),
+        )
+    };
+    assert!(!buffered_io.is_null());
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    assert_eq!(peer.send(b"first")?, 5);
+    assert_eq!(peer.send(b"second")?, 6);
+    let input = unsafe { soma_bufferevent_get_input(buffered_io) };
+
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(buffer_bytes(input), b"first");
+    assert_eq!(record.trace, ['D']);
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+
+    record.disable_on_data = false;
+    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(buffer_bytes(input), b"firstsecond");
+    assert_eq!(record.trace, ['D', 'D']);
+    assert!(record.events.is_empty());
+    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
 
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())

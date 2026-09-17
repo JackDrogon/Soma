@@ -1,5 +1,4 @@
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type args_command_state;
     pub type tmuxpeer;

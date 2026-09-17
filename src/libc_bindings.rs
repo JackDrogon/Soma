@@ -1113,6 +1113,8 @@ pub const TIOCSWINSZ: ::core::ffi::c_int = 0x5414 as ::core::ffi::c_int;
 pub const FIONREAD: ::core::ffi::c_int = 0x541b as ::core::ffi::c_int;
 pub const TIOCGSID: ::core::ffi::c_int = 0x5429 as ::core::ffi::c_int;
 pub const POLLIN: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+pub const POLLOUT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
+pub const POLLNVAL: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const INFTIM: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const PR_SET_NAME: ::core::ffi::c_int = 15 as ::core::ffi::c_int;
 
@@ -1660,6 +1662,11 @@ unsafe extern "C" {
         __fds: *mut pollfd,
         __nfds: nfds_t,
         __timeout: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int;
+    pub(crate) fn posix_memalign(
+        __memptr: *mut *mut ::core::ffi::c_void,
+        __alignment: size_t,
+        __size: size_t,
     ) -> ::core::ffi::c_int;
     pub(crate) fn prctl(__option: ::core::ffi::c_int, ...) -> ::core::ffi::c_int;
     pub(crate) fn printf(

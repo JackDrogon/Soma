@@ -1,7 +1,6 @@
 use crate::libc_bindings::__b64_pton;
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;

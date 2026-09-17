@@ -1,7 +1,6 @@
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -92,6 +91,9 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_uchar;
     #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
+    #[cfg(soma_internal_resource_probe)]
+    #[link_name = "soma_bufferevent_get_output"]
+    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
     #[link_name = "soma_bufferevent_enable"]
     unsafe fn bufferevent_enable(
         bufev: *mut bufferevent,
@@ -7014,6 +7016,21 @@ unsafe extern "C" fn server_client_check_pane_buffer(mut wp: *mut window_pane) {
         } else {
             b"on\0".as_ptr() as *const ::core::ffi::c_char
         },
+    );
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_pane_maintenance(
+        (*wp).id,
+        attached_clients,
+        evbuffer_get_length(evb as *const evbuffer),
+        (*wp).pipe_fd != -1 as ::core::ffi::c_int,
+        if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
+            evbuffer_get_length(
+                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
+            )
+        } else {
+            0
+        },
+        off != 0,
     );
     if off != 0 {
         bufferevent_disable((*wp).event, EV_READ as ::core::ffi::c_short);

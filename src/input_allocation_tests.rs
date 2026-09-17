@@ -1,0 +1,104 @@
+use std::process::Command;
+
+use crate::src::log::{log_add_level, log_open};
+
+use super::{free, input_calloc, input_ctx, input_free, input_init, INPUT_CTX_ALIGNMENT};
+
+const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
+const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
+    "src::input::input_allocation_tests::input_ctx_allocation_failure_child";
+
+#[test]
+fn input_ctx_allocation_is_aligned_and_zeroed() {
+    let allocation = unsafe { input_calloc() };
+    assert_eq!(allocation.addr() % INPUT_CTX_ALIGNMENT, 0);
+    let bytes = unsafe {
+        core::slice::from_raw_parts(allocation.cast::<u8>(), core::mem::size_of::<input_ctx>())
+    };
+    assert!(bytes.iter().all(|byte| *byte == 0));
+    unsafe { free(allocation.cast()) };
+}
+
+#[test]
+fn input_ctx_hot_field_layout_is_unchanged() {
+    assert_eq!(core::mem::offset_of!(input_ctx, cell), 0x58);
+    assert_eq!(core::mem::offset_of!(input_ctx, last), 0x310);
+}
+
+#[test]
+fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run_root = root
+        .join("_ref/tmp")
+        .join(format!("input-posix-memalign-failure-{}", std::process::id()));
+    std::fs::create_dir(&run_root).expect("failed to create allocation-failure test directory");
+    let preload = run_root.join("input-posix-memalign-failure.so");
+    let compile = Command::new("/usr/bin/timeout")
+        .args(["--kill-after=1s", "10s", "cc", "-shared", "-fPIC", "-Werror"])
+        .arg(format!("-DINPUT_CTX_SIZE={}", core::mem::size_of::<input_ctx>()))
+        .arg(root.join("tests/fixtures/input_posix_memalign_failure.c"))
+        .arg("-o")
+        .arg(&preload)
+        .output()
+        .expect("failed to launch cc for allocation-failure interposer");
+    assert!(
+        compile.status.success(),
+        "failed to compile allocation-failure interposer:\n{}",
+        String::from_utf8_lossy(&compile.stderr),
+    );
+
+    let executable = std::env::current_exe().expect("missing current unit-test executable");
+    let output = Command::new("/usr/bin/timeout")
+        .args(["--signal=TERM", "--kill-after=1s", "5s"])
+        .arg(executable)
+        .args(["--exact", INPUT_ALLOC_FAILURE_CHILD_TEST, "--nocapture", "--test-threads=1"])
+        .env(INPUT_ALLOC_FAILURE_CHILD_ENV, "1")
+        .env("LD_PRELOAD", &preload)
+        .env("LC_ALL", "C")
+        .current_dir(&run_root)
+        .output()
+        .expect("failed to launch allocation-failure child");
+    let log_path = std::fs::read_dir(&run_root)
+        .expect("failed to inspect allocation-failure test directory")
+        .map(|entry| entry.expect("failed to inspect allocation-failure artifact").path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("tmux-input-allocation-"))
+        })
+        .expect("allocation failure did not produce a fatal log");
+    let fatal_log = std::fs::read_to_string(log_path).expect("failed to read allocation fatal log");
+    assert!(
+        output.status.code() == Some(1),
+        "allocation failure was not fatal: {}\n{fatal_log}", output.status,
+    );
+    let expected = format!(
+        "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
+        core::mem::size_of::<input_ctx>(),
+    );
+    assert!(
+        fatal_log.contains(&expected),
+        "allocation failure did not preserve errno and fatal text:\n{fatal_log}",
+    );
+    std::fs::remove_dir_all(&run_root).expect("failed to clean allocation-failure test directory");
+}
+
+#[test]
+fn input_ctx_allocation_failure_child() {
+    if std::env::var_os(INPUT_ALLOC_FAILURE_CHILD_ENV).is_none() {
+        return;
+    }
+    unsafe {
+        log_add_level();
+        log_open(c"input-allocation".as_ptr());
+    }
+    // The injected first allocation must fail before any event backend is touched.
+    let input = unsafe {
+        input_init(
+            std::ptr::null_mut(), std::ptr::null_mut(),
+            std::ptr::null_mut(), std::ptr::null_mut(),
+        )
+    };
+    unsafe { input_free(input) };
+    panic!("input_init returned after injected posix_memalign failure");
+}

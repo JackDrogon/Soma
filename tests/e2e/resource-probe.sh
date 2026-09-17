@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/sandbox.sh"
+
+usage() {
+    cat >&2 <<'EOF'
+usage: tests/e2e/resource-probe.sh [--binary PATH] [--run-root PATH]
+
+Runs the cfg-gated internal resource diagnostic against one owned bwrap server.
+The binary must have been built with --cfg soma_internal_resource_probe.
+EOF
+}
+
+binary="$SOMA_TEST_ROOT/target/debug/tmux"
+run_root=
+original_argv=("$0" "$@")
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --binary)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            binary=$2
+            shift 2
+            ;;
+        --run-root)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            run_root=$2
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+sandbox_require_tools
+binary=$(sandbox_resolve_binary "$binary")
+sandbox_new_run "soma-resource-probe-tokio" "$run_root"
+mkdir "$SANDBOX_RUN_ROOT/bin"
+printf '%s\0' "${original_argv[@]}" >"$SANDBOX_RUN_ROOT/evidence/driver-argv.nul"
+
+cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/tmux"
+chmod 0555 "$SANDBOX_RUN_ROOT/bin/tmux" "$SANDBOX_RUN_ROOT/bin"
+sha256sum "$SANDBOX_RUN_ROOT/bin/tmux" >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"
+
+sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
+set +e
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 3s 150s \
+    /usr/bin/prlimit --core=0 --as=8589934592 -- \
+    "${SANDBOX_BWRAP[@]}" \
+    --setenv PYTHONDONTWRITEBYTECODE 1 \
+    --setenv SOMA_INTERNAL_RESOURCE_PROBE_FILE /tmp/work/evidence/internal-resource-probe.log \
+    --chdir "$SOMA_TEST_ROOT" \
+    -- /usr/bin/python3 tests/e2e/check-resource-probe.py \
+        --binary /tmp/work/bin/tmux \
+        --socket /tmp/work/sockets/resource-probe \
+        --evidence /tmp/work/evidence \
+    >"$SANDBOX_RUN_ROOT/runner.stdout" 2>"$SANDBOX_RUN_ROOT/runner.stderr"
+status=$?
+set -e
+
+printf '%s\n' "$status" >"$SANDBOX_RUN_ROOT/exit-code.txt"
+if [[ $status -ne 0 ]]; then
+    printf 'FAIL: Tokio resource diagnostic exited %d; evidence: %s\n' \
+        "$status" "$SANDBOX_RUN_ROOT" >&2
+    exit "$status"
+fi
+/usr/bin/python3 -c '
+import json, pathlib, sys
+report = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+binary_hash = pathlib.Path(sys.argv[2]).read_text(encoding="ascii").split()[0]
+assert report.get("schema") == 3, report.get("schema")
+assert report.get("backend") == "tokio", report.get("backend")
+assert report.get("status") == "PASS", report.get("status")
+assert report.get("cleanup_ok") is True, report.get("cleanup_ok")
+assert report.get("binary_sha256") == binary_hash, report.get("binary_sha256")
+' "$SANDBOX_RUN_ROOT/evidence/report.json" \
+    "$SANDBOX_RUN_ROOT/evidence/binary.sha256"
+printf 'PASS: Tokio resource evidence written to %s\n' "$SANDBOX_RUN_ROOT"

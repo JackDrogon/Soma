@@ -1,8 +1,7 @@
 use crate::libc_bindings::{free, memcpy, strtod, toupper};
-use crate::runtime::selected_backend::soma_event_release as event_release;
+use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type args_command_state;
     pub type tmuxpeer;

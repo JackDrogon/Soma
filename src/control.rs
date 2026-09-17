@@ -3,7 +3,6 @@ use crate::libc_bindings::{
 };
 
 unsafe extern "C" {
-    pub type event_base;
     pub type args;
     pub type tmuxpeer;
     pub type hyperlinks;
@@ -2681,21 +2680,65 @@ pub unsafe extern "C" fn control_pane_offset(
 ) -> *mut window_pane_offset {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    #[cfg(soma_internal_resource_probe)]
+    let probe_queue = evbuffer_get_length(
+        bufferevent_get_output((*cs).write_event) as *const evbuffer,
+    );
     if (*c).flags & CLIENT_CONTROL_NOOUTPUT as uint64_t != 0 {
         *off = 0 as ::core::ffi::c_int;
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_control_decision(
+            (*wp).id,
+            (*c).pid,
+            probe_queue,
+            false,
+            crate::runtime::probe::ControlDecisionReason::NoOutput,
+        );
         return ::core::ptr::null_mut::<window_pane_offset>();
     }
     cp = control_get_pane(c, wp);
     if cp.is_null() || (*cp).flags & CONTROL_PANE_PAUSED != 0 {
         *off = 0 as ::core::ffi::c_int;
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_control_decision(
+            (*wp).id,
+            (*c).pid,
+            probe_queue,
+            false,
+            if cp.is_null() {
+                crate::runtime::probe::ControlDecisionReason::MissingPane
+            } else {
+                crate::runtime::probe::ControlDecisionReason::Paused
+            },
+        );
         return ::core::ptr::null_mut::<window_pane_offset>();
     }
     if (*cp).flags & CONTROL_PANE_OFF != 0 {
         *off = 1 as ::core::ffi::c_int;
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_control_decision(
+            (*wp).id,
+            (*c).pid,
+            probe_queue,
+            true,
+            crate::runtime::probe::ControlDecisionReason::PaneOff,
+        );
         return ::core::ptr::null_mut::<window_pane_offset>();
     }
     *off = (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)
         >= CONTROL_BUFFER_LOW as size_t) as ::core::ffi::c_int;
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_control_decision(
+        (*wp).id,
+        (*c).pid,
+        probe_queue,
+        *off != 0,
+        if *off != 0 {
+            crate::runtime::probe::ControlDecisionReason::QueueThreshold
+        } else {
+            crate::runtime::probe::ControlDecisionReason::QueueBelowThreshold
+        },
+    );
     return &raw mut (*cp).offset;
 }
 #[unsafe(no_mangle)]
@@ -2847,6 +2890,10 @@ unsafe extern "C" fn control_write_line(
     let mut cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut size: size_t = strlen(line).wrapping_add(1 as size_t);
+    #[cfg(soma_internal_resource_probe)]
+    let probe_before = evbuffer_get_length(
+        bufferevent_get_output((*cs).write_event) as *const evbuffer,
+    );
     if control_check_reply_buffer(c, size) != 0 {
         free(line as *mut ::core::ffi::c_void);
         return;
@@ -2868,6 +2915,15 @@ unsafe extern "C" fn control_write_line(
             b"\n\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
             1 as size_t,
         );
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_control_queue(
+            (*c).pid,
+            "control_write_line",
+            probe_before,
+            evbuffer_get_length(
+                bufferevent_get_output((*cs).write_event) as *const evbuffer,
+            ),
+        );
         bufferevent_enable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
         free(line as *mut ::core::ffi::c_void);
         return;
@@ -2881,6 +2937,13 @@ unsafe extern "C" fn control_write_line(
     (*cs).all_blocks.tqh_last = &raw mut (*cb).all_entry.tqe_next;
     (*cs).queued_reply_bytes = (*cs).queued_reply_bytes.wrapping_add(size);
     (*cb).t = get_timer();
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_control_queue(
+        (*c).pid,
+        "control_write_line",
+        probe_before,
+        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+    );
     log_debug(
         b"%s: %s: storing line: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_write_line\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3188,6 +3251,23 @@ unsafe extern "C" fn control_read_callback(
             (*c).flags |= CLIENT_EXIT as uint64_t;
             break;
         } else {
+            #[cfg(soma_internal_resource_probe)]
+            if crate::runtime::probe::is_request(
+                std::ffi::CStr::from_ptr(line).to_bytes(),
+            ) {
+                let response = crate::runtime::probe::handle_request(
+                    std::ffi::CStr::from_ptr(line).to_bytes(),
+                );
+                let response = std::ffi::CString::new(response)
+                    .expect("internal resource probe response contains NUL");
+                control_write(
+                    c,
+                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+                    response.as_ptr(),
+                );
+                free(line as *mut ::core::ffi::c_void);
+                continue;
+            }
             state = cmdq_new_state(
                 ::core::ptr::null_mut::<cmd_find_state>(),
                 ::core::ptr::null_mut::<key_event>(),
@@ -3290,6 +3370,10 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
+    #[cfg(soma_internal_resource_probe)]
+    let probe_before = evbuffer_get_length(
+        bufferevent_get_output((*cs).write_event) as *const evbuffer,
+    );
     cb = (*cs).all_blocks.tqh_first;
     while !cb.is_null()
         && {
@@ -3319,6 +3403,13 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
         control_free_block(cs, cb);
         cb = cb1;
     }
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_control_queue(
+        (*c).pid,
+        "control_flush_all_blocks",
+        probe_before,
+        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+    );
 }
 unsafe extern "C" fn control_append_data(
     mut c: *mut client,
@@ -3397,6 +3488,10 @@ unsafe extern "C" fn control_append_data(
 }
 unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut evbuffer) {
     let mut cs: *mut control_state = (*c).control_state;
+    #[cfg(soma_internal_resource_probe)]
+    let probe_before = evbuffer_get_length(
+        bufferevent_get_output((*cs).write_event) as *const evbuffer,
+    );
     log_debug(
         b"%s: %s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_write_data\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3410,6 +3505,13 @@ unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut ev
         1 as size_t,
     );
     bufferevent_write_buffer((*cs).write_event, message);
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::observe_control_queue(
+        (*c).pid,
+        "control_write_data",
+        probe_before,
+        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+    );
     evbuffer_free(message);
 }
 unsafe extern "C" fn control_write_pending(

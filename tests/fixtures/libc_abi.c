@@ -265,6 +265,7 @@ main(void)
     FIELD(struct option, val);
     TYPE_END();
     printf("option_arguments %d %d %d\n", no_argument, required_argument, optional_argument);
+    printf("poll_write_flags %d %d\n", POLLOUT, POLLNVAL);
     TYPE_HEADER("intptr_t", intptr_t);
     printf(" %d", (intptr_t)-1 < 0);
     TYPE_END();

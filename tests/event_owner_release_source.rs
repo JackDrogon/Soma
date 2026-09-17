@@ -193,15 +193,15 @@ fn normal_process_gateways_shutdown_after_application_cleanup() {
             "proc_loop(",
             "job_kill_all()",
             "prompt_save_history()",
-            "crate::runtime::selected_backend::shutdown()",
+            "crate::runtime::backend::shutdown()",
             "exit(0 as ::core::ffi::c_int)",
         ],
     );
     assert_order(
         section(TMUX, "unsafe fn main_0", "pub const TMUX_VERSION"),
         &[
-            "let retval = client_main(osdep_event_init(), argc, argv, flags, feat)",
-            "crate::runtime::selected_backend::shutdown()",
+            "let retval = client_main(",
+            "crate::runtime::backend::shutdown()",
             "exit(retval)",
         ],
     );
