@@ -1430,7 +1430,7 @@ unsafe extern "C" fn layout_checksum(mut layout: *const ::core::ffi::c_char) -> 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn layout_dump(
-    mut w: *mut window,
+    _w: *mut window,
     mut lcroot: *mut layout_cell,
     mut flags: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {

@@ -25,7 +25,7 @@ pub use crate::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 static mut log_file: *mut FILE = ::core::ptr::null_mut::<FILE>();
 static mut log_level: ::core::ffi::c_int = 0;
 unsafe extern "C" fn log_event_cb(
-    mut severity: ::core::ffi::c_int,
+    _severity: ::core::ffi::c_int,
     mut msg: *const ::core::ffi::c_char,
 ) {
     log_debug(b"%s\0".as_ptr() as *const ::core::ffi::c_char, msg);

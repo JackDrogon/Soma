@@ -405,7 +405,7 @@ static mut grid_cleared_entry: grid_cell_entry = grid_cell_entry {
     flags: GRID_FLAG_CLEARED as u_char,
 };
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_check_is_clear(mut gd: *mut grid) {}
+pub unsafe extern "C" fn grid_check_is_clear(_gd: *mut grid) {}
 unsafe extern "C" fn grid_store_cell(
     mut gce: *mut grid_cell_entry,
     mut gc: *const grid_cell,

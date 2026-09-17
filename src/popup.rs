@@ -3662,7 +3662,7 @@ unsafe extern "C" fn popup_init_ctx_cb(
     (*ttyctx).arg = pd as *mut ::core::ffi::c_void;
 }
 unsafe extern "C" fn popup_mode_cb(
-    mut c: *mut client,
+    _c: *mut client,
     mut data: *mut ::core::ffi::c_void,
     mut cx: *mut u_int,
     mut cy: *mut u_int,
@@ -3678,7 +3678,7 @@ unsafe extern "C" fn popup_mode_cb(
     return &raw mut (*pd).s;
 }
 unsafe extern "C" fn popup_check_cb(
-    mut c: *mut client,
+    _c: *mut client,
     mut data: *mut ::core::ffi::c_void,
     mut px: u_int,
     mut py: u_int,
@@ -3864,7 +3864,7 @@ unsafe extern "C" fn popup_draw_cb(
     (*c).overlay_data = pd as *mut ::core::ffi::c_void;
 }
 unsafe extern "C" fn popup_free_cb(
-    mut c: *mut client,
+    _c: *mut client,
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut pd: *mut popup_data = data as *mut popup_data;

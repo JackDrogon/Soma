@@ -1388,9 +1388,9 @@ pub static mut cmd_display_panes_entry: cmd_entry = cmd_entry {
     ),
 };
 unsafe extern "C" fn cmd_choose_tree_args_parse(
-    mut args: *mut args,
-    mut idx: u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
+    _args: *mut args,
+    _idx: u_int,
+    _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
     return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
 }

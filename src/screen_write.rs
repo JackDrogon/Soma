@@ -1553,8 +1553,8 @@ unsafe extern "C" fn screen_write_free_citem(mut ci: *mut screen_write_citem) {
     screen_write_citem_freelist.tqh_last = &raw mut (*ci).entry.tqe_next;
 }
 unsafe extern "C" fn screen_write_offset_timer(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut w: *mut window = data as *mut window;
@@ -2996,8 +2996,8 @@ pub unsafe extern "C" fn screen_write_mode_clear(
     }
 }
 unsafe extern "C" fn screen_write_sync_callback(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = arg as *mut window_pane;

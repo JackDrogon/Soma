@@ -2939,8 +2939,8 @@ pub unsafe extern "C" fn cmd_parse_and_append(
 pub const YYMAXDEPTH: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 unsafe extern "C" fn yydestruct(
     mut yymsg: *const ::core::ffi::c_char,
-    mut yykind: yysymbol_kind_t,
-    mut yyvaluep: *mut YYSTYPE,
+    _yykind: yysymbol_kind_t,
+    _yyvaluep: *mut YYSTYPE,
 ) {
     if yymsg.is_null() {
         yymsg = b"Deleting\0".as_ptr() as *const ::core::ffi::c_char;

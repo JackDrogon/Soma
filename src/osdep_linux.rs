@@ -18,7 +18,7 @@ pub use crate::libc_bindings::NULL;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn osdep_get_name(
     mut fd: ::core::ffi::c_int,
-    mut tty: *mut ::core::ffi::c_char,
+    _tty: *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
     let mut f: *mut FILE = ::core::ptr::null_mut::<FILE>();
     let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<

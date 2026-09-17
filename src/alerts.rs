@@ -1426,8 +1426,8 @@ static mut alerts_list: C2Rust_Unnamed_35 = C2Rust_Unnamed_35 {
     tqh_last: ::core::ptr::null_mut::<*mut window>(),
 };
 unsafe extern "C" fn alerts_timer(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
     let mut w: *mut window = arg as *mut window;
@@ -1438,9 +1438,9 @@ unsafe extern "C" fn alerts_timer(
     alerts_queue(w, WINDOW_SILENCE);
 }
 unsafe extern "C" fn alerts_callback(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
+    _arg: *mut ::core::ffi::c_void,
 ) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut w1: *mut window = ::core::ptr::null_mut::<window>();

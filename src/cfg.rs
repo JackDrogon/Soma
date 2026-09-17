@@ -1231,8 +1231,8 @@ pub static mut cfg_files: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut:
 #[unsafe(no_mangle)]
 pub static mut cfg_nfiles: u_int = 0;
 unsafe extern "C" fn cfg_client_done(
-    mut item: *mut cmdq_item,
-    mut data: *mut ::core::ffi::c_void,
+    _item: *mut cmdq_item,
+    _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
     if cfg_finished == 0 {
         return cmd_retval::CMD_RETURN_WAIT;
@@ -1240,8 +1240,8 @@ unsafe extern "C" fn cfg_client_done(
     return cmd_retval::CMD_RETURN_NORMAL;
 }
 unsafe extern "C" fn cfg_done(
-    mut item: *mut cmdq_item,
-    mut data: *mut ::core::ffi::c_void,
+    _item: *mut cmdq_item,
+    _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
     if cfg_finished != 0 {
         return cmd_retval::CMD_RETURN_NORMAL;
