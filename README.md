@@ -10,13 +10,15 @@ Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为底座，其余生成模块仍
 Cargo.toml                 soma package，tmux binary
 Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-03-03，default profile
-build.rs                   固定原生库链接与 tmux RUNPATH
+build.rs                   固定仍需使用的系统原生库链接
 src/lib.rs                 单库入口、生成模块清单及保留的 starter 测试
 src/main.rs                tmux 薄入口
 src/*.rs                   tmux 翻译模块，含已授权的事件与进程边界接线
 src/compat/*.rs            当前 C 配置选中的 compat 翻译模块
 src/libc_bindings.rs       从生成模块中集中提取的 C-runtime-family 声明、类型与常量
 src/runtime/*.rs           唯一的事件后端：Tokio reactor、缓冲、信号与 backend facade
+src/terminfo.rs            client 侧 terminfo 数据库查找与 typed capability 查询
+src/terminfo/tparm.rs      保留固定 ncurses 展开语义的 Rust 参数解释器
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
 scripts/perf/              PID-scoped 观测入口（USDT、PTY/BCC），不属于产品运行路径
 docs/devguide.md           开发方法、工程约定与性能分析流程
@@ -29,9 +31,9 @@ third_party/tmux-sources.tsv  逐文件来源与通知映射
 
 固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；生成代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。
 
-原生库沿用该 C 基准中仍被使用的部分：ncurses `6.6` 与系统 libc/libm/libresolv。`build.rs` 只链接 `ncursesw`、`m`、`resolv`，并只为 ncurses 写入 RUNPATH；其 Homebrew Cellar 路径属于这份固定配置，不是跨主机自动发现机制。libevent 已不是 Soma 的构建或运行依赖：`event_core` 链接、libevent RUNPATH 和 `EVENT_NOEPOLL` 变通都已删除，仓库中保留的 libevent 只出现在固定 C 参考对照工具里。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，也不会编译或链接原 tmux C core。
+原生库仅保留该 C 基准仍使用的系统 libc/libm/libresolv。`build.rs` 只链接 `m`、`resolv`，不再添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
-Cargo 直接依赖为 `c2rust-bitfields`、`signal-hook-registry` 与 `tokio`（仅 `rt`、`net`、`time`、`signal`），版本在 `Cargo.lock` 中锁定。`default` feature 为空；唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。
+Cargo 直接依赖为 `c2rust-bitfields`、`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`signal`），版本在 `Cargo.lock` 中锁定。`terminfokit =0.1.0` 关闭 default features，仅复用二进制解码和能力元数据，不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。
 
 使用全局已安装的固定 nightly 工具链，直接在根目录构建：
 
@@ -65,13 +67,34 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 `unused_must_use = "deny"` 保留，仅生成命名空间恢复为 `warn`，以保留 C2Rust
 的原始表达式及告警；没有全局关闭告警或运行自动修复。
 
+## terminfo 数据与兼容边界
+
+删除 ncurses 库不等于删除 terminfo 数据。client 仍按自己的 `TERM`、环境与外部数据库
+读取能力，并通过原 identify IPC 发送独立快照；server 不重新读取自己的 `TERM`。
+`terminal-features`、`terminal-overrides`、padding 剥除及屏幕渲染保持原有路径。
+
+固定 Linux 配置的查找顺序为 `TERMINFO`、`$HOME/.terminfo`、`TERMINFO_DIRS`，最后是
+`/home/linuxbrew/.linuxbrew/Cellar/ncurses/6.6/share/terminfo`、`/etc/terminfo`、
+`/lib/terminfo`、`/usr/share/terminfo`。`TERMINFO_DIRS` 的空元素表示第一个固定默认目录。
+保留 Cellar **数据目录**不构成对其 C 库的依赖；可用环境变量指定其他数据提供者。
+支持名称/文件别名、symlink、扩展能力和 `TERMINFO` 的 `hex:`/`b64:` 数据。
+`b64:` 同时接受标准和 ncurses quickdump 的 URL-safe 字母表；名称区按原始字节匹配，
+不要求 legacy 名称、描述或未使用的扩展 capability 名为 UTF-8。只在交给 Rust decoder 的临时副本中等长替换不用的名称元数据，
+不会修改数据库或能力值；与 string value 共用的非法名字节保持原样，由 decoder 拒绝该候选。环境读取沿用固定 ncurses 构建配置，不额外引入 AT_SECURE 门禁。
+本阶段保持固定 Linux 构建的首字节子目录规则，不新增 hex-only 目录或 hashed database 后端，
+也不据此承诺其他平台。
+
+参数展开由 Rust 移植固定 ncurses `6.6` 的 typed 参数分析与解释规则，保留原始字节、
+参数数量/类型检查、大小写变量生命周期及返回缓冲区的调用期语义；不引入新的渲染框架、
+固定 ANSI 替代路径或 native fallback。来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
 ## 运行时测试
 
 当前 libc-family 整合将 system libc、libm、libresolv 和 `src/compat` 提供的 BSD
 libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式导入或重导出；
 不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。`client`、`proc`、`cmd_parse`
 中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或当时的 libevent/ncurses
-声明；其中的 libevent 声明此后随 Tokio 迁移一并删除，现只剩 ncurses。`tests/libc_abi.rs` 使用 system `cc` 编译 C 头文件探针，
+声明；这些原生声明此后已随各自迁移删除。`tests/libc_abi.rs` 使用 system `cc` 编译 C 头文件探针，
 对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；
 `tests/libc_bindings_source.rs` 阻止 direct third-party libc 引用和已分类接口的独立声明。
 这些检查面向当前 Linux x86_64 GNU 基线。

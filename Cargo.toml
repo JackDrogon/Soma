@@ -30,6 +30,7 @@ usdt-probes = ["dep:usdt"]
 [dependencies]
 c2rust-bitfields = "0.22.1"
 signal-hook-registry = "=1.4.8"
+terminfokit = { version = "=0.1.0", default-features = false }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal"] }
 usdt = { version = "=0.6.0", default-features = false, optional = true }
 

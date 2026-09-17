@@ -298,6 +298,7 @@ version = "0.1.0"
 dependencies = [
  "c2rust-bitfields",
  "signal-hook-registry",
+ "terminfokit",
  "tokio",
  "usdt",
 ]
@@ -323,6 +324,12 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "terminfokit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b7361e6f85814c0e1ceb57128687595e65ef67ee9a3e26f37b0c8ace6d7be67"
 
 [[package]]
 name = "thiserror"

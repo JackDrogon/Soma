@@ -11,6 +11,9 @@
 | 入口 | 覆盖范围 |
 | --- | --- |
 | `argv_bytes.rs` | Cargo 集成测试；验证 Unix 非 UTF-8 argv 原始字节。此文件保持原样。 |
+| `src/terminfo/loader_tests.rs`、`tparm_tests.rs` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
+| `terminfo.rs`、`e2e/terminfo.sh`、`e2e/check-terminfo.py` | Cargo 自动发现的真实 PTY 回归：私有数据库优先级、双 client 能力快照、features/overrides、实际光标/sync 序列与精确错误；先复制只读 binary，使用预编译 fixture，不需要运行 tic。 |
+| `terminfo_linkage.rs` | 用 binutils `readelf`/`nm` 检查实际 Cargo binary 不含 ncurses/libtinfo 的 NEEDED、专用 RUNPATH 或七个原生 capability 符号。 |
 | `libc_abi.rs`、`fixtures/libc_abi.c` | Cargo 集成测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `libc_bindings_source.rs` | Cargo source audit；阻止 `src` 直接引用第三方 `libc` crate，并按独立 provider 分类阻止 canonical 文件外重复声明 libc-family 接口。 |
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
@@ -54,8 +57,9 @@
 - 所有入口默认测试 `target/debug/tmux`，也可通过 `--binary` 显式指定其他二进制。
   `LD_LIBRARY_PATH` 不从宿主隐式继承；仅 `--ld-library-path` 会把指定值传入 sandbox。
 
-当前 Rust debug/release 二进制只保留 ncurses 的 RUNPATH，通常不需要 loader 参数；它不链接
-libevent。下面的 libevent 路径只属于**固定 C 基准二进制**，它使用 ncurses `6.6` 与 libevent
+当前 Rust debug/release 二进制不链接 ncurses/libtinfo 或 libevent，也不保留它们的专用 RUNPATH；
+外部 terminfo 数据仍需可读。`terminfo_linkage.rs` 另需 PATH 中的 binutils `readelf` 和 `nm`。
+下面的库路径只属于**固定 C 基准二进制**，它使用 ncurses `6.6` 与 libevent
 `2.1.13`。在已记录的基线主机上，对照 C 基准时的显式参数为：
 
 ```bash
@@ -63,6 +67,25 @@ libevent。下面的 libevent 路径只属于**固定 C 基准二进制**，它�
 ```
 
 该路径是已验证基线的运行库身份，不是脚本中的跨主机默认值。
+
+## terminfo 合约与真实 PTY
+
+terminfo 的独立参考入口为 `bash tests/runtime/check-terminfo-contracts.sh`。它只在 bwrap 内
+用固定 ncurses `6.6` 编译 `fixtures/terminfo_expansion.c`，两次输出必须一致并匹配
+`terminfo-expansion.expected`；46 个刺激覆盖五种签名、类型/数量错误、状态、条件、
+格式化、原始字节及 native 容错规则。`--observe` 只采集，不更新 golden。
+这些 ncurses headers/runtime 仅是参考工具的前提，不是产品构建或普通 Cargo 测试的前提。
+
+`bash tests/e2e/terminfo.sh --binary "$PWD/target/debug/tmux"` 可单独运行产品 PTY 回归，
+运行时最多 90 秒，产物写入 `_ref/tmp/soma-terminfo-*`。预编译 `.hex` fixture 的原始来源为
+`fixtures/terminfo-lookup.ti`，以固定 `tic -x` 生成；其中的 zlib/hex 是 fixture 封装，不是
+产品数据库格式。固定 Linux ncurses 不搜索 hex-only 目录，测试不把其他平台的路径策略混入基线。
+
+默认还运行 `inline`、`nonutf8`、`secure-env` 三个case，可重复指定 `--case` 单独复现。
+`terminfo-quickdump.txt` 是固定 `infocmp -Q2` 产生的 URL-safe Base64；非 UTF-8 case
+只等长修改名称区，并检查原始 TERM/alias 字节与能力区未变；同一 case 还把未使用的扩展 capability 名改成非 UTF-8，确认其余能力仍可加载。`secure-env` 另用 system `cc`
+在私有目录编译 test-only preload shim（编译上限10秒），只覆盖受控 client 的 getauxval 返回值。
+不设置 setuid、不提权，也不把注入实验称为真实 secure-execution 验证；产品和普通数据加载不依赖该 shim。
 
 ## libevent native 合约（固定 C 参考）
 

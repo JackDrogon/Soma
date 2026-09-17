@@ -1,0 +1,29 @@
+soma-ti-a|soma-ti-a-alias|soma-explicit-priority|Soma terminfo client A,
+	am, XT, RGB, SomaBool,
+	cols#80, lines#24, colors#8, U8#1, SomaNumber#513,
+	bel=^G, cr=^M, clear=\E[?9001h\E[H\E[2J,
+	cup=\E[%i%p1%d;%p2%dH, setaf=\E[3%p1%dm,
+	flash=\200\377A, Ms=\E]52;%p1%s;%p2%s^G,
+	SomaBytes=\200\377A,
+
+soma-ti-b|soma-ti-b-alias|Soma terminfo client B,
+	am, XT,
+	cols#80, lines#24, colors#16,
+	bel=^G, cr=^M, clear=\E[?9002h\E[H\E[2J,
+	cup=\E[%i%p1%d;%p2%dH, setaf=\E[38;5;%p1%dm,
+
+soma-ti-home|soma-explicit-priority|soma-home-priority|Soma HOME precedence fixture,
+	am, cols#80, lines#24, colors#8,
+	bel=^G, cr=^M, clear=\E[?9011h\E[H\E[2J,
+	cup=\E[%i%p1%d;%p2%dH, setaf=\E[3%p1%dm,
+
+soma-ti-dirs|soma-explicit-priority|soma-home-priority|soma-dirs-only|Soma TERMINFO_DIRS precedence fixture,
+	am, cols#80, lines#24, colors#8,
+	bel=^G, cr=^M, clear=\E[?9012h\E[H\E[2J,
+	cup=\E[%i%p1%d;%p2%dH, setaf=\E[3%p1%dm,
+
+soma-ti-generic|Soma unsuitable generic terminal,
+	gn,
+
+soma-ti-hardcopy|Soma hardcopy terminal,
+	hc, cols#80, lines#24, bel=^G, cr=^M,

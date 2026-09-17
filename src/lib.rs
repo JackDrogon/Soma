@@ -16,6 +16,7 @@ extern crate c2rust_bitfields;
 pub mod libc_bindings;
 mod process_spawn;
 mod runtime;
+mod terminfo;
 #[cfg(feature = "usdt-probes")]
 mod trace;
 

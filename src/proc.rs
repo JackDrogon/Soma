@@ -210,10 +210,6 @@ pub struct C2Rust_Unnamed_21 {
     pub tqh_first: *mut tmuxpeer,
     pub tqh_last: *mut *mut tmuxpeer,
 }
-pub const NCURSES_VERSION_PATCH: ::core::ffi::c_int = 20251230 as ::core::ffi::c_int;
-pub const NCURSES_VERSION: [::core::ffi::c_char; 4] = unsafe {
-    ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b"6.6\0")
-};
 pub use crate::libc_bindings::NULL;
 pub const EVLOOP_ONCE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -443,9 +439,7 @@ pub unsafe extern "C" fn proc_start(
         &raw mut u.version as *mut ::core::ffi::c_char,
     );
     log_debug(
-        b"using ncurses %s %06u\0".as_ptr() as *const ::core::ffi::c_char,
-        NCURSES_VERSION.as_ptr(),
-        NCURSES_VERSION_PATCH,
+        b"using Rust terminfo\0".as_ptr() as *const ::core::ffi::c_char,
     );
     return proc_prepare(name);
 }

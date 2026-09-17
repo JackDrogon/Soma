@@ -1,6 +1,6 @@
 # 第三方来源与版权声明
 
-本文件记录 Soma 仓库中**由 tmux C 源码机器翻译而来**的 Rust 模块的来源与版权归属。
+本文件记录 Soma 仓库中**由 tmux C 源码机器翻译而来**的 Rust 模块，以及定向运行时迁移新增派生代码和 terminfo 依赖的来源与版权归属。
 
 ## 1. 这些文件是什么
 
@@ -513,3 +513,113 @@ POSSIBILITY OF SUCH DAMAGE.
   参考检出位于 `_ref/code/tmux/`，按只读对待。
 - 后续如果新增、删除或重新生成翻译单元，`third_party/tmux-sources.tsv` 与本文件的
   分组计数必须同步更新。
+
+## 7. Rust terminfo 适配与 ncurses 来源
+
+`src/terminfo.rs` 的搜索和 setup 错误策略参考 ncurses `6.6` 的
+`ncurses/tinfo/db_iterator.c`、`read_entry.c`、`lib_setup.c`，inline 名称的字节匹配
+派生自同目录的 `name_match.c`；
+`src/terminfo/tparm.rs` 定向移植同版本 `lib_tparm.c` 中的参数分析、格式解析和解释规则，
+固定栈大小来自 `ncurses/term.priv.h`。这些是手写的派生模块，不是新增的 tmux C2Rust
+翻译单元，不计入上述 157 项映射；不编译、链接或调用原 ncurses C 实现。
+
+来源归档：<https://invisible-island.net/archives/ncurses/ncurses-6.6.tar.gz>，
+SHA-256 `355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11`。
+`db_iterator.c` 的版权行为 `Copyright 2018-2024,2025 Thomas E. Dickey` 和
+`Copyright 2006-2016,2017 Free Software Foundation, Inc.`；另三个文件为
+`Copyright 2018-2024,2025 Thomas E. Dickey` 和
+`Copyright 1998-2016,2017 Free Software Foundation, Inc.`。`name_match.c` 则为
+`Copyright 2020-2024,2025 Thomas E. Dickey` 和
+`Copyright 1998-2013,2016 Free Software Foundation, Inc.`。适用许可正文为：
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, distribute with modifications, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE ABOVE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name(s) of the above copyright
+holders shall not be used in advertising or otherwise to promote the
+sale, use or other dealings in this Software without prior written
+authorization.
+```
+
+### terminfokit 0.1.0
+
+Cargo 依赖 <https://crates.io/crates/terminfokit/0.1.0> 用于 compiled terminfo 解码与
+能力元数据，关闭 default features；没有 vendoring 或修改该 crate。其 SPDX 表达式为
+`(MIT OR Apache-2.0) AND X11`，不能省略 ncurses 元数据的附加通知。下面保留发布包
+`LICENSE-MIT` 的许可路径；这不替 Soma 本身选择许可证：
+
+```text
+MIT License
+
+Copyright (c) 2026 Yasunobu Sakashita
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+发布包 `LICENSE-NCURSES` 的附加通知逐字保留如下：
+
+```text
+ncurses capability vocabulary attribution
+
+The capability names and ordering in capabilities.tsv were derived from
+ncurses 6.6 include/Caps. The relevant ncurses source is copyright
+2018-2024,2025 Thomas E. Dickey and copyright 1998-2016,2017 the Free Software
+Foundation, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, distribute with modifications,
+sublicense, and/or sell copies of the Software, and to permit persons to whom
+the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ABOVE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the names of the above copyright holders
+shall not be used in advertising or otherwise to promote the sale, use or other
+dealings in this Software without prior written authorization.
+
+The authoritative ncurses licensing page is:
+https://invisible-island.net/ncurses/ncurses-license.html
+```

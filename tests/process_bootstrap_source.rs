@@ -76,7 +76,7 @@ fn process_preparation_is_state_only_and_start_keeps_logging_order() {
             "uname(&raw mut u)",
             "started (%ld)",
             "on %s %s %s",
-            "using ncurses",
+            "using Rust terminfo",
             "proc_prepare(name)",
         ],
     );

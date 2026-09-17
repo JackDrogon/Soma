@@ -1,0 +1,46 @@
+static_set	
+static_get	3337
+dynamic_set_get	3432
+dynamic_get_next	30
+increment_first_two	312c3431
+decimal_hex_char	2d31327c30617c41
+arithmetic	31332c352c3132
+conditional_true	3130
+conditional_false	34
+string_value	41ff
+string_length	32
+string_and_length	NULL
+two_strings	6c6566742f72ff
+omitted_parameter	NULL
+excess_parameters	NULL
+integer_as_string	NULL
+string_as_integer	NULL
+malformed_trailing_percent	616263
+malformed_conditional	58
+empty_output	
+raw_high_bytes	80ff41
+zero_character	80
+literal_percent	25
+high_character	ff
+negative_hex	6666666666666666
+wrapping_arithmetic	2d32313437343833363438
+implicit_termcap	332c37
+oversized_width	37
+unknown_operator	58595a
+negative_octal	3337373737373737373737
+negative_upper_hex	4646464646464646
+zero_divisors	302c30
+unary_operations	312c2d31
+zero_padded_width	3030303030303432
+numeric_precision	3030303432
+left_numeric_precision	3034322020202020
+string_precision	202020616263
+nested_condition_true	4143
+nested_condition_false	44
+unterminated_false	
+character_wrap_zero	
+untaken_string_branch	4e4f
+untaken_branch_wrong_type	NULL
+invalid_state_write	NULL
+state_after_invalid_write	3337
+implicit_increment	382c34

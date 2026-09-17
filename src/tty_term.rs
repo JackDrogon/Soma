@@ -1,4 +1,6 @@
 use crate::libc_bindings::{strnvis, strtonum, strunvis};
+use crate::terminfo::tparm::{expand, Param};
+use std::ffi::{CStr, CString};
 
 unsafe extern "C" {
     pub type hyperlinks;
@@ -25,22 +27,6 @@ unsafe extern "C" {
     pub type cmdq_list;
     pub type options_array_item;
     pub type options_entry;
-    unsafe fn tigetflag(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn tigetnum(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn tigetstr(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn tiparm_s(
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> *mut ::core::ffi::c_char;
-    static mut cur_term: *mut TERMINAL;
-    unsafe fn del_curterm(_: *mut TERMINAL) -> ::core::ffi::c_int;
-    unsafe fn setupterm(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
@@ -230,30 +216,6 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct termtype {
-    pub term_names: *mut ::core::ffi::c_char,
-    pub str_table: *mut ::core::ffi::c_char,
-    pub Booleans: *mut ::core::ffi::c_char,
-    pub Numbers: *mut ::core::ffi::c_short,
-    pub Strings: *mut *mut ::core::ffi::c_char,
-    pub ext_str_table: *mut ::core::ffi::c_char,
-    pub ext_Names: *mut *mut ::core::ffi::c_char,
-    pub num_Booleans: ::core::ffi::c_ushort,
-    pub num_Numbers: ::core::ffi::c_ushort,
-    pub num_Strings: ::core::ffi::c_ushort,
-    pub ext_Booleans: ::core::ffi::c_ushort,
-    pub ext_Numbers: ::core::ffi::c_ushort,
-    pub ext_Strings: ::core::ffi::c_ushort,
-}
-pub type TERMTYPE = termtype;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct term {
-    pub r#type: TERMTYPE,
-}
-pub type TERMINAL = term;
 pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1471,7 +1433,6 @@ pub struct tty_term_code_entry {
     pub name: *const ::core::ffi::c_char,
 }
 pub use crate::libc_bindings::{INT_MAX, __INT_MAX__};
-pub const OK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub use crate::libc_bindings::NULL;
 pub use crate::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TERM_NOAM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -2870,7 +2831,6 @@ pub unsafe extern "C" fn tty_term_create(
         }
         a = options_array_next(a);
     }
-    del_curterm(cur_term);
     envent = environ_find(
         (*c).environ,
         b"COLORTERM\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2990,122 +2950,47 @@ pub unsafe extern "C" fn tty_term_free(mut term: *mut tty_term) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_term_read_list(
     mut name: *const ::core::ffi::c_char,
-    mut fd: ::core::ffi::c_int,
+    _fd: ::core::ffi::c_int,
     mut caps: *mut *mut *mut ::core::ffi::c_char,
     mut ncaps: *mut u_int,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut ent: *const tty_term_code_entry = ::core::ptr::null::<tty_term_code_entry>();
-    let mut error: ::core::ffi::c_int = 0;
-    let mut n: ::core::ffi::c_int = 0;
-    let mut i: u_int = 0;
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut tmp: [::core::ffi::c_char; 11] = [0; 11];
-    if setupterm(name as *mut ::core::ffi::c_char, fd, &raw mut error) != OK {
-        match error {
-            1 => {
-                xasprintf(
-                    cause,
-                    b"can't use hardcopy terminal: %s\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                    name,
-                );
-            }
-            0 => {
-                xasprintf(
-                    cause,
-                    b"missing or unsuitable terminal: %s\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                    name,
-                );
-            }
-            -1 => {
-                xasprintf(
-                    cause,
-                    b"can't find terminfo database\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                );
-            }
-            _ => {
-                xasprintf(
-                    cause,
-                    b"unknown error\0".as_ptr() as *const ::core::ffi::c_char,
-                );
-            }
+    let database = match crate::terminfo::load(CStr::from_ptr(name)) {
+        Ok(database) => database,
+        Err(error) => {
+            let message = match error {
+                crate::terminfo::LoadError::Hardcopy => c"can't use hardcopy terminal: %s",
+                crate::terminfo::LoadError::Missing => c"missing or unsuitable terminal: %s",
+                crate::terminfo::LoadError::NoDatabase => c"can't find terminfo database",
+            };
+            xasprintf(cause, message.as_ptr(), name);
+            return -1;
         }
-        return -1 as ::core::ffi::c_int;
+    };
+    *ncaps = 0;
+    *caps = ::core::ptr::null_mut();
+    for i in 0..tty_term_ncodes() {
+        let ent = (&raw const tty_term_codes as *const tty_term_code_entry).add(i as usize);
+        let key = CStr::from_ptr((*ent).name);
+        let value = match (*ent).r#type {
+            tty_code_type::TTYCODE_NONE => None,
+            tty_code_type::TTYCODE_STRING => database.string(key).map(<[u8]>::to_vec),
+            tty_code_type::TTYCODE_NUMBER => database.number(key).map(|n| n.to_string().into_bytes()),
+            tty_code_type::TTYCODE_FLAG => database.flag(key).map(|flag| vec![if flag { b'1' } else { b'0' }]),
+            _ => fatalx(c"unknown capability type".as_ptr()),
+        };
+        let Some(value) = value else { continue };
+        // The decoder's string values are NUL-free; numbers and flags are ASCII.
+        let value = CString::new(value).expect("NUL-free terminfo value");
+        *caps = xreallocarray(
+            (*caps).cast(), (*ncaps + 1) as size_t,
+            ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
+        ).cast();
+        // Keep the existing C allocator ownership for both sides of identify IPC.
+        xasprintf((*caps).add(*ncaps as usize), c"%s=%s".as_ptr(), (*ent).name, value.as_ptr());
+        *ncaps += 1;
     }
-    *ncaps = 0 as u_int;
-    *caps = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-    i = 0 as u_int;
-    while i < tty_term_ncodes() {
-        ent = (&raw const tty_term_codes as *const tty_term_code_entry)
-            .offset(i as isize);
-        's_64: {
-            match (*ent).r#type {
-                tty_code_type::TTYCODE_NONE => {
-                    break 's_64;
-                }
-                tty_code_type::TTYCODE_STRING => {
-                    s = tigetstr((*ent).name as *mut ::core::ffi::c_char);
-                    if s.is_null()
-                        || s
-                            == ::core::ptr::with_exposed_provenance_mut::<
-                                ::core::ffi::c_char,
-                            >(-1 as ::core::ffi::c_int as usize)
-                                as *const ::core::ffi::c_char
-                    {
-                        break 's_64;
-                    }
-                }
-                tty_code_type::TTYCODE_NUMBER => {
-                    n = tigetnum((*ent).name as *mut ::core::ffi::c_char);
-                    if n == -1 as ::core::ffi::c_int || n == -2 as ::core::ffi::c_int {
-                        break 's_64;
-                    } else {
-                        xsnprintf(
-                            &raw mut tmp as *mut ::core::ffi::c_char,
-                            ::core::mem::size_of::<[::core::ffi::c_char; 11]>(),
-                            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                            n,
-                        );
-                        s = &raw mut tmp as *mut ::core::ffi::c_char;
-                    }
-                }
-                tty_code_type::TTYCODE_FLAG => {
-                    n = tigetflag((*ent).name as *mut ::core::ffi::c_char);
-                    if n == -1 as ::core::ffi::c_int {
-                        break 's_64;
-                    } else if n != 0 {
-                        s = b"1\0".as_ptr() as *const ::core::ffi::c_char;
-                    } else {
-                        s = b"0\0".as_ptr() as *const ::core::ffi::c_char;
-                    }
-                }
-                _ => {
-                    fatalx(
-                        b"unknown capability type\0".as_ptr()
-                            as *const ::core::ffi::c_char,
-                    );
-                }
-            }
-            *caps = xreallocarray(
-                *caps as *mut ::core::ffi::c_void,
-                (*ncaps).wrapping_add(1 as u_int) as size_t,
-                ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
-            ) as *mut *mut ::core::ffi::c_char;
-            xasprintf(
-                (*caps).offset(*ncaps as isize),
-                b"%s=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*ent).name,
-                s,
-            );
-            *ncaps = (*ncaps).wrapping_add(1);
-        }
-        i = i.wrapping_add(1);
-    }
-    del_curterm(cur_term);
-    return 0 as ::core::ffi::c_int;
+    0
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_term_free_list(
@@ -3166,7 +3051,8 @@ pub unsafe extern "C" fn tty_term_string_i(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = tiparm_s(1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, x, a);
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a)])
+        .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3185,7 +3071,8 @@ pub unsafe extern "C" fn tty_term_string_ii(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = tiparm_s(2 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, x, a, b);
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a), Param::Number(b)])
+        .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3205,7 +3092,8 @@ pub unsafe extern "C" fn tty_term_string_iii(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = tiparm_s(3 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, x, a, b, c);
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a), Param::Number(b), Param::Number(c)])
+        .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3223,7 +3111,8 @@ pub unsafe extern "C" fn tty_term_string_s(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = tiparm_s(1 as ::core::ffi::c_int, 1 as ::core::ffi::c_int, x, a);
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::String(CStr::from_ptr(a).to_bytes())])
+        .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3242,7 +3131,8 @@ pub unsafe extern "C" fn tty_term_string_ss(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = tiparm_s(2 as ::core::ffi::c_int, 3 as ::core::ffi::c_int, x, a, b);
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::String(CStr::from_ptr(a).to_bytes()), Param::String(CStr::from_ptr(b).to_bytes())])
+        .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
