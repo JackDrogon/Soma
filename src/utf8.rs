@@ -1,4 +1,5 @@
 use crate::libc_bindings::{strtonum, vis};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 unsafe extern "C" {
@@ -197,6 +198,47 @@ pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::libc_bindings::VIS_DQ;
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 static mut UTF8_WIDTH_CACHE: BTreeMap<wchar_t, *mut utf8_width_item> = BTreeMap::new();
+static mut UTF8_BY_DATA: BTreeMap<Utf8DataKey, *mut utf8_item> = BTreeMap::new();
+static mut UTF8_BY_INDEX: BTreeMap<u_int, *mut utf8_item> = BTreeMap::new();
+
+#[derive(Clone, Copy)]
+struct Utf8DataKey {
+    size: u_char,
+    data: [::core::ffi::c_char; 32],
+}
+impl PartialEq for Utf8DataKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Utf8DataKey {}
+impl Ord for Utf8DataKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.size as ::core::ffi::c_int).cmp(&(other.size as ::core::ffi::c_int)) {
+            Ordering::Equal => unsafe {
+                memcmp(
+                    self.data.as_ptr() as *const ::core::ffi::c_void,
+                    other.data.as_ptr() as *const ::core::ffi::c_void,
+                    self.size as size_t,
+                )
+                .cmp(&0)
+            },
+            ord => ord,
+        }
+    }
+}
+impl PartialOrd for Utf8DataKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+unsafe fn utf8_data_key(elm: *mut utf8_item) -> Utf8DataKey {
+    Utf8DataKey {
+        size: (*elm).size,
+        data: (*elm).data,
+    }
+}
 static mut utf8_default_width_cache: [utf8_width_item; 162] = [
     utf8_width_item {
         wc: 0x261d as wchar_t,
@@ -1009,398 +1051,54 @@ static mut utf8_default_width_cache: [utf8_width_item; 162] = [
         allocated: 0,
     },
 ];
-unsafe extern "C" fn utf8_data_cmp(
-    mut ui1: *mut utf8_item,
-    mut ui2: *mut utf8_item,
-) -> ::core::ffi::c_int {
-    if ((*ui1).size as ::core::ffi::c_int) < (*ui2).size as ::core::ffi::c_int {
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*ui1).size as ::core::ffi::c_int > (*ui2).size as ::core::ffi::c_int {
-        return 1 as ::core::ffi::c_int;
-    }
-    return memcmp(
-        &raw mut (*ui1).data as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
-        &raw mut (*ui2).data as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
-        (*ui1).size as size_t,
-    );
-}
 unsafe extern "C" fn utf8_data_tree_RB_INSERT(
     mut head: *mut utf8_data_tree,
     mut elm: *mut utf8_item,
 ) -> *mut utf8_item {
-    let mut tmp: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut parent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = utf8_data_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).data_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).data_entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut UTF8_BY_DATA)).entry(utf8_data_key(elm)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).data_entry.rbe_parent = parent;
-    (*elm).data_entry.rbe_right = ::core::ptr::null_mut::<utf8_item>();
-    (*elm).data_entry.rbe_left = (*elm).data_entry.rbe_right;
-    (*elm).data_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).data_entry.rbe_left = elm;
-        } else {
-            (*parent).data_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    utf8_data_tree_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<utf8_item>();
-}
-unsafe extern "C" fn utf8_data_tree_RB_INSERT_COLOR(
-    mut head: *mut utf8_data_tree,
-    mut elm: *mut utf8_item,
-) {
-    let mut parent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut gparent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut tmp: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    loop {
-        parent = (*elm).data_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).data_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).data_entry.rbe_parent;
-        if parent == (*gparent).data_entry.rbe_left {
-            tmp = (*gparent).data_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).data_entry.rbe_color == RB_RED {
-                (*tmp).data_entry.rbe_color = RB_BLACK;
-                (*parent).data_entry.rbe_color = RB_BLACK;
-                (*gparent).data_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).data_entry.rbe_right == elm {
-                    tmp = (*parent).data_entry.rbe_right;
-                    (*parent).data_entry.rbe_right = (*tmp).data_entry.rbe_left;
-                    if !(*parent).data_entry.rbe_right.is_null() {
-                        (*(*tmp).data_entry.rbe_left).data_entry.rbe_parent = parent;
-                    }
-                    (*tmp).data_entry.rbe_parent = (*parent).data_entry.rbe_parent;
-                    if !(*tmp).data_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).data_entry.rbe_parent).data_entry.rbe_left
-                        {
-                            (*(*parent).data_entry.rbe_parent).data_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).data_entry.rbe_parent).data_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).data_entry.rbe_left = parent;
-                    (*parent).data_entry.rbe_parent = tmp;
-                    !(*tmp).data_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).data_entry.rbe_color = RB_BLACK;
-                (*gparent).data_entry.rbe_color = RB_RED;
-                tmp = (*gparent).data_entry.rbe_left;
-                (*gparent).data_entry.rbe_left = (*tmp).data_entry.rbe_right;
-                if !(*gparent).data_entry.rbe_left.is_null() {
-                    (*(*tmp).data_entry.rbe_right).data_entry.rbe_parent = gparent;
-                }
-                (*tmp).data_entry.rbe_parent = (*gparent).data_entry.rbe_parent;
-                if !(*tmp).data_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).data_entry.rbe_parent).data_entry.rbe_left
-                    {
-                        (*(*gparent).data_entry.rbe_parent).data_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).data_entry.rbe_parent).data_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).data_entry.rbe_right = gparent;
-                (*gparent).data_entry.rbe_parent = tmp;
-                !(*tmp).data_entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).data_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).data_entry.rbe_color == RB_RED {
-                (*tmp).data_entry.rbe_color = RB_BLACK;
-                (*parent).data_entry.rbe_color = RB_BLACK;
-                (*gparent).data_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).data_entry.rbe_left == elm {
-                    tmp = (*parent).data_entry.rbe_left;
-                    (*parent).data_entry.rbe_left = (*tmp).data_entry.rbe_right;
-                    if !(*parent).data_entry.rbe_left.is_null() {
-                        (*(*tmp).data_entry.rbe_right).data_entry.rbe_parent = parent;
-                    }
-                    (*tmp).data_entry.rbe_parent = (*parent).data_entry.rbe_parent;
-                    if !(*tmp).data_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).data_entry.rbe_parent).data_entry.rbe_left
-                        {
-                            (*(*parent).data_entry.rbe_parent).data_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).data_entry.rbe_parent).data_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).data_entry.rbe_right = parent;
-                    (*parent).data_entry.rbe_parent = tmp;
-                    !(*tmp).data_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).data_entry.rbe_color = RB_BLACK;
-                (*gparent).data_entry.rbe_color = RB_RED;
-                tmp = (*gparent).data_entry.rbe_right;
-                (*gparent).data_entry.rbe_right = (*tmp).data_entry.rbe_left;
-                if !(*gparent).data_entry.rbe_right.is_null() {
-                    (*(*tmp).data_entry.rbe_left).data_entry.rbe_parent = gparent;
-                }
-                (*tmp).data_entry.rbe_parent = (*gparent).data_entry.rbe_parent;
-                if !(*tmp).data_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).data_entry.rbe_parent).data_entry.rbe_left
-                    {
-                        (*(*gparent).data_entry.rbe_parent).data_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).data_entry.rbe_parent).data_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).data_entry.rbe_left = gparent;
-                (*gparent).data_entry.rbe_parent = tmp;
-                !(*tmp).data_entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).data_entry.rbe_color = RB_BLACK;
 }
 unsafe extern "C" fn utf8_data_tree_RB_FIND(
     mut head: *mut utf8_data_tree,
     mut elm: *mut utf8_item,
 ) -> *mut utf8_item {
-    let mut tmp: *mut utf8_item = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = utf8_data_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).data_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).data_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<utf8_item>();
+    let _ = head;
+    return (*(&raw mut UTF8_BY_DATA))
+        .get(&utf8_data_key(elm))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 static mut utf8_data_tree: utf8_data_tree = utf8_data_tree {
     rbh_root: ::core::ptr::null_mut::<utf8_item>(),
 };
-unsafe extern "C" fn utf8_index_cmp(
-    mut ui1: *mut utf8_item,
-    mut ui2: *mut utf8_item,
-) -> ::core::ffi::c_int {
-    if (*ui1).index < (*ui2).index {
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*ui1).index > (*ui2).index {
-        return 1 as ::core::ffi::c_int;
-    }
-    return 0 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn utf8_index_tree_RB_INSERT_COLOR(
-    mut head: *mut utf8_index_tree,
-    mut elm: *mut utf8_item,
-) {
-    let mut parent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut gparent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut tmp: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    loop {
-        parent = (*elm).index_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).index_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).index_entry.rbe_parent;
-        if parent == (*gparent).index_entry.rbe_left {
-            tmp = (*gparent).index_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).index_entry.rbe_color == RB_RED {
-                (*tmp).index_entry.rbe_color = RB_BLACK;
-                (*parent).index_entry.rbe_color = RB_BLACK;
-                (*gparent).index_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).index_entry.rbe_right == elm {
-                    tmp = (*parent).index_entry.rbe_right;
-                    (*parent).index_entry.rbe_right = (*tmp).index_entry.rbe_left;
-                    if !(*parent).index_entry.rbe_right.is_null() {
-                        (*(*tmp).index_entry.rbe_left).index_entry.rbe_parent = parent;
-                    }
-                    (*tmp).index_entry.rbe_parent = (*parent).index_entry.rbe_parent;
-                    if !(*tmp).index_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).index_entry.rbe_parent).index_entry.rbe_left
-                        {
-                            (*(*parent).index_entry.rbe_parent).index_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).index_entry.rbe_parent).index_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).index_entry.rbe_left = parent;
-                    (*parent).index_entry.rbe_parent = tmp;
-                    !(*tmp).index_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).index_entry.rbe_color = RB_BLACK;
-                (*gparent).index_entry.rbe_color = RB_RED;
-                tmp = (*gparent).index_entry.rbe_left;
-                (*gparent).index_entry.rbe_left = (*tmp).index_entry.rbe_right;
-                if !(*gparent).index_entry.rbe_left.is_null() {
-                    (*(*tmp).index_entry.rbe_right).index_entry.rbe_parent = gparent;
-                }
-                (*tmp).index_entry.rbe_parent = (*gparent).index_entry.rbe_parent;
-                if !(*tmp).index_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).index_entry.rbe_parent).index_entry.rbe_left
-                    {
-                        (*(*gparent).index_entry.rbe_parent).index_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).index_entry.rbe_parent).index_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).index_entry.rbe_right = gparent;
-                (*gparent).index_entry.rbe_parent = tmp;
-                !(*tmp).index_entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).index_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).index_entry.rbe_color == RB_RED {
-                (*tmp).index_entry.rbe_color = RB_BLACK;
-                (*parent).index_entry.rbe_color = RB_BLACK;
-                (*gparent).index_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).index_entry.rbe_left == elm {
-                    tmp = (*parent).index_entry.rbe_left;
-                    (*parent).index_entry.rbe_left = (*tmp).index_entry.rbe_right;
-                    if !(*parent).index_entry.rbe_left.is_null() {
-                        (*(*tmp).index_entry.rbe_right).index_entry.rbe_parent = parent;
-                    }
-                    (*tmp).index_entry.rbe_parent = (*parent).index_entry.rbe_parent;
-                    if !(*tmp).index_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).index_entry.rbe_parent).index_entry.rbe_left
-                        {
-                            (*(*parent).index_entry.rbe_parent).index_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).index_entry.rbe_parent).index_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).index_entry.rbe_right = parent;
-                    (*parent).index_entry.rbe_parent = tmp;
-                    !(*tmp).index_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).index_entry.rbe_color = RB_BLACK;
-                (*gparent).index_entry.rbe_color = RB_RED;
-                tmp = (*gparent).index_entry.rbe_right;
-                (*gparent).index_entry.rbe_right = (*tmp).index_entry.rbe_left;
-                if !(*gparent).index_entry.rbe_right.is_null() {
-                    (*(*tmp).index_entry.rbe_left).index_entry.rbe_parent = gparent;
-                }
-                (*tmp).index_entry.rbe_parent = (*gparent).index_entry.rbe_parent;
-                if !(*tmp).index_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).index_entry.rbe_parent).index_entry.rbe_left
-                    {
-                        (*(*gparent).index_entry.rbe_parent).index_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).index_entry.rbe_parent).index_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).index_entry.rbe_left = gparent;
-                (*gparent).index_entry.rbe_parent = tmp;
-                !(*tmp).index_entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).index_entry.rbe_color = RB_BLACK;
-}
 unsafe extern "C" fn utf8_index_tree_RB_INSERT(
     mut head: *mut utf8_index_tree,
     mut elm: *mut utf8_item,
 ) -> *mut utf8_item {
-    let mut tmp: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut parent: *mut utf8_item = ::core::ptr::null_mut::<utf8_item>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = utf8_index_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).index_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).index_entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut UTF8_BY_INDEX)).entry((*elm).index) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).index_entry.rbe_parent = parent;
-    (*elm).index_entry.rbe_right = ::core::ptr::null_mut::<utf8_item>();
-    (*elm).index_entry.rbe_left = (*elm).index_entry.rbe_right;
-    (*elm).index_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).index_entry.rbe_left = elm;
-        } else {
-            (*parent).index_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    utf8_index_tree_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<utf8_item>();
 }
 unsafe extern "C" fn utf8_index_tree_RB_FIND(
     mut head: *mut utf8_index_tree,
     mut elm: *mut utf8_item,
 ) -> *mut utf8_item {
-    let mut tmp: *mut utf8_item = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = utf8_index_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).index_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).index_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<utf8_item>();
+    let _ = head;
+    return (*(&raw mut UTF8_BY_INDEX))
+        .get(&(*elm).index)
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 static mut utf8_index_tree: utf8_index_tree = utf8_index_tree {
     rbh_root: ::core::ptr::null_mut::<utf8_item>(),

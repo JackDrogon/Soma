@@ -38,6 +38,9 @@ unsafe extern "C" {
     ) -> size_t;
 }
 use crate::libc_bindings::{free, strcmp, strlcpy, time};
+use std::cmp::{Ordering, Reverse};
+use std::collections::BTreeMap;
+use std::ops::Bound;
 pub use crate::libc_bindings::{__time_t, __u_int, size_t, time_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -92,973 +95,109 @@ static mut paste_by_name: paste_name_tree = paste_name_tree {
 static mut paste_by_time: paste_time_tree = paste_time_tree {
     rbh_root: ::core::ptr::null_mut::<paste_buffer>(),
 };
+
+#[derive(Clone, Copy)]
+struct CStrKey(*const ::core::ffi::c_char);
+impl PartialEq for CStrKey {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { strcmp(self.0, other.0) == 0 }
+    }
+}
+impl Eq for CStrKey {}
+impl Ord for CStrKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { strcmp(self.0, other.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for CStrKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+static mut PASTE_BY_NAME: BTreeMap<CStrKey, *mut paste_buffer> = BTreeMap::new();
+static mut PASTE_BY_TIME: BTreeMap<Reverse<u_int>, *mut paste_buffer> = BTreeMap::new();
 unsafe extern "C" fn paste_name_tree_RB_REMOVE(
     mut head: *mut paste_name_tree,
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    let mut child: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut old: *mut paste_buffer = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).name_entry.rbe_left.is_null() {
-            child = (*elm).name_entry.rbe_right;
-        } else if (*elm).name_entry.rbe_right.is_null() {
-            child = (*elm).name_entry.rbe_left;
-        } else {
-            let mut left: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-            elm = (*elm).name_entry.rbe_right;
-            loop {
-                left = (*elm).name_entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).name_entry.rbe_right;
-            parent = (*elm).name_entry.rbe_parent;
-            color = (*elm).name_entry.rbe_color;
-            if !child.is_null() {
-                (*child).name_entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).name_entry.rbe_left == elm {
-                    (*parent).name_entry.rbe_left = child;
-                } else {
-                    (*parent).name_entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).name_entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).name_entry = (*old).name_entry;
-            if !(*old).name_entry.rbe_parent.is_null() {
-                if (*(*old).name_entry.rbe_parent).name_entry.rbe_left == old {
-                    (*(*old).name_entry.rbe_parent).name_entry.rbe_left = elm;
-                } else {
-                    (*(*old).name_entry.rbe_parent).name_entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).name_entry.rbe_left).name_entry.rbe_parent = elm;
-            if !(*old).name_entry.rbe_right.is_null() {
-                (*(*old).name_entry.rbe_right).name_entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).name_entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).name_entry.rbe_parent;
-        color = (*elm).name_entry.rbe_color;
-        if !child.is_null() {
-            (*child).name_entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).name_entry.rbe_left == elm {
-                (*parent).name_entry.rbe_left = child;
-            } else {
-                (*parent).name_entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        paste_name_tree_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn paste_name_tree_RB_REMOVE_COLOR(
-    mut head: *mut paste_name_tree,
-    mut parent: *mut paste_buffer,
-    mut elm: *mut paste_buffer,
-) {
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    while (elm.is_null() || (*elm).name_entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).name_entry.rbe_left == elm {
-            tmp = (*parent).name_entry.rbe_right;
-            if (*tmp).name_entry.rbe_color == RB_RED {
-                (*tmp).name_entry.rbe_color = RB_BLACK;
-                (*parent).name_entry.rbe_color = RB_RED;
-                tmp = (*parent).name_entry.rbe_right;
-                (*parent).name_entry.rbe_right = (*tmp).name_entry.rbe_left;
-                if !(*parent).name_entry.rbe_right.is_null() {
-                    (*(*tmp).name_entry.rbe_left).name_entry.rbe_parent = parent;
-                }
-                (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_left = parent;
-                (*parent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-                tmp = (*parent).name_entry.rbe_right;
-            }
-            if ((*tmp).name_entry.rbe_left.is_null()
-                || (*(*tmp).name_entry.rbe_left).name_entry.rbe_color == RB_BLACK)
-                && ((*tmp).name_entry.rbe_right.is_null()
-                    || (*(*tmp).name_entry.rbe_right).name_entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).name_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).name_entry.rbe_parent;
-            } else {
-                if (*tmp).name_entry.rbe_right.is_null()
-                    || (*(*tmp).name_entry.rbe_right).name_entry.rbe_color == RB_BLACK
-                {
-                    let mut oleft: *mut paste_buffer = ::core::ptr::null_mut::<
-                        paste_buffer,
-                    >();
-                    oleft = (*tmp).name_entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).name_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).name_entry.rbe_color = RB_RED;
-                    oleft = (*tmp).name_entry.rbe_left;
-                    (*tmp).name_entry.rbe_left = (*oleft).name_entry.rbe_right;
-                    if !(*tmp).name_entry.rbe_left.is_null() {
-                        (*(*oleft).name_entry.rbe_right).name_entry.rbe_parent = tmp;
-                    }
-                    (*oleft).name_entry.rbe_parent = (*tmp).name_entry.rbe_parent;
-                    if !(*oleft).name_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).name_entry.rbe_parent).name_entry.rbe_left {
-                            (*(*tmp).name_entry.rbe_parent).name_entry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).name_entry.rbe_parent).name_entry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).name_entry.rbe_right = tmp;
-                    (*tmp).name_entry.rbe_parent = oleft;
-                    !(*oleft).name_entry.rbe_parent.is_null();
-                    tmp = (*parent).name_entry.rbe_right;
-                }
-                (*tmp).name_entry.rbe_color = (*parent).name_entry.rbe_color;
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                if !(*tmp).name_entry.rbe_right.is_null() {
-                    (*(*tmp).name_entry.rbe_right).name_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).name_entry.rbe_right;
-                (*parent).name_entry.rbe_right = (*tmp).name_entry.rbe_left;
-                if !(*parent).name_entry.rbe_right.is_null() {
-                    (*(*tmp).name_entry.rbe_left).name_entry.rbe_parent = parent;
-                }
-                (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_left = parent;
-                (*parent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).name_entry.rbe_left;
-            if (*tmp).name_entry.rbe_color == RB_RED {
-                (*tmp).name_entry.rbe_color = RB_BLACK;
-                (*parent).name_entry.rbe_color = RB_RED;
-                tmp = (*parent).name_entry.rbe_left;
-                (*parent).name_entry.rbe_left = (*tmp).name_entry.rbe_right;
-                if !(*parent).name_entry.rbe_left.is_null() {
-                    (*(*tmp).name_entry.rbe_right).name_entry.rbe_parent = parent;
-                }
-                (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_right = parent;
-                (*parent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-                tmp = (*parent).name_entry.rbe_left;
-            }
-            if ((*tmp).name_entry.rbe_left.is_null()
-                || (*(*tmp).name_entry.rbe_left).name_entry.rbe_color == RB_BLACK)
-                && ((*tmp).name_entry.rbe_right.is_null()
-                    || (*(*tmp).name_entry.rbe_right).name_entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).name_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).name_entry.rbe_parent;
-            } else {
-                if (*tmp).name_entry.rbe_left.is_null()
-                    || (*(*tmp).name_entry.rbe_left).name_entry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut paste_buffer = ::core::ptr::null_mut::<
-                        paste_buffer,
-                    >();
-                    oright = (*tmp).name_entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).name_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).name_entry.rbe_color = RB_RED;
-                    oright = (*tmp).name_entry.rbe_right;
-                    (*tmp).name_entry.rbe_right = (*oright).name_entry.rbe_left;
-                    if !(*tmp).name_entry.rbe_right.is_null() {
-                        (*(*oright).name_entry.rbe_left).name_entry.rbe_parent = tmp;
-                    }
-                    (*oright).name_entry.rbe_parent = (*tmp).name_entry.rbe_parent;
-                    if !(*oright).name_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).name_entry.rbe_parent).name_entry.rbe_left {
-                            (*(*tmp).name_entry.rbe_parent).name_entry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).name_entry.rbe_parent).name_entry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).name_entry.rbe_left = tmp;
-                    (*tmp).name_entry.rbe_parent = oright;
-                    !(*oright).name_entry.rbe_parent.is_null();
-                    tmp = (*parent).name_entry.rbe_left;
-                }
-                (*tmp).name_entry.rbe_color = (*parent).name_entry.rbe_color;
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                if !(*tmp).name_entry.rbe_left.is_null() {
-                    (*(*tmp).name_entry.rbe_left).name_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).name_entry.rbe_left;
-                (*parent).name_entry.rbe_left = (*tmp).name_entry.rbe_right;
-                if !(*parent).name_entry.rbe_left.is_null() {
-                    (*(*tmp).name_entry.rbe_right).name_entry.rbe_parent = parent;
-                }
-                (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_right = parent;
-                (*parent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).name_entry.rbe_color = RB_BLACK;
-    }
+    (*(&raw mut PASTE_BY_NAME)).remove(&CStrKey((*elm).name));
+    let _ = head;
+    return elm;
 }
 unsafe extern "C" fn paste_name_tree_RB_INSERT(
     mut head: *mut paste_name_tree,
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = paste_cmp_names(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).name_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).name_entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut PASTE_BY_NAME)).entry(CStrKey((*elm).name)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).name_entry.rbe_parent = parent;
-    (*elm).name_entry.rbe_right = ::core::ptr::null_mut::<paste_buffer>();
-    (*elm).name_entry.rbe_left = (*elm).name_entry.rbe_right;
-    (*elm).name_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).name_entry.rbe_left = elm;
-        } else {
-            (*parent).name_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    paste_name_tree_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<paste_buffer>();
-}
-unsafe extern "C" fn paste_name_tree_RB_INSERT_COLOR(
-    mut head: *mut paste_name_tree,
-    mut elm: *mut paste_buffer,
-) {
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut gparent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    loop {
-        parent = (*elm).name_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).name_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).name_entry.rbe_parent;
-        if parent == (*gparent).name_entry.rbe_left {
-            tmp = (*gparent).name_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).name_entry.rbe_color == RB_RED {
-                (*tmp).name_entry.rbe_color = RB_BLACK;
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                (*gparent).name_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).name_entry.rbe_right == elm {
-                    tmp = (*parent).name_entry.rbe_right;
-                    (*parent).name_entry.rbe_right = (*tmp).name_entry.rbe_left;
-                    if !(*parent).name_entry.rbe_right.is_null() {
-                        (*(*tmp).name_entry.rbe_left).name_entry.rbe_parent = parent;
-                    }
-                    (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                    if !(*tmp).name_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left
-                        {
-                            (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).name_entry.rbe_left = parent;
-                    (*parent).name_entry.rbe_parent = tmp;
-                    !(*tmp).name_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                (*gparent).name_entry.rbe_color = RB_RED;
-                tmp = (*gparent).name_entry.rbe_left;
-                (*gparent).name_entry.rbe_left = (*tmp).name_entry.rbe_right;
-                if !(*gparent).name_entry.rbe_left.is_null() {
-                    (*(*tmp).name_entry.rbe_right).name_entry.rbe_parent = gparent;
-                }
-                (*tmp).name_entry.rbe_parent = (*gparent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).name_entry.rbe_parent).name_entry.rbe_left
-                    {
-                        (*(*gparent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_right = gparent;
-                (*gparent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).name_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).name_entry.rbe_color == RB_RED {
-                (*tmp).name_entry.rbe_color = RB_BLACK;
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                (*gparent).name_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).name_entry.rbe_left == elm {
-                    tmp = (*parent).name_entry.rbe_left;
-                    (*parent).name_entry.rbe_left = (*tmp).name_entry.rbe_right;
-                    if !(*parent).name_entry.rbe_left.is_null() {
-                        (*(*tmp).name_entry.rbe_right).name_entry.rbe_parent = parent;
-                    }
-                    (*tmp).name_entry.rbe_parent = (*parent).name_entry.rbe_parent;
-                    if !(*tmp).name_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).name_entry.rbe_parent).name_entry.rbe_left
-                        {
-                            (*(*parent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).name_entry.rbe_right = parent;
-                    (*parent).name_entry.rbe_parent = tmp;
-                    !(*tmp).name_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).name_entry.rbe_color = RB_BLACK;
-                (*gparent).name_entry.rbe_color = RB_RED;
-                tmp = (*gparent).name_entry.rbe_right;
-                (*gparent).name_entry.rbe_right = (*tmp).name_entry.rbe_left;
-                if !(*gparent).name_entry.rbe_right.is_null() {
-                    (*(*tmp).name_entry.rbe_left).name_entry.rbe_parent = gparent;
-                }
-                (*tmp).name_entry.rbe_parent = (*gparent).name_entry.rbe_parent;
-                if !(*tmp).name_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).name_entry.rbe_parent).name_entry.rbe_left
-                    {
-                        (*(*gparent).name_entry.rbe_parent).name_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).name_entry.rbe_parent).name_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).name_entry.rbe_left = gparent;
-                (*gparent).name_entry.rbe_parent = tmp;
-                !(*tmp).name_entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).name_entry.rbe_color = RB_BLACK;
 }
 unsafe extern "C" fn paste_name_tree_RB_FIND(
     mut head: *mut paste_name_tree,
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    let mut tmp: *mut paste_buffer = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = paste_cmp_names(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).name_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).name_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<paste_buffer>();
-}
-unsafe extern "C" fn paste_time_tree_RB_INSERT_COLOR(
-    mut head: *mut paste_time_tree,
-    mut elm: *mut paste_buffer,
-) {
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut gparent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    loop {
-        parent = (*elm).time_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).time_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).time_entry.rbe_parent;
-        if parent == (*gparent).time_entry.rbe_left {
-            tmp = (*gparent).time_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).time_entry.rbe_color == RB_RED {
-                (*tmp).time_entry.rbe_color = RB_BLACK;
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                (*gparent).time_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).time_entry.rbe_right == elm {
-                    tmp = (*parent).time_entry.rbe_right;
-                    (*parent).time_entry.rbe_right = (*tmp).time_entry.rbe_left;
-                    if !(*parent).time_entry.rbe_right.is_null() {
-                        (*(*tmp).time_entry.rbe_left).time_entry.rbe_parent = parent;
-                    }
-                    (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                    if !(*tmp).time_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left
-                        {
-                            (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).time_entry.rbe_left = parent;
-                    (*parent).time_entry.rbe_parent = tmp;
-                    !(*tmp).time_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                (*gparent).time_entry.rbe_color = RB_RED;
-                tmp = (*gparent).time_entry.rbe_left;
-                (*gparent).time_entry.rbe_left = (*tmp).time_entry.rbe_right;
-                if !(*gparent).time_entry.rbe_left.is_null() {
-                    (*(*tmp).time_entry.rbe_right).time_entry.rbe_parent = gparent;
-                }
-                (*tmp).time_entry.rbe_parent = (*gparent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).time_entry.rbe_parent).time_entry.rbe_left
-                    {
-                        (*(*gparent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_right = gparent;
-                (*gparent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).time_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).time_entry.rbe_color == RB_RED {
-                (*tmp).time_entry.rbe_color = RB_BLACK;
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                (*gparent).time_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).time_entry.rbe_left == elm {
-                    tmp = (*parent).time_entry.rbe_left;
-                    (*parent).time_entry.rbe_left = (*tmp).time_entry.rbe_right;
-                    if !(*parent).time_entry.rbe_left.is_null() {
-                        (*(*tmp).time_entry.rbe_right).time_entry.rbe_parent = parent;
-                    }
-                    (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                    if !(*tmp).time_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left
-                        {
-                            (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).time_entry.rbe_right = parent;
-                    (*parent).time_entry.rbe_parent = tmp;
-                    !(*tmp).time_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                (*gparent).time_entry.rbe_color = RB_RED;
-                tmp = (*gparent).time_entry.rbe_right;
-                (*gparent).time_entry.rbe_right = (*tmp).time_entry.rbe_left;
-                if !(*gparent).time_entry.rbe_right.is_null() {
-                    (*(*tmp).time_entry.rbe_left).time_entry.rbe_parent = gparent;
-                }
-                (*tmp).time_entry.rbe_parent = (*gparent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).time_entry.rbe_parent).time_entry.rbe_left
-                    {
-                        (*(*gparent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_left = gparent;
-                (*gparent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).time_entry.rbe_color = RB_BLACK;
+    let _ = head;
+    return (*(&raw mut PASTE_BY_NAME))
+        .get(&CStrKey((*elm).name))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_RB_INSERT(
     mut head: *mut paste_time_tree,
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = paste_cmp_times(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).time_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).time_entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut PASTE_BY_TIME)).entry(Reverse((*elm).order)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).time_entry.rbe_parent = parent;
-    (*elm).time_entry.rbe_right = ::core::ptr::null_mut::<paste_buffer>();
-    (*elm).time_entry.rbe_left = (*elm).time_entry.rbe_right;
-    (*elm).time_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).time_entry.rbe_left = elm;
-        } else {
-            (*parent).time_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    paste_time_tree_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<paste_buffer>();
 }
 unsafe extern "C" fn paste_time_tree_RB_NEXT(
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    if !(*elm).time_entry.rbe_right.is_null() {
-        elm = (*elm).time_entry.rbe_right;
-        while !(*elm).time_entry.rbe_left.is_null() {
-            elm = (*elm).time_entry.rbe_left;
-        }
-    } else if !(*elm).time_entry.rbe_parent.is_null()
-        && elm == (*(*elm).time_entry.rbe_parent).time_entry.rbe_left
-    {
-        elm = (*elm).time_entry.rbe_parent;
-    } else {
-        while !(*elm).time_entry.rbe_parent.is_null()
-            && elm == (*(*elm).time_entry.rbe_parent).time_entry.rbe_right
-        {
-            elm = (*elm).time_entry.rbe_parent;
-        }
-        elm = (*elm).time_entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut PASTE_BY_TIME))
+        .range((Bound::Excluded(Reverse((*elm).order)), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_RB_PREV(
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    if !(*elm).time_entry.rbe_left.is_null() {
-        elm = (*elm).time_entry.rbe_left;
-        while !(*elm).time_entry.rbe_right.is_null() {
-            elm = (*elm).time_entry.rbe_right;
-        }
-    } else if !(*elm).time_entry.rbe_parent.is_null()
-        && elm == (*(*elm).time_entry.rbe_parent).time_entry.rbe_right
-    {
-        elm = (*elm).time_entry.rbe_parent;
-    } else {
-        while !(*elm).time_entry.rbe_parent.is_null()
-            && elm == (*(*elm).time_entry.rbe_parent).time_entry.rbe_left
-        {
-            elm = (*elm).time_entry.rbe_parent;
-        }
-        elm = (*elm).time_entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut PASTE_BY_TIME))
+        .range(..Reverse((*elm).order))
+        .next_back()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_RB_REMOVE(
     mut head: *mut paste_time_tree,
     mut elm: *mut paste_buffer,
 ) -> *mut paste_buffer {
-    let mut child: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut old: *mut paste_buffer = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).time_entry.rbe_left.is_null() {
-            child = (*elm).time_entry.rbe_right;
-        } else if (*elm).time_entry.rbe_right.is_null() {
-            child = (*elm).time_entry.rbe_left;
-        } else {
-            let mut left: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-            elm = (*elm).time_entry.rbe_right;
-            loop {
-                left = (*elm).time_entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).time_entry.rbe_right;
-            parent = (*elm).time_entry.rbe_parent;
-            color = (*elm).time_entry.rbe_color;
-            if !child.is_null() {
-                (*child).time_entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).time_entry.rbe_left == elm {
-                    (*parent).time_entry.rbe_left = child;
-                } else {
-                    (*parent).time_entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).time_entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).time_entry = (*old).time_entry;
-            if !(*old).time_entry.rbe_parent.is_null() {
-                if (*(*old).time_entry.rbe_parent).time_entry.rbe_left == old {
-                    (*(*old).time_entry.rbe_parent).time_entry.rbe_left = elm;
-                } else {
-                    (*(*old).time_entry.rbe_parent).time_entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).time_entry.rbe_left).time_entry.rbe_parent = elm;
-            if !(*old).time_entry.rbe_right.is_null() {
-                (*(*old).time_entry.rbe_right).time_entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).time_entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).time_entry.rbe_parent;
-        color = (*elm).time_entry.rbe_color;
-        if !child.is_null() {
-            (*child).time_entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).time_entry.rbe_left == elm {
-                (*parent).time_entry.rbe_left = child;
-            } else {
-                (*parent).time_entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        paste_time_tree_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn paste_time_tree_RB_REMOVE_COLOR(
-    mut head: *mut paste_time_tree,
-    mut parent: *mut paste_buffer,
-    mut elm: *mut paste_buffer,
-) {
-    let mut tmp: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    while (elm.is_null() || (*elm).time_entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).time_entry.rbe_left == elm {
-            tmp = (*parent).time_entry.rbe_right;
-            if (*tmp).time_entry.rbe_color == RB_RED {
-                (*tmp).time_entry.rbe_color = RB_BLACK;
-                (*parent).time_entry.rbe_color = RB_RED;
-                tmp = (*parent).time_entry.rbe_right;
-                (*parent).time_entry.rbe_right = (*tmp).time_entry.rbe_left;
-                if !(*parent).time_entry.rbe_right.is_null() {
-                    (*(*tmp).time_entry.rbe_left).time_entry.rbe_parent = parent;
-                }
-                (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_left = parent;
-                (*parent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-                tmp = (*parent).time_entry.rbe_right;
-            }
-            if ((*tmp).time_entry.rbe_left.is_null()
-                || (*(*tmp).time_entry.rbe_left).time_entry.rbe_color == RB_BLACK)
-                && ((*tmp).time_entry.rbe_right.is_null()
-                    || (*(*tmp).time_entry.rbe_right).time_entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).time_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).time_entry.rbe_parent;
-            } else {
-                if (*tmp).time_entry.rbe_right.is_null()
-                    || (*(*tmp).time_entry.rbe_right).time_entry.rbe_color == RB_BLACK
-                {
-                    let mut oleft: *mut paste_buffer = ::core::ptr::null_mut::<
-                        paste_buffer,
-                    >();
-                    oleft = (*tmp).time_entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).time_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).time_entry.rbe_color = RB_RED;
-                    oleft = (*tmp).time_entry.rbe_left;
-                    (*tmp).time_entry.rbe_left = (*oleft).time_entry.rbe_right;
-                    if !(*tmp).time_entry.rbe_left.is_null() {
-                        (*(*oleft).time_entry.rbe_right).time_entry.rbe_parent = tmp;
-                    }
-                    (*oleft).time_entry.rbe_parent = (*tmp).time_entry.rbe_parent;
-                    if !(*oleft).time_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).time_entry.rbe_parent).time_entry.rbe_left {
-                            (*(*tmp).time_entry.rbe_parent).time_entry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).time_entry.rbe_parent).time_entry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).time_entry.rbe_right = tmp;
-                    (*tmp).time_entry.rbe_parent = oleft;
-                    !(*oleft).time_entry.rbe_parent.is_null();
-                    tmp = (*parent).time_entry.rbe_right;
-                }
-                (*tmp).time_entry.rbe_color = (*parent).time_entry.rbe_color;
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                if !(*tmp).time_entry.rbe_right.is_null() {
-                    (*(*tmp).time_entry.rbe_right).time_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).time_entry.rbe_right;
-                (*parent).time_entry.rbe_right = (*tmp).time_entry.rbe_left;
-                if !(*parent).time_entry.rbe_right.is_null() {
-                    (*(*tmp).time_entry.rbe_left).time_entry.rbe_parent = parent;
-                }
-                (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_left = parent;
-                (*parent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).time_entry.rbe_left;
-            if (*tmp).time_entry.rbe_color == RB_RED {
-                (*tmp).time_entry.rbe_color = RB_BLACK;
-                (*parent).time_entry.rbe_color = RB_RED;
-                tmp = (*parent).time_entry.rbe_left;
-                (*parent).time_entry.rbe_left = (*tmp).time_entry.rbe_right;
-                if !(*parent).time_entry.rbe_left.is_null() {
-                    (*(*tmp).time_entry.rbe_right).time_entry.rbe_parent = parent;
-                }
-                (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_right = parent;
-                (*parent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-                tmp = (*parent).time_entry.rbe_left;
-            }
-            if ((*tmp).time_entry.rbe_left.is_null()
-                || (*(*tmp).time_entry.rbe_left).time_entry.rbe_color == RB_BLACK)
-                && ((*tmp).time_entry.rbe_right.is_null()
-                    || (*(*tmp).time_entry.rbe_right).time_entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).time_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).time_entry.rbe_parent;
-            } else {
-                if (*tmp).time_entry.rbe_left.is_null()
-                    || (*(*tmp).time_entry.rbe_left).time_entry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut paste_buffer = ::core::ptr::null_mut::<
-                        paste_buffer,
-                    >();
-                    oright = (*tmp).time_entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).time_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).time_entry.rbe_color = RB_RED;
-                    oright = (*tmp).time_entry.rbe_right;
-                    (*tmp).time_entry.rbe_right = (*oright).time_entry.rbe_left;
-                    if !(*tmp).time_entry.rbe_right.is_null() {
-                        (*(*oright).time_entry.rbe_left).time_entry.rbe_parent = tmp;
-                    }
-                    (*oright).time_entry.rbe_parent = (*tmp).time_entry.rbe_parent;
-                    if !(*oright).time_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).time_entry.rbe_parent).time_entry.rbe_left {
-                            (*(*tmp).time_entry.rbe_parent).time_entry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).time_entry.rbe_parent).time_entry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).time_entry.rbe_left = tmp;
-                    (*tmp).time_entry.rbe_parent = oright;
-                    !(*oright).time_entry.rbe_parent.is_null();
-                    tmp = (*parent).time_entry.rbe_left;
-                }
-                (*tmp).time_entry.rbe_color = (*parent).time_entry.rbe_color;
-                (*parent).time_entry.rbe_color = RB_BLACK;
-                if !(*tmp).time_entry.rbe_left.is_null() {
-                    (*(*tmp).time_entry.rbe_left).time_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).time_entry.rbe_left;
-                (*parent).time_entry.rbe_left = (*tmp).time_entry.rbe_right;
-                if !(*parent).time_entry.rbe_left.is_null() {
-                    (*(*tmp).time_entry.rbe_right).time_entry.rbe_parent = parent;
-                }
-                (*tmp).time_entry.rbe_parent = (*parent).time_entry.rbe_parent;
-                if !(*tmp).time_entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).time_entry.rbe_parent).time_entry.rbe_left {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).time_entry.rbe_parent).time_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).time_entry.rbe_right = parent;
-                (*parent).time_entry.rbe_parent = tmp;
-                !(*tmp).time_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).time_entry.rbe_color = RB_BLACK;
-    }
+    (*(&raw mut PASTE_BY_TIME)).remove(&Reverse((*elm).order));
+    let _ = head;
+    return elm;
 }
 unsafe extern "C" fn paste_time_tree_RB_MINMAX(
     mut head: *mut paste_time_tree,
     mut val: ::core::ffi::c_int,
 ) -> *mut paste_buffer {
-    let mut tmp: *mut paste_buffer = (*head).rbh_root;
-    let mut parent: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).time_entry.rbe_left;
-        } else {
-            tmp = (*tmp).time_entry.rbe_right;
-        }
-    }
-    return parent;
+    let _ = head;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut PASTE_BY_TIME)).values().next()
+    } else {
+        (*(&raw mut PASTE_BY_TIME)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_fire_event(
     mut name: *const ::core::ffi::c_char,
@@ -1073,24 +212,6 @@ unsafe extern "C" fn paste_fire_event(
         pbname,
     );
     events_fire(name, ep);
-}
-unsafe extern "C" fn paste_cmp_names(
-    mut a: *const paste_buffer,
-    mut b: *const paste_buffer,
-) -> ::core::ffi::c_int {
-    return strcmp((*a).name, (*b).name);
-}
-unsafe extern "C" fn paste_cmp_times(
-    mut a: *const paste_buffer,
-    mut b: *const paste_buffer,
-) -> ::core::ffi::c_int {
-    if (*a).order > (*b).order {
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*a).order < (*b).order {
-        return 1 as ::core::ffi::c_int;
-    }
-    return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_buffer_name(
@@ -1125,7 +246,7 @@ pub unsafe extern "C" fn paste_walk(mut pb: *mut paste_buffer) -> *mut paste_buf
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_is_empty() -> ::core::ffi::c_int {
-    return paste_by_time.rbh_root.is_null() as ::core::ffi::c_int;
+    return (*(&raw mut PASTE_BY_TIME)).is_empty() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_get_top(

@@ -1,6 +1,9 @@
 use crate::libc_bindings::{
     __ctype_b_loc, __errno_location, free, strcmp, strlen, strncmp, strtoll,
 };
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 unsafe extern "C" {
     pub type evbuffer;
@@ -147,502 +150,99 @@ pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const ERROR_CTX_LEN: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PARSE_DEPTH_MAX: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
-unsafe extern "C" fn json_node_cmp(
-    mut a: *mut json_node,
-    mut b: *mut json_node,
-) -> ::core::ffi::c_int {
-    return strcmp((*a).key, (*b).key);
-}
-unsafe extern "C" fn json_fields_RB_NEXT(mut elm: *mut json_node) -> *mut json_node {
-    if !(*elm).oentry.rbe_right.is_null() {
-        elm = (*elm).oentry.rbe_right;
-        while !(*elm).oentry.rbe_left.is_null() {
-            elm = (*elm).oentry.rbe_left;
-        }
-    } else if !(*elm).oentry.rbe_parent.is_null()
-        && elm == (*(*elm).oentry.rbe_parent).oentry.rbe_left
-    {
-        elm = (*elm).oentry.rbe_parent;
-    } else {
-        while !(*elm).oentry.rbe_parent.is_null()
-            && elm == (*(*elm).oentry.rbe_parent).oentry.rbe_right
-        {
-            elm = (*elm).oentry.rbe_parent;
-        }
-        elm = (*elm).oentry.rbe_parent;
+
+#[derive(Clone, Copy)]
+struct CStrKey(*const ::core::ffi::c_char);
+impl PartialEq for CStrKey {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { strcmp(self.0, other.0) == 0 }
     }
-    return elm;
+}
+impl Eq for CStrKey {}
+impl Ord for CStrKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { strcmp(self.0, other.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for CStrKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+static mut JSON_FIELD_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut json_node>> = BTreeMap::new();
+static mut JSON_FIELD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+
+unsafe extern "C" fn json_fields_RB_NEXT(mut elm: *mut json_node) -> *mut json_node {
+    let Some(head) = (*(&raw mut JSON_FIELD_OWNER)).get(&(elm as usize)).copied() else {
+        return ::core::ptr::null_mut();
+    };
+    let Some(tree) = (*(&raw mut JSON_FIELD_TREES)).get(&head) else {
+        return ::core::ptr::null_mut();
+    };
+    return tree
+        .range((Bound::Excluded(CStrKey((*elm).key)), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn json_fields_RB_INSERT(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
-    let mut tmp: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut parent: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root as *mut json_node;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = json_node_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).oentry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).oentry.rbe_right;
-        } else {
-            return tmp
+    let tree = (*(&raw mut JSON_FIELD_TREES))
+        .entry(head as usize)
+        .or_default();
+    match tree.entry(CStrKey((*elm).key)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).oentry.rbe_parent = parent;
-    (*elm).oentry.rbe_right = ::core::ptr::null_mut::<json_node>();
-    (*elm).oentry.rbe_left = (*elm).oentry.rbe_right;
-    (*elm).oentry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).oentry.rbe_left = elm;
-        } else {
-            (*parent).oentry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm as *mut json_node;
-    }
-    json_fields_RB_INSERT_COLOR(head, elm);
+    (*(&raw mut JSON_FIELD_OWNER)).insert(elm as usize, head as usize);
+    let _ = head;
     return ::core::ptr::null_mut::<json_node>();
-}
-unsafe extern "C" fn json_fields_RB_INSERT_COLOR(
-    mut head: *mut json_fields,
-    mut elm: *mut json_node,
-) {
-    let mut parent: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut gparent: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut tmp: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    loop {
-        parent = (*elm).oentry.rbe_parent;
-        if !(!parent.is_null() && (*parent).oentry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).oentry.rbe_parent;
-        if parent == (*gparent).oentry.rbe_left {
-            tmp = (*gparent).oentry.rbe_right;
-            if !tmp.is_null() && (*tmp).oentry.rbe_color == RB_RED {
-                (*tmp).oentry.rbe_color = RB_BLACK;
-                (*parent).oentry.rbe_color = RB_BLACK;
-                (*gparent).oentry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).oentry.rbe_right == elm {
-                    tmp = (*parent).oentry.rbe_right;
-                    (*parent).oentry.rbe_right = (*tmp).oentry.rbe_left;
-                    if !(*parent).oentry.rbe_right.is_null() {
-                        (*(*tmp).oentry.rbe_left).oentry.rbe_parent = parent;
-                    }
-                    (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                    if !(*tmp).oentry.rbe_parent.is_null() {
-                        if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                            (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp as *mut json_node;
-                    }
-                    (*tmp).oentry.rbe_left = parent;
-                    (*parent).oentry.rbe_parent = tmp;
-                    !(*tmp).oentry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).oentry.rbe_color = RB_BLACK;
-                (*gparent).oentry.rbe_color = RB_RED;
-                tmp = (*gparent).oentry.rbe_left;
-                (*gparent).oentry.rbe_left = (*tmp).oentry.rbe_right;
-                if !(*gparent).oentry.rbe_left.is_null() {
-                    (*(*tmp).oentry.rbe_right).oentry.rbe_parent = gparent;
-                }
-                (*tmp).oentry.rbe_parent = (*gparent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*gparent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_right = gparent;
-                (*gparent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).oentry.rbe_left;
-            if !tmp.is_null() && (*tmp).oentry.rbe_color == RB_RED {
-                (*tmp).oentry.rbe_color = RB_BLACK;
-                (*parent).oentry.rbe_color = RB_BLACK;
-                (*gparent).oentry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).oentry.rbe_left == elm {
-                    tmp = (*parent).oentry.rbe_left;
-                    (*parent).oentry.rbe_left = (*tmp).oentry.rbe_right;
-                    if !(*parent).oentry.rbe_left.is_null() {
-                        (*(*tmp).oentry.rbe_right).oentry.rbe_parent = parent;
-                    }
-                    (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                    if !(*tmp).oentry.rbe_parent.is_null() {
-                        if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                            (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp as *mut json_node;
-                    }
-                    (*tmp).oentry.rbe_right = parent;
-                    (*parent).oentry.rbe_parent = tmp;
-                    !(*tmp).oentry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).oentry.rbe_color = RB_BLACK;
-                (*gparent).oentry.rbe_color = RB_RED;
-                tmp = (*gparent).oentry.rbe_right;
-                (*gparent).oentry.rbe_right = (*tmp).oentry.rbe_left;
-                if !(*gparent).oentry.rbe_right.is_null() {
-                    (*(*tmp).oentry.rbe_left).oentry.rbe_parent = gparent;
-                }
-                (*tmp).oentry.rbe_parent = (*gparent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*gparent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_left = gparent;
-                (*gparent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).oentry.rbe_color = RB_BLACK;
 }
 unsafe extern "C" fn json_fields_RB_MINMAX(
     mut head: *mut json_fields,
     mut val: ::core::ffi::c_int,
 ) -> *mut json_node {
-    let mut tmp: *mut json_node = (*head).rbh_root;
-    let mut parent: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).oentry.rbe_left;
-        } else {
-            tmp = (*tmp).oentry.rbe_right;
-        }
-    }
-    return parent;
+    let Some(tree) = (*(&raw mut JSON_FIELD_TREES)).get(&(head as usize)) else {
+        return ::core::ptr::null_mut();
+    };
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        tree.values().next()
+    } else {
+        tree.values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn json_fields_RB_FIND(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
-    let mut tmp: *mut json_node = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = json_node_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).oentry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).oentry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<json_node>();
+    return (*(&raw mut JSON_FIELD_TREES))
+        .get(&(head as usize))
+        .and_then(|tree| tree.get(&CStrKey((*elm).key)))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn json_fields_RB_REMOVE(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
-    let mut child: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut parent: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut old: *mut json_node = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).oentry.rbe_left.is_null() {
-            child = (*elm).oentry.rbe_right;
-        } else if (*elm).oentry.rbe_right.is_null() {
-            child = (*elm).oentry.rbe_left;
-        } else {
-            let mut left: *mut json_node = ::core::ptr::null_mut::<json_node>();
-            elm = (*elm).oentry.rbe_right;
-            loop {
-                left = (*elm).oentry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).oentry.rbe_right;
-            parent = (*elm).oentry.rbe_parent;
-            color = (*elm).oentry.rbe_color;
-            if !child.is_null() {
-                (*child).oentry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).oentry.rbe_left == elm {
-                    (*parent).oentry.rbe_left = child;
-                } else {
-                    (*parent).oentry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child as *mut json_node;
-            }
-            if (*elm).oentry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).oentry = (*old).oentry;
-            if !(*old).oentry.rbe_parent.is_null() {
-                if (*(*old).oentry.rbe_parent).oentry.rbe_left == old {
-                    (*(*old).oentry.rbe_parent).oentry.rbe_left = elm;
-                } else {
-                    (*(*old).oentry.rbe_parent).oentry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm as *mut json_node;
-            }
-            (*(*old).oentry.rbe_left).oentry.rbe_parent = elm;
-            if !(*old).oentry.rbe_right.is_null() {
-                (*(*old).oentry.rbe_right).oentry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).oentry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).oentry.rbe_parent;
-        color = (*elm).oentry.rbe_color;
-        if !child.is_null() {
-            (*child).oentry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).oentry.rbe_left == elm {
-                (*parent).oentry.rbe_left = child;
-            } else {
-                (*parent).oentry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child as *mut json_node;
-        }
+    (*(&raw mut JSON_FIELD_OWNER)).remove(&(elm as usize));
+    let trees = &raw mut JSON_FIELD_TREES;
+    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
+        tree.remove(&CStrKey((*elm).key));
+        tree.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        (*trees).remove(&(head as usize));
     }
-    if color == RB_BLACK {
-        json_fields_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn json_fields_RB_REMOVE_COLOR(
-    mut head: *mut json_fields,
-    mut parent: *mut json_node,
-    mut elm: *mut json_node,
-) {
-    let mut tmp: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    while (elm.is_null() || (*elm).oentry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).oentry.rbe_left == elm {
-            tmp = (*parent).oentry.rbe_right;
-            if (*tmp).oentry.rbe_color == RB_RED {
-                (*tmp).oentry.rbe_color = RB_BLACK;
-                (*parent).oentry.rbe_color = RB_RED;
-                tmp = (*parent).oentry.rbe_right;
-                (*parent).oentry.rbe_right = (*tmp).oentry.rbe_left;
-                if !(*parent).oentry.rbe_right.is_null() {
-                    (*(*tmp).oentry.rbe_left).oentry.rbe_parent = parent;
-                }
-                (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_left = parent;
-                (*parent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-                tmp = (*parent).oentry.rbe_right;
-            }
-            if ((*tmp).oentry.rbe_left.is_null()
-                || (*(*tmp).oentry.rbe_left).oentry.rbe_color == RB_BLACK)
-                && ((*tmp).oentry.rbe_right.is_null()
-                    || (*(*tmp).oentry.rbe_right).oentry.rbe_color == RB_BLACK)
-            {
-                (*tmp).oentry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).oentry.rbe_parent;
-            } else {
-                if (*tmp).oentry.rbe_right.is_null()
-                    || (*(*tmp).oentry.rbe_right).oentry.rbe_color == RB_BLACK
-                {
-                    let mut oleft: *mut json_node = ::core::ptr::null_mut::<json_node>();
-                    oleft = (*tmp).oentry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).oentry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).oentry.rbe_color = RB_RED;
-                    oleft = (*tmp).oentry.rbe_left;
-                    (*tmp).oentry.rbe_left = (*oleft).oentry.rbe_right;
-                    if !(*tmp).oentry.rbe_left.is_null() {
-                        (*(*oleft).oentry.rbe_right).oentry.rbe_parent = tmp;
-                    }
-                    (*oleft).oentry.rbe_parent = (*tmp).oentry.rbe_parent;
-                    if !(*oleft).oentry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).oentry.rbe_parent).oentry.rbe_left {
-                            (*(*tmp).oentry.rbe_parent).oentry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).oentry.rbe_parent).oentry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft as *mut json_node;
-                    }
-                    (*oleft).oentry.rbe_right = tmp;
-                    (*tmp).oentry.rbe_parent = oleft;
-                    !(*oleft).oentry.rbe_parent.is_null();
-                    tmp = (*parent).oentry.rbe_right;
-                }
-                (*tmp).oentry.rbe_color = (*parent).oentry.rbe_color;
-                (*parent).oentry.rbe_color = RB_BLACK;
-                if !(*tmp).oentry.rbe_right.is_null() {
-                    (*(*tmp).oentry.rbe_right).oentry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).oentry.rbe_right;
-                (*parent).oentry.rbe_right = (*tmp).oentry.rbe_left;
-                if !(*parent).oentry.rbe_right.is_null() {
-                    (*(*tmp).oentry.rbe_left).oentry.rbe_parent = parent;
-                }
-                (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_left = parent;
-                (*parent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-                elm = (*head).rbh_root as *mut json_node;
-                break;
-            }
-        } else {
-            tmp = (*parent).oentry.rbe_left;
-            if (*tmp).oentry.rbe_color == RB_RED {
-                (*tmp).oentry.rbe_color = RB_BLACK;
-                (*parent).oentry.rbe_color = RB_RED;
-                tmp = (*parent).oentry.rbe_left;
-                (*parent).oentry.rbe_left = (*tmp).oentry.rbe_right;
-                if !(*parent).oentry.rbe_left.is_null() {
-                    (*(*tmp).oentry.rbe_right).oentry.rbe_parent = parent;
-                }
-                (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_right = parent;
-                (*parent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-                tmp = (*parent).oentry.rbe_left;
-            }
-            if ((*tmp).oentry.rbe_left.is_null()
-                || (*(*tmp).oentry.rbe_left).oentry.rbe_color == RB_BLACK)
-                && ((*tmp).oentry.rbe_right.is_null()
-                    || (*(*tmp).oentry.rbe_right).oentry.rbe_color == RB_BLACK)
-            {
-                (*tmp).oentry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).oentry.rbe_parent;
-            } else {
-                if (*tmp).oentry.rbe_left.is_null()
-                    || (*(*tmp).oentry.rbe_left).oentry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut json_node = ::core::ptr::null_mut::<
-                        json_node,
-                    >();
-                    oright = (*tmp).oentry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).oentry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).oentry.rbe_color = RB_RED;
-                    oright = (*tmp).oentry.rbe_right;
-                    (*tmp).oentry.rbe_right = (*oright).oentry.rbe_left;
-                    if !(*tmp).oentry.rbe_right.is_null() {
-                        (*(*oright).oentry.rbe_left).oentry.rbe_parent = tmp;
-                    }
-                    (*oright).oentry.rbe_parent = (*tmp).oentry.rbe_parent;
-                    if !(*oright).oentry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).oentry.rbe_parent).oentry.rbe_left {
-                            (*(*tmp).oentry.rbe_parent).oentry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).oentry.rbe_parent).oentry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright as *mut json_node;
-                    }
-                    (*oright).oentry.rbe_left = tmp;
-                    (*tmp).oentry.rbe_parent = oright;
-                    !(*oright).oentry.rbe_parent.is_null();
-                    tmp = (*parent).oentry.rbe_left;
-                }
-                (*tmp).oentry.rbe_color = (*parent).oentry.rbe_color;
-                (*parent).oentry.rbe_color = RB_BLACK;
-                if !(*tmp).oentry.rbe_left.is_null() {
-                    (*(*tmp).oentry.rbe_left).oentry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).oentry.rbe_left;
-                (*parent).oentry.rbe_left = (*tmp).oentry.rbe_right;
-                if !(*parent).oentry.rbe_left.is_null() {
-                    (*(*tmp).oentry.rbe_right).oentry.rbe_parent = parent;
-                }
-                (*tmp).oentry.rbe_parent = (*parent).oentry.rbe_parent;
-                if !(*tmp).oentry.rbe_parent.is_null() {
-                    if parent == (*(*parent).oentry.rbe_parent).oentry.rbe_left {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).oentry.rbe_parent).oentry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp as *mut json_node;
-                }
-                (*tmp).oentry.rbe_right = parent;
-                (*parent).oentry.rbe_parent = tmp;
-                !(*tmp).oentry.rbe_parent.is_null();
-                elm = (*head).rbh_root as *mut json_node;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).oentry.rbe_color = RB_BLACK;
-    }
+    return elm;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn json_parse(

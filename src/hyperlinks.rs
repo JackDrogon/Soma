@@ -1,4 +1,7 @@
 use crate::libc_bindings::{free, strcmp, strlen};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -86,1092 +89,177 @@ static mut global_hyperlinks: hyperlinks_list = hyperlinks_list {
     tqh_first: ::core::ptr::null_mut::<hyperlinks_uri>(),
     tqh_last: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
 };
-unsafe extern "C" fn hyperlinks_by_uri_cmp(
-    mut left: *mut hyperlinks_uri,
-    mut right: *mut hyperlinks_uri,
-) -> ::core::ffi::c_int {
-    let mut r: ::core::ffi::c_int = 0;
-    if *(*left).internal_id as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        || *(*right).internal_id as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
-        if *(*left).internal_id as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            return -1 as ::core::ffi::c_int;
-        }
-        if *(*right).internal_id as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            return 1 as ::core::ffi::c_int;
-        }
-        return (*left).inner.wrapping_sub((*right).inner) as ::core::ffi::c_int;
-    }
-    r = strcmp((*left).internal_id, (*right).internal_id);
-    if r != 0 as ::core::ffi::c_int {
-        return r;
-    }
-    return strcmp((*left).uri, (*right).uri);
+
+#[derive(Clone, Copy)]
+struct HyperlinkUriKey {
+    internal_id: *const ::core::ffi::c_char,
+    uri: *const ::core::ffi::c_char,
+    inner: u_int,
 }
-unsafe extern "C" fn hyperlinks_by_uri_tree_RB_INSERT_COLOR(
-    mut head: *mut hyperlinks_by_uri_tree,
-    mut elm: *mut hyperlinks_uri,
-) {
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut gparent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    loop {
-        parent = (*elm).by_uri_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).by_uri_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).by_uri_entry.rbe_parent;
-        if parent == (*gparent).by_uri_entry.rbe_left {
-            tmp = (*gparent).by_uri_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).by_uri_entry.rbe_color == RB_RED {
-                (*tmp).by_uri_entry.rbe_color = RB_BLACK;
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                (*gparent).by_uri_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).by_uri_entry.rbe_right == elm {
-                    tmp = (*parent).by_uri_entry.rbe_right;
-                    (*parent).by_uri_entry.rbe_right = (*tmp).by_uri_entry.rbe_left;
-                    if !(*parent).by_uri_entry.rbe_right.is_null() {
-                        (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = parent;
-                    }
-                    (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                    if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                        {
-                            (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).by_uri_entry.rbe_parent)
-                                .by_uri_entry
-                                .rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).by_uri_entry.rbe_left = parent;
-                    (*parent).by_uri_entry.rbe_parent = tmp;
-                    !(*tmp).by_uri_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
+impl PartialEq for HyperlinkUriKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for HyperlinkUriKey {}
+impl Ord for HyperlinkUriKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe {
+            let left_empty = *self.internal_id == 0;
+            let right_empty = *other.internal_id == 0;
+            if left_empty || right_empty {
+                if !left_empty {
+                    return Ordering::Less;
                 }
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                (*gparent).by_uri_entry.rbe_color = RB_RED;
-                tmp = (*gparent).by_uri_entry.rbe_left;
-                (*gparent).by_uri_entry.rbe_left = (*tmp).by_uri_entry.rbe_right;
-                if !(*gparent).by_uri_entry.rbe_left.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = gparent;
+                if !right_empty {
+                    return Ordering::Greater;
                 }
-                (*tmp).by_uri_entry.rbe_parent = (*gparent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_right = gparent;
-                (*gparent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
+                return self.inner.cmp(&other.inner);
             }
-        } else {
-            tmp = (*gparent).by_uri_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).by_uri_entry.rbe_color == RB_RED {
-                (*tmp).by_uri_entry.rbe_color = RB_BLACK;
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                (*gparent).by_uri_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).by_uri_entry.rbe_left == elm {
-                    tmp = (*parent).by_uri_entry.rbe_left;
-                    (*parent).by_uri_entry.rbe_left = (*tmp).by_uri_entry.rbe_right;
-                    if !(*parent).by_uri_entry.rbe_left.is_null() {
-                        (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = parent;
-                    }
-                    (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                    if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                        {
-                            (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).by_uri_entry.rbe_parent)
-                                .by_uri_entry
-                                .rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).by_uri_entry.rbe_right = parent;
-                    (*parent).by_uri_entry.rbe_parent = tmp;
-                    !(*tmp).by_uri_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                (*gparent).by_uri_entry.rbe_color = RB_RED;
-                tmp = (*gparent).by_uri_entry.rbe_right;
-                (*gparent).by_uri_entry.rbe_right = (*tmp).by_uri_entry.rbe_left;
-                if !(*gparent).by_uri_entry.rbe_right.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = gparent;
-                }
-                (*tmp).by_uri_entry.rbe_parent = (*gparent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_left = gparent;
-                (*gparent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
+            match strcmp(self.internal_id, other.internal_id).cmp(&0) {
+                Ordering::Equal => strcmp(self.uri, other.uri).cmp(&0),
+                ord => ord,
             }
         }
     }
-    (*(*head).rbh_root).by_uri_entry.rbe_color = RB_BLACK;
 }
+impl PartialOrd for HyperlinkUriKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+unsafe fn hyperlink_uri_key(elm: *mut hyperlinks_uri) -> HyperlinkUriKey {
+    HyperlinkUriKey {
+        internal_id: (*elm).internal_id,
+        uri: (*elm).uri,
+        inner: (*elm).inner,
+    }
+}
+
+static mut HYPERLINK_URI_TREES: BTreeMap<usize, BTreeMap<HyperlinkUriKey, *mut hyperlinks_uri>> =
+    BTreeMap::new();
+static mut HYPERLINK_URI_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+static mut HYPERLINK_INNER_TREES: BTreeMap<usize, BTreeMap<u_int, *mut hyperlinks_uri>> =
+    BTreeMap::new();
+static mut HYPERLINK_INNER_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+
 unsafe extern "C" fn hyperlinks_by_uri_tree_RB_FIND(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut tmp: *mut hyperlinks_uri = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = hyperlinks_by_uri_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_uri_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_uri_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<hyperlinks_uri>();
+    return (*(&raw mut HYPERLINK_URI_TREES))
+        .get(&(head as usize))
+        .and_then(|tree| tree.get(&hyperlink_uri_key(elm)))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn hyperlinks_by_uri_tree_RB_REMOVE(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut child: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut old: *mut hyperlinks_uri = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).by_uri_entry.rbe_left.is_null() {
-            child = (*elm).by_uri_entry.rbe_right;
-        } else if (*elm).by_uri_entry.rbe_right.is_null() {
-            child = (*elm).by_uri_entry.rbe_left;
-        } else {
-            let mut left: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                hyperlinks_uri,
-            >();
-            elm = (*elm).by_uri_entry.rbe_right;
-            loop {
-                left = (*elm).by_uri_entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).by_uri_entry.rbe_right;
-            parent = (*elm).by_uri_entry.rbe_parent;
-            color = (*elm).by_uri_entry.rbe_color;
-            if !child.is_null() {
-                (*child).by_uri_entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).by_uri_entry.rbe_left == elm {
-                    (*parent).by_uri_entry.rbe_left = child;
-                } else {
-                    (*parent).by_uri_entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).by_uri_entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).by_uri_entry = (*old).by_uri_entry;
-            if !(*old).by_uri_entry.rbe_parent.is_null() {
-                if (*(*old).by_uri_entry.rbe_parent).by_uri_entry.rbe_left == old {
-                    (*(*old).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = elm;
-                } else {
-                    (*(*old).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = elm;
-            if !(*old).by_uri_entry.rbe_right.is_null() {
-                (*(*old).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).by_uri_entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).by_uri_entry.rbe_parent;
-        color = (*elm).by_uri_entry.rbe_color;
-        if !child.is_null() {
-            (*child).by_uri_entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).by_uri_entry.rbe_left == elm {
-                (*parent).by_uri_entry.rbe_left = child;
-            } else {
-                (*parent).by_uri_entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
+    (*(&raw mut HYPERLINK_URI_OWNER)).remove(&(elm as usize));
+    let trees = &raw mut HYPERLINK_URI_TREES;
+    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
+        tree.remove(&hyperlink_uri_key(elm));
+        tree.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        (*trees).remove(&(head as usize));
     }
-    if color == RB_BLACK {
-        hyperlinks_by_uri_tree_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn hyperlinks_by_uri_tree_RB_REMOVE_COLOR(
-    mut head: *mut hyperlinks_by_uri_tree,
-    mut parent: *mut hyperlinks_uri,
-    mut elm: *mut hyperlinks_uri,
-) {
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    while (elm.is_null() || (*elm).by_uri_entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).by_uri_entry.rbe_left == elm {
-            tmp = (*parent).by_uri_entry.rbe_right;
-            if (*tmp).by_uri_entry.rbe_color == RB_RED {
-                (*tmp).by_uri_entry.rbe_color = RB_BLACK;
-                (*parent).by_uri_entry.rbe_color = RB_RED;
-                tmp = (*parent).by_uri_entry.rbe_right;
-                (*parent).by_uri_entry.rbe_right = (*tmp).by_uri_entry.rbe_left;
-                if !(*parent).by_uri_entry.rbe_right.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = parent;
-                }
-                (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_left = parent;
-                (*parent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
-                tmp = (*parent).by_uri_entry.rbe_right;
-            }
-            if ((*tmp).by_uri_entry.rbe_left.is_null()
-                || (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_color == RB_BLACK)
-                && ((*tmp).by_uri_entry.rbe_right.is_null()
-                    || (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_color
-                        == RB_BLACK)
-            {
-                (*tmp).by_uri_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).by_uri_entry.rbe_parent;
-            } else {
-                if (*tmp).by_uri_entry.rbe_right.is_null()
-                    || (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_color
-                        == RB_BLACK
-                {
-                    let mut oleft: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                        hyperlinks_uri,
-                    >();
-                    oleft = (*tmp).by_uri_entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).by_uri_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).by_uri_entry.rbe_color = RB_RED;
-                    oleft = (*tmp).by_uri_entry.rbe_left;
-                    (*tmp).by_uri_entry.rbe_left = (*oleft).by_uri_entry.rbe_right;
-                    if !(*tmp).by_uri_entry.rbe_left.is_null() {
-                        (*(*oleft).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = tmp;
-                    }
-                    (*oleft).by_uri_entry.rbe_parent = (*tmp).by_uri_entry.rbe_parent;
-                    if !(*oleft).by_uri_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                        {
-                            (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).by_uri_entry.rbe_right = tmp;
-                    (*tmp).by_uri_entry.rbe_parent = oleft;
-                    !(*oleft).by_uri_entry.rbe_parent.is_null();
-                    tmp = (*parent).by_uri_entry.rbe_right;
-                }
-                (*tmp).by_uri_entry.rbe_color = (*parent).by_uri_entry.rbe_color;
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                if !(*tmp).by_uri_entry.rbe_right.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).by_uri_entry.rbe_right;
-                (*parent).by_uri_entry.rbe_right = (*tmp).by_uri_entry.rbe_left;
-                if !(*parent).by_uri_entry.rbe_right.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = parent;
-                }
-                (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_left = parent;
-                (*parent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).by_uri_entry.rbe_left;
-            if (*tmp).by_uri_entry.rbe_color == RB_RED {
-                (*tmp).by_uri_entry.rbe_color = RB_BLACK;
-                (*parent).by_uri_entry.rbe_color = RB_RED;
-                tmp = (*parent).by_uri_entry.rbe_left;
-                (*parent).by_uri_entry.rbe_left = (*tmp).by_uri_entry.rbe_right;
-                if !(*parent).by_uri_entry.rbe_left.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = parent;
-                }
-                (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_right = parent;
-                (*parent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
-                tmp = (*parent).by_uri_entry.rbe_left;
-            }
-            if ((*tmp).by_uri_entry.rbe_left.is_null()
-                || (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_color == RB_BLACK)
-                && ((*tmp).by_uri_entry.rbe_right.is_null()
-                    || (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_color
-                        == RB_BLACK)
-            {
-                (*tmp).by_uri_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).by_uri_entry.rbe_parent;
-            } else {
-                if (*tmp).by_uri_entry.rbe_left.is_null()
-                    || (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                        hyperlinks_uri,
-                    >();
-                    oright = (*tmp).by_uri_entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).by_uri_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).by_uri_entry.rbe_color = RB_RED;
-                    oright = (*tmp).by_uri_entry.rbe_right;
-                    (*tmp).by_uri_entry.rbe_right = (*oright).by_uri_entry.rbe_left;
-                    if !(*tmp).by_uri_entry.rbe_right.is_null() {
-                        (*(*oright).by_uri_entry.rbe_left).by_uri_entry.rbe_parent = tmp;
-                    }
-                    (*oright).by_uri_entry.rbe_parent = (*tmp).by_uri_entry.rbe_parent;
-                    if !(*oright).by_uri_entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                        {
-                            (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).by_uri_entry.rbe_left = tmp;
-                    (*tmp).by_uri_entry.rbe_parent = oright;
-                    !(*oright).by_uri_entry.rbe_parent.is_null();
-                    tmp = (*parent).by_uri_entry.rbe_left;
-                }
-                (*tmp).by_uri_entry.rbe_color = (*parent).by_uri_entry.rbe_color;
-                (*parent).by_uri_entry.rbe_color = RB_BLACK;
-                if !(*tmp).by_uri_entry.rbe_left.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_left).by_uri_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).by_uri_entry.rbe_left;
-                (*parent).by_uri_entry.rbe_left = (*tmp).by_uri_entry.rbe_right;
-                if !(*parent).by_uri_entry.rbe_left.is_null() {
-                    (*(*tmp).by_uri_entry.rbe_right).by_uri_entry.rbe_parent = parent;
-                }
-                (*tmp).by_uri_entry.rbe_parent = (*parent).by_uri_entry.rbe_parent;
-                if !(*tmp).by_uri_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left
-                    {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_uri_entry.rbe_parent).by_uri_entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_uri_entry.rbe_right = parent;
-                (*parent).by_uri_entry.rbe_parent = tmp;
-                !(*tmp).by_uri_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).by_uri_entry.rbe_color = RB_BLACK;
-    }
+    return elm;
 }
 unsafe extern "C" fn hyperlinks_by_uri_tree_RB_INSERT(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = hyperlinks_by_uri_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_uri_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_uri_entry.rbe_right;
-        } else {
-            return tmp
+    let tree = (*(&raw mut HYPERLINK_URI_TREES))
+        .entry(head as usize)
+        .or_default();
+    match tree.entry(hyperlink_uri_key(elm)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).by_uri_entry.rbe_parent = parent;
-    (*elm).by_uri_entry.rbe_right = ::core::ptr::null_mut::<hyperlinks_uri>();
-    (*elm).by_uri_entry.rbe_left = (*elm).by_uri_entry.rbe_right;
-    (*elm).by_uri_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).by_uri_entry.rbe_left = elm;
-        } else {
-            (*parent).by_uri_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    hyperlinks_by_uri_tree_RB_INSERT_COLOR(head, elm);
+    (*(&raw mut HYPERLINK_URI_OWNER)).insert(elm as usize, head as usize);
+    let _ = head;
     return ::core::ptr::null_mut::<hyperlinks_uri>();
-}
-unsafe extern "C" fn hyperlinks_by_inner_cmp(
-    mut left: *mut hyperlinks_uri,
-    mut right: *mut hyperlinks_uri,
-) -> ::core::ffi::c_int {
-    return (*left).inner.wrapping_sub((*right).inner) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn hyperlinks_by_inner_tree_RB_REMOVE(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut child: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut old: *mut hyperlinks_uri = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).by_inner_entry.rbe_left.is_null() {
-            child = (*elm).by_inner_entry.rbe_right;
-        } else if (*elm).by_inner_entry.rbe_right.is_null() {
-            child = (*elm).by_inner_entry.rbe_left;
-        } else {
-            let mut left: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                hyperlinks_uri,
-            >();
-            elm = (*elm).by_inner_entry.rbe_right;
-            loop {
-                left = (*elm).by_inner_entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).by_inner_entry.rbe_right;
-            parent = (*elm).by_inner_entry.rbe_parent;
-            color = (*elm).by_inner_entry.rbe_color;
-            if !child.is_null() {
-                (*child).by_inner_entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).by_inner_entry.rbe_left == elm {
-                    (*parent).by_inner_entry.rbe_left = child;
-                } else {
-                    (*parent).by_inner_entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).by_inner_entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).by_inner_entry = (*old).by_inner_entry;
-            if !(*old).by_inner_entry.rbe_parent.is_null() {
-                if (*(*old).by_inner_entry.rbe_parent).by_inner_entry.rbe_left == old {
-                    (*(*old).by_inner_entry.rbe_parent).by_inner_entry.rbe_left = elm;
-                } else {
-                    (*(*old).by_inner_entry.rbe_parent).by_inner_entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = elm;
-            if !(*old).by_inner_entry.rbe_right.is_null() {
-                (*(*old).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).by_inner_entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).by_inner_entry.rbe_parent;
-        color = (*elm).by_inner_entry.rbe_color;
-        if !child.is_null() {
-            (*child).by_inner_entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).by_inner_entry.rbe_left == elm {
-                (*parent).by_inner_entry.rbe_left = child;
-            } else {
-                (*parent).by_inner_entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
+    (*(&raw mut HYPERLINK_INNER_OWNER)).remove(&(elm as usize));
+    let trees = &raw mut HYPERLINK_INNER_TREES;
+    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
+        tree.remove(&(*elm).inner);
+        tree.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        (*trees).remove(&(head as usize));
     }
-    if color == RB_BLACK {
-        hyperlinks_by_inner_tree_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_INSERT_COLOR(
-    mut head: *mut hyperlinks_by_inner_tree,
-    mut elm: *mut hyperlinks_uri,
-) {
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut gparent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    loop {
-        parent = (*elm).by_inner_entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).by_inner_entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).by_inner_entry.rbe_parent;
-        if parent == (*gparent).by_inner_entry.rbe_left {
-            tmp = (*gparent).by_inner_entry.rbe_right;
-            if !tmp.is_null() && (*tmp).by_inner_entry.rbe_color == RB_RED {
-                (*tmp).by_inner_entry.rbe_color = RB_BLACK;
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                (*gparent).by_inner_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).by_inner_entry.rbe_right == elm {
-                    tmp = (*parent).by_inner_entry.rbe_right;
-                    (*parent).by_inner_entry.rbe_right = (*tmp).by_inner_entry.rbe_left;
-                    if !(*parent).by_inner_entry.rbe_right.is_null() {
-                        (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = parent;
-                    }
-                    (*tmp).by_inner_entry.rbe_parent = (*parent)
-                        .by_inner_entry
-                        .rbe_parent;
-                    if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left
-                        {
-                            (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left = tmp;
-                        } else {
-                            (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).by_inner_entry.rbe_left = parent;
-                    (*parent).by_inner_entry.rbe_parent = tmp;
-                    !(*tmp).by_inner_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                (*gparent).by_inner_entry.rbe_color = RB_RED;
-                tmp = (*gparent).by_inner_entry.rbe_left;
-                (*gparent).by_inner_entry.rbe_left = (*tmp).by_inner_entry.rbe_right;
-                if !(*gparent).by_inner_entry.rbe_left.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = gparent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*gparent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_left
-                    {
-                        (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_left = tmp;
-                    } else {
-                        (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_right = gparent;
-                (*gparent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).by_inner_entry.rbe_left;
-            if !tmp.is_null() && (*tmp).by_inner_entry.rbe_color == RB_RED {
-                (*tmp).by_inner_entry.rbe_color = RB_BLACK;
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                (*gparent).by_inner_entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).by_inner_entry.rbe_left == elm {
-                    tmp = (*parent).by_inner_entry.rbe_left;
-                    (*parent).by_inner_entry.rbe_left = (*tmp).by_inner_entry.rbe_right;
-                    if !(*parent).by_inner_entry.rbe_left.is_null() {
-                        (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = parent;
-                    }
-                    (*tmp).by_inner_entry.rbe_parent = (*parent)
-                        .by_inner_entry
-                        .rbe_parent;
-                    if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                        if parent
-                            == (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left
-                        {
-                            (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left = tmp;
-                        } else {
-                            (*(*parent).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).by_inner_entry.rbe_right = parent;
-                    (*parent).by_inner_entry.rbe_parent = tmp;
-                    !(*tmp).by_inner_entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                (*gparent).by_inner_entry.rbe_color = RB_RED;
-                tmp = (*gparent).by_inner_entry.rbe_right;
-                (*gparent).by_inner_entry.rbe_right = (*tmp).by_inner_entry.rbe_left;
-                if !(*gparent).by_inner_entry.rbe_right.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = gparent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*gparent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if gparent
-                        == (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_left
-                    {
-                        (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_left = tmp;
-                    } else {
-                        (*(*gparent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_left = gparent;
-                (*gparent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).by_inner_entry.rbe_color = RB_BLACK;
+    return elm;
 }
 unsafe extern "C" fn hyperlinks_by_inner_tree_RB_INSERT(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = hyperlinks_by_inner_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_inner_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_inner_entry.rbe_right;
-        } else {
-            return tmp
+    let tree = (*(&raw mut HYPERLINK_INNER_TREES))
+        .entry(head as usize)
+        .or_default();
+    match tree.entry((*elm).inner) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).by_inner_entry.rbe_parent = parent;
-    (*elm).by_inner_entry.rbe_right = ::core::ptr::null_mut::<hyperlinks_uri>();
-    (*elm).by_inner_entry.rbe_left = (*elm).by_inner_entry.rbe_right;
-    (*elm).by_inner_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).by_inner_entry.rbe_left = elm;
-        } else {
-            (*parent).by_inner_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    hyperlinks_by_inner_tree_RB_INSERT_COLOR(head, elm);
+    (*(&raw mut HYPERLINK_INNER_OWNER)).insert(elm as usize, head as usize);
+    let _ = head;
     return ::core::ptr::null_mut::<hyperlinks_uri>();
 }
 unsafe extern "C" fn hyperlinks_by_inner_tree_RB_FIND(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    let mut tmp: *mut hyperlinks_uri = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = hyperlinks_by_inner_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_inner_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_inner_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<hyperlinks_uri>();
+    return (*(&raw mut HYPERLINK_INNER_TREES))
+        .get(&(head as usize))
+        .and_then(|tree| tree.get(&(*elm).inner))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn hyperlinks_by_inner_tree_RB_NEXT(
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
-    if !(*elm).by_inner_entry.rbe_right.is_null() {
-        elm = (*elm).by_inner_entry.rbe_right;
-        while !(*elm).by_inner_entry.rbe_left.is_null() {
-            elm = (*elm).by_inner_entry.rbe_left;
-        }
-    } else if !(*elm).by_inner_entry.rbe_parent.is_null()
-        && elm == (*(*elm).by_inner_entry.rbe_parent).by_inner_entry.rbe_left
-    {
-        elm = (*elm).by_inner_entry.rbe_parent;
-    } else {
-        while !(*elm).by_inner_entry.rbe_parent.is_null()
-            && elm == (*(*elm).by_inner_entry.rbe_parent).by_inner_entry.rbe_right
-        {
-            elm = (*elm).by_inner_entry.rbe_parent;
-        }
-        elm = (*elm).by_inner_entry.rbe_parent;
-    }
-    return elm;
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_REMOVE_COLOR(
-    mut head: *mut hyperlinks_by_inner_tree,
-    mut parent: *mut hyperlinks_uri,
-    mut elm: *mut hyperlinks_uri,
-) {
-    let mut tmp: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    while (elm.is_null() || (*elm).by_inner_entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).by_inner_entry.rbe_left == elm {
-            tmp = (*parent).by_inner_entry.rbe_right;
-            if (*tmp).by_inner_entry.rbe_color == RB_RED {
-                (*tmp).by_inner_entry.rbe_color = RB_BLACK;
-                (*parent).by_inner_entry.rbe_color = RB_RED;
-                tmp = (*parent).by_inner_entry.rbe_right;
-                (*parent).by_inner_entry.rbe_right = (*tmp).by_inner_entry.rbe_left;
-                if !(*parent).by_inner_entry.rbe_right.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = parent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*parent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left
-                    {
-                        (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_left = parent;
-                (*parent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-                tmp = (*parent).by_inner_entry.rbe_right;
-            }
-            if ((*tmp).by_inner_entry.rbe_left.is_null()
-                || (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_color
-                    == RB_BLACK)
-                && ((*tmp).by_inner_entry.rbe_right.is_null()
-                    || (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_color
-                        == RB_BLACK)
-            {
-                (*tmp).by_inner_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).by_inner_entry.rbe_parent;
-            } else {
-                if (*tmp).by_inner_entry.rbe_right.is_null()
-                    || (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_color
-                        == RB_BLACK
-                {
-                    let mut oleft: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                        hyperlinks_uri,
-                    >();
-                    oleft = (*tmp).by_inner_entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).by_inner_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).by_inner_entry.rbe_color = RB_RED;
-                    oleft = (*tmp).by_inner_entry.rbe_left;
-                    (*tmp).by_inner_entry.rbe_left = (*oleft).by_inner_entry.rbe_right;
-                    if !(*tmp).by_inner_entry.rbe_left.is_null() {
-                        (*(*oleft).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = tmp;
-                    }
-                    (*oleft).by_inner_entry.rbe_parent = (*tmp)
-                        .by_inner_entry
-                        .rbe_parent;
-                    if !(*oleft).by_inner_entry.rbe_parent.is_null() {
-                        if tmp
-                            == (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left
-                        {
-                            (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left = oleft;
-                        } else {
-                            (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).by_inner_entry.rbe_right = tmp;
-                    (*tmp).by_inner_entry.rbe_parent = oleft;
-                    !(*oleft).by_inner_entry.rbe_parent.is_null();
-                    tmp = (*parent).by_inner_entry.rbe_right;
-                }
-                (*tmp).by_inner_entry.rbe_color = (*parent).by_inner_entry.rbe_color;
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                if !(*tmp).by_inner_entry.rbe_right.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).by_inner_entry.rbe_right;
-                (*parent).by_inner_entry.rbe_right = (*tmp).by_inner_entry.rbe_left;
-                if !(*parent).by_inner_entry.rbe_right.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = parent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*parent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left
-                    {
-                        (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_left = parent;
-                (*parent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).by_inner_entry.rbe_left;
-            if (*tmp).by_inner_entry.rbe_color == RB_RED {
-                (*tmp).by_inner_entry.rbe_color = RB_BLACK;
-                (*parent).by_inner_entry.rbe_color = RB_RED;
-                tmp = (*parent).by_inner_entry.rbe_left;
-                (*parent).by_inner_entry.rbe_left = (*tmp).by_inner_entry.rbe_right;
-                if !(*parent).by_inner_entry.rbe_left.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = parent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*parent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left
-                    {
-                        (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_right = parent;
-                (*parent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-                tmp = (*parent).by_inner_entry.rbe_left;
-            }
-            if ((*tmp).by_inner_entry.rbe_left.is_null()
-                || (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_color
-                    == RB_BLACK)
-                && ((*tmp).by_inner_entry.rbe_right.is_null()
-                    || (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_color
-                        == RB_BLACK)
-            {
-                (*tmp).by_inner_entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).by_inner_entry.rbe_parent;
-            } else {
-                if (*tmp).by_inner_entry.rbe_left.is_null()
-                    || (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_color
-                        == RB_BLACK
-                {
-                    let mut oright: *mut hyperlinks_uri = ::core::ptr::null_mut::<
-                        hyperlinks_uri,
-                    >();
-                    oright = (*tmp).by_inner_entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).by_inner_entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).by_inner_entry.rbe_color = RB_RED;
-                    oright = (*tmp).by_inner_entry.rbe_right;
-                    (*tmp).by_inner_entry.rbe_right = (*oright).by_inner_entry.rbe_left;
-                    if !(*tmp).by_inner_entry.rbe_right.is_null() {
-                        (*(*oright).by_inner_entry.rbe_left).by_inner_entry.rbe_parent = tmp;
-                    }
-                    (*oright).by_inner_entry.rbe_parent = (*tmp)
-                        .by_inner_entry
-                        .rbe_parent;
-                    if !(*oright).by_inner_entry.rbe_parent.is_null() {
-                        if tmp
-                            == (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left
-                        {
-                            (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_left = oright;
-                        } else {
-                            (*(*tmp).by_inner_entry.rbe_parent)
-                                .by_inner_entry
-                                .rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).by_inner_entry.rbe_left = tmp;
-                    (*tmp).by_inner_entry.rbe_parent = oright;
-                    !(*oright).by_inner_entry.rbe_parent.is_null();
-                    tmp = (*parent).by_inner_entry.rbe_left;
-                }
-                (*tmp).by_inner_entry.rbe_color = (*parent).by_inner_entry.rbe_color;
-                (*parent).by_inner_entry.rbe_color = RB_BLACK;
-                if !(*tmp).by_inner_entry.rbe_left.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_left).by_inner_entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).by_inner_entry.rbe_left;
-                (*parent).by_inner_entry.rbe_left = (*tmp).by_inner_entry.rbe_right;
-                if !(*parent).by_inner_entry.rbe_left.is_null() {
-                    (*(*tmp).by_inner_entry.rbe_right).by_inner_entry.rbe_parent = parent;
-                }
-                (*tmp).by_inner_entry.rbe_parent = (*parent).by_inner_entry.rbe_parent;
-                if !(*tmp).by_inner_entry.rbe_parent.is_null() {
-                    if parent
-                        == (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left
-                    {
-                        (*(*parent).by_inner_entry.rbe_parent).by_inner_entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).by_inner_entry.rbe_parent)
-                            .by_inner_entry
-                            .rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).by_inner_entry.rbe_right = parent;
-                (*parent).by_inner_entry.rbe_parent = tmp;
-                !(*tmp).by_inner_entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).by_inner_entry.rbe_color = RB_BLACK;
-    }
+    let Some(head) = (*(&raw mut HYPERLINK_INNER_OWNER)).get(&(elm as usize)).copied() else {
+        return ::core::ptr::null_mut();
+    };
+    let Some(tree) = (*(&raw mut HYPERLINK_INNER_TREES)).get(&head) else {
+        return ::core::ptr::null_mut();
+    };
+    return tree
+        .range((Bound::Excluded((*elm).inner), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn hyperlinks_by_inner_tree_RB_MINMAX(
     mut head: *mut hyperlinks_by_inner_tree,
     mut val: ::core::ffi::c_int,
 ) -> *mut hyperlinks_uri {
-    let mut tmp: *mut hyperlinks_uri = (*head).rbh_root;
-    let mut parent: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).by_inner_entry.rbe_left;
-        } else {
-            tmp = (*tmp).by_inner_entry.rbe_right;
-        }
-    }
-    return parent;
+    let Some(tree) = (*(&raw mut HYPERLINK_INNER_TREES)).get(&(head as usize)) else {
+        return ::core::ptr::null_mut();
+    };
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        tree.values().next()
+    } else {
+        tree.values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn hyperlinks_remove(mut hlu: *mut hyperlinks_uri) {
     let mut hl: *mut hyperlinks = (*hlu).tree;
