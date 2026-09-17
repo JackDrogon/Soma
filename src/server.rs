@@ -103,6 +103,10 @@ unsafe extern "C" {
     unsafe fn window_pane_destroy_ready(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn control_build_events();
     static mut sessions: sessions;
+    unsafe fn sessions_empty() -> ::core::ffi::c_int;
+    unsafe fn sessions_clear();
+    unsafe fn windows_clear();
+    unsafe fn all_window_panes_clear();
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
     unsafe fn sessions_RB_MINMAX(
         _: *mut sessions,
@@ -1398,9 +1402,9 @@ pub unsafe extern "C" fn server_create_socket(
     return -1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn server_tidy_event(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
+    _data: *mut ::core::ffi::c_void,
 ) {
     let mut tv: timeval = timeval {
         tv_sec: 3600 as __time_t,
@@ -1473,11 +1477,11 @@ pub unsafe extern "C" fn server_start(
     }
     input_key_build();
     utf8_update_width_cache();
-    windows.rbh_root = ::core::ptr::null_mut::<window>();
-    all_window_panes.rbh_root = ::core::ptr::null_mut::<window_pane>();
+    windows_clear();
+    all_window_panes_clear();
     clients.tqh_first = ::core::ptr::null_mut::<client>();
     clients.tqh_last = &raw mut clients.tqh_first;
-    sessions.rbh_root = ::core::ptr::null_mut::<session>();
+    sessions_clear();
     key_bindings_init();
     control_build_events();
     hooks_build_events();
@@ -1572,7 +1576,7 @@ unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {
         b"exit-unattached\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0
     {
-        if !sessions.rbh_root.is_null() {
+        if sessions_empty() == 0 {
             return 0 as ::core::ffi::c_int;
         }
     }
@@ -1687,7 +1691,7 @@ pub unsafe extern "C" fn server_update_socket() {
 unsafe extern "C" fn server_accept(
     mut fd: ::core::ffi::c_int,
     mut events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
+    _data: *mut ::core::ffi::c_void,
 ) {
     let mut sa: sockaddr_storage = sockaddr_storage {
         ss_family: 0,

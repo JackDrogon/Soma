@@ -1,4 +1,6 @@
 use crate::libc_bindings::strtonum;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 use crate::runtime::backend::soma_event_release as event_release;
 
 unsafe extern "C" {
@@ -3627,6 +3629,20 @@ pub static mut windows: windows = windows {
 pub static mut all_window_panes: window_pane_tree = window_pane_tree {
     rbh_root: ::core::ptr::null_mut::<window_pane>(),
 };
+
+static mut WINDOWS: BTreeMap<u_int, *mut window> = BTreeMap::new();
+static mut ALL_WINDOW_PANES: BTreeMap<u_int, *mut window_pane> = BTreeMap::new();
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn windows_clear() {
+    (*(&raw mut WINDOWS)).clear();
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn all_window_panes_clear() {
+    (*(&raw mut ALL_WINDOW_PANES)).clear();
+}
+
 static mut next_window_pane_id: u_int = 0;
 static mut next_window_id: u_int = 0;
 static mut next_active_point: u_int = 0;
@@ -3635,221 +3651,71 @@ pub unsafe extern "C" fn windows_RB_REMOVE(
     mut head: *mut windows,
     mut elm: *mut window,
 ) -> *mut window {
-    let mut child: *mut window = ::core::ptr::null_mut::<window>();
-    let mut parent: *mut window = ::core::ptr::null_mut::<window>();
-    let mut old: *mut window = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut window = ::core::ptr::null_mut::<window>();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        windows_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
+    let _ = (*(&raw mut WINDOWS)).remove(&(*elm).id);
+    let _ = head;
+    return elm;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_PREV(mut elm: *mut window) -> *mut window {
-    if !(*elm).entry.rbe_left.is_null() {
-        elm = (*elm).entry.rbe_left;
-        while !(*elm).entry.rbe_right.is_null() {
-            elm = (*elm).entry.rbe_right;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut WINDOWS))
+        .range(..(*elm).id)
+        .next_back()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_MINMAX(
-    mut head: *mut windows,
+    mut _head: *mut windows,
     mut val: ::core::ffi::c_int,
 ) -> *mut window {
-    let mut tmp: *mut window = (*head).rbh_root;
-    let mut parent: *mut window = ::core::ptr::null_mut::<window>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut WINDOWS)).values().next()
+    } else {
+        (*(&raw mut WINDOWS)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_NEXT(mut elm: *mut window) -> *mut window {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut WINDOWS))
+        .range((Bound::Excluded((*elm).id), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_NFIND(
-    mut head: *mut windows,
+    mut _head: *mut windows,
     mut elm: *mut window,
 ) -> *mut window {
-    let mut tmp: *mut window = (*head).rbh_root;
-    let mut res: *mut window = ::core::ptr::null_mut::<window>();
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = window_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            res = tmp;
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return res;
+    return (*(&raw mut WINDOWS))
+        .range((*elm).id..)
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_FIND(
-    mut head: *mut windows,
+    mut _head: *mut windows,
     mut elm: *mut window,
 ) -> *mut window {
-    let mut tmp: *mut window = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = window_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<window>();
+    return (*(&raw mut WINDOWS))
+        .get(&(*elm).id)
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn windows_RB_INSERT(
     mut head: *mut windows,
     mut elm: *mut window,
 ) -> *mut window {
-    let mut tmp: *mut window = ::core::ptr::null_mut::<window>();
-    let mut parent: *mut window = ::core::ptr::null_mut::<window>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = window_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut WINDOWS)).entry((*elm).id) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<window>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    windows_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<window>();
 }
 #[unsafe(no_mangle)]
@@ -3858,6 +3724,8 @@ pub unsafe extern "C" fn windows_RB_REMOVE_COLOR(
     mut parent: *mut window,
     mut elm: *mut window,
 ) {
+    let _ = (head, parent, elm);
+    return;
     let mut tmp: *mut window = ::core::ptr::null_mut::<window>();
     while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
         && elm != (*head).rbh_root
@@ -4051,6 +3919,8 @@ pub unsafe extern "C" fn windows_RB_INSERT_COLOR(
     mut head: *mut windows,
     mut elm: *mut window,
 ) {
+    let _ = (head, elm);
+    return;
     let mut parent: *mut window = ::core::ptr::null_mut::<window>();
     let mut gparent: *mut window = ::core::ptr::null_mut::<window>();
     let mut tmp: *mut window = ::core::ptr::null_mut::<window>();
@@ -4711,6 +4581,8 @@ pub unsafe extern "C" fn window_pane_tree_RB_INSERT_COLOR(
     mut head: *mut window_pane_tree,
     mut elm: *mut window_pane,
 ) {
+    let _ = (head, elm);
+    return;
     let mut parent: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gparent: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut tmp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -4839,87 +4711,9 @@ pub unsafe extern "C" fn window_pane_tree_RB_REMOVE(
     mut head: *mut window_pane_tree,
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    let mut child: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut parent: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut old: *mut window_pane = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).tree_entry.rbe_left.is_null() {
-            child = (*elm).tree_entry.rbe_right;
-        } else if (*elm).tree_entry.rbe_right.is_null() {
-            child = (*elm).tree_entry.rbe_left;
-        } else {
-            let mut left: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-            elm = (*elm).tree_entry.rbe_right;
-            loop {
-                left = (*elm).tree_entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).tree_entry.rbe_right;
-            parent = (*elm).tree_entry.rbe_parent;
-            color = (*elm).tree_entry.rbe_color;
-            if !child.is_null() {
-                (*child).tree_entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).tree_entry.rbe_left == elm {
-                    (*parent).tree_entry.rbe_left = child;
-                } else {
-                    (*parent).tree_entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).tree_entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).tree_entry = (*old).tree_entry;
-            if !(*old).tree_entry.rbe_parent.is_null() {
-                if (*(*old).tree_entry.rbe_parent).tree_entry.rbe_left == old {
-                    (*(*old).tree_entry.rbe_parent).tree_entry.rbe_left = elm;
-                } else {
-                    (*(*old).tree_entry.rbe_parent).tree_entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).tree_entry.rbe_left).tree_entry.rbe_parent = elm;
-            if !(*old).tree_entry.rbe_right.is_null() {
-                (*(*old).tree_entry.rbe_right).tree_entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).tree_entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).tree_entry.rbe_parent;
-        color = (*elm).tree_entry.rbe_color;
-        if !child.is_null() {
-            (*child).tree_entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).tree_entry.rbe_left == elm {
-                (*parent).tree_entry.rbe_left = child;
-            } else {
-                (*parent).tree_entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        window_pane_tree_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
+    let _ = (*(&raw mut ALL_WINDOW_PANES)).remove(&(*elm).id);
+    let _ = head;
+    return elm;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_REMOVE_COLOR(
@@ -4927,6 +4721,8 @@ pub unsafe extern "C" fn window_pane_tree_RB_REMOVE_COLOR(
     mut parent: *mut window_pane,
     mut elm: *mut window_pane,
 ) {
+    let _ = (head, parent, elm);
+    return;
     let mut tmp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     while (elm.is_null() || (*elm).tree_entry.rbe_color == RB_BLACK)
         && elm != (*head).rbh_root
@@ -5124,139 +4920,67 @@ pub unsafe extern "C" fn window_pane_tree_RB_INSERT(
     mut head: *mut window_pane_tree,
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    let mut tmp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut parent: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = window_pane_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut ALL_WINDOW_PANES)).entry((*elm).id) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).tree_entry.rbe_parent = parent;
-    (*elm).tree_entry.rbe_right = ::core::ptr::null_mut::<window_pane>();
-    (*elm).tree_entry.rbe_left = (*elm).tree_entry.rbe_right;
-    (*elm).tree_entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).tree_entry.rbe_left = elm;
-        } else {
-            (*parent).tree_entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    window_pane_tree_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<window_pane>();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_FIND(
-    mut head: *mut window_pane_tree,
+    mut _head: *mut window_pane_tree,
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    let mut tmp: *mut window_pane = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = window_pane_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<window_pane>();
+    return (*(&raw mut ALL_WINDOW_PANES))
+        .get(&(*elm).id)
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_NFIND(
-    mut head: *mut window_pane_tree,
+    mut _head: *mut window_pane_tree,
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    let mut tmp: *mut window_pane = (*head).rbh_root;
-    let mut res: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = window_pane_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            res = tmp;
-            tmp = (*tmp).tree_entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return res;
+    return (*(&raw mut ALL_WINDOW_PANES))
+        .range((*elm).id..)
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_MINMAX(
-    mut head: *mut window_pane_tree,
+    mut _head: *mut window_pane_tree,
     mut val: ::core::ffi::c_int,
 ) -> *mut window_pane {
-    let mut tmp: *mut window_pane = (*head).rbh_root;
-    let mut parent: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).tree_entry.rbe_left;
-        } else {
-            tmp = (*tmp).tree_entry.rbe_right;
-        }
-    }
-    return parent;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut ALL_WINDOW_PANES)).values().next()
+    } else {
+        (*(&raw mut ALL_WINDOW_PANES)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_PREV(
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    if !(*elm).tree_entry.rbe_left.is_null() {
-        elm = (*elm).tree_entry.rbe_left;
-        while !(*elm).tree_entry.rbe_right.is_null() {
-            elm = (*elm).tree_entry.rbe_right;
-        }
-    } else if !(*elm).tree_entry.rbe_parent.is_null()
-        && elm == (*(*elm).tree_entry.rbe_parent).tree_entry.rbe_right
-    {
-        elm = (*elm).tree_entry.rbe_parent;
-    } else {
-        while !(*elm).tree_entry.rbe_parent.is_null()
-            && elm == (*(*elm).tree_entry.rbe_parent).tree_entry.rbe_left
-        {
-            elm = (*elm).tree_entry.rbe_parent;
-        }
-        elm = (*elm).tree_entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut ALL_WINDOW_PANES))
+        .range(..(*elm).id)
+        .next_back()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_tree_RB_NEXT(
     mut elm: *mut window_pane,
 ) -> *mut window_pane {
-    if !(*elm).tree_entry.rbe_right.is_null() {
-        elm = (*elm).tree_entry.rbe_right;
-        while !(*elm).tree_entry.rbe_left.is_null() {
-            elm = (*elm).tree_entry.rbe_left;
-        }
-    } else if !(*elm).tree_entry.rbe_parent.is_null()
-        && elm == (*(*elm).tree_entry.rbe_parent).tree_entry.rbe_left
-    {
-        elm = (*elm).tree_entry.rbe_parent;
-    } else {
-        while !(*elm).tree_entry.rbe_parent.is_null()
-            && elm == (*(*elm).tree_entry.rbe_parent).tree_entry.rbe_right
-        {
-            elm = (*elm).tree_entry.rbe_parent;
-        }
-        elm = (*elm).tree_entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut ALL_WINDOW_PANES))
+        .range((Bound::Excluded((*elm).id), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_cmp(
@@ -7627,8 +7351,8 @@ unsafe extern "C" fn window_pane_free_modes(mut wp: *mut window_pane) {
     (*wp).screen = &raw mut (*wp).base;
 }
 unsafe extern "C" fn window_pane_scrollbar_timer(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = arg as *mut window_pane;
@@ -7730,7 +7454,7 @@ unsafe extern "C" fn window_pane_free(mut wp: *mut window_pane) {
     free(wp as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_pane_read_callback(
-    mut bufev: *mut bufferevent,
+    _bufev: *mut bufferevent,
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = data as *mut window_pane;
@@ -7783,8 +7507,8 @@ unsafe extern "C" fn window_pane_read_callback(
     bufferevent_disable((*wp).event, EV_READ as ::core::ffi::c_short);
 }
 unsafe extern "C" fn window_pane_error_callback(
-    mut bufev: *mut bufferevent,
-    mut what: ::core::ffi::c_short,
+    _bufev: *mut bufferevent,
+    _what: ::core::ffi::c_short,
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = data as *mut window_pane;
@@ -9058,7 +8782,7 @@ pub unsafe extern "C" fn winlink_shuffle_up(
 }
 unsafe extern "C" fn window_pane_input_callback(
     mut c: *mut client,
-    mut path: *const ::core::ffi::c_char,
+    _path: *const ::core::ffi::c_char,
     mut error: ::core::ffi::c_int,
     mut closed: ::core::ffi::c_int,
     mut buffer: *mut evbuffer,

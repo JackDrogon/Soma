@@ -1,4 +1,6 @@
 use crate::libc_bindings::{free, strcmp};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 unsafe extern "C" {
     pub type args;
@@ -1211,15 +1213,6 @@ pub struct wait_channel {
     pub woken: ::core::ffi::c_int,
     pub waiters: C2Rust_Unnamed_38,
     pub lockers: C2Rust_Unnamed_36,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut wait_channel,
-    pub rbe_right: *mut wait_channel,
-    pub rbe_parent: *mut wait_channel,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1247,11 +1240,6 @@ pub struct C2Rust_Unnamed_38 {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct wait_channels {
-    pub rbh_root: *mut wait_channel,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct wait_event_item {
     pub item: *mut cmdq_item,
     pub sink: *mut events_sink,
@@ -1273,9 +1261,6 @@ pub struct C2Rust_Unnamed_40 {
     pub tqh_last: *mut *mut wait_event_item,
 }
 pub use crate::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
@@ -1309,510 +1294,31 @@ static mut wait_event_items: C2Rust_Unnamed_40 = C2Rust_Unnamed_40 {
     tqh_first: ::core::ptr::null_mut::<wait_event_item>(),
     tqh_last: ::core::ptr::null_mut::<*mut wait_event_item>(),
 };
-static mut wait_channels: wait_channels = wait_channels {
-    rbh_root: ::core::ptr::null_mut::<wait_channel>(),
-};
-unsafe extern "C" fn wait_channels_RB_NEXT(
-    mut elm: *mut wait_channel,
-) -> *mut wait_channel {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
-}
-unsafe extern "C" fn wait_channels_RB_INSERT(
-    mut head: *mut wait_channels,
-    mut elm: *mut wait_channel,
-) -> *mut wait_channel {
-    let mut tmp: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut parent: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = wait_channel_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<wait_channel>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    wait_channels_RB_INSERT_COLOR(head, elm);
-    return ::core::ptr::null_mut::<wait_channel>();
-}
-unsafe extern "C" fn wait_channels_RB_INSERT_COLOR(
-    mut head: *mut wait_channels,
-    mut elm: *mut wait_channel,
-) {
-    let mut parent: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut gparent: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut tmp: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    loop {
-        parent = (*elm).entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).entry.rbe_parent;
-        if parent == (*gparent).entry.rbe_left {
-            tmp = (*gparent).entry.rbe_right;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_right == elm {
-                    tmp = (*parent).entry.rbe_right;
-                    (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                    if !(*parent).entry.rbe_right.is_null() {
-                        (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_left = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_left;
-                (*gparent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*gparent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).entry.rbe_left;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_left == elm {
-                    tmp = (*parent).entry.rbe_left;
-                    (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                    if !(*parent).entry.rbe_left.is_null() {
-                        (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_right = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_right;
-                (*gparent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*gparent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).entry.rbe_color = RB_BLACK;
-}
-unsafe extern "C" fn wait_channels_RB_REMOVE_COLOR(
-    mut head: *mut wait_channels,
-    mut parent: *mut wait_channel,
-    mut elm: *mut wait_channel,
-) {
-    let mut tmp: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).entry.rbe_left == elm {
-            tmp = (*parent).entry.rbe_right;
-            if (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_RED;
-                tmp = (*parent).entry.rbe_right;
-                (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*parent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                tmp = (*parent).entry.rbe_right;
-            }
-            if ((*tmp).entry.rbe_left.is_null()
-                || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK)
-                && ((*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).entry.rbe_parent;
-            } else {
-                if (*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK
-                {
-                    let mut oleft: *mut wait_channel = ::core::ptr::null_mut::<
-                        wait_channel,
-                    >();
-                    oleft = (*tmp).entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).entry.rbe_color = RB_RED;
-                    oleft = (*tmp).entry.rbe_left;
-                    (*tmp).entry.rbe_left = (*oleft).entry.rbe_right;
-                    if !(*tmp).entry.rbe_left.is_null() {
-                        (*(*oleft).entry.rbe_right).entry.rbe_parent = tmp;
-                    }
-                    (*oleft).entry.rbe_parent = (*tmp).entry.rbe_parent;
-                    if !(*oleft).entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).entry.rbe_parent).entry.rbe_left {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).entry.rbe_right = tmp;
-                    (*tmp).entry.rbe_parent = oleft;
-                    !(*oleft).entry.rbe_parent.is_null();
-                    tmp = (*parent).entry.rbe_right;
-                }
-                (*tmp).entry.rbe_color = (*parent).entry.rbe_color;
-                (*parent).entry.rbe_color = RB_BLACK;
-                if !(*tmp).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).entry.rbe_right;
-                (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*parent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).entry.rbe_left;
-            if (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_RED;
-                tmp = (*parent).entry.rbe_left;
-                (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*parent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                tmp = (*parent).entry.rbe_left;
-            }
-            if ((*tmp).entry.rbe_left.is_null()
-                || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK)
-                && ((*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).entry.rbe_parent;
-            } else {
-                if (*tmp).entry.rbe_left.is_null()
-                    || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut wait_channel = ::core::ptr::null_mut::<
-                        wait_channel,
-                    >();
-                    oright = (*tmp).entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).entry.rbe_color = RB_RED;
-                    oright = (*tmp).entry.rbe_right;
-                    (*tmp).entry.rbe_right = (*oright).entry.rbe_left;
-                    if !(*tmp).entry.rbe_right.is_null() {
-                        (*(*oright).entry.rbe_left).entry.rbe_parent = tmp;
-                    }
-                    (*oright).entry.rbe_parent = (*tmp).entry.rbe_parent;
-                    if !(*oright).entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).entry.rbe_parent).entry.rbe_left {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).entry.rbe_left = tmp;
-                    (*tmp).entry.rbe_parent = oright;
-                    !(*oright).entry.rbe_parent.is_null();
-                    tmp = (*parent).entry.rbe_left;
-                }
-                (*tmp).entry.rbe_color = (*parent).entry.rbe_color;
-                (*parent).entry.rbe_color = RB_BLACK;
-                if !(*tmp).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).entry.rbe_left;
-                (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*parent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).entry.rbe_color = RB_BLACK;
+
+#[derive(Clone, Copy)]
+struct WaitName(*const ::core::ffi::c_char);
+
+impl PartialEq for WaitName {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { strcmp(self.0, other.0) == 0 }
     }
 }
-unsafe extern "C" fn wait_channels_RB_FIND(
-    mut head: *mut wait_channels,
-    mut elm: *mut wait_channel,
-) -> *mut wait_channel {
-    let mut tmp: *mut wait_channel = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = wait_channel_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
+
+impl Eq for WaitName {}
+
+impl Ord for WaitName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { strcmp(self.0, other.0) }.cmp(&0)
     }
-    return ::core::ptr::null_mut::<wait_channel>();
 }
-unsafe extern "C" fn wait_channels_RB_REMOVE(
-    mut head: *mut wait_channels,
-    mut elm: *mut wait_channel,
-) -> *mut wait_channel {
-    let mut child: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut parent: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut old: *mut wait_channel = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
+
+impl PartialOrd for WaitName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
-    if color == RB_BLACK {
-        wait_channels_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
 }
-unsafe extern "C" fn wait_channels_RB_MINMAX(
-    mut head: *mut wait_channels,
-    mut val: ::core::ffi::c_int,
-) -> *mut wait_channel {
-    let mut tmp: *mut wait_channel = (*head).rbh_root;
-    let mut parent: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
-}
-unsafe extern "C" fn wait_channel_cmp(
-    mut wc1: *mut wait_channel,
-    mut wc2: *mut wait_channel,
-) -> ::core::ffi::c_int {
-    return strcmp((*wc1).name, (*wc2).name);
-}
+
+static mut WAIT_CHANNELS: BTreeMap<WaitName, *mut wait_channel> = BTreeMap::new();
 unsafe extern "C" fn cmd_wait_for_add(
     mut name: *const ::core::ffi::c_char,
 ) -> *mut wait_channel {
@@ -1825,7 +1331,7 @@ unsafe extern "C" fn cmd_wait_for_add(
     (*wc).waiters.tqh_last = &raw mut (*wc).waiters.tqh_first;
     (*wc).lockers.tqh_first = ::core::ptr::null_mut::<wait_item>();
     (*wc).lockers.tqh_last = &raw mut (*wc).lockers.tqh_first;
-    wait_channels_RB_INSERT(&raw mut wait_channels, wc);
+    let _ = (*(&raw mut WAIT_CHANNELS)).insert(WaitName((*wc).name), wc);
     log_debug(
         b"add wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
@@ -1843,7 +1349,7 @@ unsafe extern "C" fn cmd_wait_for_remove(mut wc: *mut wait_channel) {
         b"remove wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
     );
-    wait_channels_RB_REMOVE(&raw mut wait_channels, wc);
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&WaitName((*wc).name));
     free((*wc).name as *mut ::core::ffi::c_void);
     free(wc as *mut ::core::ffi::c_void);
 }
@@ -1858,7 +1364,7 @@ unsafe extern "C" fn cmd_wait_for_remove_empty(mut wc: *mut wait_channel) {
         b"remove empty wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
     );
-    wait_channels_RB_REMOVE(&raw mut wait_channels, wc);
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&WaitName((*wc).name));
     free((*wc).name as *mut ::core::ffi::c_void);
     free(wc as *mut ::core::ffi::c_void);
 }
@@ -1883,29 +1389,13 @@ unsafe extern "C" fn cmd_wait_for_exec(
     let mut args: *mut args = cmd_get_args(self_0);
     let mut name: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     let mut wc: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut find: wait_channel = wait_channel {
-        name: name,
-        locked: 0,
-        woken: 0,
-        waiters: C2Rust_Unnamed_38 {
-            tqh_first: ::core::ptr::null_mut::<wait_item>(),
-            tqh_last: ::core::ptr::null_mut::<*mut wait_item>(),
-        },
-        lockers: C2Rust_Unnamed_36 {
-            tqh_first: ::core::ptr::null_mut::<wait_item>(),
-            tqh_last: ::core::ptr::null_mut::<*mut wait_item>(),
-        },
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<wait_channel>(),
-            rbe_right: ::core::ptr::null_mut::<wait_channel>(),
-            rbe_parent: ::core::ptr::null_mut::<wait_channel>(),
-            rbe_color: 0,
-        },
-    };
     if args_has(args, 'E' as u_char) != 0 {
         return cmd_wait_for_event(item, name, args);
     }
-    wc = wait_channels_RB_FIND(&raw mut wait_channels, &raw mut find);
+    wc = (*(&raw mut WAIT_CHANNELS))
+        .get(&WaitName(name))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut::<wait_channel>());
     if args_has(args, 'l' as u_char) != 0 {
         return cmd_wait_for_list(item, wc);
     }
@@ -1949,7 +1439,7 @@ unsafe extern "C" fn cmd_wait_for_event_print(
     }
 }
 unsafe extern "C" fn cmd_wait_for_event_cb(
-    mut name: *const ::core::ffi::c_char,
+    _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     mut item_data: *mut ::core::ffi::c_void,
 ) {
@@ -2132,7 +1622,7 @@ unsafe extern "C" fn cmd_wait_for_list(
     return cmd_retval::CMD_RETURN_NORMAL;
 }
 unsafe extern "C" fn cmd_wait_for_wake(
-    mut item: *mut cmdq_item,
+    _item: *mut cmdq_item,
     mut name: *const ::core::ffi::c_char,
     mut args: *mut args,
     mut wc: *mut wait_channel,
@@ -2191,7 +1681,7 @@ unsafe extern "C" fn cmd_wait_for_wake(
     return cmd_retval::CMD_RETURN_NORMAL;
 }
 unsafe extern "C" fn cmd_wait_for_signal(
-    mut item: *mut cmdq_item,
+    _item: *mut cmdq_item,
     mut name: *const ::core::ffi::c_char,
     mut wc: *mut wait_channel,
 ) -> cmd_retval {
@@ -2327,8 +1817,6 @@ unsafe extern "C" fn cmd_wait_for_unlock(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_wait_for_flush() {
-    let mut wc: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
-    let mut wc1: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
     let mut wi: *mut wait_item = ::core::ptr::null_mut::<wait_item>();
     let mut wi1: *mut wait_item = ::core::ptr::null_mut::<wait_item>();
     let mut wei: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
@@ -2350,13 +1838,11 @@ pub unsafe extern "C" fn cmd_wait_for_flush() {
         cmd_wait_for_event_free(wei);
         wei = wei1;
     }
-    wc = wait_channels_RB_MINMAX(&raw mut wait_channels, RB_NEGINF);
-    while !wc.is_null()
-        && {
-            wc1 = wait_channels_RB_NEXT(wc);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    let channels: Vec<*mut wait_channel> = (*(&raw mut WAIT_CHANNELS))
+        .values()
+        .copied()
+        .collect();
+    for wc in channels {
         wi = (*wc).waiters.tqh_first;
         while !wi.is_null()
             && {
@@ -2394,7 +1880,6 @@ pub unsafe extern "C" fn cmd_wait_for_flush() {
         }
         (*wc).locked = 0 as ::core::ffi::c_int;
         cmd_wait_for_remove(wc);
-        wc = wc1;
     }
 }
 unsafe extern "C" fn c2rust_run_static_initializers() {

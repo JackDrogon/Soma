@@ -84,6 +84,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
     static mut sessions: sessions;
+    unsafe fn sessions_empty() -> ::core::ffi::c_int;
     unsafe fn session_set_current(
         _: *mut session,
         _: *mut winlink,
@@ -1295,7 +1296,7 @@ pub unsafe extern "C" fn cmd_attach_session(
     >();
     let mut msgtype_0: msgtype = msgtype(0);
     let mut uid: uid_t = 0;
-    if sessions.rbh_root.is_null() {
+    if sessions_empty() != 0 {
         cmdq_error(item, b"no sessions\0".as_ptr() as *const ::core::ffi::c_char);
         return cmd_retval::CMD_RETURN_ERROR;
     }

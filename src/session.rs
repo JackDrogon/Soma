@@ -153,6 +153,9 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 use crate::libc_bindings::{free, gettimeofday, memcpy, strcmp};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 pub use crate::libc_bindings::{
     __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
     speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_0,
@@ -1290,6 +1293,40 @@ pub static mut next_session_id: u_int = 0;
 pub static mut session_groups: session_groups = session_groups {
     rbh_root: ::core::ptr::null_mut::<session_group>(),
 };
+
+#[derive(Clone, Copy)]
+struct CStrKey(*const ::core::ffi::c_char);
+
+impl PartialEq for CStrKey {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { strcmp(self.0, other.0) == 0 }
+    }
+}
+impl Eq for CStrKey {}
+impl Ord for CStrKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { strcmp(self.0, other.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for CStrKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+static mut SESSIONS: BTreeMap<CStrKey, *mut session> = BTreeMap::new();
+static mut SESSION_GROUPS: BTreeMap<CStrKey, *mut session_group> = BTreeMap::new();
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sessions_empty() -> ::core::ffi::c_int {
+    (*(&raw mut SESSIONS)).is_empty() as ::core::ffi::c_int
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sessions_clear() {
+    (*(&raw mut SESSIONS)).clear();
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_cmp(
     mut s1: *mut session,
@@ -1302,6 +1339,8 @@ pub unsafe extern "C" fn sessions_RB_INSERT_COLOR(
     mut head: *mut sessions,
     mut elm: *mut session,
 ) {
+    let _ = (head, elm);
+    return;
     let mut parent: *mut session = ::core::ptr::null_mut::<session>();
     let mut gparent: *mut session = ::core::ptr::null_mut::<session>();
     let mut tmp: *mut session = ::core::ptr::null_mut::<session>();
@@ -1425,6 +1464,8 @@ pub unsafe extern "C" fn sessions_RB_REMOVE_COLOR(
     mut parent: *mut session,
     mut elm: *mut session,
 ) {
+    let _ = (head, parent, elm);
+    return;
     let mut tmp: *mut session = ::core::ptr::null_mut::<session>();
     while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
         && elm != (*head).rbh_root
@@ -1618,222 +1659,72 @@ pub unsafe extern "C" fn sessions_RB_INSERT(
     mut head: *mut sessions,
     mut elm: *mut session,
 ) -> *mut session {
-    let mut tmp: *mut session = ::core::ptr::null_mut::<session>();
-    let mut parent: *mut session = ::core::ptr::null_mut::<session>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = session_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut SESSIONS)).entry(CStrKey((*elm).name)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<session>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    sessions_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<session>();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_FIND(
-    mut head: *mut sessions,
+    mut _head: *mut sessions,
     mut elm: *mut session,
 ) -> *mut session {
-    let mut tmp: *mut session = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = session_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<session>();
+    return (*(&raw mut SESSIONS))
+        .get(&CStrKey((*elm).name))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_NFIND(
-    mut head: *mut sessions,
+    mut _head: *mut sessions,
     mut elm: *mut session,
 ) -> *mut session {
-    let mut tmp: *mut session = (*head).rbh_root;
-    let mut res: *mut session = ::core::ptr::null_mut::<session>();
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = session_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            res = tmp;
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return res;
+    return (*(&raw mut SESSIONS))
+        .range(CStrKey((*elm).name)..)
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_REMOVE(
     mut head: *mut sessions,
     mut elm: *mut session,
 ) -> *mut session {
-    let mut child: *mut session = ::core::ptr::null_mut::<session>();
-    let mut parent: *mut session = ::core::ptr::null_mut::<session>();
-    let mut old: *mut session = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut session = ::core::ptr::null_mut::<session>();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        sessions_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
+    let _ = (*(&raw mut SESSIONS)).remove(&CStrKey((*elm).name));
+    let _ = head;
+    return elm;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_NEXT(mut elm: *mut session) -> *mut session {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut SESSIONS))
+        .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_PREV(mut elm: *mut session) -> *mut session {
-    if !(*elm).entry.rbe_left.is_null() {
-        elm = (*elm).entry.rbe_left;
-        while !(*elm).entry.rbe_right.is_null() {
-            elm = (*elm).entry.rbe_right;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut SESSIONS))
+        .range(..CStrKey((*elm).name))
+        .next_back()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sessions_RB_MINMAX(
-    mut head: *mut sessions,
+    mut _head: *mut sessions,
     mut val: ::core::ffi::c_int,
 ) -> *mut session {
-    let mut tmp: *mut session = (*head).rbh_root;
-    let mut parent: *mut session = ::core::ptr::null_mut::<session>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut SESSIONS)).values().next()
+    } else {
+        (*(&raw mut SESSIONS)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_group_cmp(
@@ -1846,68 +1737,42 @@ pub unsafe extern "C" fn session_group_cmp(
 pub unsafe extern "C" fn session_groups_RB_NEXT(
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut SESSION_GROUPS))
+        .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_NFIND(
-    mut head: *mut session_groups,
+    mut _head: *mut session_groups,
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    let mut tmp: *mut session_group = (*head).rbh_root;
-    let mut res: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = session_group_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            res = tmp;
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return res;
+    return (*(&raw mut SESSION_GROUPS))
+        .range(CStrKey((*elm).name)..)
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_MINMAX(
-    mut head: *mut session_groups,
+    mut _head: *mut session_groups,
     mut val: ::core::ffi::c_int,
 ) -> *mut session_group {
-    let mut tmp: *mut session_group = (*head).rbh_root;
-    let mut parent: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut SESSION_GROUPS)).values().next()
+    } else {
+        (*(&raw mut SESSION_GROUPS)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_INSERT_COLOR(
     mut head: *mut session_groups,
     mut elm: *mut session_group,
 ) {
+    let _ = (head, elm);
+    return;
     let mut parent: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut gparent: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut tmp: *mut session_group = ::core::ptr::null_mut::<session_group>();
@@ -2031,6 +1896,8 @@ pub unsafe extern "C" fn session_groups_RB_REMOVE_COLOR(
     mut parent: *mut session_group,
     mut elm: *mut session_group,
 ) {
+    let _ = (head, parent, elm);
+    return;
     let mut tmp: *mut session_group = ::core::ptr::null_mut::<session_group>();
     while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
         && elm != (*head).rbh_root
@@ -2228,165 +2095,43 @@ pub unsafe extern "C" fn session_groups_RB_REMOVE(
     mut head: *mut session_groups,
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    let mut child: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut parent: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut old: *mut session_group = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut session_group = ::core::ptr::null_mut::<session_group>();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        session_groups_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
+    let _ = (*(&raw mut SESSION_GROUPS)).remove(&CStrKey((*elm).name));
+    let _ = head;
+    return elm;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_INSERT(
     mut head: *mut session_groups,
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    let mut tmp: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut parent: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = session_group_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut SESSION_GROUPS)).entry(CStrKey((*elm).name)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<session_group>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    session_groups_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<session_group>();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_FIND(
-    mut head: *mut session_groups,
+    mut _head: *mut session_groups,
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    let mut tmp: *mut session_group = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = session_group_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<session_group>();
+    return (*(&raw mut SESSION_GROUPS))
+        .get(&CStrKey((*elm).name))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_groups_RB_PREV(
     mut elm: *mut session_group,
 ) -> *mut session_group {
-    if !(*elm).entry.rbe_left.is_null() {
-        elm = (*elm).entry.rbe_left;
-        while !(*elm).entry.rbe_right.is_null() {
-            elm = (*elm).entry.rbe_right;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut SESSION_GROUPS))
+        .range(..CStrKey((*elm).name))
+        .next_back()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_alive(mut s: *mut session) -> ::core::ffi::c_int {
@@ -2593,8 +2338,8 @@ pub unsafe extern "C" fn session_remove_ref(
     }
 }
 unsafe extern "C" fn session_free(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
     let mut s: *mut session = arg as *mut session;
@@ -2653,8 +2398,8 @@ pub unsafe extern "C" fn session_destroy(
     session_remove_ref(s, b"session_destroy\0".as_ptr() as *const ::core::ffi::c_char);
 }
 unsafe extern "C" fn session_lock_timer(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
+    _fd: ::core::ffi::c_int,
+    _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
     let mut s: *mut session = arg as *mut session;
@@ -2730,7 +2475,7 @@ pub unsafe extern "C" fn session_next_session(
     let mut l: *mut *mut session = ::core::ptr::null_mut::<*mut session>();
     let mut n: u_int = 0;
     let mut i: u_int = 0;
-    if sessions.rbh_root.is_null() || session_alive(s) == 0 {
+    if sessions_empty() != 0 || session_alive(s) == 0 {
         return ::core::ptr::null_mut::<session>();
     }
     l = sort_get_sessions(&raw mut n, sort_crit);
@@ -2762,7 +2507,7 @@ pub unsafe extern "C" fn session_previous_session(
     let mut l: *mut *mut session = ::core::ptr::null_mut::<*mut session>();
     let mut n: u_int = 0;
     let mut i: u_int = 0;
-    if sessions.rbh_root.is_null() || session_alive(s) == 0 {
+    if sessions_empty() != 0 || session_alive(s) == 0 {
         return ::core::ptr::null_mut::<session>();
     }
     l = sort_get_sessions(&raw mut n, sort_crit);

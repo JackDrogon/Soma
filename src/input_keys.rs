@@ -1,4 +1,5 @@
 use crate::libc_bindings::{strchr, strcspn, strlen};
+use std::collections::BTreeMap;
 
 unsafe extern "C" {
     pub type args;
@@ -3248,25 +3249,8 @@ impl utf8_state {
 pub struct input_key_entry {
     pub key: key_code,
     pub data: *const ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub rbe_left: *mut input_key_entry,
-    pub rbe_right: *mut input_key_entry,
-    pub rbe_parent: *mut input_key_entry,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_key_tree {
-    pub rbh_root: *mut input_key_entry,
 }
 pub use crate::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
@@ -3312,1072 +3296,347 @@ pub const MOUSE_PARAM_BTN_OFF: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const MOUSE_PARAM_POS_OFF: ::core::ffi::c_int = 0x21 as ::core::ffi::c_int;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-unsafe extern "C" fn input_key_tree_RB_INSERT_COLOR(
-    mut head: *mut input_key_tree,
-    mut elm: *mut input_key_entry,
-) {
-    let mut parent: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut gparent: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut tmp: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    loop {
-        parent = (*elm).entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).entry.rbe_parent;
-        if parent == (*gparent).entry.rbe_left {
-            tmp = (*gparent).entry.rbe_right;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_right == elm {
-                    tmp = (*parent).entry.rbe_right;
-                    (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                    if !(*parent).entry.rbe_right.is_null() {
-                        (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_left = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_left;
-                (*gparent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*gparent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).entry.rbe_left;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_left == elm {
-                    tmp = (*parent).entry.rbe_left;
-                    (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                    if !(*parent).entry.rbe_left.is_null() {
-                        (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_right = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_right;
-                (*gparent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*gparent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).entry.rbe_color = RB_BLACK;
-}
-unsafe extern "C" fn input_key_tree_RB_NEXT(
-    mut elm: *mut input_key_entry,
-) -> *mut input_key_entry {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
-}
-unsafe extern "C" fn input_key_tree_RB_MINMAX(
-    mut head: *mut input_key_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut input_key_entry {
-    let mut tmp: *mut input_key_entry = (*head).rbh_root;
-    let mut parent: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
-}
-unsafe extern "C" fn input_key_tree_RB_FIND(
-    mut head: *mut input_key_tree,
-    mut elm: *mut input_key_entry,
-) -> *mut input_key_entry {
-    let mut tmp: *mut input_key_entry = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = input_key_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<input_key_entry>();
-}
-unsafe extern "C" fn input_key_tree_RB_INSERT(
-    mut head: *mut input_key_tree,
-    mut elm: *mut input_key_entry,
-) -> *mut input_key_entry {
-    let mut tmp: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut parent: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = input_key_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<input_key_entry>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    input_key_tree_RB_INSERT_COLOR(head, elm);
-    return ::core::ptr::null_mut::<input_key_entry>();
-}
-#[unsafe(no_mangle)]
-pub static mut input_key_tree: input_key_tree = input_key_tree {
-    rbh_root: ::core::ptr::null_mut::<input_key_entry>(),
-};
+static mut INPUT_KEY_TREE: BTreeMap<key_code, *mut input_key_entry> = BTreeMap::new();
 static mut input_key_defaults: [input_key_entry; 85] = [
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PASTE_START.0 as key_code,
         data: b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PASTE_START.0 as key_code | KEYC_IMPLIED_META,
         data: b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PASTE_END.0 as key_code,
         data: b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PASTE_END.0 as key_code | KEYC_IMPLIED_META,
         data: b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F1.0 as key_code,
         data: b"\x1BOP\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F2.0 as key_code,
         data: b"\x1BOQ\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F3.0 as key_code,
         data: b"\x1BOR\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F4.0 as key_code,
         data: b"\x1BOS\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F5.0 as key_code,
         data: b"\x1B[15~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F6.0 as key_code,
         data: b"\x1B[17~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F7.0 as key_code,
         data: b"\x1B[18~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F8.0 as key_code,
         data: b"\x1B[19~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F9.0 as key_code,
         data: b"\x1B[20~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F10.0 as key_code,
         data: b"\x1B[21~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F11.0 as key_code,
         data: b"\x1B[23~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F12.0 as key_code,
         data: b"\x1B[24~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_IC.0 as key_code,
         data: b"\x1B[2~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_DC.0 as key_code,
         data: b"\x1B[3~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_HOME.0 as key_code,
         data: b"\x1B[1~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_END.0 as key_code,
         data: b"\x1B[4~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_NPAGE.0 as key_code,
         data: b"\x1B[6~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PPAGE.0 as key_code,
         data: b"\x1B[5~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_BTAB.0 as key_code,
         data: b"\x1B[Z\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_UP.0 as key_code | KEYC_CURSOR,
         data: b"\x1BOA\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_DOWN.0 as key_code | KEYC_CURSOR,
         data: b"\x1BOB\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_RIGHT.0 as key_code | KEYC_CURSOR,
         data: b"\x1BOC\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_LEFT.0 as key_code | KEYC_CURSOR,
         data: b"\x1BOD\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_UP.0 as key_code,
         data: b"\x1B[A\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_DOWN.0 as key_code,
         data: b"\x1B[B\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_RIGHT.0 as key_code,
         data: b"\x1B[C\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_LEFT.0 as key_code,
         data: b"\x1B[D\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SLASH.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOo\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_STAR.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOj\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_MINUS.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOm\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SEVEN.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOw\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_EIGHT.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOx\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_NINE.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOy\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_PLUS.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOk\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_FOUR.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOt\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_FIVE.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOu\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SIX.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOv\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ONE.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOq\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_TWO.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOr\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_THREE.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOs\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ENTER.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOM\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ZERO.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOp\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_PERIOD.0 as key_code | KEYC_KEYPAD,
         data: b"\x1BOn\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SLASH.0 as key_code,
         data: b"/\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_STAR.0 as key_code,
         data: b"*\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_MINUS.0 as key_code,
         data: b"-\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SEVEN.0 as key_code,
         data: b"7\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_EIGHT.0 as key_code,
         data: b"8\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_NINE.0 as key_code,
         data: b"9\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_PLUS.0 as key_code,
         data: b"+\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_FOUR.0 as key_code,
         data: b"4\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_FIVE.0 as key_code,
         data: b"5\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_SIX.0 as key_code,
         data: b"6\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ONE.0 as key_code,
         data: b"1\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_TWO.0 as key_code,
         data: b"2\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_THREE.0 as key_code,
         data: b"3\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ENTER.0 as key_code,
         data: b"\n\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_ZERO.0 as key_code,
         data: b"0\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_KP_PERIOD.0 as key_code,
         data: b".\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F1.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_P\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F2.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_Q\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F3.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_R\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F4.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_S\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F5.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[15;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F6.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[17;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F7.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[18;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F8.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[19;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F9.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[20;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F10.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[21;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F11.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[23;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_F12.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[24;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_UP.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_A\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_DOWN.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_B\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_RIGHT.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_C\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_LEFT.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_D\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_HOME.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_H\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_END.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[1;_F\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_PPAGE.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[5;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_NPAGE.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[6;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_IC.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[2;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
     input_key_entry {
         key: C2Rust_Unnamed_36::KEYC_DC.0 as key_code | KEYC_BUILD_MODIFIERS,
         data: b"\x1B[3;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
     },
 ];
 static mut input_key_modifiers: [key_code; 9] = [
@@ -4391,30 +3650,11 @@ static mut input_key_modifiers: [key_code; 9] = [
     KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
 ];
-unsafe extern "C" fn input_key_cmp(
-    mut ike1: *mut input_key_entry,
-    mut ike2: *mut input_key_entry,
-) -> ::core::ffi::c_int {
-    if (*ike1).key < (*ike2).key {
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*ike1).key > (*ike2).key {
-        return 1 as ::core::ffi::c_int;
-    }
-    return 0 as ::core::ffi::c_int;
-}
 unsafe extern "C" fn input_key_get(mut key: key_code) -> *mut input_key_entry {
-    let mut entry: input_key_entry = input_key_entry {
-        key: key,
-        data: ::core::ptr::null::<::core::ffi::c_char>(),
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_right: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<input_key_entry>(),
-            rbe_color: 0,
-        },
-    };
-    return input_key_tree_RB_FIND(&raw mut input_key_tree, &raw mut entry);
+    return (*(&raw mut INPUT_KEY_TREE))
+        .get(&key)
+        .copied()
+        .unwrap_or(::core::ptr::null_mut::<input_key_entry>());
 }
 unsafe extern "C" fn input_key_split2(mut c: u_int, mut dst: *mut u_char) -> size_t {
     if c > 0x7f as u_int {
@@ -4442,7 +3682,7 @@ pub unsafe extern "C" fn input_key_build() {
     {
         ike = (&raw mut input_key_defaults as *mut input_key_entry).offset(i as isize);
         if !(*ike).key & KEYC_BUILD_MODIFIERS != 0 {
-            input_key_tree_RB_INSERT(&raw mut input_key_tree, ike);
+            let _ = (*(&raw mut INPUT_KEY_TREE)).insert((*ike).key, ike);
         } else {
             j = 2 as u_int;
             while (j as usize)
@@ -4460,14 +3700,13 @@ pub unsafe extern "C" fn input_key_build() {
                     as *mut input_key_entry;
                 (*new).key = key | input_key_modifiers[j as usize];
                 (*new).data = data;
-                input_key_tree_RB_INSERT(&raw mut input_key_tree, new);
+                let _ = (*(&raw mut INPUT_KEY_TREE)).insert((*new).key, new);
                 j = j.wrapping_add(1);
             }
         }
         i = i.wrapping_add(1);
     }
-    ike = input_key_tree_RB_MINMAX(&raw mut input_key_tree, RB_NEGINF);
-    while !ike.is_null() {
+    for &ike in (*(&raw mut INPUT_KEY_TREE)).values() {
         log_debug(
             b"%s: 0x%llx (%s) is %s\0".as_ptr() as *const ::core::ffi::c_char,
             b"input_key_build\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4475,7 +3714,6 @@ pub unsafe extern "C" fn input_key_build() {
             key_string_lookup_key((*ike).key, 1 as ::core::ffi::c_int),
             (*ike).data,
         );
-        ike = input_key_tree_RB_NEXT(ike);
     }
 }
 #[unsafe(no_mangle)]

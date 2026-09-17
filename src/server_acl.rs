@@ -22,14 +22,15 @@ unsafe extern "C" {
     pub type format_job_tree;
     pub type control_state;
     pub type cmdq_list;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
     unsafe fn proc_get_peer_gid(_: *mut tmuxpeer) -> gid_t;
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     static mut clients: clients;
 }
-use crate::libc_bindings::{free, getgrgid, getpwuid, getuid};
+use crate::libc_bindings::{getgrgid, getpwuid, getuid};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 pub use crate::libc_bindings::{
     __gid_t, __id_t, __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short,
     __uid_t, cc_t, gid_t, group, id_t, passwd, pid_t, size_t, speed_t, tcflag_t, termios,
@@ -1102,601 +1103,87 @@ pub struct clients {
 pub struct server_acl_entry {
     pub id: id_t,
     pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut server_acl_entry,
-    pub rbe_right: *mut server_acl_entry,
-    pub rbe_parent: *mut server_acl_entry,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct server_acl_entries {
-    pub rbh_root: *mut server_acl_entry,
 }
 pub use crate::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const SERVER_ACL_READONLY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const SERVER_ACL_IS_GROUP: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-unsafe extern "C" fn server_acl_cmp(
-    mut entry1: *mut server_acl_entry,
-    mut entry2: *mut server_acl_entry,
-) -> ::core::ffi::c_int {
-    if ((*entry1).flags ^ (*entry2).flags) & SERVER_ACL_IS_GROUP != 0 {
-        if (*entry1).flags & SERVER_ACL_IS_GROUP != 0 {
-            return 1 as ::core::ffi::c_int;
-        }
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*entry1).id < (*entry2).id {
-        return -1 as ::core::ffi::c_int;
-    }
-    return ((*entry1).id > (*entry2).id) as ::core::ffi::c_int;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ServerAclKey {
+    is_group: bool,
+    id: id_t,
 }
-#[unsafe(no_mangle)]
-pub static mut server_acl_entries: server_acl_entries = server_acl_entries {
-    rbh_root: ::core::ptr::null_mut::<server_acl_entry>(),
-};
-unsafe extern "C" fn server_acl_entries_RB_FIND(
-    mut head: *mut server_acl_entries,
-    mut elm: *mut server_acl_entry,
-) -> *mut server_acl_entry {
-    let mut tmp: *mut server_acl_entry = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = server_acl_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<server_acl_entry>();
-}
-unsafe extern "C" fn server_acl_entries_RB_MINMAX(
-    mut head: *mut server_acl_entries,
-    mut val: ::core::ffi::c_int,
-) -> *mut server_acl_entry {
-    let mut tmp: *mut server_acl_entry = (*head).rbh_root;
-    let mut parent: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
-}
-unsafe extern "C" fn server_acl_entries_RB_INSERT(
-    mut head: *mut server_acl_entries,
-    mut elm: *mut server_acl_entry,
-) -> *mut server_acl_entry {
-    let mut tmp: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut parent: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = server_acl_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<server_acl_entry>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    server_acl_entries_RB_INSERT_COLOR(head, elm);
-    return ::core::ptr::null_mut::<server_acl_entry>();
-}
-unsafe extern "C" fn server_acl_entries_RB_INSERT_COLOR(
-    mut head: *mut server_acl_entries,
-    mut elm: *mut server_acl_entry,
-) {
-    let mut parent: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut gparent: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut tmp: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    loop {
-        parent = (*elm).entry.rbe_parent;
-        if !(!parent.is_null() && (*parent).entry.rbe_color == RB_RED) {
-            break;
-        }
-        gparent = (*parent).entry.rbe_parent;
-        if parent == (*gparent).entry.rbe_left {
-            tmp = (*gparent).entry.rbe_right;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_right == elm {
-                    tmp = (*parent).entry.rbe_right;
-                    (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                    if !(*parent).entry.rbe_right.is_null() {
-                        (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_left = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_left;
-                (*gparent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*gparent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        } else {
-            tmp = (*gparent).entry.rbe_left;
-            if !tmp.is_null() && (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                elm = gparent;
-            } else {
-                if (*parent).entry.rbe_left == elm {
-                    tmp = (*parent).entry.rbe_left;
-                    (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                    if !(*parent).entry.rbe_left.is_null() {
-                        (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                    }
-                    (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                    if !(*tmp).entry.rbe_parent.is_null() {
-                        if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                            (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                        } else {
-                            (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                        }
-                    } else {
-                        (*head).rbh_root = tmp;
-                    }
-                    (*tmp).entry.rbe_right = parent;
-                    (*parent).entry.rbe_parent = tmp;
-                    !(*tmp).entry.rbe_parent.is_null();
-                    tmp = parent;
-                    parent = elm;
-                    elm = tmp;
-                }
-                (*parent).entry.rbe_color = RB_BLACK;
-                (*gparent).entry.rbe_color = RB_RED;
-                tmp = (*gparent).entry.rbe_right;
-                (*gparent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*gparent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = gparent;
-                }
-                (*tmp).entry.rbe_parent = (*gparent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if gparent == (*(*gparent).entry.rbe_parent).entry.rbe_left {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*gparent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = gparent;
-                (*gparent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-            }
-        }
-    }
-    (*(*head).rbh_root).entry.rbe_color = RB_BLACK;
-}
-unsafe extern "C" fn server_acl_entries_RB_NEXT(
-    mut elm: *mut server_acl_entry,
-) -> *mut server_acl_entry {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
-}
-unsafe extern "C" fn server_acl_entries_RB_REMOVE(
-    mut head: *mut server_acl_entries,
-    mut elm: *mut server_acl_entry,
-) -> *mut server_acl_entry {
-    let mut child: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut parent: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut old: *mut server_acl_entry = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut server_acl_entry = ::core::ptr::null_mut::<
-                server_acl_entry,
-            >();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        server_acl_entries_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
-}
-unsafe extern "C" fn server_acl_entries_RB_REMOVE_COLOR(
-    mut head: *mut server_acl_entries,
-    mut parent: *mut server_acl_entry,
-    mut elm: *mut server_acl_entry,
-) {
-    let mut tmp: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
-        && elm != (*head).rbh_root
-    {
-        if (*parent).entry.rbe_left == elm {
-            tmp = (*parent).entry.rbe_right;
-            if (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_RED;
-                tmp = (*parent).entry.rbe_right;
-                (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*parent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                tmp = (*parent).entry.rbe_right;
-            }
-            if ((*tmp).entry.rbe_left.is_null()
-                || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK)
-                && ((*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).entry.rbe_parent;
-            } else {
-                if (*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK
-                {
-                    let mut oleft: *mut server_acl_entry = ::core::ptr::null_mut::<
-                        server_acl_entry,
-                    >();
-                    oleft = (*tmp).entry.rbe_left;
-                    if !oleft.is_null() {
-                        (*oleft).entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).entry.rbe_color = RB_RED;
-                    oleft = (*tmp).entry.rbe_left;
-                    (*tmp).entry.rbe_left = (*oleft).entry.rbe_right;
-                    if !(*tmp).entry.rbe_left.is_null() {
-                        (*(*oleft).entry.rbe_right).entry.rbe_parent = tmp;
-                    }
-                    (*oleft).entry.rbe_parent = (*tmp).entry.rbe_parent;
-                    if !(*oleft).entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).entry.rbe_parent).entry.rbe_left {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_left = oleft;
-                        } else {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_right = oleft;
-                        }
-                    } else {
-                        (*head).rbh_root = oleft;
-                    }
-                    (*oleft).entry.rbe_right = tmp;
-                    (*tmp).entry.rbe_parent = oleft;
-                    !(*oleft).entry.rbe_parent.is_null();
-                    tmp = (*parent).entry.rbe_right;
-                }
-                (*tmp).entry.rbe_color = (*parent).entry.rbe_color;
-                (*parent).entry.rbe_color = RB_BLACK;
-                if !(*tmp).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).entry.rbe_right;
-                (*parent).entry.rbe_right = (*tmp).entry.rbe_left;
-                if !(*parent).entry.rbe_right.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_left = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        } else {
-            tmp = (*parent).entry.rbe_left;
-            if (*tmp).entry.rbe_color == RB_RED {
-                (*tmp).entry.rbe_color = RB_BLACK;
-                (*parent).entry.rbe_color = RB_RED;
-                tmp = (*parent).entry.rbe_left;
-                (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*parent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                tmp = (*parent).entry.rbe_left;
-            }
-            if ((*tmp).entry.rbe_left.is_null()
-                || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK)
-                && ((*tmp).entry.rbe_right.is_null()
-                    || (*(*tmp).entry.rbe_right).entry.rbe_color == RB_BLACK)
-            {
-                (*tmp).entry.rbe_color = RB_RED;
-                elm = parent;
-                parent = (*elm).entry.rbe_parent;
-            } else {
-                if (*tmp).entry.rbe_left.is_null()
-                    || (*(*tmp).entry.rbe_left).entry.rbe_color == RB_BLACK
-                {
-                    let mut oright: *mut server_acl_entry = ::core::ptr::null_mut::<
-                        server_acl_entry,
-                    >();
-                    oright = (*tmp).entry.rbe_right;
-                    if !oright.is_null() {
-                        (*oright).entry.rbe_color = RB_BLACK;
-                    }
-                    (*tmp).entry.rbe_color = RB_RED;
-                    oright = (*tmp).entry.rbe_right;
-                    (*tmp).entry.rbe_right = (*oright).entry.rbe_left;
-                    if !(*tmp).entry.rbe_right.is_null() {
-                        (*(*oright).entry.rbe_left).entry.rbe_parent = tmp;
-                    }
-                    (*oright).entry.rbe_parent = (*tmp).entry.rbe_parent;
-                    if !(*oright).entry.rbe_parent.is_null() {
-                        if tmp == (*(*tmp).entry.rbe_parent).entry.rbe_left {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_left = oright;
-                        } else {
-                            (*(*tmp).entry.rbe_parent).entry.rbe_right = oright;
-                        }
-                    } else {
-                        (*head).rbh_root = oright;
-                    }
-                    (*oright).entry.rbe_left = tmp;
-                    (*tmp).entry.rbe_parent = oright;
-                    !(*oright).entry.rbe_parent.is_null();
-                    tmp = (*parent).entry.rbe_left;
-                }
-                (*tmp).entry.rbe_color = (*parent).entry.rbe_color;
-                (*parent).entry.rbe_color = RB_BLACK;
-                if !(*tmp).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_left).entry.rbe_color = RB_BLACK;
-                }
-                tmp = (*parent).entry.rbe_left;
-                (*parent).entry.rbe_left = (*tmp).entry.rbe_right;
-                if !(*parent).entry.rbe_left.is_null() {
-                    (*(*tmp).entry.rbe_right).entry.rbe_parent = parent;
-                }
-                (*tmp).entry.rbe_parent = (*parent).entry.rbe_parent;
-                if !(*tmp).entry.rbe_parent.is_null() {
-                    if parent == (*(*parent).entry.rbe_parent).entry.rbe_left {
-                        (*(*parent).entry.rbe_parent).entry.rbe_left = tmp;
-                    } else {
-                        (*(*parent).entry.rbe_parent).entry.rbe_right = tmp;
-                    }
-                } else {
-                    (*head).rbh_root = tmp;
-                }
-                (*tmp).entry.rbe_right = parent;
-                (*parent).entry.rbe_parent = tmp;
-                !(*tmp).entry.rbe_parent.is_null();
-                elm = (*head).rbh_root;
-                break;
-            }
-        }
-    }
-    if !elm.is_null() {
-        (*elm).entry.rbe_color = RB_BLACK;
+
+fn server_acl_key(id: id_t, flags: ::core::ffi::c_int) -> ServerAclKey {
+    ServerAclKey {
+        is_group: flags & SERVER_ACL_IS_GROUP != 0,
+        id,
     }
 }
-unsafe extern "C" fn server_acl_entry_find(
-    mut id: id_t,
-    mut flags: ::core::ffi::c_int,
-) -> *mut server_acl_entry {
-    let mut find: server_acl_entry = server_acl_entry {
-        id: id,
-        flags: flags & SERVER_ACL_IS_GROUP,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<server_acl_entry>(),
-            rbe_right: ::core::ptr::null_mut::<server_acl_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<server_acl_entry>(),
-            rbe_color: 0,
-        },
-    };
-    return server_acl_entries_RB_FIND(&raw mut server_acl_entries, &raw mut find);
+
+type ServerAclMap = BTreeMap<ServerAclKey, Arc<Mutex<server_acl_entry>>>;
+
+static SERVER_ACL_ENTRIES: Mutex<ServerAclMap> = Mutex::new(BTreeMap::new());
+
+fn server_acl_map() -> MutexGuard<'static, ServerAclMap> {
+    SERVER_ACL_ENTRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-unsafe extern "C" fn server_acl_check(mut c: *mut client) -> *mut server_acl_entry {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut uid: uid_t = 0;
-    let mut gid: gid_t = 0;
-    uid = proc_get_peer_uid((*c).peer);
+
+fn server_acl_lock_entry(entry: &Mutex<server_acl_entry>) -> MutexGuard<'_, server_acl_entry> {
+    entry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn server_acl_entry_find(
+    id: id_t,
+    flags: ::core::ffi::c_int,
+) -> Option<Arc<Mutex<server_acl_entry>>> {
+    server_acl_map()
+        .get(&server_acl_key(id, flags))
+        .cloned()
+}
+unsafe fn server_acl_check(c: *mut client) -> Option<Arc<Mutex<server_acl_entry>>> {
+    let uid = proc_get_peer_uid((*c).peer);
     if uid == -1 as ::core::ffi::c_int as uid_t {
-        return ::core::ptr::null_mut::<server_acl_entry>();
+        return None;
     }
-    entry = server_acl_entry_find(uid, 0 as ::core::ffi::c_int);
-    if !entry.is_null() {
-        return entry;
+    if let Some(entry) = server_acl_entry_find(uid, 0 as ::core::ffi::c_int) {
+        return Some(entry);
     }
-    gid = proc_get_peer_gid((*c).peer);
+    let gid = proc_get_peer_gid((*c).peer);
     if gid == -1 as ::core::ffi::c_int as gid_t {
-        return ::core::ptr::null_mut::<server_acl_entry>();
+        return None;
     }
-    return server_acl_entry_find(gid, SERVER_ACL_IS_GROUP);
+    server_acl_entry_find(gid, SERVER_ACL_IS_GROUP)
 }
-unsafe extern "C" fn server_acl_update() {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    c = clients.tqh_first;
+unsafe fn server_acl_update() {
+    let mut c = clients.tqh_first;
     while !c.is_null() {
-        entry = server_acl_check(c);
-        if entry.is_null() {
-            (*c).exit_message = xstrdup(
-                b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            (*c).flags |= CLIENT_EXIT as uint64_t;
-        } else if (*entry).flags & SERVER_ACL_READONLY != 0 {
-            (*c).flags |= CLIENT_READONLY as uint64_t;
-        } else {
-            (*c).flags &= !CLIENT_READONLY as uint64_t;
+        match server_acl_check(c) {
+            None => {
+                (*c).exit_message = xstrdup(
+                    b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+                (*c).flags |= CLIENT_EXIT as uint64_t;
+            }
+            Some(entry) => {
+                if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
+                    (*c).flags |= CLIENT_READONLY as uint64_t;
+                } else {
+                    (*c).flags &= !CLIENT_READONLY as uint64_t;
+                }
+            }
         }
         c = (*c).entry.tqe_next;
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_init() {
-    server_acl_entries.rbh_root = ::core::ptr::null_mut::<server_acl_entry>();
     if getuid() != 0 as __uid_t {
         server_acl_allow(0 as id_t, 0 as ::core::ffi::c_int);
     }
@@ -1707,25 +1194,26 @@ pub unsafe extern "C" fn server_acl_find(
     mut id: id_t,
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    return !server_acl_entry_find(id, flags).is_null() as ::core::ffi::c_int;
+    return server_acl_entry_find(id, flags).is_some() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
-    let mut r#loop: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
     let mut gr: *mut group = ::core::ptr::null_mut::<group>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
         ::core::ffi::c_char,
     >();
     let mut r#type: ::core::ffi::c_char = 0;
-    r#loop = server_acl_entries_RB_MINMAX(&raw mut server_acl_entries, RB_NEGINF);
-    while !r#loop.is_null() {
+    let entries: Vec<Arc<Mutex<server_acl_entry>>> =
+        server_acl_map().values().cloned().collect();
+    for entry in entries {
+        let r#loop = server_acl_lock_entry(&entry);
         's_14: {
-            if !(*r#loop).flags & SERVER_ACL_IS_GROUP != 0 {
-                if (*r#loop).id == 0 as id_t {
+            if !r#loop.flags & SERVER_ACL_IS_GROUP != 0 {
+                if r#loop.id == 0 as id_t {
                     break 's_14;
                 } else {
-                    pw = getpwuid((*r#loop).id);
+                    pw = getpwuid(r#loop.id);
                     if !pw.is_null() {
                         name = (*pw).pw_name;
                     } else {
@@ -1734,7 +1222,7 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
                     r#type = 'U' as ::core::ffi::c_char;
                 }
             } else {
-                gr = getgrgid((*r#loop).id);
+                gr = getgrgid(r#loop.id);
                 if !gr.is_null() {
                     name = (*gr).gr_name;
                 } else {
@@ -1742,7 +1230,7 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
                 }
                 r#type = 'G' as ::core::ffi::c_char;
             }
-            if (*r#loop).flags & SERVER_ACL_READONLY != 0 {
+            if r#loop.flags & SERVER_ACL_READONLY != 0 {
                 cmdq_print(
                     item,
                     b"%s (%c,R)\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1758,28 +1246,24 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
                 );
             }
         }
-        r#loop = server_acl_entries_RB_NEXT(r#loop);
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_allow(mut id: id_t, mut flags: ::core::ffi::c_int) {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    entry = server_acl_entry_find(id, flags);
-    if entry.is_null() {
-        entry = xcalloc(1 as size_t, ::core::mem::size_of::<server_acl_entry>())
-            as *mut server_acl_entry;
-        (*entry).id = id;
-        (*entry).flags = flags & SERVER_ACL_IS_GROUP;
-        server_acl_entries_RB_INSERT(&raw mut server_acl_entries, entry);
-    }
+    let key = server_acl_key(id, flags);
+    let _ = server_acl_map().entry(key).or_insert_with(|| {
+        Arc::new(Mutex::new(server_acl_entry {
+            id,
+            flags: flags & SERVER_ACL_IS_GROUP,
+        }))
+    });
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_deny(mut id: id_t, mut flags: ::core::ffi::c_int) {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    entry = server_acl_entry_find(id, flags);
-    if !entry.is_null() {
-        server_acl_entries_RB_REMOVE(&raw mut server_acl_entries, entry);
-        free(entry as *mut ::core::ffi::c_void);
+    if server_acl_map()
+        .remove(&server_acl_key(id, flags))
+        .is_some()
+    {
         server_acl_update();
     }
 }
@@ -1788,12 +1272,10 @@ pub unsafe extern "C" fn server_acl_allow_write(
     mut id: id_t,
     mut flags: ::core::ffi::c_int,
 ) {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    entry = server_acl_entry_find(id, flags);
-    if entry.is_null() {
+    let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
-    }
-    (*entry).flags &= !SERVER_ACL_READONLY;
+    };
+    server_acl_lock_entry(&entry).flags &= !SERVER_ACL_READONLY;
     server_acl_update();
 }
 #[unsafe(no_mangle)]
@@ -1801,22 +1283,18 @@ pub unsafe extern "C" fn server_acl_deny_write(
     mut id: id_t,
     mut flags: ::core::ffi::c_int,
 ) {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    entry = server_acl_entry_find(id, flags);
-    if entry.is_null() {
+    let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
-    }
-    (*entry).flags |= SERVER_ACL_READONLY;
+    };
+    server_acl_lock_entry(&entry).flags |= SERVER_ACL_READONLY;
     server_acl_update();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_join(mut c: *mut client) -> ::core::ffi::c_int {
-    let mut entry: *mut server_acl_entry = ::core::ptr::null_mut::<server_acl_entry>();
-    entry = server_acl_check(c);
-    if entry.is_null() {
+    let Some(entry) = server_acl_check(c) else {
         return 0 as ::core::ffi::c_int;
-    }
-    if (*entry).flags & SERVER_ACL_READONLY != 0 {
+    };
+    if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
         (*c).flags |= CLIENT_READONLY as uint64_t;
     }
     return 1 as ::core::ffi::c_int;

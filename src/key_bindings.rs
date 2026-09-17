@@ -1,4 +1,7 @@
 use crate::libc_bindings::{free, strcmp};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 unsafe extern "C" {
     pub type args;
@@ -1679,29 +1682,18 @@ unsafe extern "C" fn key_bindings_RB_FIND(
     return ::core::ptr::null_mut::<key_binding>();
 }
 unsafe extern "C" fn key_tables_RB_NEXT(mut elm: *mut key_table) -> *mut key_table {
-    if !(*elm).entry.rbe_right.is_null() {
-        elm = (*elm).entry.rbe_right;
-        while !(*elm).entry.rbe_left.is_null() {
-            elm = (*elm).entry.rbe_left;
-        }
-    } else if !(*elm).entry.rbe_parent.is_null()
-        && elm == (*(*elm).entry.rbe_parent).entry.rbe_left
-    {
-        elm = (*elm).entry.rbe_parent;
-    } else {
-        while !(*elm).entry.rbe_parent.is_null()
-            && elm == (*(*elm).entry.rbe_parent).entry.rbe_right
-        {
-            elm = (*elm).entry.rbe_parent;
-        }
-        elm = (*elm).entry.rbe_parent;
-    }
-    return elm;
+    return (*(&raw mut KEY_TABLES))
+        .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
+        .next()
+        .map(|(_, ptr)| *ptr)
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn key_tables_RB_INSERT_COLOR(
     mut head: *mut key_tables,
     mut elm: *mut key_table,
 ) {
+    let _ = (head, elm);
+    return;
     let mut parent: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut gparent: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut tmp: *mut key_table = ::core::ptr::null_mut::<key_table>();
@@ -1820,149 +1812,42 @@ unsafe extern "C" fn key_tables_RB_INSERT_COLOR(
     (*(*head).rbh_root).entry.rbe_color = RB_BLACK;
 }
 unsafe extern "C" fn key_tables_RB_FIND(
-    mut head: *mut key_tables,
+    mut _head: *mut key_tables,
     mut elm: *mut key_table,
 ) -> *mut key_table {
-    let mut tmp: *mut key_table = (*head).rbh_root;
-    let mut comp: ::core::ffi::c_int = 0;
-    while !tmp.is_null() {
-        comp = key_table_cmp(elm, tmp);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
-        }
-    }
-    return ::core::ptr::null_mut::<key_table>();
+    return (*(&raw mut KEY_TABLES))
+        .get(&CStrKey((*elm).name))
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn key_tables_RB_INSERT(
     mut head: *mut key_tables,
     mut elm: *mut key_table,
 ) -> *mut key_table {
-    let mut tmp: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut parent: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut comp: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    tmp = (*head).rbh_root;
-    while !tmp.is_null() {
-        parent = tmp;
-        comp = key_table_cmp(elm, parent);
-        if comp < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else if comp > 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_right;
-        } else {
-            return tmp
+    match (*(&raw mut KEY_TABLES)).entry(CStrKey((*elm).name)) {
+        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(elm);
         }
     }
-    (*elm).entry.rbe_parent = parent;
-    (*elm).entry.rbe_right = ::core::ptr::null_mut::<key_table>();
-    (*elm).entry.rbe_left = (*elm).entry.rbe_right;
-    (*elm).entry.rbe_color = RB_RED;
-    if !parent.is_null() {
-        if comp < 0 as ::core::ffi::c_int {
-            (*parent).entry.rbe_left = elm;
-        } else {
-            (*parent).entry.rbe_right = elm;
-        }
-    } else {
-        (*head).rbh_root = elm;
-    }
-    key_tables_RB_INSERT_COLOR(head, elm);
+    let _ = head;
     return ::core::ptr::null_mut::<key_table>();
 }
 unsafe extern "C" fn key_tables_RB_REMOVE(
     mut head: *mut key_tables,
     mut elm: *mut key_table,
 ) -> *mut key_table {
-    let mut child: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut parent: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut old: *mut key_table = elm;
-    let mut color: ::core::ffi::c_int = 0;
-    '_color: {
-        if (*elm).entry.rbe_left.is_null() {
-            child = (*elm).entry.rbe_right;
-        } else if (*elm).entry.rbe_right.is_null() {
-            child = (*elm).entry.rbe_left;
-        } else {
-            let mut left: *mut key_table = ::core::ptr::null_mut::<key_table>();
-            elm = (*elm).entry.rbe_right;
-            loop {
-                left = (*elm).entry.rbe_left;
-                if left.is_null() {
-                    break;
-                }
-                elm = left;
-            }
-            child = (*elm).entry.rbe_right;
-            parent = (*elm).entry.rbe_parent;
-            color = (*elm).entry.rbe_color;
-            if !child.is_null() {
-                (*child).entry.rbe_parent = parent;
-            }
-            if !parent.is_null() {
-                if (*parent).entry.rbe_left == elm {
-                    (*parent).entry.rbe_left = child;
-                } else {
-                    (*parent).entry.rbe_right = child;
-                }
-            } else {
-                (*head).rbh_root = child;
-            }
-            if (*elm).entry.rbe_parent == old {
-                parent = elm;
-            }
-            (*elm).entry = (*old).entry;
-            if !(*old).entry.rbe_parent.is_null() {
-                if (*(*old).entry.rbe_parent).entry.rbe_left == old {
-                    (*(*old).entry.rbe_parent).entry.rbe_left = elm;
-                } else {
-                    (*(*old).entry.rbe_parent).entry.rbe_right = elm;
-                }
-            } else {
-                (*head).rbh_root = elm;
-            }
-            (*(*old).entry.rbe_left).entry.rbe_parent = elm;
-            if !(*old).entry.rbe_right.is_null() {
-                (*(*old).entry.rbe_right).entry.rbe_parent = elm;
-            }
-            if !parent.is_null() {
-                left = parent;
-                loop {
-                    left = (*left).entry.rbe_parent;
-                    if left.is_null() {
-                        break;
-                    }
-                }
-            }
-            break '_color;
-        }
-        parent = (*elm).entry.rbe_parent;
-        color = (*elm).entry.rbe_color;
-        if !child.is_null() {
-            (*child).entry.rbe_parent = parent;
-        }
-        if !parent.is_null() {
-            if (*parent).entry.rbe_left == elm {
-                (*parent).entry.rbe_left = child;
-            } else {
-                (*parent).entry.rbe_right = child;
-            }
-        } else {
-            (*head).rbh_root = child;
-        }
-    }
-    if color == RB_BLACK {
-        key_tables_RB_REMOVE_COLOR(head, parent, child);
-    }
-    return old;
+    let _ = (*(&raw mut KEY_TABLES)).remove(&CStrKey((*elm).name));
+    let _ = head;
+    return elm;
 }
 unsafe extern "C" fn key_tables_RB_REMOVE_COLOR(
     mut head: *mut key_tables,
     mut parent: *mut key_table,
     mut elm: *mut key_table,
 ) {
+    let _ = (head, parent, elm);
+    return;
     let mut tmp: *mut key_table = ::core::ptr::null_mut::<key_table>();
     while (elm.is_null() || (*elm).entry.rbe_color == RB_BLACK)
         && elm != (*head).rbh_root
@@ -2154,24 +2039,44 @@ unsafe extern "C" fn key_tables_RB_REMOVE_COLOR(
     }
 }
 unsafe extern "C" fn key_tables_RB_MINMAX(
-    mut head: *mut key_tables,
+    mut _head: *mut key_tables,
     mut val: ::core::ffi::c_int,
 ) -> *mut key_table {
-    let mut tmp: *mut key_table = (*head).rbh_root;
-    let mut parent: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    while !tmp.is_null() {
-        parent = tmp;
-        if val < 0 as ::core::ffi::c_int {
-            tmp = (*tmp).entry.rbe_left;
-        } else {
-            tmp = (*tmp).entry.rbe_right;
-        }
-    }
-    return parent;
+    let ptr = if val < 0 as ::core::ffi::c_int {
+        (*(&raw mut KEY_TABLES)).values().next()
+    } else {
+        (*(&raw mut KEY_TABLES)).values().next_back()
+    };
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 static mut key_tables: key_tables = key_tables {
     rbh_root: ::core::ptr::null_mut::<key_table>(),
 };
+
+#[derive(Clone, Copy)]
+struct CStrKey(*const ::core::ffi::c_char);
+
+impl PartialEq for CStrKey {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { strcmp(self.0, other.0) == 0 }
+    }
+}
+impl Eq for CStrKey {}
+impl Ord for CStrKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { strcmp(self.0, other.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for CStrKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+static mut KEY_TABLES: BTreeMap<CStrKey, *mut key_table> = BTreeMap::new();
+
+
+
 unsafe extern "C" fn key_table_cmp(
     mut table1: *mut key_table,
     mut table2: *mut key_table,
@@ -2324,7 +2229,7 @@ pub unsafe extern "C" fn key_bindings_first(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_next(
-    mut table: *mut key_table,
+    _table: *mut key_table,
     mut bd: *mut key_binding,
 ) -> *mut key_binding {
     return key_bindings_RB_NEXT(bd);
@@ -2488,8 +2393,8 @@ pub unsafe extern "C" fn key_bindings_reset_table(mut name: *const ::core::ffi::
     }
 }
 unsafe extern "C" fn key_bindings_init_done(
-    mut item: *mut cmdq_item,
-    mut data: *mut ::core::ffi::c_void,
+    _item: *mut cmdq_item,
+    _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
@@ -3176,7 +3081,7 @@ pub unsafe extern "C" fn key_bindings_init() {
 }
 unsafe extern "C" fn key_bindings_read_only(
     mut item: *mut cmdq_item,
-    mut data: *mut ::core::ffi::c_void,
+    _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
     cmdq_error(item, b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char);
     return cmd_retval::CMD_RETURN_ERROR;
