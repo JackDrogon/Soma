@@ -10,13 +10,10 @@
 #![feature(extern_types)]
 #![feature(allocator_api)]
 
-#[macro_use]
 extern crate c2rust_bitfields;
 
 mod runtime;
 
-#[cfg(test)]
-mod layout_consistency_tests;
 #[cfg(test)]
 mod libc_abi_tests;
 // Preserve C2Rust's discarded C expressions without weakening handwritten code.

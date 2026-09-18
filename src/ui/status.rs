@@ -1,7 +1,10 @@
 use crate::runtime::backend::soma_event_release as event_release;
+pub use crate::src::ui::prompt::{
+    prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
+};
 pub use crate::src::command::cmd_find::cmd_find_state;
 pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
+    grid, grid_cell,
     utf8_data,
 };
 use crate::src::terminal::grid::{grid_cells_equal, grid_compare};
@@ -9,50 +12,39 @@ pub use crate::src::terminal::screen::{
     hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
+pub use crate::src::terminal::screen_write::screen_write_ctx;
 use crate::src::terminal::screen::{screen_free, screen_init, screen_resize};
 pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, clients, input_requests,
-    key_event, mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb, prompt,
+    client, clients, mouse_event, prompt,
 };
 use crate::src::app::server_client::server_client_clear_overlay;
 pub use crate::src::mux::session::{options, session};
 pub use crate::src::terminal::style::{
-    format_tree, style, style_align, style_default_type, style_line_entry, style_list,
-    style_range, style_range_type, style_ranges,
+    format_tree, style, style_align, style_line_entry,
+    style_range, style_ranges,
 };
 use crate::src::terminal::style::{
     style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
 pub use crate::src::terminal::tty::{
-    tty, tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx, tty_term,
+    tty, tty_ctx,
 };
 pub use crate::src::mux::window::{
-    colour_palette, layout_cell, layout_cells, layout_geometry, layout_type, visible_range,
-    visible_ranges, winlink, winlink_stack, winlinks, window, window_pane, window_pane_offset,
-    window_pane_resize, window_pane_resizes, window_panes,
+    winlink, window_pane,
 };
 
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::{cmd_retval, cmds};
+
+
+pub use crate::src::config::options::options_entry;
+
+pub use crate::src::config::options::options_array_item;
+
+pub use crate::src::terminal::screen_write::screen_write_citem;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type environ;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type options_array_item;
-    pub type options_entry;
-    pub type screen_write_citem;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -198,12 +190,10 @@ unsafe extern "C" {
 }
 use crate::src::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
 pub use crate::src::platform::libc_bindings::{
-    __builtin_va_list, __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short,
-    __va_list_tag, cc_t, pid_t, size_t, speed_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed, time_t,
-    timeval, u_char, u_int, u_short, uint8_t, uint64_t, va_list,
+    __suseconds_t, __time_t, size_t,
+    timeval, u_char, u_int, uint64_t,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
+pub use crate::runtime::event;
 pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -381,18 +371,6 @@ pub struct status_line {
     pub prompt_cx: u_int,
     pub style: grid_cell,
     pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen_write_ctx {
-    pub wp: *mut window_pane,
-    pub s: *mut screen,
-    pub flags: ::core::ffi::c_int,
-    pub init_ctx_cb: screen_write_init_ctx_cb,
-    pub arg: *mut ::core::ffi::c_void,
-    pub item: *mut screen_write_citem,
-    pub scrolled: u_int,
-    pub bg: u_int,
 }
 pub type screen_write_init_ctx_cb = Option<
     unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
@@ -2474,42 +2452,9 @@ impl C2Rust_Unnamed_38 {
     pub const KEYC_TRIPLECLICK10_CONTROL9: Self = Self(51539610131);
     pub const KEYC_TRIPLECLICK11_CONTROL9: Self = Self(51539610387);
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_retval(pub ::core::ffi::c_int);
-impl cmd_retval {
-    pub const CMD_RETURN_ERROR: Self = Self(-1);
-    pub const CMD_RETURN_NORMAL: Self = Self(0);
-    pub const CMD_RETURN_WAIT: Self = Self(1);
-    pub const CMD_RETURN_STOP: Self = Self(2);
-}
 pub type cmdq_cb = Option<
     unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
 >;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_type(pub ::core::ffi::c_uint);
-impl prompt_type {
-    pub const PROMPT_TYPE_COMMAND: Self = Self(0);
-    pub const PROMPT_TYPE_SEARCH: Self = Self(1);
-    pub const PROMPT_TYPE_INVALID: Self = Self(255);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_result(pub ::core::ffi::c_uint);
-impl prompt_result {
-    pub const PROMPT_CONTINUE: Self = Self(0);
-    pub const PROMPT_CLOSE: Self = Self(1);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_key_result(pub ::core::ffi::c_uint);
-impl prompt_key_result {
-    pub const PROMPT_KEY_NOT_HANDLED: Self = Self(0);
-    pub const PROMPT_KEY_HANDLED: Self = Self(1);
-    pub const PROMPT_KEY_CLOSE: Self = Self(2);
-    pub const PROMPT_KEY_MOVE: Self = Self(3);
-}
 pub type prompt_input_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -2526,40 +2471,6 @@ pub type status_prompt_input_cb = Option<
     ) -> prompt_result,
 >;
 pub type prompt_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct prompt_create_data {
-    pub fs: *mut cmd_find_state,
-    pub prompt: *const ::core::ffi::c_char,
-    pub input: *const ::core::ffi::c_char,
-    pub r#type: prompt_type,
-    pub flags: ::core::ffi::c_int,
-    pub style: grid_cell,
-    pub command_style: grid_cell,
-    pub style_str: *const ::core::ffi::c_char,
-    pub command_style_str: *const ::core::ffi::c_char,
-    pub cstyle: screen_cursor_style,
-    pub command_cstyle: screen_cursor_style,
-    pub ccolour: ::core::ffi::c_int,
-    pub command_ccolour: ::core::ffi::c_int,
-    pub cmode: ::core::ffi::c_int,
-    pub command_cmode: ::core::ffi::c_int,
-    pub message_format: *const ::core::ffi::c_char,
-    pub keys: ::core::ffi::c_int,
-    pub word_separators: *const ::core::ffi::c_char,
-    pub inputcb: prompt_input_cb,
-    pub freecb: prompt_free_cb,
-    pub data: *mut ::core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct prompt_draw_data {
-    pub ctx: *mut screen_write_ctx,
-    pub cursor_x: *mut u_int,
-    pub area_x: u_int,
-    pub area_width: u_int,
-    pub prompt_line: u_int,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct options_array {
@@ -2582,7 +2493,6 @@ pub struct status_prompt_data {
     pub freecb: prompt_free_cb,
     pub data: *mut ::core::ffi::c_void,
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff

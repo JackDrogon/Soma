@@ -1,5 +1,5 @@
 use crate::src::platform::libc_bindings::{free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen};
-pub use crate::src::terminal::screen::{hyperlinks, screen, screen_write_cline};
+pub use crate::src::terminal::screen::{hyperlinks, screen};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -49,10 +49,9 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::src::platform::libc_bindings::{
-    __suseconds_t, __time_t, __u_char, __u_int, __u_short, size_t, time_t, timeval, u_char,
+    __time_t, size_t, time_t, timeval, u_char,
     u_int, u_short,
 };
-pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -2869,4 +2868,3 @@ pub unsafe extern "C" fn grid_cell_attr_string(
         as ::core::ffi::c_char;
     return &raw mut s as *mut ::core::ffi::c_char;
 }
-pub use crate::src::platform::libc_bindings::__INT_MAX__;

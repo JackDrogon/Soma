@@ -1,8 +1,13 @@
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::{cmd, cmd_retval};
+pub use crate::src::command::cmd::cmds;
+
+pub use crate::src::command::cmd::cmd_entry;
+pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::src::command::arguments::args_parse;
+
 unsafe extern "C" {
-    pub type args;
-    pub type cmdq_item;
-    pub type cmds;
-    pub type cmd;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
@@ -17,7 +22,7 @@ unsafe extern "C" {
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
 }
 pub use crate::src::platform::libc_bindings::{
-    __suseconds_t, __time_t, __u_char, __u_int, timeval, u_char, u_int,
+    timeval, u_char, u_int,
 };
 pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
@@ -2126,67 +2131,6 @@ impl C2Rust_Unnamed_1 {
     pub const KEYC_TRIPLECLICK10_CONTROL9: Self = Self(51539610131);
     pub const KEYC_TRIPLECLICK11_CONTROL9: Self = Self(51539610387);
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_parse_type(pub ::core::ffi::c_uint);
-impl args_parse_type {
-    pub const ARGS_PARSE_INVALID: Self = Self(0);
-    pub const ARGS_PARSE_STRING: Self = Self(1);
-    pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
-    pub const ARGS_PARSE_COMMANDS: Self = Self(3);
-}
-pub type args_parse_cb = Option<
-    unsafe extern "C" fn(
-        *mut args,
-        u_int,
-        *mut *mut ::core::ffi::c_char,
-    ) -> args_parse_type,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_parse {
-    pub template: *const ::core::ffi::c_char,
-    pub lower: ::core::ffi::c_int,
-    pub upper: ::core::ffi::c_int,
-    pub cb: args_parse_cb,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_find_type(pub ::core::ffi::c_uint);
-impl cmd_find_type {
-    pub const CMD_FIND_PANE: Self = Self(0);
-    pub const CMD_FIND_WINDOW: Self = Self(1);
-    pub const CMD_FIND_SESSION: Self = Self(2);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_retval(pub ::core::ffi::c_int);
-impl cmd_retval {
-    pub const CMD_RETURN_ERROR: Self = Self(-1);
-    pub const CMD_RETURN_NORMAL: Self = Self(0);
-    pub const CMD_RETURN_WAIT: Self = Self(1);
-    pub const CMD_RETURN_STOP: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_entry_flag {
-    pub flag: ::core::ffi::c_char,
-    pub r#type: cmd_find_type,
-    pub flags: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_entry {
-    pub name: *const ::core::ffi::c_char,
-    pub alias: *const ::core::ffi::c_char,
-    pub args: args_parse,
-    pub usage: *const ::core::ffi::c_char,
-    pub source: cmd_entry_flag,
-    pub target: cmd_entry_flag,
-    pub flags: ::core::ffi::c_int,
-    pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
-}
-pub use crate::src::platform::libc_bindings::NULL;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_unbind_key_entry: cmd_entry = cmd_entry {

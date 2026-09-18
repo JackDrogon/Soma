@@ -1,12 +1,14 @@
 use crate::src::platform::libc_bindings::{strtonum, vis};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+pub use crate::src::config::options::options;
+pub use crate::src::command::cmd::cmds;
+
+pub use crate::src::config::options::options_entry;
+
+pub use crate::src::config::options::options_array_item;
 
 unsafe extern "C" {
-    pub type options;
-    pub type cmds;
-    pub type options_array_item;
-    pub type options_entry;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(
@@ -35,7 +37,7 @@ use crate::src::platform::libc_bindings::{
     memset, strchr, strlen, strncmp, strtoull, wctomb, wcwidth,
 };
 pub use crate::src::platform::libc_bindings::{
-    __u_char, __u_int, __u_short, size_t, ssize_t, u_char, u_int, u_short, wchar_t,
+    size_t, ssize_t, u_char, u_int, u_short, wchar_t,
 };
 pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 #[derive(Copy, Clone)]
@@ -189,8 +191,8 @@ pub struct utf8_data_tree {
 pub struct utf8_index_tree {
     pub rbh_root: *mut utf8_item,
 }
-pub use crate::src::platform::libc_bindings::{ERANGE, WCHAR_MAX, __WCHAR_MAX, __WCHAR_MAX__};
-pub use crate::src::platform::libc_bindings::{ULLONG_MAX, __LONG_LONG_MAX__};
+pub use crate::src::platform::libc_bindings::{ERANGE, WCHAR_MAX};
+pub use crate::src::platform::libc_bindings::ULLONG_MAX;
 pub use crate::src::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;

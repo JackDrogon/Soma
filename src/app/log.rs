@@ -12,9 +12,7 @@ use crate::src::platform::libc_bindings::{
     setvbuf, snprintf, stravis, strerror, vasprintf,
 };
 pub use crate::src::platform::libc_bindings::{
-    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __builtin_va_list,
-    __gnuc_va_list, __off_t, __off64_t, __pid_t, __suseconds_t, __time_t, __uint64_t,
-    __va_list_tag, size_t, timeval, va_list,
+    FILE, size_t, timeval,
 };
 pub type event_log_cb = Option<
     unsafe extern "C" fn(::core::ffi::c_int, *const ::core::ffi::c_char) -> (),

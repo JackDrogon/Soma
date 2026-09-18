@@ -24,7 +24,7 @@ unsafe extern "C" {
     unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
 }
-pub use crate::src::platform::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
+pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int};
 pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]

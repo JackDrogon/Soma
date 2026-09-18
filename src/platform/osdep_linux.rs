@@ -11,10 +11,8 @@ unsafe extern "C" {
 }
 use crate::src::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, readlink, tcgetpgrp};
 pub use crate::src::platform::libc_bindings::{
-    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __off_t, __off64_t,
-    __pid_t, __uint64_t, EOF, MAXPATHLEN, PATH_MAX, TIOCGSID, pid_t, size_t, ssize_t,
+    FILE, EOF, MAXPATHLEN, TIOCGSID, pid_t, size_t, ssize_t,
 };
-pub use crate::src::platform::libc_bindings::NULL;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn osdep_get_name(
     mut fd: ::core::ffi::c_int,

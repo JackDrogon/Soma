@@ -3,27 +3,10 @@ use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::src::command::cmd_find::cmd_find_state;
 use crate::src::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
 use crate::src::environment::{environ, environ_free};
-pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
-    utf8_data,
-};
+pub use crate::src::terminal::grid::grid;
 use crate::src::terminal::grid::grid_collect_history;
-pub use crate::src::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
-    screen_titles, screen_write_cline,
-};
-pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, input_requests, key_event,
-    mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb, prompt, tmuxpeer,
-};
-pub use crate::src::ui::status::status_line;
+pub use crate::src::app::server_client::tmuxpeer;
 use crate::src::ui::status::status_update_cache;
-pub use crate::src::terminal::style::{
-    style, style_align, style_default_type, style_line_entry, style_list, style_range,
-    style_range_type, style_ranges,
-};
-pub use crate::src::terminal::tty::{tty, tty_term};
 use crate::src::terminal::tty::tty_update_window_offset;
 use crate::src::mux::window::{
     winlink_add, winlink_clear_flags, winlink_find_by_index, winlink_find_by_window,
@@ -32,22 +15,15 @@ use crate::src::mux::window::{
     winlinks_RB_MINMAX, winlinks_RB_NEXT, window_update_activity, window_update_focus,
 };
 pub use crate::src::mux::window::{
-    colour_palette, layout_cell, layout_cells, layout_geometry, layout_type, visible_range,
-    visible_ranges, winlink, winlink_stack, winlinks, window, window_mode, window_mode_entry,
-    window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, window_panes,
+    winlink, winlink_stack, winlinks, window,
+    window_pane,
 };
+pub use crate::src::config::options::options;
+pub use crate::src::command::cmd::cmds;
+
+pub use crate::src::events::payload::event_payload;
 
 unsafe extern "C" {
-    pub type options;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type event_payload;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -144,13 +120,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
-    speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_0,
-    termios_output_speed as C2Rust_Unnamed, time_t, timeval, u_char, u_int, u_short, uint8_t,
-    uint64_t,
+    __suseconds_t, __time_t, size_t, termios, timeval, u_int,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::runtime::event;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -338,7 +310,7 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub use crate::src::platform::libc_bindings::{UINT_MAX, __INT_MAX__};
+pub use crate::src::platform::libc_bindings::UINT_MAX;
 pub use crate::src::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;

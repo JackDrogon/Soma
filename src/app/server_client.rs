@@ -1,21 +1,18 @@
 use crate::runtime::backend::soma_event_release as event_release;
+pub use crate::src::ui::prompt::prompt_key_result;
 pub use crate::src::command::cmd_find::cmd_find_state;
 use crate::src::environment::{self as environment, environ, EnvironmentValue};
-pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
-    utf8_data,
-};
+pub use crate::src::ipc::imsg::imsg;
 pub use crate::src::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
-    screen_titles, screen_write_cline,
+    progress_bar, screen,
 };
 use crate::src::terminal::screen::screen_mode_to_string;
 pub use crate::src::mux::session::{options, session};
 use crate::src::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
 pub use crate::src::ui::status::status_line;
 pub use crate::src::terminal::style::{
-    format_tree, style, style_align, style_default_type, style_line_entry, style_list,
-    style_range, style_range_type, style_ranges,
+    format_tree,
+    style_range, style_range_type,
 };
 pub use crate::src::terminal::tty::{tty, tty_term};
 use crate::src::terminal::tty::{
@@ -29,10 +26,9 @@ use crate::src::ui::status::{
     status_message_clear, status_prompt_clear, status_prompt_cursor, status_timer_start,
 };
 pub use crate::src::mux::window::{
-    colour_palette, layout_cell, layout_cells, layout_geometry, layout_type, menu_data,
-    visible_range, visible_ranges, winlink, winlink_stack, winlinks, window, window_mode,
-    window_mode_entry, window_pane, window_pane_offset, window_pane_resize, window_pane_resizes,
-    window_panes, windows,
+    menu_data,
+    visible_range, visible_ranges, winlink, window, window_mode,
+    window_mode_entry, window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, windows,
 };
 use crate::src::mux::window::{
     all_window_panes, window_get_active_at, window_pane_clear_resizes,
@@ -48,26 +44,26 @@ use crate::src::mux::window::{
     windows_RB_NEXT, winlink_find_by_index,
 };
 
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::{cmd_retval, cmds};
+pub use crate::src::command::cmd_queue::cmdq_list;
+pub use crate::src::format::format_job_tree;
+pub use crate::src::control::control_state;
+pub use crate::src::terminal::input::input_request;
+pub use crate::src::ui::screen_redraw::redraw_scene;
+pub use crate::src::process::proc::tmuxpeer;
+pub use crate::src::ui::prompt::prompt;
+
+pub use crate::src::config::options::options_entry;
+
+pub use crate::src::events::payload::event_payload;
+
+pub use crate::src::command::cmd_queue::cmdq_state;
+
+pub use crate::src::process::proc::tmuxproc;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type window_pane_prompt;
-    pub type prompt;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type cmdq_state;
-    pub type event_payload;
-    pub type options_entry;
-    pub type tmuxproc;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -454,13 +450,10 @@ use crate::src::platform::libc_bindings::{
     strsep, ttyname,
 };
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
-    speed_t, ssize_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_0,
-    termios_output_speed as C2Rust_Unnamed, time_t, timeval, u_char, u_int, u_short, uint8_t,
+    __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int,
     uint32_t, uint64_t,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -486,13 +479,7 @@ pub struct imsg_hdr {
     pub peerid: uint32_t,
     pub pid: uint32_t,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsg {
-    pub hdr: imsg_hdr,
-    pub data: *mut ::core::ffi::c_void,
-    pub buf: *mut ibuf,
-}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -3197,15 +3184,6 @@ pub union C2Rust_Unnamed_39 {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct cmd_retval(pub ::core::ffi::c_int);
-impl cmd_retval {
-    pub const CMD_RETURN_ERROR: Self = Self(-1);
-    pub const CMD_RETURN_NORMAL: Self = Self(0);
-    pub const CMD_RETURN_WAIT: Self = Self(1);
-    pub const CMD_RETURN_STOP: Self = Self(2);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
 pub struct cmd_parse_status(pub ::core::ffi::c_uint);
 impl cmd_parse_status {
     pub const CMD_PARSE_ERROR: Self = Self(0);
@@ -3231,15 +3209,6 @@ pub struct cmd_parse_input {
 pub type cmdq_cb = Option<
     unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
 >;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_key_result(pub ::core::ffi::c_uint);
-impl prompt_key_result {
-    pub const PROMPT_KEY_NOT_HANDLED: Self = Self(0);
-    pub const PROMPT_KEY_HANDLED: Self = Self(1);
-    pub const PROMPT_KEY_CLOSE: Self = Self(2);
-    pub const PROMPT_KEY_MOVE: Self = Self(3);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct clients {
@@ -3247,7 +3216,7 @@ pub struct clients {
     pub tqh_last: *mut *mut client,
 }
 pub use crate::src::platform::libc_bindings::{
-    EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX, __INT_MAX__,
+    EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
 pub use crate::src::platform::libc_bindings::{X_OK, _PATH_BSHELL, _PATH_TTY};
 pub use crate::src::platform::libc_bindings::NULL;

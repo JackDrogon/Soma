@@ -75,7 +75,7 @@ unsafe extern "C" {
     unsafe fn ibufq_push(_: *mut ibufqueue, _: *mut ibuf);
 }
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t, EBADMSG, EINVAL, ERANGE, NULL,
+    iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t, EBADMSG, EINVAL, ERANGE, NULL,
     UINT32_MAX,
 };
 #[derive(Copy, Clone)]

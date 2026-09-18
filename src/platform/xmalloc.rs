@@ -6,10 +6,8 @@ use crate::src::platform::libc_bindings::{
     calloc, malloc, memcpy, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
 };
 pub use crate::src::platform::libc_bindings::{
-    INT_MAX, SIZE_MAX, __INT_MAX__, __builtin_va_list, __gnuc_va_list, __va_list_tag, size_t,
-    va_list,
+    INT_MAX, SIZE_MAX, size_t,
 };
-pub use crate::src::platform::libc_bindings::NULL;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xmalloc(mut size: size_t) -> *mut ::core::ffi::c_void {
     let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<

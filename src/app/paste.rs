@@ -1,6 +1,8 @@
+pub use crate::src::config::options::options;
+
+pub use crate::src::events::payload::event_payload;
+
 unsafe extern "C" {
-    pub type options;
-    pub type event_payload;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
@@ -41,7 +43,7 @@ use crate::src::platform::libc_bindings::{free, strcmp, strlcpy, time};
 use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
 use std::ops::Bound;
-pub use crate::src::platform::libc_bindings::{__time_t, __u_int, size_t, time_t, u_int};
+pub use crate::src::platform::libc_bindings::{size_t, time_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct paste_buffer {

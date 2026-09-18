@@ -1,32 +1,40 @@
 use crate::src::platform::libc_bindings::strtonum;
+pub use crate::src::app::server_client::{client, key_event, mouse_event};
+pub use crate::src::command::cmd_find::cmd_find_state;
+pub use crate::src::terminal::screen_write::screen_write_ctx;
+pub use crate::src::terminal::tty::{tty, tty_ctx};
 use crate::runtime::backend::soma_event_release as event_release;
 
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::format::format_tree;
+pub use crate::src::config::options::options;
+pub use crate::src::command::cmd::cmds;
+pub use crate::src::terminal::input::input_request;
+pub use crate::src::terminal::input::input_ctx;
+pub use crate::src::terminal::tty_term::tty_code;
+pub use crate::src::mux::window::{winlink, window, window_pane};
+pub use crate::src::terminal::grid::{
+    grid, grid_cell, grid_cell_entry, grid_line, utf8_data,
+};
+pub use crate::src::mux::window::window_mode_entry;
+pub use crate::src::terminal::screen::{
+    progress_bar, progress_bar_state, screen, screen_cursor_style,
+};
+pub use crate::src::process::proc::tmuxpeer;
+pub use crate::src::terminal::hyperlinks::hyperlinks;
+pub use crate::src::terminal::screen_write::screen_write_cline;
+pub use crate::src::terminal::screen::screen_titles;
+pub use crate::src::terminal::screen::screen_sel;
+pub use crate::src::mux::session::session;
+
+pub use crate::src::environment::environ;
+
+pub use crate::src::terminal::screen_write::screen_write_citem;
+
+pub use crate::src::process::job::job;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type hyperlinks;
-    pub type screen_write_cline;
-    pub type screen_sel;
-    pub type screen_titles;
-    pub type environ;
-    pub type options;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type prompt;
-    pub type format_tree;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type job;
-    pub type screen_write_citem;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -403,13 +411,11 @@ use crate::src::platform::libc_bindings::{
     strchr, strcmp, strcspn, strlen, strncmp, tolower, vasprintf,
 };
 pub use crate::src::platform::libc_bindings::{
-    __builtin_va_list, __pid_t, __re_long_size_t, __suseconds_t, __time_t, __u_char,
-    __u_int, __u_short, __va_list_tag, cc_t, pid_t, re_dfa_t, re_pattern_buffer, regex_t,
-    regmatch_t, regoff_t, reg_syntax_t, size_t, speed_t, ssize_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed, time_t,
-    timeval, u_char, u_int, u_short, uint8_t, uint64_t, va_list,
+    __suseconds_t, __time_t, re_dfa_t, regex_t,
+    regmatch_t, size_t, ssize_t, time_t,
+    timeval, u_char, u_int, u_short, uint64_t,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
+pub use crate::runtime::{bufferevent, evbuffer, event};
 pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -457,92 +463,6 @@ impl msgtype {
     pub const MSG_WRITE_CLOSE: Self = Self(306);
     pub const MSG_READ_CANCEL: Self = Self(307);
     pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client {
-    pub name: *const ::core::ffi::c_char,
-    pub peer: *mut tmuxpeer,
-    pub user: *const ::core::ffi::c_char,
-    pub queue: *mut cmdq_list,
-    pub control_state: *mut control_state,
-    pub pause_age: u_int,
-    pub pid: pid_t,
-    pub fd: ::core::ffi::c_int,
-    pub out_fd: ::core::ffi::c_int,
-    pub event: event,
-    pub retval: ::core::ffi::c_int,
-    pub creation_time: timeval,
-    pub activity_time: timeval,
-    pub last_activity_time: timeval,
-    pub environ: *mut environ,
-    pub jobs: *mut format_job_tree,
-    pub title: *mut ::core::ffi::c_char,
-    pub path: *mut ::core::ffi::c_char,
-    pub cwd: *const ::core::ffi::c_char,
-    pub progress_bar: progress_bar,
-    pub term_name: *mut ::core::ffi::c_char,
-    pub term_features: ::core::ffi::c_int,
-    pub term_nofeatures: ::core::ffi::c_int,
-    pub term_type: *mut ::core::ffi::c_char,
-    pub term_caps: *mut *mut ::core::ffi::c_char,
-    pub term_ncaps: u_int,
-    pub ttyname: *mut ::core::ffi::c_char,
-    pub tty: tty,
-    pub written: size_t,
-    pub discarded: size_t,
-    pub redraw: size_t,
-    pub redraw_scene: *mut redraw_scene,
-    pub repeat_timer: event,
-    pub click_timer: event,
-    pub click_loc: ::core::ffi::c_int,
-    pub click_wp: ::core::ffi::c_int,
-    pub exit_timer: event,
-    pub click_button: u_int,
-    pub click_event: mouse_event,
-    pub status: status_line,
-    pub cycle_timer: event,
-    pub theme: client_theme,
-    pub input_requests: input_requests,
-    pub flags: uint64_t,
-    pub exit_type: C2Rust_Unnamed_33,
-    pub exit_msgtype: msgtype,
-    pub exit_session: *mut ::core::ffi::c_char,
-    pub exit_message: *mut ::core::ffi::c_char,
-    pub keytable: *mut key_table,
-    pub last_key: key_code,
-    pub paste_time: time_t,
-    pub message_ignore_keys: ::core::ffi::c_int,
-    pub message_ignore_styles: ::core::ffi::c_int,
-    pub message_string: *mut ::core::ffi::c_char,
-    pub message_timer: event,
-    pub prompt: *mut prompt,
-    pub session: *mut session,
-    pub last_session: *mut session,
-    pub references: ::core::ffi::c_int,
-    pub theme_colours: [::core::ffi::c_int; 10],
-    pub pan_window: *mut ::core::ffi::c_void,
-    pub pan_ox: u_int,
-    pub pan_oy: u_int,
-    pub overlay_check: overlay_check_cb,
-    pub overlay_mode: overlay_mode_cb,
-    pub overlay_draw: overlay_draw_cb,
-    pub overlay_key: overlay_key_cb,
-    pub overlay_free: overlay_free_cb,
-    pub overlay_resize: overlay_resize_cb,
-    pub overlay_data: *mut ::core::ffi::c_void,
-    pub overlay_timer: event,
-    pub files: client_files,
-    pub source_file_depth: u_int,
-    pub clipboard_panes: *mut u_int,
-    pub clipboard_npanes: u_int,
-    pub entry: C2Rust_Unnamed_10,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_10 {
-    pub tqe_next: *mut client,
-    pub tqe_prev: *mut *mut client,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -598,37 +518,6 @@ pub type overlay_key_cb = Option<
         *mut key_event,
     ) -> ::core::ffi::c_int,
 >;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_event {
-    pub client: *mut client,
-    pub key: key_code,
-    pub m: mouse_event,
-    pub buf: *mut ::core::ffi::c_char,
-    pub len: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct mouse_event {
-    pub valid: ::core::ffi::c_int,
-    pub ignore: ::core::ffi::c_int,
-    pub key: key_code,
-    pub statusat: ::core::ffi::c_int,
-    pub statuslines: u_int,
-    pub x: u_int,
-    pub y: u_int,
-    pub b: u_int,
-    pub lx: u_int,
-    pub ly: u_int,
-    pub lb: u_int,
-    pub ox: u_int,
-    pub oy: u_int,
-    pub s: ::core::ffi::c_int,
-    pub w: ::core::ffi::c_int,
-    pub wp: ::core::ffi::c_int,
-    pub sgr_type: u_int,
-    pub sgr_b: u_int,
-}
 pub type key_code = ::core::ffi::c_ulonglong;
 pub type overlay_draw_cb = Option<
     unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
@@ -641,123 +530,33 @@ pub type overlay_mode_cb = Option<
         *mut u_int,
     ) -> *mut screen,
 >;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen {
-    pub title: *mut ::core::ffi::c_char,
-    pub path: *mut ::core::ffi::c_char,
-    pub titles: *mut screen_titles,
-    pub ntitles: u_int,
-    pub grid: *mut grid,
-    pub cx: u_int,
-    pub cy: u_int,
-    pub cstyle: screen_cursor_style,
-    pub default_cstyle: screen_cursor_style,
-    pub ccolour: ::core::ffi::c_int,
-    pub default_ccolour: ::core::ffi::c_int,
-    pub rupper: u_int,
-    pub rlower: u_int,
-    pub mode: ::core::ffi::c_int,
-    pub default_mode: ::core::ffi::c_int,
-    pub saved_cx: u_int,
-    pub saved_cy: u_int,
-    pub saved_grid: *mut grid,
-    pub saved_cell: grid_cell,
-    pub saved_flags: ::core::ffi::c_int,
-    pub tabs: *mut bitstr_t,
-    pub sel: *mut screen_sel,
-    pub write_list: *mut screen_write_cline,
-    pub hyperlinks: *mut hyperlinks,
-    pub progress_bar: progress_bar,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub flags: u_char,
-}
+
+
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union C2Rust_Unnamed_12 {
@@ -772,15 +571,10 @@ pub struct C2Rust_Unnamed_13 {
     pub bg: u_char,
     pub data: u_char,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
+
+
+
+
 pub type overlay_check_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -803,152 +597,39 @@ pub struct visible_range {
     pub px: u_int,
     pub nx: u_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct session {
-    pub id: u_int,
-    pub name: *mut ::core::ffi::c_char,
-    pub cwd: *const ::core::ffi::c_char,
-    pub creation_time: timeval,
-    pub last_attached_time: timeval,
-    pub activity_time: timeval,
-    pub last_activity_time: timeval,
-    pub lock_timer: event,
-    pub curw: *mut winlink,
-    pub lastw: winlink_stack,
-    pub windows: winlinks,
-    pub statusat: ::core::ffi::c_int,
-    pub statuslines: u_int,
-    pub options: *mut options,
-    pub flags: ::core::ffi::c_int,
-    pub attached: u_int,
-    pub tio: *mut termios,
-    pub environ: *mut environ,
-    pub references: ::core::ffi::c_int,
-    pub gentry: C2Rust_Unnamed_15,
-    pub entry: C2Rust_Unnamed_14,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub rbe_left: *mut session,
-    pub rbe_right: *mut session,
-    pub rbe_parent: *mut session,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_15 {
-    pub tqe_next: *mut session,
-    pub tqe_prev: *mut *mut session,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winlinks {
-    pub rbh_root: *mut winlink,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winlink {
-    pub idx: ::core::ffi::c_int,
-    pub session: *mut session,
-    pub window: *mut window,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_18,
-    pub wentry: C2Rust_Unnamed_17,
-    pub sentry: C2Rust_Unnamed_16,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_16 {
-    pub tqe_next: *mut winlink,
-    pub tqe_prev: *mut *mut winlink,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_17 {
-    pub tqe_next: *mut winlink,
-    pub tqe_prev: *mut *mut winlink,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_18 {
-    pub rbe_left: *mut winlink,
-    pub rbe_right: *mut winlink,
-    pub rbe_parent: *mut winlink,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window {
-    pub id: u_int,
-    pub latest: *mut ::core::ffi::c_void,
-    pub name: *mut ::core::ffi::c_char,
-    pub name_event: event,
-    pub name_time: timeval,
-    pub alerts_timer: event,
-    pub offset_timer: event,
-    pub activity_time: timeval,
-    pub creation_time: timeval,
-    pub active: *mut window_pane,
-    pub modal: *mut window_pane,
-    pub modal_last: *mut window_pane,
-    pub was_zoomed: *mut window_pane,
-    pub last_panes: window_panes,
-    pub z_index: window_panes,
-    pub panes: window_panes,
-    pub lastlayout: ::core::ffi::c_int,
-    pub layout_root: *mut layout_cell,
-    pub saved_layout_root: *mut layout_cell,
-    pub old_layout: *mut ::core::ffi::c_char,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub manual_sx: u_int,
-    pub manual_sy: u_int,
-    pub xpixel: u_int,
-    pub ypixel: u_int,
-    pub new_sx: u_int,
-    pub new_sy: u_int,
-    pub new_xpixel: u_int,
-    pub new_ypixel: u_int,
-    pub redraw_scene_generation: uint64_t,
-    pub menu: *mut menu_data,
-    pub menu_last_px: u_int,
-    pub menu_last_py: u_int,
-    pub last_new_pane_x: u_int,
-    pub last_new_pane_y: u_int,
-    pub sb: ::core::ffi::c_int,
-    pub sb_pos: ::core::ffi::c_int,
-    pub inside_cell: grid_cell,
-    pub outside_cell: grid_cell,
-    pub flags: ::core::ffi::c_int,
-    pub alerts_queued: ::core::ffi::c_int,
-    pub alerts_entry: C2Rust_Unnamed_21,
-    pub options: *mut options,
-    pub references: u_int,
-    pub winlinks: C2Rust_Unnamed_20,
-    pub entry: C2Rust_Unnamed_19,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_19 {
-    pub rbe_left: *mut window,
-    pub rbe_right: *mut window,
-    pub rbe_parent: *mut window,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_20 {
-    pub tqh_first: *mut winlink,
-    pub tqh_last: *mut *mut winlink,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_21 {
-    pub tqe_next: *mut window,
-    pub tqe_prev: *mut *mut window,
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -973,111 +654,21 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane {
-    pub id: u_int,
-    pub references: ::core::ffi::c_int,
-    pub active_point: u_int,
-    pub window: *mut window,
-    pub options: *mut options,
-    pub layout_cell: *mut layout_cell,
-    pub saved_layout_cell: *mut layout_cell,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-    pub flags: ::core::ffi::c_int,
-    pub sync_dirty: *mut bitstr_t,
-    pub sync_dirty_size: u_int,
-    pub sb_slider_y: u_int,
-    pub sb_slider_h: u_int,
-    pub sb_auto_visible: ::core::ffi::c_int,
-    pub sb_auto_hover: ::core::ffi::c_int,
-    pub sb_auto_timer: event,
-    pub argc: ::core::ffi::c_int,
-    pub argv: *mut *mut ::core::ffi::c_char,
-    pub shell: *mut ::core::ffi::c_char,
-    pub cwd: *mut ::core::ffi::c_char,
-    pub pid: pid_t,
-    pub tty: [::core::ffi::c_char; 32],
-    pub status: ::core::ffi::c_int,
-    pub dead_time: timeval,
-    pub wait_item: *mut cmdq_item,
-    pub editor: *mut spawn_editor_state,
-    pub output_generation: uint64_t,
-    pub last_output_time: time_t,
-    pub last_prompt_time: time_t,
-    pub cmd_start_time: time_t,
-    pub cmd_end_time: time_t,
-    pub cmd_status: ::core::ffi::c_int,
-    pub fd: ::core::ffi::c_int,
-    pub event: *mut bufferevent,
-    pub offset: window_pane_offset,
-    pub base_offset: size_t,
-    pub resize_queue: window_pane_resizes,
-    pub resize_timer: event,
-    pub sync_timer: event,
-    pub ictx: *mut input_ctx,
-    pub cached_gc: grid_cell,
-    pub cached_active_gc: grid_cell,
-    pub cached_dim: u_int,
-    pub cached_active_dim: u_int,
-    pub palette: colour_palette,
-    pub last_theme: client_theme,
-    pub border_status_line: style_line_entry,
-    pub pipe_fd: ::core::ffi::c_int,
-    pub pipe_pid: pid_t,
-    pub pipe_event: *mut bufferevent,
-    pub pipe_offset: window_pane_offset,
-    pub screen: *mut screen,
-    pub base: screen,
-    pub status_screen: screen,
-    pub modes: C2Rust_Unnamed_27,
-    pub searchstr: *mut ::core::ffi::c_char,
-    pub searchregex: ::core::ffi::c_int,
-    pub prompt: *mut prompt,
-    pub prompt_data: *mut window_pane_prompt,
-    pub prompt_cx: u_int,
-    pub border_gc_set: ::core::ffi::c_int,
-    pub border_gc: grid_cell,
-    pub active_border_gc_set: ::core::ffi::c_int,
-    pub active_border_gc: grid_cell,
-    pub control_bg: ::core::ffi::c_int,
-    pub control_fg: ::core::ffi::c_int,
-    pub scrollbar_style: style,
-    pub r: visible_ranges,
-    pub entry: C2Rust_Unnamed_26,
-    pub sentry: C2Rust_Unnamed_25,
-    pub zentry: C2Rust_Unnamed_24,
-    pub tree_entry: C2Rust_Unnamed_23,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_23 {
-    pub rbe_left: *mut window_pane,
-    pub rbe_right: *mut window_pane,
-    pub rbe_parent: *mut window_pane,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_24 {
-    pub tqe_next: *mut window_pane,
-    pub tqe_prev: *mut *mut window_pane,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_25 {
-    pub tqe_next: *mut window_pane,
-    pub tqe_prev: *mut *mut window_pane,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_26 {
-    pub tqe_next: *mut window_pane,
-    pub tqe_prev: *mut *mut window_pane,
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct style {
@@ -1138,30 +729,12 @@ impl style_align {
     pub const STYLE_ALIGN_RIGHT: Self = Self(3);
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_27 {
-    pub tqh_first: *mut window_mode_entry,
-    pub tqh_last: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_28,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_28 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
+
+
+
+
+
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode {
@@ -1207,17 +780,6 @@ pub struct window_mode {
         unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
     >,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_find_state {
-    pub flags: ::core::ffi::c_int,
-    pub current: *mut cmd_find_state,
-    pub s: *mut session,
-    pub wl: *mut winlink,
-    pub w: *mut window,
-    pub wp: *mut window_pane,
-    pub idx: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1311,12 +873,9 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct winlink_stack {
-    pub tqh_first: *mut winlink,
-    pub tqh_last: *mut *mut winlink,
-}
+
+
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -1392,63 +951,6 @@ pub struct status_line {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct tty {
-    pub client: *mut client,
-    pub start_timer: event,
-    pub clipboard_timer: event,
-    pub last_requests: time_t,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xpixel: u_int,
-    pub ypixel: u_int,
-    pub cx: u_int,
-    pub cy: u_int,
-    pub cstyle: screen_cursor_style,
-    pub ccolour: ::core::ffi::c_int,
-    pub oflag: ::core::ffi::c_int,
-    pub oox: u_int,
-    pub ooy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub mode: ::core::ffi::c_int,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub rlower: u_int,
-    pub rupper: u_int,
-    pub rleft: u_int,
-    pub rright: u_int,
-    pub event_in: event,
-    pub r#in: *mut evbuffer,
-    pub event_out: event,
-    pub out: *mut evbuffer,
-    pub timer: event,
-    pub discarded: size_t,
-    pub tio: termios,
-    pub r: visible_ranges,
-    pub cell: grid_cell,
-    pub last_cell: grid_cell,
-    pub flags: ::core::ffi::c_int,
-    pub term: *mut tty_term,
-    pub mouse_last_x: u_int,
-    pub mouse_last_y: u_int,
-    pub mouse_last_b: u_int,
-    pub mouse_drag_flag: ::core::ffi::c_int,
-    pub mouse_drag_x: u_int,
-    pub mouse_drag_y: u_int,
-    pub mouse_scrolling_flag: ::core::ffi::c_int,
-    pub mouse_slider_mpos: ::core::ffi::c_int,
-    pub mouse_last_pane: ::core::ffi::c_int,
-    pub mouse_drag_update: Option<
-        unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    >,
-    pub mouse_drag_release: Option<
-        unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    >,
-    pub key_timer: event,
-    pub key_tree: *mut tty_key,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct tty_term {
     pub name: *mut ::core::ffi::c_char,
     pub tty: *mut tty,
@@ -1464,49 +966,10 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen_write_ctx {
-    pub wp: *mut window_pane,
-    pub s: *mut screen,
-    pub flags: ::core::ffi::c_int,
-    pub init_ctx_cb: screen_write_init_ctx_cb,
-    pub arg: *mut ::core::ffi::c_void,
-    pub item: *mut screen_write_citem,
-    pub scrolled: u_int,
-    pub bg: u_int,
-}
 pub type screen_write_init_ctx_cb = Option<
     unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
 >;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_ctx {
-    pub s: *mut screen,
-    pub redraw_cb: tty_ctx_redraw_cb,
-    pub set_client_cb: tty_ctx_set_client_cb,
-    pub arg: *mut ::core::ffi::c_void,
-    pub cell: *const grid_cell,
-    pub flags: ::core::ffi::c_int,
-    pub c2rust_unnamed: C2Rust_Unnamed_35,
-    pub ocx: u_int,
-    pub ocy: u_int,
-    pub orupper: u_int,
-    pub orlower: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-    pub rxoff: ::core::ffi::c_int,
-    pub ryoff: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub bg: u_int,
-    pub defaults: grid_cell,
-    pub style_ctx: tty_style_ctx,
-    pub wox: u_int,
-    pub woy: u_int,
-    pub wsx: u_int,
-    pub wsy: u_int,
-}
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_style_ctx {
@@ -1810,9 +1273,9 @@ impl window_copy_line_numbers {
     pub const WINDOW_COPY_LINE_NUMBERS_HYBRID: Self = Self(4);
 }
 pub use crate::src::platform::libc_bindings::{
-    INT_MAX, REG_EXTENDED, REG_ICASE, REG_NOTBOL, UINT_MAX, __INT_MAX__,
+    INT_MAX, REG_EXTENDED, REG_ICASE, REG_NOTBOL, UINT_MAX,
 };
-pub use crate::src::platform::libc_bindings::{UCHAR_MAX, __SCHAR_MAX__};
+pub use crate::src::platform::libc_bindings::UCHAR_MAX;
 pub use crate::src::platform::libc_bindings::NULL;
 pub const WHITESPACE: [::core::ffi::c_char; 3] = unsafe {
     ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0")
@@ -9567,7 +9030,7 @@ pub unsafe extern "C" fn window_copy_set_line_numbers(
     mut enabled: ::core::ffi::c_int,
 ) {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
-    if wme.is_null() || (*wme).mode != &raw const window_copy_mode {
+    if wme.is_null() || (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode {
         return;
     }
     window_copy_set_line_numbers1(wme, enabled, 0 as ::core::ffi::c_int);
@@ -12065,8 +11528,8 @@ unsafe extern "C" fn window_copy_move_mouse(mut m: *mut mouse_event) {
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode
-        && (*wme).mode != &raw const window_view_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
     {
         return;
     }
@@ -12110,8 +11573,8 @@ pub unsafe extern "C" fn window_copy_start_drag(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode
-        && (*wme).mode != &raw const window_view_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
     {
         return;
     }
@@ -12220,8 +11683,8 @@ unsafe extern "C" fn window_copy_drag_update(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode
-        && (*wme).mode != &raw const window_view_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
     {
         return;
     }
@@ -12278,8 +11741,8 @@ unsafe extern "C" fn window_copy_drag_release(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode
-        && (*wme).mode != &raw const window_view_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
     {
         return;
     }

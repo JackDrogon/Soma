@@ -1,3 +1,5 @@
+pub use crate::src::ipc::imsg::{ibuf as imsg_ibuf, imsg, imsg_hdr};
+
 unsafe extern "C" {
     pub type msgbuf;
     #[link_name = "soma_event_add"]
@@ -65,17 +67,11 @@ use crate::src::platform::libc_bindings::{
 };
 use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::src::platform::libc_bindings::{
-    __clock_t, __gid_t, __pid_t, __sighandler_t, __sigset_t, __sigval_t, __suseconds_t,
-    __time_t, __uid_t, __uint32_t, gid_t, pid_t, sigaction,
-    sigaction_handler as C2Rust_Unnamed_9, siginfo_addr_bounds as C2Rust_Unnamed_4,
-    siginfo_fault_bounds as C2Rust_Unnamed_3, siginfo_fields as C2Rust_Unnamed,
-    siginfo_kill_fields as C2Rust_Unnamed_8, siginfo_rt_fields as C2Rust_Unnamed_6,
-    siginfo_sigchld_fields as C2Rust_Unnamed_5, siginfo_sigfault_fields as C2Rust_Unnamed_2,
-    siginfo_sigpoll_fields as C2Rust_Unnamed_1, siginfo_sigsys_fields as C2Rust_Unnamed_0,
-    siginfo_t, siginfo_timer_fields as C2Rust_Unnamed_7, sigset_t, sigval, size_t, timeval,
-    AF_UNIX, PF_LOCAL, PF_UNIX, PF_UNSPEC, SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGPIPE,
+    __sighandler_t, __sigset_t, gid_t, pid_t, sigaction,
+    sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, timeval,
+    AF_UNIX, PF_UNSPEC, SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGPIPE,
     SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, SIG_DFL, SIGINT,
-    SIG_SETMASK, __socket_type, uid_t, uint8_t, uint32_t, utsname,
+    SIG_SETMASK, __socket_type, uid_t, uint32_t, utsname,
 };
 pub use crate::runtime::event;
 #[derive(Copy, Clone)]
@@ -104,21 +100,8 @@ pub struct imsgbuf {
     pub fd: ::core::ffi::c_int,
     pub flags: ::core::ffi::c_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsg_hdr {
-    pub r#type: uint32_t,
-    pub len: uint32_t,
-    pub peerid: uint32_t,
-    pub pid: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsg {
-    pub hdr: imsg_hdr,
-    pub data: *mut ::core::ffi::c_void,
-    pub buf: *mut ibuf,
-}
+
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -210,7 +193,6 @@ pub struct C2Rust_Unnamed_21 {
     pub tqh_first: *mut tmuxpeer,
     pub tqh_last: *mut *mut tmuxpeer,
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub const EVLOOP_ONCE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -233,7 +215,7 @@ unsafe extern "C" fn proc_event_cb(
             pid: 0,
         },
         data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        buf: ::core::ptr::null_mut::<ibuf>(),
+        buf: ::core::ptr::null_mut::<imsg_ibuf>(),
     };
     if (*peer).flags & PEER_BAD == 0 && events as ::core::ffi::c_int & EV_READ != 0 {
         let read_result = imsgbuf_read_event(

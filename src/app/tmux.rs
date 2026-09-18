@@ -1,8 +1,9 @@
 use crate::src::environment::{self as environment, environ as Environment, EnvironmentValue};
+pub use crate::src::config::options::options;
+
+pub use crate::src::config::options::options_entry;
 
 unsafe extern "C" {
-    pub type options;
-    pub type options_entry;
     unsafe fn getptmfd() -> ::core::ffi::c_int;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
@@ -74,12 +75,9 @@ use crate::src::platform::libc_bindings::{
     strrchr, strsep, strstr, tzset, BSDgetopt, BSDoptarg, BSDoptind,
 };
 pub use crate::src::platform::libc_bindings::{
-    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __blksize_t,
-    __blkcnt_t, __clockid_t, __dev_t, __gid_t, __ino_t, __mode_t, __nlink_t, __off_t,
-    __off64_t, __suseconds_t, __syscall_slong_t, __time_t, __u_int, __uid_t, __uint64_t,
+    __mode_t,
     CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME,
-    O_NONBLOCK, S_IRWXU, __LC_CTYPE, __LC_TIME, __S_IEXEC, __S_IFMT, __S_IREAD, __S_IWRITE,
-    clockid_t, nl_item, passwd, size_t, stat, timespec, timeval, u_int, uid_t, uint64_t,
+    O_NONBLOCK, S_IRWXU, __S_IFMT, nl_item, passwd, size_t, stat, timespec, timeval, u_int, uid_t, uint64_t,
 };
 pub use crate::src::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
 
@@ -115,7 +113,6 @@ pub struct options_table_entry {
     pub unit: *const ::core::ffi::c_char,
 }
 pub use crate::src::platform::libc_bindings::{X_OK, _PATH_BSHELL};
-pub use crate::src::platform::libc_bindings::NULL;
 pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TMUX_SOCK: [::core::ffi::c_char; 19] = unsafe {
     ::core::mem::transmute::<

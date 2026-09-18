@@ -16,7 +16,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> size_t;
 }
-pub use crate::src::platform::libc_bindings::{__u_int, size_t, u_int};
+pub use crate::src::platform::libc_bindings::{size_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hyperlinks {
@@ -75,7 +75,6 @@ pub struct hyperlinks_list {
     pub tqh_first: *mut hyperlinks_uri,
     pub tqh_last: *mut *mut hyperlinks_uri,
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

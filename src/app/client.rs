@@ -10,53 +10,27 @@ use crate::src::process::proc::{
     proc_set_original_signal_mask,
 };
 use crate::src::environment::{environ, environ_free};
+pub use crate::src::ipc::imsg::imsg;
 pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
-    utf8_data,
-};
-pub use crate::src::terminal::screen::{
-    progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel, screen_titles,
-};
+pub use crate::src::terminal::screen::screen;
 pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, input_requests, key_event,
-    mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb,
+    client, client_file, client_file_cb, client_files,
+    mouse_event,
 };
 pub use crate::src::mux::session::session;
-pub use crate::src::ui::status::status_line;
-pub use crate::src::terminal::style::{
-    style, style_align, style_default_type, style_line_entry, style_list, style_range,
-    style_range_type, style_ranges,
-};
-pub use crate::src::terminal::tty::{tty, tty_term};
 pub use crate::src::mux::window::{
-    colour_palette, layout_cell, layout_cells, layout_geometry, layout_type, visible_range,
-    visible_ranges, winlink, winlink_stack, winlinks, window, window_pane, window_pane_offset,
-    window_pane_resize, window_pane_resizes, window_panes,
+    winlink, window_pane,
 };
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::format::format_tree;
+pub use crate::src::config::options::options;
+pub use crate::src::command::cmd::cmds;
+pub use crate::src::process::proc::tmuxpeer;
+
+pub use crate::src::process::proc::tmuxproc;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type hyperlinks;
-    pub type screen_write_cline;
-    pub type options;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type prompt;
-    pub type format_tree;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type tmuxproc;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
@@ -169,25 +143,12 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::src::platform::libc_bindings::{
-    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE,
-    __CONST_SOCKADDR_ARG, __clock_t, __off_t, __off64_t, __pid_t, __sighandler_t, __sigset_t,
-    __sigval_t, __socklen_t, __socket_type, __suseconds_t, __time_t, __u_char, __u_int,
-    __u_short, __uid_t, __uint32_t, __uint64_t, cc_t, in6_addr,
-    in6_addr_value as C2Rust_Unnamed, in_addr, in_addr_t, in_port_t, pid_t, sa_family_t,
-    sigaction, sigaction_handler as C2Rust_Unnamed_10, siginfo_addr_bounds as C2Rust_Unnamed_5,
-    siginfo_fault_bounds as C2Rust_Unnamed_4, siginfo_fields as C2Rust_Unnamed_0,
-    siginfo_kill_fields as C2Rust_Unnamed_9, siginfo_rt_fields as C2Rust_Unnamed_7,
-    siginfo_sigchld_fields as C2Rust_Unnamed_6, siginfo_sigfault_fields as C2Rust_Unnamed_3,
-    siginfo_sigpoll_fields as C2Rust_Unnamed_2, siginfo_sigsys_fields as C2Rust_Unnamed_1,
-    siginfo_t, siginfo_timer_fields as C2Rust_Unnamed_8, sigset_t, sigval, size_t, sockaddr,
-    sockaddr_at, sockaddr_ax25, sockaddr_dl, sockaddr_eon, sockaddr_in, sockaddr_in6,
-    sockaddr_inarp, sockaddr_ipx, sockaddr_iso, sockaddr_ns, sockaddr_un, sockaddr_x25,
-    socklen_t, speed_t, ssize_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11,
-    time_t, timeval, u_char, u_int, u_short, uint16_t, uint32_t, uint64_t, uint8_t,
+    __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, pid_t, sa_family_t,
+    sigaction, sigaction_handler as C2Rust_Unnamed_10, size_t, sockaddr, sockaddr_un,
+    socklen_t, ssize_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11, timeval, u_int, uint32_t, uint64_t,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::runtime::evbuffer;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -213,13 +174,7 @@ pub struct imsg_hdr {
     pub peerid: uint32_t,
     pub pid: uint32_t,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsg {
-    pub hdr: imsg_hdr,
-    pub data: *mut ::core::ffi::c_void,
-    pub buf: *mut ibuf,
-}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -459,7 +414,7 @@ impl C2Rust_Unnamed_50 {
 }
 pub use crate::src::platform::libc_bindings::{
     AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, EINVAL, ENAMETOOLONG, ENOENT, HUPCL,
-    ICRNL, IXANY, LOCK_EX, LOCK_NB, ONLCR, OPOST, O_CREAT, O_WRONLY, PF_LOCAL, PF_UNIX,
+    ICRNL, IXANY, LOCK_EX, LOCK_NB, ONLCR, OPOST, O_CREAT, O_WRONLY,
     SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGWINCH, SIG_DFL, STDERR_FILENO,
     STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY, WNOHANG,
 };

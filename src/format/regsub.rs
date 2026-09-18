@@ -7,10 +7,8 @@ unsafe extern "C" {
 }
 use crate::src::platform::libc_bindings::{memcpy, regcomp, regexec, regfree, strlen};
 pub use crate::src::platform::libc_bindings::{
-    __re_long_size_t, __u_int, re_dfa_t, re_pattern_buffer, regex_t, regmatch_t, regoff_t,
-    reg_syntax_t, size_t, ssize_t, u_int,
+    re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, u_int,
 };
-pub use crate::src::platform::libc_bindings::NULL;
 unsafe extern "C" fn regsub_copy(
     mut buf: *mut *mut ::core::ffi::c_char,
     mut len: *mut ssize_t,

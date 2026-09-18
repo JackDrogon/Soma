@@ -1,8 +1,6 @@
 use crate::src::platform::libc_bindings::{getpid, glob, globfree, snprintf};
-unsafe extern "C" {
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...);
-}
-pub use crate::src::platform::libc_bindings::{__pid_t, __size_t, dirent, glob_t, size_t, stat, NULL};
+use crate::src::app::log::fatal;
+pub use crate::src::platform::libc_bindings::glob_t;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getdtablecount() -> ::core::ffi::c_int {
     let mut path: [::core::ffi::c_char; 4096] = [0; 4096];

@@ -1,5 +1,7 @@
+pub use crate::src::config::options::options;
+pub use crate::src::ui::prompt::prompt_type;
+
 unsafe extern "C" {
-    pub type options;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -31,18 +33,8 @@ use crate::src::platform::libc_bindings::{
     strsep,
 };
 pub use crate::src::platform::libc_bindings::{
-    _IO_FILE, _IO_codecvt, _IO_lock_t, _IO_marker, _IO_wide_data, FILE, __off_t, __off64_t,
-    __ssize_t, __u_int, __uint64_t, size_t, ssize_t, u_int,
+    FILE, size_t, ssize_t, u_int,
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_type(pub ::core::ffi::c_uint);
-impl prompt_type {
-    pub const PROMPT_TYPE_COMMAND: Self = Self(0);
-    pub const PROMPT_TYPE_SEARCH: Self = Self(1);
-    pub const PROMPT_TYPE_INVALID: Self = Self(255);
-}
-pub use crate::src::platform::libc_bindings::NULL;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 static mut prompt_hlist: [*mut *mut ::core::ffi::c_char; 2] = [::core::ptr::null_mut::<
     *mut ::core::ffi::c_char,

@@ -1,8 +1,9 @@
+pub use crate::src::terminal::hyperlinks::hyperlinks;
+pub use crate::src::terminal::screen_write::screen_write_cline;
+pub use crate::src::terminal::screen::screen_titles;
+pub use crate::src::terminal::screen::screen_sel;
+
 unsafe extern "C" {
-    pub type hyperlinks;
-    pub type screen_write_cline;
-    pub type screen_sel;
-    pub type screen_titles;
     unsafe fn grid_collect_history(_: *mut grid, _: ::core::ffi::c_int);
     unsafe fn grid_scroll_history(_: *mut grid, _: u_int);
     unsafe fn grid_scroll_history_region(_: *mut grid, _: u_int, _: u_int, _: u_int);
@@ -38,7 +39,7 @@ unsafe extern "C" {
         _: *mut screen,
     ) -> *mut ::core::ffi::c_char;
 }
-pub use crate::src::platform::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
+pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -180,7 +181,6 @@ impl screen_cursor_style {
     pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
     pub const SCREEN_CURSOR_BAR: Self = Self(3);
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_view_get_cell(

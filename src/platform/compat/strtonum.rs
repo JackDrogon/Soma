@@ -1,6 +1,6 @@
 use crate::src::platform::libc_bindings::{__errno_location, strtoll};
 pub use crate::src::platform::libc_bindings::{
-    EINVAL, ERANGE, LLONG_MAX, LLONG_MIN, NULL, __LONG_LONG_MAX__,
+    EINVAL, ERANGE, LLONG_MAX, LLONG_MIN,
 };
 #[derive(Copy, Clone)]
 #[repr(C)]

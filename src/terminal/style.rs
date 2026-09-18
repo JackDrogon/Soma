@@ -1,48 +1,22 @@
 use crate::src::platform::libc_bindings::strtonum;
 pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_default_cell, grid_extd_entry, grid_line,
-    osc133_data, utf8_char, utf8_data, C2Rust_Unnamed as C2Rust_Unnamed_12,
-    C2Rust_Unnamed_0 as C2Rust_Unnamed_13,
+    grid_cell, grid_default_cell, utf8_data,
 };
-pub use crate::src::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
-    screen_titles, screen_write_cline,
-};
-pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, input_requests, key_event,
-    mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb,
-};
+pub use crate::src::terminal::screen::hyperlinks;
+pub use crate::src::app::server_client::client;
 pub use crate::src::mux::session::{options, session};
-pub use crate::src::ui::status::status_line;
-pub use crate::src::terminal::tty::{tty, tty_term};
 pub use crate::src::mux::window::{
-    cmd_find_state, colour_palette, layout_cell, layout_cells, layout_geometry, layout_type,
-    visible_range, visible_ranges, winlink, winlink_stack, winlinks, window, window_mode,
-    window_mode_entry, window_pane, window_pane_offset, window_pane_resize,
-    window_pane_resizes, window_panes,
+    winlink, window_pane,
 };
 
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::format::format_tree;
+pub use crate::src::command::cmd::cmds;
+
+
+pub use crate::src::config::options::options_entry;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type environ;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type prompt;
-    pub type format_tree;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type options_entry;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -103,13 +77,8 @@ use crate::src::platform::libc_bindings::{
     free, memcpy, snprintf, strcasecmp, strchr, strcmp, strcspn, strlcpy, strncasecmp, strspn,
 };
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
-    speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_0,
-    termios_output_speed as C2Rust_Unnamed, time_t, timeval, u_char, u_int, u_short, uint8_t,
-    uint64_t,
+    size_t, timeval, u_char, u_int, u_short,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -325,8 +294,7 @@ pub struct options_table_entry {
     pub text: *const ::core::ffi::c_char,
     pub unit: *const ::core::ffi::c_char,
 }
-pub use crate::src::platform::libc_bindings::{UINT_MAX, __INT_MAX__};
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::src::platform::libc_bindings::UINT_MAX;
 pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
 pub const STYLE_WIDTH_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const STYLE_PAD_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

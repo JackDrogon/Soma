@@ -4,9 +4,9 @@ use crate::src::platform::libc_bindings::{
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+pub use crate::runtime::evbuffer;
 
 unsafe extern "C" {
-    pub type evbuffer;
     #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
     #[link_name = "soma_evbuffer_free"]
@@ -53,7 +53,7 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::src::platform::libc_bindings::{
-    __u_char, int64_t, size_t, ssize_t, u_char, CTypeMask as C2Rust_Unnamed,
+    int64_t, size_t, ssize_t, u_char, CTypeMask as C2Rust_Unnamed,
 };
 #[derive(Copy, Clone)]
 #[repr(C)]

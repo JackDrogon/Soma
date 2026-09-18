@@ -3,7 +3,7 @@ pub use crate::src::command::cmd_find::cmd_find_state;
 use crate::src::command::cmd_find::cmd_find_from_session;
 use crate::src::environment::{environ, environ_create, environ_put};
 pub use crate::src::mux::session::{
-    client_file, options, session, session_create, session_destroy, session_find, session_group,
+    options, session, session_create, session_destroy, session_find, session_group,
     session_group_add, session_group_contains, session_group_find, session_group_new,
     session_group_synchronize_to, session_select, tmuxpeer,
 };
@@ -12,34 +12,21 @@ use crate::src::app::server_client::{
     server_client_check_nested, server_client_get_cwd, server_client_open,
     server_client_set_flags, server_client_set_key_table, server_client_set_session,
 };
-pub use crate::src::ui::status::status_line;
-pub use crate::src::terminal::tty::tty;
 use crate::src::mux::window::winlinks_RB_MINMAX;
-pub use crate::src::mux::window::{layout_cell, winlink, winlinks, window, window_pane};
+pub use crate::src::mux::window::{layout_cell, winlink, window, window_pane};
+
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::{cmd, cmd_retval};
+pub use crate::src::command::cmd::cmds;
+
+pub use crate::src::config::options::options_entry;
+
+pub use crate::src::command::cmd::cmd_entry;
+pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::src::command::arguments::args_parse;
 
 unsafe extern "C" {
-    pub type args;
-    pub type hyperlinks;
-    pub type screen_write_cline;
-    pub type screen_sel;
-    pub type screen_titles;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type prompt;
-    pub type format_tree;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type cmd;
-    pub type options_entry;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_s_options: *mut options;
     unsafe fn clean_name(
@@ -125,13 +112,10 @@ unsafe extern "C" {
     ) -> *mut winlink;
 }
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t, pid_t, size_t,
-    speed_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_0,
-    termios_output_speed as C2Rust_Unnamed, time_t, timeval, u_char, u_int, u_short, uint8_t,
-    uint64_t, USHRT_MAX, __SHRT_MAX__,
+    size_t, termios, termios_input_speed as C2Rust_Unnamed_0,
+    termios_output_speed as C2Rust_Unnamed, u_char, u_int,
+    uint64_t, USHRT_MAX,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -214,66 +198,6 @@ pub union C2Rust_Unnamed_38 {
     pub string: *mut ::core::ffi::c_char,
     pub cmdlist: *mut cmd_list,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_parse_type(pub ::core::ffi::c_uint);
-impl args_parse_type {
-    pub const ARGS_PARSE_INVALID: Self = Self(0);
-    pub const ARGS_PARSE_STRING: Self = Self(1);
-    pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
-    pub const ARGS_PARSE_COMMANDS: Self = Self(3);
-}
-pub type args_parse_cb = Option<
-    unsafe extern "C" fn(
-        *mut args,
-        u_int,
-        *mut *mut ::core::ffi::c_char,
-    ) -> args_parse_type,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_parse {
-    pub template: *const ::core::ffi::c_char,
-    pub lower: ::core::ffi::c_int,
-    pub upper: ::core::ffi::c_int,
-    pub cb: args_parse_cb,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_find_type(pub ::core::ffi::c_uint);
-impl cmd_find_type {
-    pub const CMD_FIND_PANE: Self = Self(0);
-    pub const CMD_FIND_WINDOW: Self = Self(1);
-    pub const CMD_FIND_SESSION: Self = Self(2);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_retval(pub ::core::ffi::c_int);
-impl cmd_retval {
-    pub const CMD_RETURN_ERROR: Self = Self(-1);
-    pub const CMD_RETURN_NORMAL: Self = Self(0);
-    pub const CMD_RETURN_WAIT: Self = Self(1);
-    pub const CMD_RETURN_STOP: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_entry_flag {
-    pub flag: ::core::ffi::c_char,
-    pub r#type: cmd_find_type,
-    pub flags: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_entry {
-    pub name: *const ::core::ffi::c_char,
-    pub alias: *const ::core::ffi::c_char,
-    pub args: args_parse,
-    pub usage: *const ::core::ffi::c_char,
-    pub source: cmd_entry_flag,
-    pub target: cmd_entry_flag,
-    pub flags: ::core::ffi::c_int,
-    pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct spawn_context {
@@ -291,7 +215,6 @@ pub struct spawn_context {
     pub cwd: *const ::core::ffi::c_char,
     pub flags: ::core::ffi::c_int,
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

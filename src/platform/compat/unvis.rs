@@ -1,4 +1,4 @@
-pub use crate::src::platform::libc_bindings::{__u_char, size_t, ssize_t, u_char};
+pub use crate::src::platform::libc_bindings::{size_t, ssize_t, u_char};
 pub use crate::src::platform::libc_bindings::{
     UNVIS_END, UNVIS_NOCHAR, UNVIS_SYNBAD, UNVIS_VALID, UNVIS_VALIDPUSH,
 };

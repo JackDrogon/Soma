@@ -12,7 +12,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{__u_char, __u_int, __u_short, size_t, u_char, u_int, u_short};
+pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {

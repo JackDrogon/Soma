@@ -2,54 +2,39 @@ use crate::src::platform::libc_bindings::__b64_ntop;
 use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::src::command::cmd_find::cmd_find_state;
 pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
+    grid_cell,
     utf8_data,
 };
 use crate::src::terminal::grid::{grid_cells_equal, grid_default_cell};
 pub use crate::src::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
-    screen_titles, screen_write_cline,
+    hyperlinks, progress_bar, screen, screen_cursor_style,
 };
 use crate::src::terminal::screen::screen_mode_to_string;
 pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, clients, input_requests,
-    key_event, mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb, prompt,
+    client, client_theme, clients, mouse_event,
 };
 use crate::src::app::server_client::{
     server_client_ensure_ranges, server_client_lost, server_client_ranges_is_empty,
 };
 pub use crate::src::mux::session::{options, session};
-pub use crate::src::ui::status::status_line;
 use crate::src::ui::status::status_line_size;
 pub use crate::src::terminal::style::{
-    format_tree, style, style_align, style_default_type, style_line_entry, style_list,
-    style_range, style_range_type, style_ranges,
+    format_tree, style,
 };
 use crate::src::terminal::style::style_add;
 pub use crate::src::mux::window::{
-    colour_palette, layout_cell, layout_cells, layout_geometry, layout_type, visible_range,
-    visible_ranges, winlink, winlink_stack, winlinks, window, window_pane, window_pane_offset,
-    window_pane_resize, window_pane_resizes, window_panes,
+    colour_palette, visible_range,
+    visible_ranges, winlink, window, window_pane,
 };
 
+pub use crate::src::command::arguments::args;
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::cmds;
+pub use crate::src::terminal::tty_keys::tty_key;
+pub use crate::src::terminal::tty_term::tty_code;
+
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type environ;
-    pub type menu_data;
-    pub type window_pane_prompt;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -233,16 +218,15 @@ use crate::src::platform::libc_bindings::{
     strerror, strlen, strncmp, tcflush, tcgetattr, tcsetattr, time, usleep, write,
 };
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, __useconds_t, cc_t,
+    __suseconds_t, __time_t, __useconds_t, cc_t,
     EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, EINTR, FD_CLOEXEC, F_SETFD, ICANON,
     ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP, IXOFF, IXON, OCRNL,
     ONLCR, ONLRET, OPOST, O_CREAT, O_TRUNC, O_WRONLY, TCOFLUSH, TCSANOW, TIOCGWINSZ,
-    UINT_MAX, VMIN, VTIME, __INT_MAX__, pid_t, size_t, speed_t, ssize_t, tcflag_t, termios,
+    UINT_MAX, VMIN, VTIME, size_t, ssize_t, tcflag_t, termios,
     termios_input_speed as C2Rust_Unnamed_2, termios_output_speed as C2Rust_Unnamed_1,
-    time_t, timeval, u_char, u_int, u_short, uint8_t, uint64_t, winsize,
+    time_t, timeval, u_char, u_int, u_short, uint64_t, winsize,
 };
-pub use crate::src::platform::libc_bindings::bitstr_t;
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
+pub use crate::runtime::{evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);

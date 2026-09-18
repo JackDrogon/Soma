@@ -4,7 +4,7 @@ use crate::src::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
 use crate::src::mux::session::session_has;
 pub use crate::src::mux::session::{options, session};
 pub use crate::src::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, osc133_data, utf8_char,
+    grid, grid_cell,
     utf8_data,
 };
 use crate::src::terminal::grid::grid_cells_look_equal;
@@ -16,12 +16,9 @@ use crate::src::terminal::screen::{
     screen_free, screen_init, screen_resize, screen_set_default_cursor, screen_set_title,
 };
 pub use crate::src::app::server_client::{
-    client, client_file, client_file_cb, client_files, client_theme, clients, input_requests,
-    key_event, mouse_event, overlay_check_cb, overlay_draw_cb, overlay_free_cb, overlay_key_cb,
-    overlay_mode_cb, overlay_resize_cb, prompt,
+    client, client_file, client_file_cb, client_theme, clients, mouse_event, prompt,
 };
 use crate::src::app::server_client::server_client_unref;
-pub use crate::src::ui::status::status_line;
 use crate::src::ui::status::status_at_line;
 pub use crate::src::terminal::style::{
     format_tree, style, style_align, style_default_type, style_line_entry, style_list,
@@ -31,29 +28,25 @@ use crate::src::terminal::style::{
     style_ranges_free, style_ranges_get_range, style_ranges_init,
     style_set_scrollbar_style_from_option,
 };
-pub use crate::src::terminal::tty::{tty, tty_term};
 use crate::src::terminal::tty::{tty_default_colours, tty_update_window_offset};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use crate::runtime::backend::soma_event_release as event_release;
 
+pub use crate::src::command::arguments::args;
+pub use crate::src::ui::prompt::{
+    prompt_create_data, prompt_key_result, prompt_result, prompt_type,
+};
+pub use crate::src::command::cmd_queue::cmdq_item;
+pub use crate::src::command::cmd::cmds;
+pub use crate::src::terminal::input::input_ctx;
+pub use crate::src::mux::spawn::spawn_editor_state;
+pub use crate::src::ui::menu::menu_data;
+
+
+pub use crate::src::events::payload::event_payload;
+
 unsafe extern "C" {
-    pub type args;
-    pub type tmuxpeer;
-    pub type environ;
-    pub type menu_data;
-    pub type cmdq_item;
-    pub type input_ctx;
-    pub type spawn_editor_state;
-    pub type cmds;
-    pub type input_request;
-    pub type redraw_scene;
-    pub type tty_key;
-    pub type tty_code;
-    pub type format_job_tree;
-    pub type control_state;
-    pub type cmdq_list;
-    pub type event_payload;
     #[link_name = "soma_event_add"]
     unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
     #[link_name = "soma_event_del"]
@@ -281,16 +274,11 @@ use crate::src::platform::libc_bindings::{
     regcomp, regexec, regfree, strcasecmp, strlen,
 };
 pub use crate::src::platform::libc_bindings::{
-    __pid_t, __re_long_size_t, __suseconds_t, __time_t, __u_char, __u_int, __u_short, cc_t,
-    FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX,
-    __INT_MAX__, pid_t, re_dfa_t, re_pattern_buffer, regex_t, regmatch_t, regoff_t,
-    reg_syntax_t, size_t,
-    speed_t, ssize_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_1,
-    termios_output_speed as C2Rust_Unnamed_0, time_t, timeval, u_char, u_int, u_short,
-    uint8_t, uint64_t, winsize,
+    __suseconds_t, __time_t,
+    FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX, pid_t, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval, u_char, u_int, uint64_t, winsize,
 };
 pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event};
+pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, event};
 pub use crate::src::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -599,14 +587,6 @@ pub struct window_pane_prompt {
     pub data: *mut ::core::ffi::c_void,
     pub r#type: prompt_type,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_type(pub ::core::ffi::c_uint);
-impl prompt_type {
-    pub const PROMPT_TYPE_COMMAND: Self = Self(0);
-    pub const PROMPT_TYPE_SEARCH: Self = Self(1);
-    pub const PROMPT_TYPE_INVALID: Self = Self(255);
-}
 pub type prompt_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
 pub type status_prompt_input_cb = Option<
     unsafe extern "C" fn(
@@ -616,22 +596,6 @@ pub type status_prompt_input_cb = Option<
         prompt_key_result,
     ) -> prompt_result,
 >;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_key_result(pub ::core::ffi::c_uint);
-impl prompt_key_result {
-    pub const PROMPT_KEY_NOT_HANDLED: Self = Self(0);
-    pub const PROMPT_KEY_HANDLED: Self = Self(1);
-    pub const PROMPT_KEY_CLOSE: Self = Self(2);
-    pub const PROMPT_KEY_MOVE: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct prompt_result(pub ::core::ffi::c_uint);
-impl prompt_result {
-    pub const PROMPT_CONTINUE: Self = Self(0);
-    pub const PROMPT_CLOSE: Self = Self(1);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed_28 {
@@ -2925,31 +2889,6 @@ pub type prompt_input_cb = Option<
         prompt_key_result,
     ) -> prompt_result,
 >;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct prompt_create_data {
-    pub fs: *mut cmd_find_state,
-    pub prompt: *const ::core::ffi::c_char,
-    pub input: *const ::core::ffi::c_char,
-    pub r#type: prompt_type,
-    pub flags: ::core::ffi::c_int,
-    pub style: grid_cell,
-    pub command_style: grid_cell,
-    pub style_str: *const ::core::ffi::c_char,
-    pub command_style_str: *const ::core::ffi::c_char,
-    pub cstyle: screen_cursor_style,
-    pub command_cstyle: screen_cursor_style,
-    pub ccolour: ::core::ffi::c_int,
-    pub command_ccolour: ::core::ffi::c_int,
-    pub cmode: ::core::ffi::c_int,
-    pub command_cmode: ::core::ffi::c_int,
-    pub message_format: *const ::core::ffi::c_char,
-    pub keys: ::core::ffi::c_int,
-    pub word_separators: *const ::core::ffi::c_char,
-    pub inputcb: prompt_input_cb,
-    pub freecb: prompt_free_cb,
-    pub data: *mut ::core::ffi::c_void,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_pane_input_data {
@@ -6410,13 +6349,13 @@ pub unsafe extern "C" fn window_pane_prompt_key(
     if !wpp.is_null() && (*wp).prompt_data == wpp {
         (*wpp).c = ::core::ptr::null_mut::<client>();
     }
-    if (*wp).prompt == prompt
+    if std::ptr::addr_eq((*wp).prompt, prompt)
         && (result.0 == prompt_key_result::PROMPT_KEY_CLOSE.0
             || prompt_closed(prompt) != 0)
     {
         window_pane_clear_prompt(wp);
     }
-    if redraw != 0 || (*wp).prompt != prompt {
+    if redraw != 0 || !std::ptr::addr_eq((*wp).prompt, prompt) {
         (*wp).flags |= PANE_REDRAW;
     }
     return result;

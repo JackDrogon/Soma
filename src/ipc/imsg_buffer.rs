@@ -10,9 +10,9 @@ use crate::runtime::event;
 use crate::runtime::reactor::{IoAttempt, IoDirection};
 use crate::runtime::backend::try_io_event;
 pub use crate::src::platform::libc_bindings::{
-    __caddr_t, __socklen_t, caddr_t, cmsghdr, iovec, msghdr, size_t, socklen_t, ssize_t,
+    caddr_t, cmsghdr, iovec, msghdr, size_t, ssize_t,
     EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL,
-    SIZE_MAX, SOL_SOCKET, UINT16_MAX, UINT32_MAX, UINT8_MAX, __IOV_MAX,
+    SIZE_MAX, SOL_SOCKET, UINT16_MAX, UINT32_MAX, UINT8_MAX,
 };
 pub use crate::src::platform::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
 pub use crate::src::platform::libc_bindings::{uint16_t, uint32_t, uint64_t, uint8_t};

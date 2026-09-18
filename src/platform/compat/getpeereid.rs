@@ -1,6 +1,6 @@
 use crate::src::platform::libc_bindings::getsockopt;
 pub use crate::src::platform::libc_bindings::{
-    __gid_t, __pid_t, __socklen_t, __uid_t, gid_t, pid_t, socklen_t, ucred, uid_t,
+    gid_t, socklen_t, ucred, uid_t,
     SOL_SOCKET, SO_PEERCRED,
 };
 #[unsafe(no_mangle)]

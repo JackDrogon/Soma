@@ -15,7 +15,7 @@ unsafe extern "C" {
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
 }
-pub use crate::src::platform::libc_bindings::{__u_char, __u_int, size_t, u_char, u_int, wchar_t};
+pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
 pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2154,7 +2154,6 @@ pub struct C2Rust_Unnamed_1 {
     pub string: *const ::core::ffi::c_char,
     pub key: key_code,
 }
-pub use crate::src::platform::libc_bindings::NULL;
 pub use crate::src::platform::libc_bindings::MB_LEN_MAX;
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;
