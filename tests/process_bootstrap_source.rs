@@ -56,7 +56,10 @@ fn process_preparation_is_state_only_and_start_keeps_logging_order() {
         "(*tp).peers.tqh_first",
         "(*tp).peers.tqh_last",
     ] {
-        assert!(prepare.contains(required), "process preparation omits `{required}`");
+        assert!(
+            prepare.contains(required),
+            "process preparation omits `{required}`"
+        );
     }
 
     for removed in [
@@ -64,7 +67,10 @@ fn process_preparation_is_state_only_and_start_keeps_logging_order() {
         "event_get_version",
         "event_get_method",
     ] {
-        assert!(!PROC.contains(removed), "process source retains `{removed}`");
+        assert!(
+            !PROC.contains(removed),
+            "process source retains `{removed}`"
+        );
     }
 
     let start = function(PROC, "fn proc_start(");
@@ -120,7 +126,10 @@ fn signal_disposition_preparation_is_separate_from_backend_watchers() {
     let compatibility_wrapper = function(PROC, "fn proc_set_signals(");
     assert_order(
         compatibility_wrapper,
-        &["proc_prepare_signals(tp, signalcb)", "proc_activate_signals(tp)"],
+        &[
+            "proc_prepare_signals(tp, signalcb)",
+            "proc_activate_signals(tp)",
+        ],
     );
 }
 
@@ -194,9 +203,18 @@ fn client_and_server_keep_tokio_bootstrap_and_error_order() {
     );
 
     for removed in ["event_reinit", "osdep_event_init", "selected_backend"] {
-        assert!(!client.contains(removed), "client bootstrap retains `{removed}`");
-        assert!(!server.contains(removed), "server bootstrap retains `{removed}`");
-        assert!(!entry.contains(removed), "main bootstrap retains `{removed}`");
+        assert!(
+            !client.contains(removed),
+            "client bootstrap retains `{removed}`"
+        );
+        assert!(
+            !server.contains(removed),
+            "server bootstrap retains `{removed}`"
+        );
+        assert!(
+            !entry.contains(removed),
+            "main bootstrap retains `{removed}`"
+        );
     }
 }
 

@@ -1,21 +1,21 @@
-use crate::platform::libc_bindings::{strnvis, strtonum, strunvis};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 use crate::environment::{self as environment, EnvironmentValue};
-use crate::terminal::terminfo::tparm::{expand, Param};
+use crate::platform::libc_bindings::{strnvis, strtonum, strunvis};
+pub use crate::terminal::screen::screen;
+use crate::terminal::terminfo::tparm::{Param, expand};
+pub use crate::terminal::tty::tty;
 use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 
 pub use crate::config::options::options_entry;
 
@@ -60,9 +60,7 @@ unsafe extern "C" {
 use crate::platform::libc_bindings::{
     fnmatch, free, memset, strcasecmp, strchr, strcmp, strcspn, strlen, strncmp, strstr,
 };
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct progress_bar {
@@ -263,12 +261,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -277,9 +273,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -311,38 +306,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -367,20 +330,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -443,8 +392,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -491,9 +438,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -504,9 +450,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -601,8 +545,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1936,9 +1878,7 @@ pub unsafe extern "C" fn tty_term_ncodes() -> u_int {
     return ::core::mem::size_of::<[tty_term_code_entry; 234]>()
         .wrapping_div(::core::mem::size_of::<tty_term_code_entry>()) as u_int;
 }
-unsafe extern "C" fn tty_term_strip(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn tty_term_strip(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut ptr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     static mut buf: [::core::ffi::c_char; 8192] = [0; 8192];
     let mut len: size_t = 0;
@@ -1967,9 +1907,7 @@ unsafe extern "C" fn tty_term_strip(
         let c2rust_fresh3 = len;
         len = len.wrapping_add(1);
         buf[c2rust_fresh3] = *ptr;
-        if len
-            == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize)
-        {
+        if len == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize) {
             break;
         }
         ptr = ptr.offset(1);
@@ -2004,9 +1942,7 @@ unsafe extern "C" fn tty_term_override_next(
             value[c2rust_fresh2] = *s.offset(at as isize);
             at = at.wrapping_add(1);
         }
-        if n
-            == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize)
-        {
+        if n == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize) {
             return ::core::ptr::null_mut::<::core::ffi::c_char>();
         }
     }
@@ -2027,16 +1963,10 @@ pub unsafe extern "C" fn tty_term_apply(
     let mut ent: *const tty_term_code_entry = ::core::ptr::null::<tty_term_code_entry>();
     let mut code: *mut tty_code = ::core::ptr::null_mut::<tty_code>();
     let mut offset: size_t = 0 as size_t;
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut name: *const ::core::ffi::c_char = (*term).name;
     let mut i: u_int = 0;
     let mut n: ::core::ffi::c_int = 0;
@@ -2061,11 +1991,10 @@ pub unsafe extern "C" fn tty_term_apply(
                 free(value as *mut ::core::ffi::c_void);
                 value = xstrdup(cp);
             }
-        } else if *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize)
-            as ::core::ffi::c_int == '@' as ::core::ffi::c_int
+        } else if *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+            == '@' as ::core::ffi::c_int
         {
-            *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize) = '\0'
-                as ::core::ffi::c_char;
+            *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
             remove = 1 as ::core::ffi::c_int;
         } else {
             value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
@@ -2094,8 +2023,7 @@ pub unsafe extern "C" fn tty_term_apply(
         }
         i = 0 as u_int;
         while i < tty_term_ncodes() {
-            ent = (&raw const tty_term_codes as *const tty_term_code_entry)
-                .offset(i as isize);
+            ent = (&raw const tty_term_codes as *const tty_term_code_entry).offset(i as isize);
             if strcmp(s, (*ent).name) == 0 as ::core::ffi::c_int {
                 code = (*term).codes.offset(i as isize) as *mut tty_code;
                 if remove != 0 {
@@ -2132,7 +2060,7 @@ pub unsafe extern "C" fn tty_term_apply(
             i = i.wrapping_add(1);
         }
         free(value as *mut ::core::ffi::c_void);
-    };
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
@@ -2142,9 +2070,7 @@ pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut acs: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut offset: size_t = 0;
-    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     o = options_get_only(
         global_options,
         b"terminal-overrides\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2156,8 +2082,7 @@ pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
         offset = 0 as size_t;
         first = tty_term_override_next(s, &raw mut offset);
         if !first.is_null()
-            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int)
-                == 0 as ::core::ffi::c_int
+            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
         {
             tty_term_apply(term, s.offset(offset as isize), 0 as ::core::ffi::c_int);
         }
@@ -2208,22 +2133,19 @@ pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
         ((*term).flags & TERM_NOAM != 0) as ::core::ffi::c_int,
     );
     memset(
-        &raw mut (*term).acs as *mut [::core::ffi::c_char; 2]
-            as *mut ::core::ffi::c_void,
+        &raw mut (*term).acs as *mut [::core::ffi::c_char; 2] as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<[[::core::ffi::c_char; 2]; 256]>(),
     );
     if tty_term_has(term, tty_code_code::TTYC_ACSC) != 0 {
         acs = tty_term_string(term, tty_code_code::TTYC_ACSC);
     } else {
-        acs = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.\0".as_ptr()
-            as *const ::core::ffi::c_char;
+        acs = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.\0".as_ptr() as *const ::core::ffi::c_char;
     }
     while *acs.offset(0isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
         && *acs.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
-        (*term).acs[*acs.offset(0isize) as u_char as usize][0usize] = *acs
-            .offset(1isize);
+        (*term).acs[*acs.offset(0isize) as u_char as usize][0usize] = *acs.offset(1isize);
         acs = acs.offset(2 as ::core::ffi::c_int as isize);
     }
     tty_term_validate(term);
@@ -2240,14 +2162,13 @@ unsafe extern "C" fn tty_term_validate(mut term: *mut tty_term) {
         tty_code_code::TTYC_MS,
         b"c\0".as_ptr() as *const ::core::ffi::c_char,
         b"?\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+    ) as ::core::ffi::c_int
+        != '\0' as ::core::ffi::c_int
     {
         (*term).flags &= !TERM_INVALIDMS;
         return;
     }
-    log_debug(
-        b"removing invalid Ms capability\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    log_debug(b"removing invalid Ms capability\0".as_ptr() as *const ::core::ffi::c_char);
     (*term).flags |= TERM_INVALIDMS;
     free((*code).value.string as *mut ::core::ffi::c_void);
     (*code).r#type = tty_code_type::TTYCODE_NONE;
@@ -2270,19 +2191,16 @@ pub unsafe extern "C" fn tty_term_create(
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut offset: size_t = 0;
     let mut namelen: size_t = 0;
-    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: ::core::ffi::c_int = 0;
-    log_debug(b"adding term %s\0".as_ptr() as *const ::core::ffi::c_char, name);
+    log_debug(
+        b"adding term %s\0".as_ptr() as *const ::core::ffi::c_char,
+        name,
+    );
     term = xcalloc(1 as size_t, ::core::mem::size_of::<tty_term>()) as *mut tty_term;
     (*term).tty = tty as *mut tty;
     (*term).name = xstrdup(name);
@@ -2308,8 +2226,7 @@ pub unsafe extern "C" fn tty_term_create(
                 .offset(1 as ::core::ffi::c_int as isize);
             j = 0 as u_int;
             while j < tty_term_ncodes() {
-                ent = (&raw const tty_term_codes as *const tty_term_code_entry)
-                    .offset(j as isize);
+                ent = (&raw const tty_term_codes as *const tty_term_code_entry).offset(j as isize);
                 if strncmp((*ent).name, *caps.offset(i as isize), namelen)
                     == 0 as ::core::ffi::c_int
                 {
@@ -2344,7 +2261,8 @@ pub unsafe extern "C" fn tty_term_create(
                             tty_code_type::TTYCODE_FLAG => {
                                 (*code).r#type = tty_code_type::TTYCODE_FLAG;
                                 (*code).value.flag = (*value as ::core::ffi::c_int
-                                    == '1' as ::core::ffi::c_int) as ::core::ffi::c_int;
+                                    == '1' as ::core::ffi::c_int)
+                                    as ::core::ffi::c_int;
                             }
                             tty_code_type::TTYCODE_NONE | _ => {}
                         }
@@ -2366,8 +2284,7 @@ pub unsafe extern "C" fn tty_term_create(
         offset = 0 as size_t;
         first = tty_term_override_next(s, &raw mut offset);
         if !first.is_null()
-            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int)
-                == 0 as ::core::ffi::c_int
+            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
         {
             tty_parse_client_features(
                 c,
@@ -2390,26 +2307,17 @@ pub unsafe extern "C" fn tty_term_create(
             (*c).name,
             value,
         );
-        if strcasecmp(
-            value,
-            b"truecolor\0".as_ptr() as *const ::core::ffi::c_char,
-        ) == 0 as ::core::ffi::c_int
-            || strcasecmp(
-                value,
-                b"24bit\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
+        if strcasecmp(value, b"truecolor\0".as_ptr() as *const ::core::ffi::c_char)
+            == 0 as ::core::ffi::c_int
+            || strcasecmp(value, b"24bit\0".as_ptr() as *const ::core::ffi::c_char)
+                == 0 as ::core::ffi::c_int
         {
             tty_parse_client_features(
                 c,
                 b"RGB\0".as_ptr() as *const ::core::ffi::c_char,
                 b",\0".as_ptr() as *const ::core::ffi::c_char,
             );
-        } else if !strstr(
-                value,
-                b"256\0".as_ptr() as *const ::core::ffi::c_char,
-            )
-            .is_null()
-        {
+        } else if !strstr(value, b"256\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
             tty_parse_client_features(
                 c,
                 b"256\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2431,8 +2339,11 @@ pub unsafe extern "C" fn tty_term_create(
     } else {
         s = tty_term_string(term, tty_code_code::TTYC_CLEAR);
         if tty_term_flag(term, tty_code_code::TTYC_XT) != 0
-            || strncmp(s, b"\x1B[\0".as_ptr() as *const ::core::ffi::c_char, 2 as size_t)
-                == 0 as ::core::ffi::c_int
+            || strncmp(
+                s,
+                b"\x1B[\0".as_ptr() as *const ::core::ffi::c_char,
+                2 as size_t,
+            ) == 0 as ::core::ffi::c_int
         {
             (*term).flags |= TERM_VT100LIKE;
             tty_parse_client_features(
@@ -2478,13 +2389,8 @@ pub unsafe extern "C" fn tty_term_free(mut term: *mut tty_term) {
     );
     i = 0 as u_int;
     while i < tty_term_ncodes() {
-        if (*(*term).codes.offset(i as isize)).r#type.0
-            == tty_code_type::TTYCODE_STRING.0
-        {
-            free(
-                (*(*term).codes.offset(i as isize)).value.string
-                    as *mut ::core::ffi::c_void,
-            );
+        if (*(*term).codes.offset(i as isize)).r#type.0 == tty_code_type::TTYCODE_STRING.0 {
+            free((*(*term).codes.offset(i as isize)).value.string as *mut ::core::ffi::c_void);
         }
         i = i.wrapping_add(1);
     }
@@ -2508,8 +2414,12 @@ pub unsafe extern "C" fn tty_term_read_list(
         Ok(database) => database,
         Err(error) => {
             let message = match error {
-                crate::terminal::terminfo::LoadError::Hardcopy => c"can't use hardcopy terminal: %s",
-                crate::terminal::terminfo::LoadError::Missing => c"missing or unsuitable terminal: %s",
+                crate::terminal::terminfo::LoadError::Hardcopy => {
+                    c"can't use hardcopy terminal: %s"
+                }
+                crate::terminal::terminfo::LoadError::Missing => {
+                    c"missing or unsuitable terminal: %s"
+                }
                 crate::terminal::terminfo::LoadError::NoDatabase => c"can't find terminfo database",
             };
             xasprintf(cause, message.as_ptr(), name);
@@ -2524,19 +2434,30 @@ pub unsafe extern "C" fn tty_term_read_list(
         let value = match (*ent).r#type {
             tty_code_type::TTYCODE_NONE => None,
             tty_code_type::TTYCODE_STRING => database.string(key).map(<[u8]>::to_vec),
-            tty_code_type::TTYCODE_NUMBER => database.number(key).map(|n| n.to_string().into_bytes()),
-            tty_code_type::TTYCODE_FLAG => database.flag(key).map(|flag| vec![if flag { b'1' } else { b'0' }]),
+            tty_code_type::TTYCODE_NUMBER => {
+                database.number(key).map(|n| n.to_string().into_bytes())
+            }
+            tty_code_type::TTYCODE_FLAG => database
+                .flag(key)
+                .map(|flag| vec![if flag { b'1' } else { b'0' }]),
             _ => fatalx(c"unknown capability type".as_ptr()),
         };
         let Some(value) = value else { continue };
         // The decoder's string values are NUL-free; numbers and flags are ASCII.
         let value = CString::new(value).expect("NUL-free terminfo value");
         *caps = xreallocarray(
-            (*caps).cast(), (*ncaps + 1) as size_t,
+            (*caps).cast(),
+            (*ncaps + 1) as size_t,
             ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
-        ).cast();
+        )
+        .cast();
         // Keep the existing C allocator ownership for both sides of identify IPC.
-        xasprintf((*caps).add(*ncaps as usize), c"%s=%s".as_ptr(), (*ent).name, value.as_ptr());
+        xasprintf(
+            (*caps).add(*ncaps as usize),
+            c"%s=%s".as_ptr(),
+            (*ent).name,
+            value.as_ptr(),
+        );
         *ncaps += 1;
     }
     0
@@ -2559,8 +2480,8 @@ pub unsafe extern "C" fn tty_term_has(
     mut term: *mut tty_term,
     mut code: tty_code_code,
 ) -> ::core::ffi::c_int {
-    return ((*(*term).codes.offset(code.0 as isize)).r#type.0
-        != tty_code_type::TTYCODE_NONE.0) as ::core::ffi::c_int;
+    return ((*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_NONE.0)
+        as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_term_has_name(
@@ -2585,10 +2506,11 @@ pub unsafe extern "C" fn tty_term_string(
     if tty_term_has(term, code) == 0 {
         return b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0
-        != tty_code_type::TTYCODE_STRING.0
-    {
-        fatalx(b"not a string: %d\0".as_ptr() as *const ::core::ffi::c_char, code.0);
+    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_STRING.0 {
+        fatalx(
+            b"not a string: %d\0".as_ptr() as *const ::core::ffi::c_char,
+            code.0,
+        );
     }
     return (*(*term).codes.offset(code.0 as isize)).value.string;
 }
@@ -2600,8 +2522,7 @@ pub unsafe extern "C" fn tty_term_string_i(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a)])
-        .unwrap_or(::core::ptr::null());
+    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a)]).unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2620,8 +2541,11 @@ pub unsafe extern "C" fn tty_term_string_ii(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a), Param::Number(b)])
-        .unwrap_or(::core::ptr::null());
+    s = expand(
+        CStr::from_ptr(x).to_bytes(),
+        &[Param::Number(a), Param::Number(b)],
+    )
+    .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2641,8 +2565,11 @@ pub unsafe extern "C" fn tty_term_string_iii(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a), Param::Number(b), Param::Number(c)])
-        .unwrap_or(::core::ptr::null());
+    s = expand(
+        CStr::from_ptr(x).to_bytes(),
+        &[Param::Number(a), Param::Number(b), Param::Number(c)],
+    )
+    .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2660,8 +2587,11 @@ pub unsafe extern "C" fn tty_term_string_s(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::String(CStr::from_ptr(a).to_bytes())])
-        .unwrap_or(::core::ptr::null());
+    s = expand(
+        CStr::from_ptr(x).to_bytes(),
+        &[Param::String(CStr::from_ptr(a).to_bytes())],
+    )
+    .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2680,8 +2610,14 @@ pub unsafe extern "C" fn tty_term_string_ss(
 ) -> *const ::core::ffi::c_char {
     let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::String(CStr::from_ptr(a).to_bytes()), Param::String(CStr::from_ptr(b).to_bytes())])
-        .unwrap_or(::core::ptr::null());
+    s = expand(
+        CStr::from_ptr(x).to_bytes(),
+        &[
+            Param::String(CStr::from_ptr(a).to_bytes()),
+            Param::String(CStr::from_ptr(b).to_bytes()),
+        ],
+    )
+    .unwrap_or(::core::ptr::null());
     if s.is_null() {
         log_debug(
             b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2699,10 +2635,11 @@ pub unsafe extern "C" fn tty_term_number(
     if tty_term_has(term, code) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0
-        != tty_code_type::TTYCODE_NUMBER.0
-    {
-        fatalx(b"not a number: %d\0".as_ptr() as *const ::core::ffi::c_char, code.0);
+    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_NUMBER.0 {
+        fatalx(
+            b"not a number: %d\0".as_ptr() as *const ::core::ffi::c_char,
+            code.0,
+        );
     }
     return (*(*term).codes.offset(code.0 as isize)).value.number;
 }
@@ -2714,9 +2651,11 @@ pub unsafe extern "C" fn tty_term_flag(
     if tty_term_has(term, code) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_FLAG.0
-    {
-        fatalx(b"not a flag: %d\0".as_ptr() as *const ::core::ffi::c_char, code.0);
+    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_FLAG.0 {
+        fatalx(
+            b"not a flag: %d\0".as_ptr() as *const ::core::ffi::c_char,
+            code.0,
+        );
     }
     return (*(*term).codes.offset(code.0 as isize)).value.flag;
 }

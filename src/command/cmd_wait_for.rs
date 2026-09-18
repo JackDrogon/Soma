@@ -1,29 +1,28 @@
-use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
-
-pub use crate::events::payload::event_payload;
 pub use crate::events::events_sink;
+pub use crate::events::payload::event_payload;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     pub type event_payload_item;
@@ -42,9 +41,7 @@ unsafe extern "C" {
         _: *mut format_tree,
         _: *const ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn event_payload_item_print(
-        _: *mut event_payload_item,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn event_payload_item_print(_: *mut event_payload_item) -> *mut ::core::ffi::c_char;
     unsafe fn event_payload_add_formats(
         _: *mut event_payload,
         _: *mut format_tree,
@@ -52,18 +49,14 @@ unsafe extern "C" {
     );
     unsafe fn event_payload_first(_: *mut event_payload) -> *mut event_payload_item;
     unsafe fn event_payload_next(_: *mut event_payload_item) -> *mut event_payload_item;
-    unsafe fn event_payload_item_name(
-        _: *mut event_payload_item,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn event_payload_item_name(_: *mut event_payload_item) -> *const ::core::ffi::c_char;
     unsafe fn events_add_sink(
         _: *const ::core::ffi::c_char,
         _: events_cb,
         _: *mut ::core::ffi::c_void,
     ) -> *mut events_sink;
     unsafe fn events_remove_sink(_: *mut events_sink);
-    unsafe fn hooks_valid_event_name(
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
+    unsafe fn hooks_valid_event_name(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
@@ -74,9 +67,7 @@ unsafe extern "C" {
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -166,12 +157,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -180,9 +169,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -325,38 +313,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -381,20 +337,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -457,8 +399,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -505,9 +445,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -518,9 +457,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -615,8 +552,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -782,8 +717,7 @@ pub static mut cmd_wait_for_entry: cmd_entry = cmd_entry {
         upper: 1 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-ELSUlv] [-F format] [-w waiter] name\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: b"[-ELSUlv] [-F format] [-w waiter] name\0".as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 0,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -795,9 +729,7 @@ pub static mut cmd_wait_for_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_wait_for_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_wait_for_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
 static mut wait_event_items: C2Rust_Unnamed_40 = C2Rust_Unnamed_40 {
     tqh_first: ::core::ptr::null_mut::<wait_event_item>(),
@@ -828,9 +760,7 @@ impl PartialOrd for WaitName {
 }
 
 static mut WAIT_CHANNELS: BTreeMap<WaitName, *mut wait_channel> = BTreeMap::new();
-unsafe extern "C" fn cmd_wait_for_add(
-    mut name: *const ::core::ffi::c_char,
-) -> *mut wait_channel {
+unsafe extern "C" fn cmd_wait_for_add(mut name: *const ::core::ffi::c_char) -> *mut wait_channel {
     let mut wc: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
     wc = xmalloc(::core::mem::size_of::<wait_channel>()) as *mut wait_channel;
     (*wc).name = xstrdup(name);
@@ -928,9 +858,7 @@ unsafe extern "C" fn cmd_wait_for_event_print(
 ) {
     let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
     let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     epi = event_payload_first(ep);
     while !epi.is_null() {
         key = event_payload_item_name(epi);
@@ -954,9 +882,7 @@ unsafe extern "C" fn cmd_wait_for_event_cb(
 ) {
     let mut wei: *mut wait_event_item = item_data as *mut wait_event_item;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: ::core::ffi::c_int = 0;
     if (*wei).verbose != 0 {
         cmd_wait_for_event_print(wei, ep);
@@ -1014,11 +940,13 @@ unsafe extern "C" fn cmd_wait_for_event(
         return cmd_wait_for_event_wake(item, name, args);
     }
     if cmdq_get_client(item).is_null() {
-        cmdq_error(item, b"not able to wait\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"not able to wait\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
-    wei = xcalloc(1 as size_t, ::core::mem::size_of::<wait_event_item>())
-        as *mut wait_event_item;
+    wei = xcalloc(1 as size_t, ::core::mem::size_of::<wait_event_item>()) as *mut wait_event_item;
     (*wei).item = item;
     (*wei).name = xstrdup(name);
     (*wei).filter = if !filter.is_null() {
@@ -1072,16 +1000,12 @@ unsafe extern "C" fn cmd_wait_for_event_wake(
     let mut wei1: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
     let mut client_name: *const ::core::ffi::c_char = args_get(args, 'w' as u_char);
     wei = wait_event_items.tqh_first;
-    while !wei.is_null()
-        && {
-            wei1 = (*wei).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !wei.is_null() && {
+        wei1 = (*wei).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if strcmp((*wei).name, name) == 0 as ::core::ffi::c_int {
-            if strcmp(cmd_wait_for_client_name(wei), client_name)
-                == 0 as ::core::ffi::c_int
-            {
+            if strcmp(cmd_wait_for_client_name(wei), client_name) == 0 as ::core::ffi::c_int {
                 if !(*wei).entry.tqe_next.is_null() {
                     (*(*wei).entry.tqe_next).entry.tqe_prev = (*wei).entry.tqe_prev;
                 } else {
@@ -1141,12 +1065,10 @@ unsafe extern "C" fn cmd_wait_for_wake(
     let mut client_name: *const ::core::ffi::c_char = args_get(args, 'w' as u_char);
     if !wc.is_null() {
         wi = (*wc).waiters.tqh_first;
-        while !wi.is_null()
-            && {
-                wi1 = (*wi).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !wi.is_null() && {
+            wi1 = (*wi).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             name = cmd_wait_for_item_client_name((*wi).item);
             if strcmp(name, client_name) != 0 as ::core::ffi::c_int {
                 wi = wi1;
@@ -1164,12 +1086,10 @@ unsafe extern "C" fn cmd_wait_for_wake(
             }
         }
         wi = (*wc).lockers.tqh_first;
-        while !wi.is_null()
-            && {
-                wi1 = (*wi).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !wi.is_null() && {
+            wi1 = (*wi).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             name = cmd_wait_for_item_client_name((*wi).item);
             if strcmp(name, client_name) != 0 as ::core::ffi::c_int {
                 wi = wi1;
@@ -1201,8 +1121,7 @@ unsafe extern "C" fn cmd_wait_for_signal(
     }
     if (*wc).waiters.tqh_first.is_null() && (*wc).woken == 0 {
         log_debug(
-            b"signal wait channel %s, no waiters\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"signal wait channel %s, no waiters\0".as_ptr() as *const ::core::ffi::c_char,
             (*wc).name,
         );
         (*wc).woken = 1 as ::core::ffi::c_int;
@@ -1213,12 +1132,10 @@ unsafe extern "C" fn cmd_wait_for_signal(
         (*wc).name,
     );
     wi = (*wc).waiters.tqh_first;
-    while !wi.is_null()
-        && {
-            wi1 = (*wi).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !wi.is_null() && {
+        wi1 = (*wi).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         cmdq_continue((*wi).item);
         if !(*wi).entry.tqe_next.is_null() {
             (*(*wi).entry.tqe_next).entry.tqe_prev = (*wi).entry.tqe_prev;
@@ -1240,7 +1157,10 @@ unsafe extern "C" fn cmd_wait_for_wait(
     let mut c: *mut client = cmdq_get_client(item);
     let mut wi: *mut wait_item = ::core::ptr::null_mut::<wait_item>();
     if c.is_null() {
-        cmdq_error(item, b"not able to wait\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"not able to wait\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if wc.is_null() {
@@ -1248,8 +1168,7 @@ unsafe extern "C" fn cmd_wait_for_wait(
     }
     if (*wc).woken != 0 {
         log_debug(
-            b"wait channel %s already woken (%p)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"wait channel %s already woken (%p)\0".as_ptr() as *const ::core::ffi::c_char,
             (*wc).name,
             c,
         );
@@ -1276,7 +1195,10 @@ unsafe extern "C" fn cmd_wait_for_lock(
 ) -> cmd_retval {
     let mut wi: *mut wait_item = ::core::ptr::null_mut::<wait_item>();
     if cmdq_get_client(item).is_null() {
-        cmdq_error(item, b"not able to lock\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"not able to lock\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if wc.is_null() {
@@ -1331,12 +1253,10 @@ pub unsafe extern "C" fn cmd_wait_for_flush() {
     let mut wei: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
     let mut wei1: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
     wei = wait_event_items.tqh_first;
-    while !wei.is_null()
-        && {
-            wei1 = (*wei).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !wei.is_null() && {
+        wei1 = (*wei).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*wei).entry.tqe_next.is_null() {
             (*(*wei).entry.tqe_next).entry.tqe_prev = (*wei).entry.tqe_prev;
         } else {
@@ -1347,18 +1267,13 @@ pub unsafe extern "C" fn cmd_wait_for_flush() {
         cmd_wait_for_event_free(wei);
         wei = wei1;
     }
-    let channels: Vec<*mut wait_channel> = (*(&raw mut WAIT_CHANNELS))
-        .values()
-        .copied()
-        .collect();
+    let channels: Vec<*mut wait_channel> = (*(&raw mut WAIT_CHANNELS)).values().copied().collect();
     for wc in channels {
         wi = (*wc).waiters.tqh_first;
-        while !wi.is_null()
-            && {
-                wi1 = (*wi).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !wi.is_null() && {
+            wi1 = (*wi).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             cmdq_continue((*wi).item);
             if !(*wi).entry.tqe_next.is_null() {
                 (*(*wi).entry.tqe_next).entry.tqe_prev = (*wi).entry.tqe_prev;
@@ -1371,12 +1286,10 @@ pub unsafe extern "C" fn cmd_wait_for_flush() {
         }
         (*wc).woken = 1 as ::core::ffi::c_int;
         wi = (*wc).lockers.tqh_first;
-        while !wi.is_null()
-            && {
-                wi1 = (*wi).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !wi.is_null() && {
+            wi1 = (*wi).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             cmdq_continue((*wi).item);
             if !(*wi).entry.tqe_next.is_null() {
                 (*(*wi).entry.tqe_next).entry.tqe_prev = (*wi).entry.tqe_prev;

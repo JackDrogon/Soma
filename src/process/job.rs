@@ -1,30 +1,29 @@
-use crate::platform::libc_bindings::{
-    close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset,
-    sigprocmask, socketpair, strlcpy,
-};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::environment::{environ, environ_copy, environ_free};
+use crate::platform::libc_bindings::{
+    close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset, sigprocmask, socketpair,
+    strlcpy,
+};
+use crate::process::{
+    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment, JobEnvironmentCandidates,
+    JobSpawnData, PreparedArgv, PreparedCString, PreparedEnvironment, PreparedEnvironmentVariant,
+    PwdMode, job_child_exec,
+};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-use crate::process::{
-    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment,
-    JobEnvironmentCandidates, JobSpawnData, PreparedArgv, PreparedCString, PreparedEnvironment,
-    PreparedEnvironmentVariant, PwdMode, job_child_exec,
-};
-use crate::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
-use crate::environment::{environ, environ_copy, environ_free};
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_get_length"]
@@ -69,10 +68,7 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn environ_for_session(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    ) -> *mut environ;
+    unsafe fn environ_for_session(_: *mut session, _: ::core::ffi::c_int) -> *mut environ;
     unsafe fn cmd_log_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
@@ -89,8 +85,8 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::{
-    pid_t,
-    sigset_t, size_t, termios, timeval, u_char, u_int, u_short, winsize, __socket_type, SocketShutdown as C2Rust_Unnamed,
+    __socket_type, SocketShutdown as C2Rust_Unnamed, pid_t, sigset_t, size_t, termios, timeval,
+    u_char, u_int, u_short, winsize,
 };
 pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,12 +177,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -195,9 +189,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -340,38 +333,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -396,20 +357,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -472,8 +419,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -520,9 +465,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -533,9 +477,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -630,8 +572,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -762,11 +702,10 @@ impl C2Rust_Unnamed_37 {
 pub struct joblist {
     pub lh_first: *mut job,
 }
-pub use crate::platform::libc_bindings::{
-    AF_UNIX, PF_UNSPEC, SIGCONT, SIGTERM, SIGTTIN, SIGTTOU,
-    SIG_BLOCK, SIG_SETMASK, TIOCSWINSZ,
-};
 pub use crate::platform::libc_bindings::_PATH_BSHELL;
+pub use crate::platform::libc_bindings::{
+    AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, SIGCONT, SIGTERM, SIGTTIN, SIGTTOU, TIOCSWINSZ,
+};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
@@ -842,9 +781,7 @@ pub unsafe extern "C" fn job_run(
     let mut pid: pid_t = 0;
     let mut out: [::core::ffi::c_int; 2] = [0; 2];
     let mut master: ::core::ffi::c_int = 0;
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut set: sigset_t = sigset_t { __val: [0; 16] };
     let mut oldset: sigset_t = sigset_t { __val: [0; 16] };
     let mut ws: winsize = winsize {
@@ -1070,8 +1007,7 @@ pub unsafe extern "C" fn job_run(
                 );
             } else {
                 log_debug(
-                    b"%s: cmd=%s, cwd=%s, shell=%s\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"%s: cmd=%s, cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
                     b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
                     cmd,
                     if cwd.is_null() {
@@ -1170,10 +1106,7 @@ pub unsafe extern "C" fn job_run(
                 if (*job).event.is_null() {
                     fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
                 }
-                bufferevent_enable(
-                    (*job).event,
-                    (EV_READ | EV_WRITE) as ::core::ffi::c_short,
-                );
+                bufferevent_enable((*job).event, (EV_READ | EV_WRITE) as ::core::ffi::c_short);
                 log_debug(
                     b"run job %p: %s, pid %ld\0".as_ptr() as *const ::core::ffi::c_char,
                     job,
@@ -1184,7 +1117,11 @@ pub unsafe extern "C" fn job_run(
             }
         }
     }
-    sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+    sigprocmask(
+        SIG_SETMASK,
+        &raw mut oldset,
+        ::core::ptr::null_mut::<sigset_t>(),
+    );
     environ_free(env);
     free(argv0 as *mut ::core::ffi::c_void);
     return ::core::ptr::null_mut::<job>();
@@ -1272,8 +1209,7 @@ pub unsafe extern "C" fn job_resize(mut job: *mut job, mut sx: u_int, mut sy: u_
     );
     ws.ws_col = sx as ::core::ffi::c_ushort;
     ws.ws_row = sy as ::core::ffi::c_ushort;
-    if ioctl((*job).fd, TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws)
-        == -1 as ::core::ffi::c_int
+    if ioctl((*job).fd, TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1 as ::core::ffi::c_int
     {
         fatal(b"ioctl failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1292,12 +1228,10 @@ unsafe extern "C" fn job_write_callback(
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut job: *mut job = data as *mut job;
-    let mut len: size_t = evbuffer_get_length(
-        bufferevent_get_output((*job).event) as *const evbuffer,
-    );
+    let mut len: size_t =
+        evbuffer_get_length(bufferevent_get_output((*job).event) as *const evbuffer);
     log_debug(
-        b"job write %p: %s, pid %ld, output left %zu\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"job write %p: %s, pid %ld, output left %zu\0".as_ptr() as *const ::core::ffi::c_char,
         job,
         (*job).cmd,
         (*job).pid as ::core::ffi::c_long,
@@ -1345,8 +1279,7 @@ pub unsafe extern "C" fn job_check_died(mut pid: pid_t, mut status: ::core::ffi:
     }
     if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
         if (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTIN
-            || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int
-                == SIGTTOU
+            || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTOU
         {
             return;
         }
@@ -1398,9 +1331,7 @@ pub unsafe extern "C" fn job_still_running() -> ::core::ffi::c_int {
     let mut job: *mut job = ::core::ptr::null_mut::<job>();
     job = all_jobs.lh_first;
     while !job.is_null() {
-        if !(*job).flags & JOB_NOWAIT != 0
-            && (*job).state.0 == C2Rust_Unnamed_37::JOB_RUNNING.0
-        {
+        if !(*job).flags & JOB_NOWAIT != 0 && (*job).state.0 == C2Rust_Unnamed_37::JOB_RUNNING.0 {
             return 1 as ::core::ffi::c_int;
         }
         job = (*job).entry.le_next;
@@ -1426,8 +1357,7 @@ pub unsafe extern "C" fn job_print_summary(
         }
         cmdq_print(
             item,
-            b"Job %u: %s [fd=%d, pid=%ld, status=%d]\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"Job %u: %s [fd=%d, pid=%ld, status=%d]\0".as_ptr() as *const ::core::ffi::c_char,
             n,
             (*job).cmd,
             (*job).fd,

@@ -1,28 +1,27 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::mux::window::layout_geometry;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::layout_geometry;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::config::options::options_entry;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn clean_name(
@@ -51,11 +50,7 @@ unsafe extern "C" {
     ) -> *mut options_entry;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_from_session(
-        _: *mut cmd_find_state,
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
@@ -79,10 +74,7 @@ unsafe extern "C" {
     unsafe fn server_unlink_window(_: *mut session, _: *mut winlink);
     unsafe fn server_unzoom_window(_: *mut window);
     unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
-    unsafe fn winlink_find_by_index(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
     unsafe fn window_create(_: u_int, _: u_int, _: u_int, _: u_int) -> *mut window;
     unsafe fn window_set_active_pane(
@@ -99,11 +91,7 @@ unsafe extern "C" {
     );
     unsafe fn window_lost_pane(_: *mut window, _: *mut window_pane);
     unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_set_name(
-        _: *mut window,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn winlink_shuffle_up(
@@ -133,10 +121,7 @@ unsafe extern "C" {
         _: *mut layout_geometry,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn layout_remove_tile(
-        _: *mut window,
-        _: *mut layout_cell,
-    ) -> ::core::ffi::c_int;
+    unsafe fn layout_remove_tile(_: *mut window, _: *mut layout_cell) -> ::core::ffi::c_int;
     unsafe fn default_window_name(_: *mut window) -> *mut ::core::ffi::c_char;
     unsafe fn session_attach(
         _: *mut session,
@@ -144,15 +129,10 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut winlink;
-    unsafe fn session_select(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn session_select(_: *mut session, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -242,12 +222,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -256,9 +234,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -401,61 +378,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -518,8 +446,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -566,9 +492,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -579,9 +504,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -626,8 +549,6 @@ impl client_theme {
     pub const THEME_DARK: Self = Self(2);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_pane_resizes {
@@ -663,8 +584,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -776,10 +695,9 @@ pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const LAYOUT_CELL_FLOATING: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_FIND_WINDOW_INDEX: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const BREAK_PANE_TEMPLATE: [::core::ffi::c_char; 46] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 46],
-        [::core::ffi::c_char; 46],
-    >(*b"#{session_name}:#{window_index}.#{pane_index}\0")
+    ::core::mem::transmute::<[u8; 46], [::core::ffi::c_char; 46]>(
+        *b"#{session_name}:#{window_index}.#{pane_index}\0",
+    )
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_break_pane_entry: cmd_entry = cmd_entry {
@@ -816,9 +734,7 @@ unsafe extern "C" fn cmd_break_pane_float(
     mut wp: *mut window_pane,
 ) -> cmd_retval {
     let mut lc: *mut layout_cell = (*wp).layout_cell;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut lines: pane_lines = window_get_pane_lines(w);
     let mut fg: *mut layout_geometry = &raw mut (*lc).fg;
     if window_pane_is_floating(wp) != 0 {
@@ -831,8 +747,7 @@ unsafe extern "C" fn cmd_break_pane_float(
     if (*w).flags & WINDOW_ZOOMED != 0 {
         cmdq_error(
             item,
-            b"can't float a pane while window is zoomed\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"can't float a pane while window is zoomed\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -891,21 +806,18 @@ unsafe extern "C" fn cmd_break_pane_exec(
     let mut wp: *mut window_pane = (*source).wp;
     let mut w: *mut window = (*wl).window;
     let mut old_w: *mut window = w;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_int = (*target).idx;
     let mut before: ::core::ffi::c_int = 0;
     let mut old_idx: ::core::ffi::c_int = (*wl).idx;
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut name: *const ::core::ffi::c_char = args_get(args, 'n' as u_char);
     if wp == (*w).modal {
-        cmdq_error(item, b"pane is modal\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"pane is modal\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if args_has(args, 'W' as u_char) != 0 {
@@ -986,8 +898,7 @@ unsafe extern "C" fn cmd_break_pane_exec(
         server_client_remove_pane(wp);
         window_lost_pane(w, wp);
         layout_close_pane(wp);
-        (*wp).window = window_create((*w).sx, (*w).sy, (*w).xpixel, (*w).ypixel)
-            as *mut window;
+        (*wp).window = window_create((*w).sx, (*w).sy, (*w).xpixel, (*w).ypixel) as *mut window;
         w = (*wp).window as *mut window;
         window_add_ref(
             w,

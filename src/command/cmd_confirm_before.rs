@@ -1,25 +1,24 @@
-pub use crate::command::arguments::args;
-pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 
 pub use crate::command::cmd_queue::cmdq_state;
 
+pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::{args_parse, args_parse_type};
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -62,10 +61,7 @@ unsafe extern "C" {
     );
 }
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-    uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -155,12 +151,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -169,9 +163,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -314,38 +307,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -370,20 +331,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -446,8 +393,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -494,9 +439,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -507,9 +451,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -604,8 +546,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -748,8 +688,7 @@ pub static mut cmd_confirm_before_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_CLIENT_TFLAG,
     exec: Some(
-        cmd_confirm_before_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_confirm_before_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_confirm_before_args_parse(
@@ -764,31 +703,20 @@ unsafe extern "C" fn cmd_confirm_before_exec(
     mut item: *mut cmdq_item,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
-    let mut cdata: *mut cmd_confirm_before_data = ::core::ptr::null_mut::<
-        cmd_confirm_before_data,
-    >();
+    let mut cdata: *mut cmd_confirm_before_data =
+        ::core::ptr::null_mut::<cmd_confirm_before_data>();
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut new_prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut confirm_key: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut prompt: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut new_prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut confirm_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut prompt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut wait: ::core::ffi::c_int = (args_has(args, 'b' as u_char) == 0)
-        as ::core::ffi::c_int;
-    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_confirm_before_data>())
-        as *mut cmd_confirm_before_data;
-    (*cdata).cmdlist = args_make_commands_now(
-        self_0,
-        item,
-        0 as u_int,
-        1 as ::core::ffi::c_int,
-    );
+    let mut wait: ::core::ffi::c_int = (args_has(args, 'b' as u_char) == 0) as ::core::ffi::c_int;
+    cdata = xcalloc(
+        1 as size_t,
+        ::core::mem::size_of::<cmd_confirm_before_data>(),
+    ) as *mut cmd_confirm_before_data;
+    (*cdata).cmdlist = args_make_commands_now(self_0, item, 0 as u_int, 1 as ::core::ffi::c_int);
     if (*cdata).cmdlist.is_null() {
         free(cdata as *mut ::core::ffi::c_void);
         return cmd_retval::CMD_RETURN_ERROR;
@@ -799,12 +727,9 @@ unsafe extern "C" fn cmd_confirm_before_exec(
     (*cdata).default_yes = args_has(args, 'y' as u_char);
     confirm_key = args_get(args, 'c' as u_char);
     if !confirm_key.is_null() {
-        if *confirm_key.offset(1isize) as ::core::ffi::c_int
-            == '\0' as ::core::ffi::c_int
-            && *confirm_key.offset(0isize) as ::core::ffi::c_int
-                > 31 as ::core::ffi::c_int
-            && (*confirm_key.offset(0isize) as ::core::ffi::c_int)
-                < 127 as ::core::ffi::c_int
+        if *confirm_key.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
+            && *confirm_key.offset(0isize) as ::core::ffi::c_int > 31 as ::core::ffi::c_int
+            && (*confirm_key.offset(0isize) as ::core::ffi::c_int) < 127 as ::core::ffi::c_int
         {
             (*cdata).confirm_key = *confirm_key.offset(0isize) as u_char;
         } else {
@@ -849,10 +774,7 @@ unsafe extern "C" fn cmd_confirm_before_exec(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            cmd_confirm_before_free
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(cmd_confirm_before_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         cdata as *mut ::core::ffi::c_void,
         PROMPT_SINGLE,
         prompt_type::PROMPT_TYPE_COMMAND,
@@ -882,10 +804,8 @@ unsafe extern "C" fn cmd_confirm_before_callback(
             {
                 retcode = 0 as ::core::ffi::c_int;
                 if item.is_null() {
-                    new_item = cmdq_get_command(
-                        (*cdata).cmdlist,
-                        ::core::ptr::null_mut::<cmdq_state>(),
-                    );
+                    new_item =
+                        cmdq_get_command((*cdata).cmdlist, ::core::ptr::null_mut::<cmdq_state>());
                     cmdq_append(c, new_item);
                 } else {
                     new_item = cmdq_get_command((*cdata).cmdlist, cmdq_get_state(item));
@@ -895,8 +815,7 @@ unsafe extern "C" fn cmd_confirm_before_callback(
         }
     }
     if !item.is_null() {
-        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null()
-        {
+        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null() {
             (*cmdq_get_client(item)).retval = retcode;
         }
         cmdq_continue(item);

@@ -1,22 +1,21 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
@@ -27,16 +26,11 @@ unsafe extern "C" {
     static mut marked_pane: cmd_find_state;
     unsafe fn server_redraw_session_group(_: *mut session);
     unsafe fn recalculate_sizes();
-    unsafe fn session_select(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn session_select(_: *mut session, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn session_group_contains(_: *mut session) -> *mut session_group;
     unsafe fn session_group_synchronize_from(_: *mut session);
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -126,12 +120,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -140,9 +132,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -285,38 +276,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -341,20 +300,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -417,8 +362,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -465,9 +408,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -478,9 +420,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -575,8 +515,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -701,8 +639,7 @@ pub static mut cmd_swap_window_entry: cmd_entry = cmd_entry {
         upper: 0 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-d] [-s src-window] [-t dst-window]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: b"[-d] [-s src-window] [-t dst-window]\0".as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 's' as ::core::ffi::c_char,
         r#type: cmd_find_type::CMD_FIND_WINDOW,
@@ -715,8 +652,7 @@ pub static mut cmd_swap_window_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_swap_window_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_swap_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_swap_window_exec(
@@ -739,8 +675,7 @@ unsafe extern "C" fn cmd_swap_window_exec(
     if src != dst && !sg_src.is_null() && !sg_dst.is_null() && sg_src == sg_dst {
         cmdq_error(
             item,
-            b"can't move window, sessions are grouped\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"can't move window, sessions are grouped\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }

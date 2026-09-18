@@ -35,11 +35,8 @@ const PROJECT_FACADE_APIS: [&str; 31] = [
     "bufferevent_setwatermark",
 ];
 
-const BACKEND_ONLY_FACADE_APIS: [&str; 3] = [
-    "event_release",
-    "evbuffer_add_buffer",
-    "evbuffer_write",
-];
+const BACKEND_ONLY_FACADE_APIS: [&str; 3] =
+    ["event_release", "evbuffer_add_buffer", "evbuffer_write"];
 
 const NATIVE_ONLY_LIBEVENT_APIS: [&str; 9] = [
     "event_init",
@@ -183,8 +180,7 @@ fn native_layout_declarations(source: &str) -> Vec<String> {
         .lines()
         .filter_map(item_declaration)
         .filter(|(kind, name)| {
-            (*kind == "mod" && *name == "native_event_layout")
-                || SHARED_LAYOUT_TYPES.contains(name)
+            (*kind == "mod" && *name == "native_event_layout") || SHARED_LAYOUT_TYPES.contains(name)
         })
         .map(|(kind, name)| format!("{kind} {name}"))
         .collect()
@@ -243,8 +239,8 @@ fn sole_backend_has_no_legacy_or_feature_selected_fallback() {
     assert!(!root.join("runtime/legacy_tests.rs").exists());
     assert!(!root.join("runtime/legacy_owner_tests.rs").exists());
 
-    let runtime = fs::read_to_string(root.join("runtime/mod.rs"))
-        .expect("failed to read runtime module");
+    let runtime =
+        fs::read_to_string(root.join("runtime/mod.rs")).expect("failed to read runtime module");
     assert!(runtime.contains("pub(crate) mod backend;"));
     assert!(runtime.contains("pub(crate) mod bootstrap;"));
     for forbidden in ["tokio-backend", "selected_backend", "mod legacy"] {
@@ -344,7 +340,9 @@ fn application_layouts_do_not_redeclare_runtime_handles() {
     let mut proc_imports_runtime_event = false;
 
     for path in rust_sources(&root) {
-        let relative_path = path.strip_prefix(&root).expect("Rust source is outside src");
+        let relative_path = path
+            .strip_prefix(&root)
+            .expect("Rust source is outside src");
         let source = fs::read_to_string(&path).expect("failed to read Rust source");
 
         if relative_path != Path::new("runtime/mod.rs") {

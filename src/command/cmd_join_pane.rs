@@ -1,27 +1,26 @@
-use crate::platform::libc_bindings::strtonum;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::strtonum;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
@@ -37,11 +36,7 @@ unsafe extern "C" {
         _: *mut cmdq_item,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn cmd_find_from_session(
-        _: *mut cmd_find_state,
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmd_mouse_pane(
@@ -84,11 +79,7 @@ unsafe extern "C" {
     unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn layout_fix_offsets(_: *mut window);
     unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_assign_pane(
-        _: *mut layout_cell,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn layout_assign_pane(_: *mut layout_cell, _: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn layout_close_pane(_: *mut window_pane);
     unsafe fn layout_get_tiled_cell(
         _: *mut cmdq_item,
@@ -98,19 +89,13 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut layout_cell;
-    unsafe fn layout_insert_tile(
-        _: *mut window,
-        _: *mut layout_cell,
-    ) -> ::core::ffi::c_int;
-    unsafe fn session_select(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn layout_insert_tile(_: *mut window, _: *mut layout_cell) -> ::core::ffi::c_int;
+    unsafe fn session_select(_: *mut session, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
 }
-use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, INT_MAX, INT_MIN, UINT_MAX,
+    INT_MAX, INT_MIN, UINT_MAX, size_t, timeval, u_char, u_int, u_short,
 };
+use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -200,12 +185,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -214,9 +197,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -359,61 +341,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -476,8 +409,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -524,9 +455,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -537,9 +467,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -584,8 +512,6 @@ impl client_theme {
     pub const THEME_DARK: Self = Self(2);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_pane_resizes {
@@ -629,8 +555,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -772,10 +696,7 @@ pub static mut cmd_join_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_join_pane_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_join_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_move_pane_entry: cmd_entry = cmd_entry {
@@ -825,27 +746,39 @@ unsafe extern "C" fn cmd_join_pane_place(
     if window_pane_get_pane_lines(wp).0 == pane_lines::PANE_LINES_NONE.0 {
         border = 0 as ::core::ffi::c_int;
     }
-    if strcmp(position, b"top-left\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        position,
+        b"top-left\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         xoff = border;
         yoff = border;
-    } else if strcmp(position, b"top-centre\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(position, b"top-center\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"top-centre\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"top-center\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         xoff = (wx - px) / 2 as ::core::ffi::c_int;
         yoff = border;
-    } else if strcmp(position, b"top-right\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"top-right\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         xoff = wx - px - border;
         yoff = border;
-    } else if strcmp(position, b"centre-left\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(position, b"center-left\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"centre-left\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"center-left\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         xoff = border;
         yoff = (wy - py) / 2 as ::core::ffi::c_int;
@@ -856,27 +789,39 @@ unsafe extern "C" fn cmd_join_pane_place(
     {
         xoff = (wx - px) / 2 as ::core::ffi::c_int;
         yoff = (wy - py) / 2 as ::core::ffi::c_int;
-    } else if strcmp(position, b"centre-right\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(position, b"center-right\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"centre-right\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"center-right\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         xoff = wx - px - border;
         yoff = (wy - py) / 2 as ::core::ffi::c_int;
-    } else if strcmp(position, b"bottom-left\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"bottom-left\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         xoff = border;
         yoff = wy - py - border;
-    } else if strcmp(position, b"bottom-centre\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(position, b"bottom-center\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"bottom-centre\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"bottom-center\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         xoff = (wx - px) / 2 as ::core::ffi::c_int;
         yoff = wy - py - border;
-    } else if strcmp(position, b"bottom-right\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"bottom-right\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         xoff = wx - px - border;
         yoff = wy - py - border;
@@ -884,8 +829,10 @@ unsafe extern "C" fn cmd_join_pane_place(
         position,
         b"top-left-centre\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
-        || strcmp(position, b"top-left-center\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"top-left-center\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         xoff = wx / 4 as ::core::ffi::c_int - px / 2 as ::core::ffi::c_int;
         yoff = wy / 4 as ::core::ffi::c_int - py / 2 as ::core::ffi::c_int;
@@ -893,11 +840,13 @@ unsafe extern "C" fn cmd_join_pane_place(
         position,
         b"top-right-centre\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
-        || strcmp(position, b"top-right-center\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(
+            position,
+            b"top-right-center\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
-        xoff = 3 as ::core::ffi::c_int * wx / 4 as ::core::ffi::c_int
-            - px / 2 as ::core::ffi::c_int;
+        xoff =
+            3 as ::core::ffi::c_int * wx / 4 as ::core::ffi::c_int - px / 2 as ::core::ffi::c_int;
         yoff = wy / 4 as ::core::ffi::c_int - py / 2 as ::core::ffi::c_int;
     } else if strcmp(
         position,
@@ -909,8 +858,8 @@ unsafe extern "C" fn cmd_join_pane_place(
         ) == 0 as ::core::ffi::c_int
     {
         xoff = wx / 4 as ::core::ffi::c_int - px / 2 as ::core::ffi::c_int;
-        yoff = 3 as ::core::ffi::c_int * wy / 4 as ::core::ffi::c_int
-            - py / 2 as ::core::ffi::c_int;
+        yoff =
+            3 as ::core::ffi::c_int * wy / 4 as ::core::ffi::c_int - py / 2 as ::core::ffi::c_int;
     } else if strcmp(
         position,
         b"bottom-right-centre\0".as_ptr() as *const ::core::ffi::c_char,
@@ -920,10 +869,10 @@ unsafe extern "C" fn cmd_join_pane_place(
             b"bottom-right-center\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
     {
-        xoff = 3 as ::core::ffi::c_int * wx / 4 as ::core::ffi::c_int
-            - px / 2 as ::core::ffi::c_int;
-        yoff = 3 as ::core::ffi::c_int * wy / 4 as ::core::ffi::c_int
-            - py / 2 as ::core::ffi::c_int;
+        xoff =
+            3 as ::core::ffi::c_int * wx / 4 as ::core::ffi::c_int - px / 2 as ::core::ffi::c_int;
+        yoff =
+            3 as ::core::ffi::c_int * wy / 4 as ::core::ffi::c_int - py / 2 as ::core::ffi::c_int;
     } else if strcmp(position, b"front\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
     {
@@ -968,8 +917,10 @@ unsafe extern "C" fn cmd_join_pane_place(
             *(*w).z_index.tqh_last = wp;
             (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
         }
-    } else if strcmp(position, b"forward\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"forward\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         owp = *(*((*wp).zentry.tqe_prev as *mut window_panes_zindex)).tqh_last;
         if !owp.is_null() {
@@ -984,8 +935,10 @@ unsafe extern "C" fn cmd_join_pane_place(
             *(*owp).zentry.tqe_prev = wp;
             (*owp).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
         }
-    } else if strcmp(position, b"backward\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"backward\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         owp = (*wp).zentry.tqe_next;
         if !owp.is_null() && window_pane_is_floating(owp) != 0 {
@@ -997,17 +950,17 @@ unsafe extern "C" fn cmd_join_pane_place(
             *(*wp).zentry.tqe_prev = (*wp).zentry.tqe_next;
             (*wp).zentry.tqe_next = (*owp).zentry.tqe_next;
             if !(*wp).zentry.tqe_next.is_null() {
-                (*(*wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*wp)
-                    .zentry
-                    .tqe_next;
+                (*(*wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
             (*owp).zentry.tqe_next = wp;
             (*wp).zentry.tqe_prev = &raw mut (*owp).zentry.tqe_next;
         }
-    } else if strcmp(position, b"forward-loop\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"forward-loop\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         owp = *(*((*wp).zentry.tqe_prev as *mut window_panes_zindex)).tqh_last;
         if !(*wp).zentry.tqe_next.is_null() {
@@ -1041,8 +994,10 @@ unsafe extern "C" fn cmd_join_pane_place(
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
         }
-    } else if strcmp(position, b"backward-loop\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    } else if strcmp(
+        position,
+        b"backward-loop\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         owp = (*wp).zentry.tqe_next;
         if !owp.is_null() && window_pane_is_floating(owp) != 0 {
@@ -1054,9 +1009,7 @@ unsafe extern "C" fn cmd_join_pane_place(
             *(*wp).zentry.tqe_prev = (*wp).zentry.tqe_next;
             (*wp).zentry.tqe_next = (*owp).zentry.tqe_next;
             if !(*wp).zentry.tqe_next.is_null() {
-                (*(*wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*wp)
-                    .zentry
-                    .tqe_next;
+                (*(*wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
@@ -1071,9 +1024,7 @@ unsafe extern "C" fn cmd_join_pane_place(
             *(*wp).zentry.tqe_prev = (*wp).zentry.tqe_next;
             (*wp).zentry.tqe_next = (*w).z_index.tqh_first;
             if !(*wp).zentry.tqe_next.is_null() {
-                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp)
-                    .zentry
-                    .tqe_next;
+                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
@@ -1109,21 +1060,15 @@ unsafe extern "C" fn cmd_join_pane_move(
 ) -> cmd_retval {
     let mut w: *mut window = (*wl).window;
     let mut lc: *mut layout_cell = (*wp).layout_cell;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut argval: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut argval: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let flags: [::core::ffi::c_char; 4] = [
         'U' as ::core::ffi::c_char,
         'D' as ::core::ffi::c_char,
         'L' as ::core::ffi::c_char,
         'R' as ::core::ffi::c_char,
     ];
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: ::core::ffi::c_char = 0;
     let mut xoff: ::core::ffi::c_int = (*lc).g.xoff;
     let mut yoff: ::core::ffi::c_int = (*lc).g.yoff;
@@ -1246,17 +1191,13 @@ unsafe extern "C" fn cmd_join_pane_mouse_update(mut item: *mut cmdq_item) -> cmd
     w = (*wl).window;
     window_redraw_active_switch(w, wp);
     window_set_active_pane(w, wp, 1 as ::core::ffi::c_int);
-    (*c).tty.mouse_drag_update = Some(
-        cmd_join_pane_mouse_move
-            as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    ) as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+    (*c).tty.mouse_drag_update =
+        Some(cmd_join_pane_mouse_move as unsafe extern "C" fn(*mut client, *mut mouse_event) -> ())
+            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
     cmd_join_pane_mouse_move(c, &raw mut (*event).m);
     return cmd_retval::CMD_RETURN_NORMAL;
 }
-unsafe extern "C" fn cmd_join_pane_mouse_move(
-    mut c: *mut client,
-    mut m: *mut mouse_event,
-) {
+unsafe extern "C" fn cmd_join_pane_mouse_move(mut c: *mut client, mut m: *mut mouse_event) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -1274,18 +1215,14 @@ unsafe extern "C" fn cmd_join_pane_mouse_move(
     lc = (*wp).layout_cell as *mut layout_cell;
     y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
     x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int
-        && y >= (*m).statuslines as ::core::ffi::c_int
-    {
+    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
         y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
     } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
         y = (*m).statusat - 1 as ::core::ffi::c_int;
     }
     ly = (*m).ly.wrapping_add((*m).oy) as ::core::ffi::c_int;
     lx = (*m).lx.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int
-        && ly >= (*m).statuslines as ::core::ffi::c_int
-    {
+    if (*m).statusat == 0 as ::core::ffi::c_int && ly >= (*m).statuslines as ::core::ffi::c_int {
         ly = (ly as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
     } else if (*m).statusat > 0 as ::core::ffi::c_int && ly >= (*m).statusat {
         ly = (*m).statusat - 1 as ::core::ffi::c_int;
@@ -1306,9 +1243,7 @@ unsafe extern "C" fn cmd_join_pane_zindex(
 ) -> cmd_retval {
     let mut w: *mut window = (*wl).window;
     let mut owp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut n: u_int = 0;
     let mut z: u_int = 0;
     z = strtonum(
@@ -1318,7 +1253,11 @@ unsafe extern "C" fn cmd_join_pane_zindex(
         &raw mut errstr,
     ) as u_int;
     if !errstr.is_null() {
-        cmdq_error(item, b"z-index %s\0".as_ptr() as *const ::core::ffi::c_char, errstr);
+        cmdq_error(
+            item,
+            b"z-index %s\0".as_ptr() as *const ::core::ffi::c_char,
+            errstr,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if !(*wp).zentry.tqe_next.is_null() {
@@ -1375,8 +1314,7 @@ unsafe extern "C" fn cmd_join_pane_tile(
     if (*w).flags & WINDOW_ZOOMED != 0 {
         cmdq_error(
             item,
-            b"can't tile a pane while window is zoomed\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"can't tile a pane while window is zoomed\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -1431,9 +1369,7 @@ unsafe extern "C" fn cmd_join_pane_exec(
     let mut src_wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut dst_wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut dst_idx: ::core::ffi::c_int = 0;
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -1446,10 +1382,14 @@ unsafe extern "C" fn cmd_join_pane_exec(
         if args_has(args, 'M' as u_char) != 0 {
             return cmd_join_pane_mouse_update(item);
         }
-        if args_has(args, 'P' as u_char) != 0 || args_has(args, 'z' as u_char) != 0
-            || args_has(args, 'X' as u_char) != 0 || args_has(args, 'Y' as u_char) != 0
-            || args_has(args, 'U' as u_char) != 0 || args_has(args, 'D' as u_char) != 0
-            || args_has(args, 'L' as u_char) != 0 || args_has(args, 'R' as u_char) != 0
+        if args_has(args, 'P' as u_char) != 0
+            || args_has(args, 'z' as u_char) != 0
+            || args_has(args, 'X' as u_char) != 0
+            || args_has(args, 'Y' as u_char) != 0
+            || args_has(args, 'U' as u_char) != 0
+            || args_has(args, 'D' as u_char) != 0
+            || args_has(args, 'L' as u_char) != 0
+            || args_has(args, 'R' as u_char) != 0
         {
             if window_pane_is_floating(dst_wp) == 0 {
                 cmdq_error(
@@ -1474,7 +1414,10 @@ unsafe extern "C" fn cmd_join_pane_exec(
     src_wp = (*source).wp;
     src_w = (*src_wl).window;
     if src_wp == (*src_w).modal || dst_wp == (*dst_w).modal {
-        cmdq_error(item, b"pane is modal\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"pane is modal\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     server_unzoom_window(dst_w);
@@ -1485,8 +1428,7 @@ unsafe extern "C" fn cmd_join_pane_exec(
         }
         cmdq_error(
             item,
-            b"source and target panes must be different\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"source and target panes must be different\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -1539,9 +1481,7 @@ unsafe extern "C" fn cmd_join_pane_exec(
     } else {
         (*src_wp).entry.tqe_next = (*dst_wp).entry.tqe_next;
         if !(*src_wp).entry.tqe_next.is_null() {
-            (*(*src_wp).entry.tqe_next).entry.tqe_prev = &raw mut (*src_wp)
-                .entry
-                .tqe_next;
+            (*(*src_wp).entry.tqe_next).entry.tqe_prev = &raw mut (*src_wp).entry.tqe_next;
         } else {
             (*dst_w).panes.tqh_last = &raw mut (*src_wp).entry.tqe_next;
         }
@@ -1549,9 +1489,7 @@ unsafe extern "C" fn cmd_join_pane_exec(
         (*src_wp).entry.tqe_prev = &raw mut (*dst_wp).entry.tqe_next;
         (*src_wp).zentry.tqe_next = (*dst_wp).zentry.tqe_next;
         if !(*src_wp).zentry.tqe_next.is_null() {
-            (*(*src_wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*src_wp)
-                .zentry
-                .tqe_next;
+            (*(*src_wp).zentry.tqe_next).zentry.tqe_prev = &raw mut (*src_wp).zentry.tqe_next;
         } else {
             (*dst_w).z_index.tqh_last = &raw mut (*src_wp).zentry.tqe_next;
         }

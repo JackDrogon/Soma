@@ -1,20 +1,19 @@
-use crate::platform::libc_bindings::__b64_pton;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::__b64_pton;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 pub use crate::config::options::options_entry;
 
@@ -52,24 +51,14 @@ unsafe extern "C" {
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_options: *mut options;
-    unsafe fn paste_add(
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    );
+    unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
     unsafe fn events_fire_client(_: *const ::core::ffi::c_char, _: *mut client);
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_getv(
         _: *mut options_entry,
         _: *const ::core::ffi::c_char,
@@ -91,19 +80,12 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
     );
-    unsafe fn tty_default_features(
-        _: *mut client,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-    );
+    unsafe fn tty_default_features(_: *mut client, _: *const ::core::ffi::c_char, _: u_int);
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn server_client_handle_key(
-        _: *mut client,
-        _: *mut key_event,
-    ) -> ::core::ffi::c_int;
+    unsafe fn server_client_handle_key(_: *mut client, _: *mut key_event) -> ::core::ffi::c_int;
     unsafe fn server_client_update_theme_colours(_: *mut client);
     unsafe fn input_request_reply(
         _: *mut client,
@@ -121,14 +103,15 @@ unsafe extern "C" {
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, free, memcmp, memcpy, sscanf, strcspn, strlcpy, strlen, strncmp, strsep,
-    strtol, strtoul,
+    __ctype_b_loc, free, memcmp, memcpy, sscanf, strcspn, strlcpy, strlen, strncmp, strsep, strtol,
+    strtoul,
 };
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, cc_t, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t, wchar_t,
+    __suseconds_t, __time_t, cc_t, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
+    wchar_t,
 };
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -218,12 +201,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -232,9 +213,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -377,38 +357,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -433,20 +381,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -509,8 +443,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -557,9 +489,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -570,9 +501,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -667,8 +596,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -3183,26 +3110,18 @@ pub struct tty_default_key_xterm {
     pub template: *const ::core::ffi::c_char,
     pub key: key_code,
 }
-pub use crate::platform::libc_bindings::{VERASE, _POSIX_VDISABLE};
+pub use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE};
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const KEYC_NUSER: ::core::ffi::c_int = 1000 as ::core::ffi::c_int;
 pub const MOUSE_PARAM_BTN_OFF: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const MOUSE_PARAM_POS_OFF: ::core::ffi::c_int = 0x21 as ::core::ffi::c_int;
@@ -3219,8 +3138,8 @@ pub const TTY_WAITFG: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const TTY_WAITBG: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
 pub const TTY_BRACKETPASTE: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
 pub const TTY_HAVESYNC: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const TTY_ALL_REQUEST_FLAGS: ::core::ffi::c_int = TTY_HAVEDA | TTY_HAVEDA2
-    | TTY_HAVEXDA | TTY_HAVESYNC;
+pub const TTY_ALL_REQUEST_FLAGS: ::core::ffi::c_int =
+    TTY_HAVEDA | TTY_HAVEDA2 | TTY_HAVEXDA | TTY_HAVESYNC;
 pub const CLIENT_FOCUSED: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
 static mut tty_default_raw_keys: [tty_default_key_raw; 102] = [
     tty_default_key_raw {
@@ -4009,18 +3928,15 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF61,
-        key: C2Rust_Unnamed_37::KEYC_F1.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_SHIFT,
+        key: C2Rust_Unnamed_37::KEYC_F1.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF62,
-        key: C2Rust_Unnamed_37::KEYC_F2.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_SHIFT,
+        key: C2Rust_Unnamed_37::KEYC_F2.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF63,
-        key: C2Rust_Unnamed_37::KEYC_F3.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_SHIFT,
+        key: C2Rust_Unnamed_37::KEYC_F3.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KICH1,
@@ -4076,8 +3992,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC4,
-        key: C2Rust_Unnamed_37::KEYC_DC.0 as key_code | KEYC_SHIFT | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: C2Rust_Unnamed_37::KEYC_DC.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC5,
@@ -4089,8 +4004,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC7,
-        key: C2Rust_Unnamed_37::KEYC_DC.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_DC.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIND,
@@ -4106,7 +4020,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN4,
-        key: C2Rust_Unnamed_37::KEYC_DOWN.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_DOWN.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4119,8 +4035,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN7,
-        key: C2Rust_Unnamed_37::KEYC_DOWN.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_DOWN.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND2,
@@ -4132,8 +4047,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND4,
-        key: C2Rust_Unnamed_37::KEYC_END.0 as key_code | KEYC_SHIFT | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: C2Rust_Unnamed_37::KEYC_END.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND5,
@@ -4145,8 +4059,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND7,
-        key: C2Rust_Unnamed_37::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM2,
@@ -4158,7 +4071,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM4,
-        key: C2Rust_Unnamed_37::KEYC_HOME.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_HOME.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4171,8 +4086,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM7,
-        key: C2Rust_Unnamed_37::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC2,
@@ -4184,8 +4098,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC4,
-        key: C2Rust_Unnamed_37::KEYC_IC.0 as key_code | KEYC_SHIFT | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: C2Rust_Unnamed_37::KEYC_IC.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC5,
@@ -4197,8 +4110,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC7,
-        key: C2Rust_Unnamed_37::KEYC_IC.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_IC.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT2,
@@ -4210,7 +4122,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT4,
-        key: C2Rust_Unnamed_37::KEYC_LEFT.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_LEFT.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4223,8 +4137,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT7,
-        key: C2Rust_Unnamed_37::KEYC_LEFT.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_LEFT.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT2,
@@ -4236,7 +4149,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT4,
-        key: C2Rust_Unnamed_37::KEYC_NPAGE.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_NPAGE.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4249,7 +4164,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT7,
-        key: C2Rust_Unnamed_37::KEYC_NPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META
+        key: C2Rust_Unnamed_37::KEYC_NPAGE.0 as key_code
+            | KEYC_META
+            | KEYC_IMPLIED_META
             | KEYC_CTRL,
     },
     tty_default_key_code {
@@ -4262,7 +4179,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV4,
-        key: C2Rust_Unnamed_37::KEYC_PPAGE.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_PPAGE.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4275,7 +4194,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV7,
-        key: C2Rust_Unnamed_37::KEYC_PPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META
+        key: C2Rust_Unnamed_37::KEYC_PPAGE.0 as key_code
+            | KEYC_META
+            | KEYC_IMPLIED_META
             | KEYC_CTRL,
     },
     tty_default_key_code {
@@ -4288,7 +4209,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT4,
-        key: C2Rust_Unnamed_37::KEYC_RIGHT.0 as key_code | KEYC_SHIFT | KEYC_META
+        key: C2Rust_Unnamed_37::KEYC_RIGHT.0 as key_code
+            | KEYC_SHIFT
+            | KEYC_META
             | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
@@ -4301,7 +4224,9 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT7,
-        key: C2Rust_Unnamed_37::KEYC_RIGHT.0 as key_code | KEYC_META | KEYC_IMPLIED_META
+        key: C2Rust_Unnamed_37::KEYC_RIGHT.0 as key_code
+            | KEYC_META
+            | KEYC_IMPLIED_META
             | KEYC_CTRL,
     },
     tty_default_key_code {
@@ -4318,8 +4243,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP4,
-        key: C2Rust_Unnamed_37::KEYC_UP.0 as key_code | KEYC_SHIFT | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: C2Rust_Unnamed_37::KEYC_UP.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP5,
@@ -4331,8 +4255,7 @@ static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP7,
-        key: C2Rust_Unnamed_37::KEYC_UP.0 as key_code | KEYC_META | KEYC_IMPLIED_META
-            | KEYC_CTRL,
+        key: C2Rust_Unnamed_37::KEYC_UP.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
     },
 ];
 unsafe extern "C" fn tty_keys_add(
@@ -4342,9 +4265,7 @@ unsafe extern "C" fn tty_keys_add(
 ) {
     let mut tk: *mut tty_key = ::core::ptr::null_mut::<tty_key>();
     let mut size: size_t = 0;
-    let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     keystr = key_string_lookup_key(key, 1 as ::core::ffi::c_int);
     tk = tty_keys_find(tty, s, strlen(s), &raw mut size) as *mut tty_key;
     if tk.is_null() {
@@ -4394,15 +4315,9 @@ unsafe extern "C" fn tty_keys_add1(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
-    let mut tdkr: *const tty_default_key_raw = ::core::ptr::null::<
-        tty_default_key_raw,
-    >();
-    let mut tdkx: *const tty_default_key_xterm = ::core::ptr::null::<
-        tty_default_key_xterm,
-    >();
-    let mut tdkc: *const tty_default_key_code = ::core::ptr::null::<
-        tty_default_key_code,
-    >();
+    let mut tdkr: *const tty_default_key_raw = ::core::ptr::null::<tty_default_key_raw>();
+    let mut tdkx: *const tty_default_key_xterm = ::core::ptr::null::<tty_default_key_xterm>();
+    let mut tdkc: *const tty_default_key_code = ::core::ptr::null::<tty_default_key_code>();
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -4419,8 +4334,8 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
         < ::core::mem::size_of::<[tty_default_key_xterm; 30]>()
             .wrapping_div(::core::mem::size_of::<tty_default_key_xterm>())
     {
-        tdkx = (&raw const tty_default_xterm_keys as *const tty_default_key_xterm)
-            .offset(i as isize);
+        tdkx =
+            (&raw const tty_default_xterm_keys as *const tty_default_key_xterm).offset(i as isize);
         j = 2 as u_int;
         while (j as usize)
             < ::core::mem::size_of::<[key_code; 10]>()
@@ -4446,8 +4361,7 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
         < ::core::mem::size_of::<[tty_default_key_raw; 102]>()
             .wrapping_div(::core::mem::size_of::<tty_default_key_raw>())
     {
-        tdkr = (&raw const tty_default_raw_keys as *const tty_default_key_raw)
-            .offset(i as isize);
+        tdkr = (&raw const tty_default_raw_keys as *const tty_default_key_raw).offset(i as isize);
         s = (*tdkr).string;
         if *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             tty_keys_add(tty, s, (*tdkr).key);
@@ -4459,8 +4373,7 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
         < ::core::mem::size_of::<[tty_default_key_code; 136]>()
             .wrapping_div(::core::mem::size_of::<tty_default_key_code>())
     {
-        tdkc = (&raw const tty_default_code_keys as *const tty_default_key_code)
-            .offset(i as isize);
+        tdkc = (&raw const tty_default_code_keys as *const tty_default_key_code).offset(i as isize);
         s = tty_term_string((*tty).term, (*tdkc).code);
         if *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             tty_keys_add(tty, s, (*tdkc).key);
@@ -4474,11 +4387,7 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
     if !o.is_null() {
         i = 0 as u_int;
         while i <= KEYC_NUSER as u_int {
-            ov = options_array_getv(
-                o,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-            );
+            ov = options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i);
             if !ov.is_null() {
                 tty_keys_add(
                     tty,
@@ -4534,8 +4443,7 @@ unsafe extern "C" fn tty_keys_find1(
         len = len.wrapping_sub(1);
         *size = (*size).wrapping_add(1);
         if len == 0 as size_t
-            || (*tk).next.is_null()
-                && (*tk).key != C2Rust_Unnamed_37::KEYC_UNKNOWN.0 as key_code
+            || (*tk).next.is_null() && (*tk).key != C2Rust_Unnamed_37::KEYC_UNKNOWN.0 as key_code
         {
             return tk;
         }
@@ -4551,11 +4459,10 @@ unsafe extern "C" fn tty_keys_partial_paste_end(
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
 ) -> ::core::ffi::c_int {
-    static mut paste_end: [::core::ffi::c_char; 7] = unsafe {
-        ::core::mem::transmute::<[u8; 7], [::core::ffi::c_char; 7]>(*b"\x1B[201~\0")
-    };
-    let mut paste_end_len: size_t = ::core::mem::size_of::<[::core::ffi::c_char; 7]>()
-        .wrapping_sub(1 as size_t);
+    static mut paste_end: [::core::ffi::c_char; 7] =
+        unsafe { ::core::mem::transmute::<[u8; 7], [::core::ffi::c_char; 7]>(*b"\x1B[201~\0") };
+    let mut paste_end_len: size_t =
+        ::core::mem::size_of::<[::core::ffi::c_char; 7]>().wrapping_sub(1 as size_t);
     if len == 0 as size_t || len >= paste_end_len {
         return 0 as ::core::ffi::c_int;
     }
@@ -4586,8 +4493,7 @@ unsafe extern "C" fn tty_keys_next1(
     let mut uc: utf8_char = 0;
     let mut i: u_int = 0;
     log_debug(
-        b"%s: next key is %zu (%.*s) (expired=%d)\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"%s: next key is %zu (%.*s) (expired=%d)\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
         len,
         len as ::core::ffi::c_int,
@@ -4612,8 +4518,7 @@ unsafe extern "C" fn tty_keys_next1(
             return 1 as ::core::ffi::c_int;
         }
         *key = (*tk).key;
-        if *key & KEYC_MASK_KEY
-            == C2Rust_Unnamed_37::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
+        if *key & KEYC_MASK_KEY == C2Rust_Unnamed_37::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
         {
             (*tty).flags |= TTY_BRACKETPASTE;
         } else if *key & KEYC_MASK_KEY
@@ -4695,9 +4600,9 @@ unsafe extern "C" fn tty_keys_winsz(
             .offset(*buf.offset(end as isize) as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int == 0
-            && *buf.offset(end as isize) as ::core::ffi::c_int
-                != ';' as ::core::ffi::c_int
+                as ::core::ffi::c_int
+            == 0
+            && *buf.offset(end as isize) as ::core::ffi::c_int != ';' as ::core::ffi::c_int
         {
             break;
         }
@@ -4751,8 +4656,7 @@ unsafe extern "C" fn tty_keys_winsz(
         return 0 as ::core::ffi::c_int;
     }
     log_debug(
-        b"%s: unrecognized window size sequence: %s\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"%s: unrecognized window size sequence: %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
         &raw mut tmp as *mut ::core::ffi::c_char,
     );
@@ -4767,7 +4671,10 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
     }
     let mut c2rust_current_block: C2Rust_Block;
     let mut c: *mut client = (*tty).client;
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut size: size_t = 0;
@@ -4928,8 +4835,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
             -2 => {
                 key = C2Rust_Unnamed_37::KEYC_MOUSE.0 as key_code;
                 log_debug(
-                    b"%s: discard key %.*s %#llx\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"%s: discard key %.*s %#llx\0".as_ptr() as *const ::core::ffi::c_char,
                     (*c).name,
                     size as ::core::ffi::c_int,
                     buf,
@@ -4989,7 +4895,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                         expired = 1 as ::core::ffi::c_int;
                         c2rust_current_block = C2Rust_Block::first_key;
                     } else {
-                        return 0 as ::core::ffi::c_int
+                        return 0 as ::core::ffi::c_int;
                     }
                 } else {
                     delay = options_get_number(
@@ -5026,11 +4932,10 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                         }
                     }
                     tv.tv_sec = (delay / 1000 as ::core::ffi::c_int) as __time_t;
-                    tv.tv_usec = ((delay % 1000 as ::core::ffi::c_int)
-                        as ::core::ffi::c_long * 1000 as ::core::ffi::c_long)
+                    tv.tv_usec = ((delay % 1000 as ::core::ffi::c_int) as ::core::ffi::c_long
+                        * 1000 as ::core::ffi::c_long)
                         as __suseconds_t;
-                    if event_initialized(&raw mut (*tty).key_timer as *const event) != 0
-                    {
+                    if event_initialized(&raw mut (*tty).key_timer as *const event) != 0 {
                         event_del(&raw mut (*tty).key_timer);
                     }
                     event_set(
@@ -5054,8 +4959,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
             }
             C2Rust_Block::complete_key => {
                 log_debug(
-                    b"%s: complete key %.*s %#llx\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"%s: complete key %.*s %#llx\0".as_ptr() as *const ::core::ffi::c_char,
                     (*c).name,
                     size as ::core::ffi::c_int,
                     buf,
@@ -5081,8 +4985,8 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     window_update_focus((*(*(*c).session).curw).window);
                 }
                 if key != C2Rust_Unnamed_37::KEYC_UNKNOWN.0 as key_code {
-                    event = xcalloc(1 as size_t, ::core::mem::size_of::<key_event>())
-                        as *mut key_event;
+                    event =
+                        xcalloc(1 as size_t, ::core::mem::size_of::<key_event>()) as *mut key_event;
                     (*event).key = key;
                     memcpy(
                         &raw mut (*event).m as *mut ::core::ffi::c_void,
@@ -5114,8 +5018,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     c2rust_current_block = C2Rust_Block::partial_key;
                     continue;
                 }
-                if *buf as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
-                    && len > 1 as size_t
+                if *buf as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int && len > 1 as size_t
                 {
                     n = tty_keys_next1(
                         tty,
@@ -5145,26 +5048,24 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                 if *buf as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
                     && len >= 2 as size_t
                 {
-                    key = (*buf.offset(1isize) as u_char as ::core::ffi::c_ulonglong
-                        | KEYC_META) as key_code;
+                    key = (*buf.offset(1isize) as u_char as ::core::ffi::c_ulonglong | KEYC_META)
+                        as key_code;
                     size = 2 as size_t;
                 } else {
                     key = *buf.offset(0isize) as u_char as key_code;
                     size = 1 as size_t;
                 }
                 if key & KEYC_MASK_KEY
-                    == C2Rust_Unnamed_36::C0_NUL.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong
+                    == C2Rust_Unnamed_36::C0_NUL.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong
                 {
-                    key = (' ' as ::core::ffi::c_ulonglong | KEYC_CTRL | key & KEYC_META)
-                        as key_code;
+                    key =
+                        (' ' as ::core::ffi::c_ulonglong | KEYC_CTRL | key & KEYC_META) as key_code;
                 }
                 bspace = (*tty).tio.c_cc[VERASE as usize];
                 if bspace as ::core::ffi::c_int != _POSIX_VDISABLE {
                     if key == bspace as key_code {
                         log_debug(
-                            b"%s: key %#llx is BSpace\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"%s: key %#llx is BSpace\0".as_ptr() as *const ::core::ffi::c_char,
                             (*c).name,
                             key,
                         );
@@ -5172,23 +5073,19 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     }
                     if key == bspace as ::core::ffi::c_ulonglong | KEYC_META {
                         log_debug(
-                            b"%s: key %#llx is M-BSpace\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"%s: key %#llx is M-BSpace\0".as_ptr() as *const ::core::ffi::c_char,
                             (*c).name,
                             key,
                         );
-                        key = (C2Rust_Unnamed_37::KEYC_BSPACE.0
-                            as ::core::ffi::c_ulonglong | KEYC_META) as key_code;
+                        key = (C2Rust_Unnamed_37::KEYC_BSPACE.0 as ::core::ffi::c_ulonglong
+                            | KEYC_META) as key_code;
                     }
                 }
                 onlykey = (key & KEYC_MASK_KEY) as key_code;
                 if onlykey < 0x20 as key_code
-                    && onlykey
-                        != C2Rust_Unnamed_36::C0_HT.0 as ::core::ffi::c_int as key_code
-                    && onlykey
-                        != C2Rust_Unnamed_36::C0_CR.0 as ::core::ffi::c_int as key_code
-                    && onlykey
-                        != C2Rust_Unnamed_36::C0_ESC.0 as ::core::ffi::c_int as key_code
+                    && onlykey != C2Rust_Unnamed_36::C0_HT.0 as ::core::ffi::c_int as key_code
+                    && onlykey != C2Rust_Unnamed_36::C0_CR.0 as ::core::ffi::c_int as key_code
+                    && onlykey != C2Rust_Unnamed_36::C0_ESC.0 as ::core::ffi::c_int as key_code
                 {
                     onlykey |= 0x40 as key_code;
                     if onlykey >= 'A' as key_code && onlykey <= 'Z' as key_code {
@@ -5199,7 +5096,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                 c2rust_current_block = C2Rust_Block::complete_key;
             }
         }
-    };
+    }
 }
 unsafe extern "C" fn tty_keys_callback(
     _fd: ::core::ffi::c_int,
@@ -5255,9 +5152,9 @@ unsafe extern "C" fn tty_keys_extended_key(
             .offset(*buf.offset(end as isize) as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int == 0
-            && *buf.offset(end as isize) as ::core::ffi::c_int
-                != ';' as ::core::ffi::c_int
+                as ::core::ffi::c_int
+            == 0
+            && *buf.offset(end as isize) as ::core::ffi::c_int != ';' as ::core::ffi::c_int
         {
             break;
         }
@@ -5268,8 +5165,7 @@ unsafe extern "C" fn tty_keys_extended_key(
     }
     if end == ::core::mem::size_of::<[::core::ffi::c_char; 64]>()
         || *buf.offset(end as isize) as ::core::ffi::c_int != '~' as ::core::ffi::c_int
-            && *buf.offset(end as isize) as ::core::ffi::c_int
-                != 'u' as ::core::ffi::c_int
+            && *buf.offset(end as isize) as ::core::ffi::c_int != 'u' as ::core::ffi::c_int
     {
         return -1 as ::core::ffi::c_int;
     }
@@ -5296,7 +5192,7 @@ unsafe extern "C" fn tty_keys_extended_key(
         &raw mut modifiers,
     ) != 2 as ::core::ffi::c_int
     {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
     *size = end.wrapping_add(1 as size_t);
     bspace = (*tty).tio.c_cc[VERASE as usize];
@@ -5313,7 +5209,7 @@ unsafe extern "C" fn tty_keys_extended_key(
         {
             nkey = uc as key_code;
         } else {
-            return -1 as ::core::ffi::c_int
+            return -1 as ::core::ffi::c_int;
         }
     }
     if modifiers > 0 as u_int {
@@ -5331,8 +5227,7 @@ unsafe extern "C" fn tty_keys_extended_key(
             nkey |= KEYC_META | KEYC_IMPLIED_META;
         }
     }
-    if nkey & KEYC_MASK_KEY == '\t' as ::core::ffi::c_ulonglong && nkey & KEYC_SHIFT != 0
-    {
+    if nkey & KEYC_MASK_KEY == '\t' as ::core::ffi::c_ulonglong && nkey & KEYC_SHIFT != 0 {
         nkey = (C2Rust_Unnamed_37::KEYC_BTAB.0 as ::core::ffi::c_ulonglong
             | nkey & !KEYC_MASK_KEY & !KEYC_SHIFT) as key_code;
     }
@@ -5340,7 +5235,8 @@ unsafe extern "C" fn tty_keys_extended_key(
     if (onlykey > 0x20 as key_code && onlykey < 0x7f as key_code
         || nkey & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && nkey & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong)
         && nkey & KEYC_MASK_MODIFIERS == KEYC_SHIFT
     {
@@ -5348,8 +5244,7 @@ unsafe extern "C" fn tty_keys_extended_key(
     }
     if log_get_level() != 0 as ::core::ffi::c_int {
         log_debug(
-            b"%s: extended key %.*s is %llx (%s)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"%s: extended key %.*s is %llx (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
             *size as ::core::ffi::c_int,
             buf,
@@ -5418,7 +5313,8 @@ unsafe extern "C" fn tty_keys_mouse(
             *size as ::core::ffi::c_int,
             buf,
         );
-        if b < MOUSE_PARAM_BTN_OFF as u_int || x < MOUSE_PARAM_POS_OFF as u_int
+        if b < MOUSE_PARAM_BTN_OFF as u_int
+            || x < MOUSE_PARAM_POS_OFF as u_int
             || y < MOUSE_PARAM_POS_OFF as u_int
         {
             return -2 as ::core::ffi::c_int;
@@ -5445,9 +5341,7 @@ unsafe extern "C" fn tty_keys_mouse(
             }
             sgr_b = (10 as u_int)
                 .wrapping_mul(sgr_b)
-                .wrapping_add(
-                    (ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int,
-                );
+                .wrapping_add((ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int);
         }
         loop {
             if len <= *size {
@@ -5466,9 +5360,7 @@ unsafe extern "C" fn tty_keys_mouse(
             }
             x = (10 as u_int)
                 .wrapping_mul(x)
-                .wrapping_add(
-                    (ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int,
-                );
+                .wrapping_add((ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int);
         }
         loop {
             if len <= *size {
@@ -5489,9 +5381,7 @@ unsafe extern "C" fn tty_keys_mouse(
             }
             y = (10 as u_int)
                 .wrapping_mul(y)
-                .wrapping_add(
-                    (ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int,
-                );
+                .wrapping_add((ch as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int);
         }
         log_debug(
             b"%s: mouse input (SGR): %.*s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5516,7 +5406,7 @@ unsafe extern "C" fn tty_keys_mouse(
             return -2 as ::core::ffi::c_int;
         }
     } else {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
     (*m).lx = (*tty).mouse_last_x;
     (*m).x = x;
@@ -5541,12 +5431,8 @@ unsafe extern "C" fn tty_keys_clipboard(
     let mut end: size_t = 0;
     let mut terminator: size_t = 0 as size_t;
     let mut needed: size_t = 0;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut clip: ::core::ffi::c_char = 0 as ::core::ffi::c_char;
     let mut outlen: ::core::ffi::c_int = 0;
     let mut cd: input_request_clipboard_data = input_request_clipboard_data {
@@ -5587,16 +5473,13 @@ unsafe extern "C" fn tty_keys_clipboard(
     }
     end = 5 as size_t;
     while end < len {
-        if *buf.offset(end as isize) as ::core::ffi::c_int
-            == '\u{7}' as ::core::ffi::c_int
-        {
+        if *buf.offset(end as isize) as ::core::ffi::c_int == '\u{7}' as ::core::ffi::c_int {
             terminator = 1 as size_t;
             break;
         } else if end > 5 as size_t
             && *buf.offset(end.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
                 == '\u{1b}' as ::core::ffi::c_int
-            && *buf.offset(end as isize) as ::core::ffi::c_int
-                == '\\' as ::core::ffi::c_int
+            && *buf.offset(end as isize) as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
         {
             terminator = 2 as size_t;
             break;
@@ -5627,7 +5510,11 @@ unsafe extern "C" fn tty_keys_clipboard(
     buf = buf.offset(1);
     end = end.wrapping_sub(1);
     copy = xmalloc(end.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
-    memcpy(copy as *mut ::core::ffi::c_void, buf as *const ::core::ffi::c_void, end);
+    memcpy(
+        copy as *mut ::core::ffi::c_void,
+        buf as *const ::core::ffi::c_void,
+        end,
+    );
     *copy.offset(end as isize) = '\0' as ::core::ffi::c_char;
     needed = end
         .wrapping_add(3 as size_t)
@@ -5660,7 +5547,11 @@ unsafe extern "C" fn tty_keys_clipboard(
         &raw mut cd as *mut ::core::ffi::c_void,
     );
     if (*tty).flags & TTY_OSC52QUERY != 0 {
-        paste_add(::core::ptr::null::<::core::ffi::c_char>(), out, outlen as size_t);
+        paste_add(
+            ::core::ptr::null::<::core::ffi::c_char>(),
+            out,
+            outlen as size_t,
+        );
         out = ::core::ptr::null_mut::<::core::ffi::c_char>();
         event_del(&raw mut (*tty).clipboard_timer);
         (*tty).flags &= !TTY_OSC52QUERY;
@@ -5678,9 +5569,7 @@ unsafe extern "C" fn tty_keys_device_attributes(
     let mut i: u_int = 0;
     let mut n: u_int = 0 as u_int;
     let mut tmp: [::core::ffi::c_char; 128] = [0; 128];
-    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: [::core::ffi::c_char; 32] = [
         0 as ::core::ffi::c_char,
         0,
@@ -5715,12 +5604,8 @@ unsafe extern "C" fn tty_keys_device_attributes(
         0,
         0,
     ];
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     *size = 0 as size_t;
     if (*tty).flags & TTY_HAVEDA != 0 {
         return -1 as ::core::ffi::c_int;
@@ -5774,8 +5659,8 @@ unsafe extern "C" fn tty_keys_device_attributes(
         if next.is_null() {
             break;
         }
-        p[n as usize] = strtoul(next, &raw mut endptr, 10 as ::core::ffi::c_int)
-            as ::core::ffi::c_char;
+        p[n as usize] =
+            strtoul(next, &raw mut endptr, 10 as ::core::ffi::c_int) as ::core::ffi::c_char;
         if *endptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             p[n as usize] = 0 as ::core::ffi::c_char;
         }
@@ -5846,9 +5731,8 @@ unsafe extern "C" fn tty_keys_sync(
     mut size: *mut size_t,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
-    static mut prefix: [::core::ffi::c_char; 9] = unsafe {
-        ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"\x1B[?2026;\0")
-    };
+    static mut prefix: [::core::ffi::c_char; 9] =
+        unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"\x1B[?2026;\0") };
     let mut i: size_t = 0;
     let mut status: ::core::ffi::c_int = 0;
     *size = 0 as size_t;
@@ -5860,9 +5744,7 @@ unsafe extern "C" fn tty_keys_sync(
         if i == len {
             return 1 as ::core::ffi::c_int;
         }
-        if *buf.offset(i as isize) as ::core::ffi::c_int
-            != prefix[i] as ::core::ffi::c_int
-        {
+        if *buf.offset(i as isize) as ::core::ffi::c_int != prefix[i] as ::core::ffi::c_int {
             return -1 as ::core::ffi::c_int;
         }
         i = i.wrapping_add(1);
@@ -5877,16 +5759,13 @@ unsafe extern "C" fn tty_keys_sync(
     }
     let c2rust_fresh4 = i;
     i = i.wrapping_add(1);
-    status = *buf.offset(c2rust_fresh4 as isize) as ::core::ffi::c_int
-        - '0' as ::core::ffi::c_int;
+    status = *buf.offset(c2rust_fresh4 as isize) as ::core::ffi::c_int - '0' as ::core::ffi::c_int;
     if i == len {
         return 1 as ::core::ffi::c_int;
     }
     let c2rust_fresh5 = i;
     i = i.wrapping_add(1);
-    if *buf.offset(c2rust_fresh5 as isize) as ::core::ffi::c_int
-        != '$' as ::core::ffi::c_int
-    {
+    if *buf.offset(c2rust_fresh5 as isize) as ::core::ffi::c_int != '$' as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
     if i == len {
@@ -5894,13 +5773,12 @@ unsafe extern "C" fn tty_keys_sync(
     }
     let c2rust_fresh6 = i;
     i = i.wrapping_add(1);
-    if *buf.offset(c2rust_fresh6 as isize) as ::core::ffi::c_int
-        != 'y' as ::core::ffi::c_int
-    {
+    if *buf.offset(c2rust_fresh6 as isize) as ::core::ffi::c_int != 'y' as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
     *size = i;
-    if status == 1 as ::core::ffi::c_int || status == 2 as ::core::ffi::c_int
+    if status == 1 as ::core::ffi::c_int
+        || status == 2 as ::core::ffi::c_int
         || status == 3 as ::core::ffi::c_int
     {
         tty_parse_client_features(
@@ -5929,9 +5807,7 @@ unsafe extern "C" fn tty_keys_device_attributes2(
     let mut i: u_int = 0;
     let mut n: u_int = 0 as u_int;
     let mut tmp: [::core::ffi::c_char; 128] = [0; 128];
-    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: [::core::ffi::c_char; 32] = [
         0 as ::core::ffi::c_char,
         0,
@@ -5966,12 +5842,8 @@ unsafe extern "C" fn tty_keys_device_attributes2(
         0,
         0,
     ];
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     *size = 0 as size_t;
     if (*tty).flags & TTY_HAVEDA2 != 0 {
         return -1 as ::core::ffi::c_int;
@@ -6025,8 +5897,8 @@ unsafe extern "C" fn tty_keys_device_attributes2(
         if next.is_null() {
             break;
         }
-        p[n as usize] = strtoul(next, &raw mut endptr, 10 as ::core::ffi::c_int)
-            as ::core::ffi::c_char;
+        p[n as usize] =
+            strtoul(next, &raw mut endptr, 10 as ::core::ffi::c_int) as ::core::ffi::c_char;
         if *endptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             p[n as usize] = 0 as ::core::ffi::c_char;
         }
@@ -6110,14 +5982,13 @@ unsafe extern "C" fn tty_keys_extended_device_attributes(
         return 1 as ::core::ffi::c_int;
     }
     i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    while (i as usize) < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         if (4 as u_int).wrapping_add(i) as size_t == len {
             return 1 as ::core::ffi::c_int;
         }
         if *buf.offset((4 as u_int).wrapping_add(i).wrapping_sub(1 as u_int) as isize)
-            as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
+            as ::core::ffi::c_int
+            == '\u{1b}' as ::core::ffi::c_int
             && *buf.offset((4 as u_int).wrapping_add(i) as isize) as ::core::ffi::c_int
                 == '\\' as ::core::ffi::c_int
         {
@@ -6126,9 +5997,7 @@ unsafe extern "C" fn tty_keys_extended_device_attributes(
         tmp[i as usize] = *buf.offset((4 as u_int).wrapping_add(i) as isize);
         i = i.wrapping_add(1);
     }
-    if i as usize
-        == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    if i as usize == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         return -1 as ::core::ffi::c_int;
     }
     *size = (5 as u_int).wrapping_add(i) as size_t;
@@ -6284,14 +6153,13 @@ pub unsafe extern "C" fn tty_keys_colours(
         return 1 as ::core::ffi::c_int;
     }
     i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    while (i as usize) < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         if (5 as u_int).wrapping_add(i) as size_t == len {
             return 1 as ::core::ffi::c_int;
         }
         if *buf.offset((5 as u_int).wrapping_add(i).wrapping_sub(1 as u_int) as isize)
-            as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
+            as ::core::ffi::c_int
+            == '\u{1b}' as ::core::ffi::c_int
             && *buf.offset((5 as u_int).wrapping_add(i) as isize) as ::core::ffi::c_int
                 == '\\' as ::core::ffi::c_int
         {
@@ -6305,9 +6173,7 @@ pub unsafe extern "C" fn tty_keys_colours(
         tmp[i as usize] = *buf.offset((5 as u_int).wrapping_add(i) as isize);
         i = i.wrapping_add(1);
     }
-    if i as usize
-        == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    if i as usize == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         return -1 as ::core::ffi::c_int;
     }
     *size = (6 as u_int).wrapping_add(i) as size_t;
@@ -6366,14 +6232,9 @@ unsafe extern "C" fn tty_keys_palette(
     let mut c: *mut client = (*tty).client;
     let mut i: u_int = 0;
     let mut tmp: [::core::ffi::c_char; 128] = [0; 128];
-    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_int = 0;
-    let mut pd: input_request_palette_data = input_request_palette_data {
-        idx: 0,
-        c: 0,
-    };
+    let mut pd: input_request_palette_data = input_request_palette_data { idx: 0, c: 0 };
     *size = 0 as size_t;
     if *buf.offset(0isize) as ::core::ffi::c_int != '\u{1b}' as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
@@ -6400,14 +6261,13 @@ unsafe extern "C" fn tty_keys_palette(
         return 1 as ::core::ffi::c_int;
     }
     i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    while (i as usize) < ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         if (4 as u_int).wrapping_add(i) as size_t == len {
             return 1 as ::core::ffi::c_int;
         }
         if *buf.offset((4 as u_int).wrapping_add(i).wrapping_sub(1 as u_int) as isize)
-            as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
+            as ::core::ffi::c_int
+            == '\u{1b}' as ::core::ffi::c_int
             && *buf.offset((4 as u_int).wrapping_add(i) as isize) as ::core::ffi::c_int
                 == '\\' as ::core::ffi::c_int
         {
@@ -6421,9 +6281,7 @@ unsafe extern "C" fn tty_keys_palette(
         tmp[i as usize] = *buf.offset((4 as u_int).wrapping_add(i) as isize);
         i = i.wrapping_add(1);
     }
-    if i as usize
-        == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize)
-    {
+    if i as usize == ::core::mem::size_of::<[::core::ffi::c_char; 128]>().wrapping_sub(1usize) {
         return -1 as ::core::ffi::c_int;
     }
     *size = (5 as u_int).wrapping_add(i) as size_t;

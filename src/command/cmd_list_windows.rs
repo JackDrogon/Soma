@@ -1,29 +1,25 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn sort_order_from_string(_: *const ::core::ffi::c_char) -> sort_order;
-    unsafe fn sort_get_winlinks(
-        _: *mut u_int,
-        _: *mut sort_criteria,
-    ) -> *mut *mut winlink;
+    unsafe fn sort_get_winlinks(_: *mut u_int, _: *mut sort_criteria) -> *mut *mut winlink;
     unsafe fn sort_get_winlinks_session(
         _: *mut session,
         _: *mut u_int,
@@ -63,9 +59,7 @@ unsafe extern "C" {
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -155,12 +149,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -169,9 +161,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -314,38 +305,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -370,20 +329,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -446,8 +391,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -494,9 +437,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -507,9 +449,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -604,8 +544,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -752,8 +690,7 @@ pub static mut cmd_list_windows_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_list_windows_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_list_windows_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_list_windows_exec(
@@ -769,18 +706,10 @@ unsafe extern "C" fn cmd_list_windows_exec(
     let mut i: u_int = 0;
     let mut n: u_int = 0;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut filter: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut filter: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: ::core::ffi::c_int = 0;
     let mut sort_crit: sort_criteria = sort_criteria {
         order: sort_order::SORT_ACTIVITY,
@@ -790,9 +719,11 @@ unsafe extern "C" fn cmd_list_windows_exec(
     template = args_get(args, 'F' as u_char);
     filter = args_get(args, 'f' as u_char);
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
-    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0
-    {
-        cmdq_error(item, b"invalid sort order\0".as_ptr() as *const ::core::ffi::c_char);
+    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0 {
+        cmdq_error(
+            item,
+            b"invalid sort order\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     sort_crit.reversed = args_has(args, 'r' as u_char);

@@ -1,17 +1,16 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -20,14 +19,13 @@ unsafe extern "C" {
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     static mut clients: clients;
 }
+pub use crate::platform::libc_bindings::{
+    __uid_t, gid_t, group, id_t, passwd, size_t, timeval, u_char, u_int, u_short, uid_t, uint64_t,
+};
 use crate::platform::libc_bindings::{getgrgid, getpwuid, getuid};
+pub use crate::runtime::{bufferevent, evbuffer, event};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-pub use crate::platform::libc_bindings::{
-    __uid_t, gid_t, group, id_t, passwd, size_t,
-    timeval, u_char, u_int, u_short, uid_t, uint64_t,
-};
-pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -116,12 +114,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -130,9 +126,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -275,38 +270,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -331,20 +294,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -407,8 +356,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -455,9 +402,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -468,9 +414,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -565,8 +509,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -708,9 +650,7 @@ fn server_acl_entry_find(
     id: id_t,
     flags: ::core::ffi::c_int,
 ) -> Option<Arc<Mutex<server_acl_entry>>> {
-    server_acl_map()
-        .get(&server_acl_key(id, flags))
-        .cloned()
+    server_acl_map().get(&server_acl_key(id, flags)).cloned()
 }
 unsafe fn server_acl_check(c: *mut client) -> Option<Arc<Mutex<server_acl_entry>>> {
     let uid = proc_get_peer_uid((*c).peer);
@@ -731,9 +671,8 @@ unsafe fn server_acl_update() {
     while !c.is_null() {
         match server_acl_check(c) {
             None => {
-                (*c).exit_message = xstrdup(
-                    b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                (*c).exit_message =
+                    xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
                 (*c).flags |= CLIENT_EXIT as uint64_t;
             }
             Some(entry) => {
@@ -765,12 +704,9 @@ pub unsafe extern "C" fn server_acl_find(
 pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
     let mut gr: *mut group = ::core::ptr::null_mut::<group>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut r#type: ::core::ffi::c_char = 0;
-    let entries: Vec<Arc<Mutex<server_acl_entry>>> =
-        server_acl_map().values().cloned().collect();
+    let entries: Vec<Arc<Mutex<server_acl_entry>>> = server_acl_map().values().cloned().collect();
     for entry in entries {
         let r#loop = server_acl_lock_entry(&entry);
         's_14: {
@@ -833,10 +769,7 @@ pub unsafe extern "C" fn server_acl_deny(mut id: id_t, mut flags: ::core::ffi::c
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_allow_write(
-    mut id: id_t,
-    mut flags: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn server_acl_allow_write(mut id: id_t, mut flags: ::core::ffi::c_int) {
     let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
     };
@@ -844,10 +777,7 @@ pub unsafe extern "C" fn server_acl_allow_write(
     server_acl_update();
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_deny_write(
-    mut id: id_t,
-    mut flags: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn server_acl_deny_write(mut id: id_t, mut flags: ::core::ffi::c_int) {
     let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
     };

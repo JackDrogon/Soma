@@ -1,17 +1,16 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn tty_term_has(
@@ -24,10 +23,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::{bsearch, strcmp};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-    uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -117,12 +113,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -131,9 +125,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -276,38 +269,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -332,20 +293,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -408,8 +355,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -456,9 +401,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -469,9 +413,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -566,8 +508,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1057,12 +997,10 @@ static mut tty_acs_table: [tty_acs_entry; 36] = [
         string: b"\xC2\xB7\0".as_ptr() as *const ::core::ffi::c_char,
     },
 ];
-static mut tty_acs_reverse2: [tty_acs_reverse_entry; 1] = [
-    tty_acs_reverse_entry {
-        string: b"\xC2\xB7\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '~' as u_char,
-    },
-];
+static mut tty_acs_reverse2: [tty_acs_reverse_entry; 1] = [tty_acs_reverse_entry {
+    string: b"\xC2\xB7\0".as_ptr() as *const ::core::ffi::c_char,
+    key: '~' as u_char,
+}];
 static mut tty_acs_reverse3: [tty_acs_reverse_entry; 32] = [
     tty_acs_reverse_entry {
         string: b"\xE2\x94\x80\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1196,19 +1134,15 @@ static mut tty_acs_reverse3: [tty_acs_reverse_entry; 32] = [
 static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
     [
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 0 as u_char,
             width: 0 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x91\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1216,10 +1150,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x90\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1227,10 +1158,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x94\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1238,10 +1166,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x97\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1249,10 +1174,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x9A\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1260,10 +1182,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x9D\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1271,10 +1190,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xA6\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1282,10 +1198,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xA9\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1293,10 +1206,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xA0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1304,10 +1214,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xA3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1315,10 +1222,7 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xAC\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1326,10 +1230,9 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 2 as u_char,
             width: 1 as u_char,
@@ -1339,19 +1242,15 @@ static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
 static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
     [
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 0 as u_char,
             width: 0 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x83\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1359,10 +1258,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x81\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1370,10 +1266,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x8F\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1381,10 +1274,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x93\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1392,10 +1282,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x97\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1403,10 +1290,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x9B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1414,10 +1298,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xB3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1425,10 +1306,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xBB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1436,10 +1314,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xA3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1447,10 +1322,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xAB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1458,10 +1330,7 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x8B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1469,10 +1338,9 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 2 as u_char,
             width: 1 as u_char,
@@ -1482,19 +1350,15 @@ static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
 static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
     [
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 0 as u_char,
             width: 0 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x82\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1502,10 +1366,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x80\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1513,10 +1374,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xAD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1524,10 +1382,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xAE\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1535,10 +1390,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xB0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1546,10 +1398,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\xAF\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1557,10 +1406,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xB3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1568,10 +1414,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xBB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1579,10 +1422,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\x9C\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1590,10 +1430,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x94\xA4\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1601,10 +1438,7 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xE2\x95\x8B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 0 as u_char,
@@ -1612,10 +1446,9 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
             width: 1 as u_char,
         },
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(*b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
+                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            ),
             have: 0 as u_char,
             size: 2 as u_char,
             width: 1 as u_char,
@@ -1626,15 +1459,13 @@ static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
 pub unsafe extern "C" fn tty_acs_double_borders(
     mut cell_type: ::core::ffi::c_int,
 ) -> *const utf8_data {
-    return (&raw const tty_acs_double_borders_list as *const utf8_data)
-        .offset(cell_type as isize);
+    return (&raw const tty_acs_double_borders_list as *const utf8_data).offset(cell_type as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_acs_heavy_borders(
     mut cell_type: ::core::ffi::c_int,
 ) -> *const utf8_data {
-    return (&raw const tty_acs_heavy_borders_list as *const utf8_data)
-        .offset(cell_type as isize);
+    return (&raw const tty_acs_heavy_borders_list as *const utf8_data).offset(cell_type as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_acs_rounded_borders(
@@ -1665,8 +1496,7 @@ pub unsafe extern "C" fn tty_acs_needed(mut tty: *mut tty) -> ::core::ffi::c_int
         return 0 as ::core::ffi::c_int;
     }
     if tty_term_has((*tty).term, tty_code_code::TTYC_U8) != 0
-        && tty_term_number((*tty).term, tty_code_code::TTYC_U8)
-            == 0 as ::core::ffi::c_int
+        && tty_term_number((*tty).term, tty_code_code::TTYC_U8) == 0 as ::core::ffi::c_int
     {
         return 1 as ::core::ffi::c_int;
     }
@@ -1716,12 +1546,8 @@ pub unsafe extern "C" fn tty_acs_reverse_get(
     mut s: *const ::core::ffi::c_char,
     mut slen: size_t,
 ) -> ::core::ffi::c_int {
-    let mut table: *const tty_acs_reverse_entry = ::core::ptr::null::<
-        tty_acs_reverse_entry,
-    >();
-    let mut entry: *const tty_acs_reverse_entry = ::core::ptr::null::<
-        tty_acs_reverse_entry,
-    >();
+    let mut table: *const tty_acs_reverse_entry = ::core::ptr::null::<tty_acs_reverse_entry>();
+    let mut entry: *const tty_acs_reverse_entry = ::core::ptr::null::<tty_acs_reverse_entry>();
     let mut items: u_int = 0;
     if slen == 2 as size_t {
         table = &raw const tty_acs_reverse2 as *const tty_acs_reverse_entry;
@@ -1732,7 +1558,7 @@ pub unsafe extern "C" fn tty_acs_reverse_get(
         items = ::core::mem::size_of::<[tty_acs_reverse_entry; 32]>()
             .wrapping_div(::core::mem::size_of::<tty_acs_reverse_entry>()) as u_int;
     } else {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
     entry = bsearch(
         s as *const ::core::ffi::c_void,

@@ -1,29 +1,29 @@
-use crate::platform::libc_bindings::free;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::tty::tty;
 use crate::environment::{environ, environ_create, environ_free, environ_put};
+use crate::platform::libc_bindings::free;
+pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::terminal::screen::screen;
-pub use crate::process::proc::tmuxpeer;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::config::options::options_entry;
 
 pub use crate::events::payload::event_payload;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn format_single(
@@ -57,9 +57,7 @@ unsafe extern "C" {
         _: *mut window_pane,
     );
     unsafe fn events_fire(_: *const ::core::ffi::c_char, _: *mut event_payload);
-    unsafe fn options_search(
-        _: *const ::core::ffi::c_char,
-    ) -> *const options_table_entry;
+    unsafe fn options_search(_: *const ::core::ffi::c_char) -> *const options_table_entry;
     unsafe fn options_set_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -169,9 +167,7 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut window_pane;
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -261,12 +257,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -275,9 +269,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -286,8 +279,6 @@ pub type overlay_mode_cb = Option<
         *mut u_int,
     ) -> *mut screen,
 >;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -423,38 +414,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -479,20 +438,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -555,8 +500,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -603,9 +546,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -616,9 +558,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -713,8 +653,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -914,10 +852,9 @@ pub const SPAWN_SPLIT: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const SPAWN_MODAL: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const SPAWN_FLOATOVERZOOM: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const SPLIT_WINDOW_TEMPLATE: [::core::ffi::c_char; 46] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 46],
-        [::core::ffi::c_char; 46],
-    >(*b"#{session_name}:#{window_index}.#{pane_index}\0")
+    ::core::mem::transmute::<[u8; 46], [::core::ffi::c_char; 46]>(
+        *b"#{session_name}:#{window_index}.#{pane_index}\0",
+    )
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_new_pane_entry: cmd_entry = cmd_entry {
@@ -1022,24 +959,12 @@ unsafe extern "C" fn cmd_split_window_exec(
     let mut is_floating: ::core::ffi::c_int = 0;
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut restore_zoom: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut style: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut style: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     let mut av: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut lines: pane_lines = pane_lines::PANE_LINES_SINGLE;
@@ -1070,8 +995,7 @@ unsafe extern "C" fn cmd_split_window_exec(
         if !(*w).modal.is_null() {
             cmdq_error(
                 item,
-                b"window already has a modal pane\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"window already has a modal pane\0".as_ptr() as *const ::core::ffi::c_char,
             );
             return cmd_retval::CMD_RETURN_ERROR;
         }
@@ -1111,22 +1035,20 @@ unsafe extern "C" fn cmd_split_window_exec(
     input = args_has(args, 'I' as u_char);
     if input != 0
         || count == 1 as u_int
-            && *args_string(args, 0 as u_int) as ::core::ffi::c_int
-                == '\0' as ::core::ffi::c_int
+            && *args_string(args, 0 as u_int) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         empty = 1 as ::core::ffi::c_int;
     } else {
         empty = args_has(args, 'E' as u_char);
     }
-    if empty != 0 && count != 0 as u_int
+    if empty != 0
+        && count != 0 as u_int
         && (count != 1 as u_int
-            || *args_string(args, 0 as u_int) as ::core::ffi::c_int
-                != '\0' as ::core::ffi::c_int)
+            || *args_string(args, 0 as u_int) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int)
     {
         cmdq_error(
             item,
-            b"command cannot be given for empty pane\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"command cannot be given for empty pane\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -1137,12 +1059,8 @@ unsafe extern "C" fn cmd_split_window_exec(
     if value.is_null() {
         lines = window_get_pane_lines(w);
     } else {
-        oe = options_search(
-            b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        lines = pane_lines(
-            options_find_choice(oe, value, &raw mut cause) as ::core::ffi::c_uint,
-        );
+        oe = options_search(b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char);
+        lines = pane_lines(options_find_choice(oe, value, &raw mut cause) as ::core::ffi::c_uint);
         if !cause.is_null() {
             cmdq_error(
                 item,
@@ -1175,7 +1093,11 @@ unsafe extern "C" fn cmd_split_window_exec(
     sc.environ = environ_create();
     av = args_first_value(args, 'e' as u_char);
     while !av.is_null() {
-        environ_put(sc.environ, (*av).c2rust_unnamed.string, 0 as ::core::ffi::c_int);
+        environ_put(
+            sc.environ,
+            (*av).c2rust_unnamed.string,
+            0 as ::core::ffi::c_int,
+        );
         av = args_next_value(av);
     }
     sc.idx = -1 as ::core::ffi::c_int;
@@ -1203,13 +1125,13 @@ unsafe extern "C" fn cmd_split_window_exec(
             style = args_get(args, 's' as u_char);
             if !style.is_null() {
                 if options_set_string(
-                        (*new_wp).options,
-                        b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
-                        0 as ::core::ffi::c_int,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        style,
-                    )
-                    .is_null()
+                    (*new_wp).options,
+                    b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
+                    0 as ::core::ffi::c_int,
+                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+                    style,
+                )
+                .is_null()
                 {
                     cmdq_error(
                         item,
@@ -1225,26 +1147,23 @@ unsafe extern "C" fn cmd_split_window_exec(
                         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
                         style,
                     );
-                    (*new_wp).flags
-                        |= PANE_REDRAW | PANE_STYLECHANGED | PANE_THEMECHANGED;
+                    (*new_wp).flags |= PANE_REDRAW | PANE_STYLECHANGED | PANE_THEMECHANGED;
                 }
             }
             style = args_get(args, 'S' as u_char);
             if !style.is_null() {
                 if options_set_string(
-                        (*new_wp).options,
-                        b"pane-active-border-style\0".as_ptr()
-                            as *const ::core::ffi::c_char,
-                        0 as ::core::ffi::c_int,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        style,
-                    )
-                    .is_null()
+                    (*new_wp).options,
+                    b"pane-active-border-style\0".as_ptr() as *const ::core::ffi::c_char,
+                    0 as ::core::ffi::c_int,
+                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+                    style,
+                )
+                .is_null()
                 {
                     cmdq_error(
                         item,
-                        b"bad active border style: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"bad active border style: %s\0".as_ptr() as *const ::core::ffi::c_char,
                         style,
                     );
                     break '_fail;
@@ -1253,18 +1172,17 @@ unsafe extern "C" fn cmd_split_window_exec(
             style = args_get(args, 'R' as u_char);
             if !style.is_null() {
                 if options_set_string(
-                        (*new_wp).options,
-                        b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char,
-                        0 as ::core::ffi::c_int,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        style,
-                    )
-                    .is_null()
+                    (*new_wp).options,
+                    b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char,
+                    0 as ::core::ffi::c_int,
+                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+                    style,
+                )
+                .is_null()
                 {
                     cmdq_error(
                         item,
-                        b"bad inactive border style: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"bad inactive border style: %s\0".as_ptr() as *const ::core::ffi::c_char,
                         style,
                     );
                     break '_fail;
@@ -1286,8 +1204,7 @@ unsafe extern "C" fn cmd_split_window_exec(
                 if args_has(args, 'm' as u_char) != 0 {
                     options_set_string(
                         (*new_wp).options,
-                        b"remain-on-exit-format\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"remain-on-exit-format\0".as_ptr() as *const ::core::ffi::c_char,
                         0 as ::core::ffi::c_int,
                         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
                         args_get(args, 'm' as u_char),
@@ -1296,11 +1213,7 @@ unsafe extern "C" fn cmd_split_window_exec(
             }
             if args_has(args, 'T' as u_char) != 0 {
                 title = format_single_from_target(item, args_get(args, 'T' as u_char));
-                screen_set_title(
-                    &raw mut (*new_wp).base,
-                    title,
-                    0 as ::core::ffi::c_int,
-                );
+                screen_set_title(&raw mut (*new_wp).base, title, 0 as ::core::ffi::c_int);
                 ep = event_payload_create();
                 cmd_find_from_pane(&raw mut fs, new_wp, 0 as ::core::ffi::c_int);
                 event_payload_set_target(ep, &raw mut fs);
@@ -1329,11 +1242,7 @@ unsafe extern "C" fn cmd_split_window_exec(
             if input != 0 {
                 match window_pane_start_input(new_wp, item, &raw mut cause) {
                     -1 => {
-                        cmdq_error(
-                            item,
-                            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                            cause,
-                        );
+                        cmdq_error(item, b"%s\0".as_ptr() as *const ::core::ffi::c_char, cause);
                         free(cause as *mut ::core::ffi::c_void);
                         break '_fail;
                     }
@@ -1349,8 +1258,7 @@ unsafe extern "C" fn cmd_split_window_exec(
             if restore_zoom != 0 {
                 window_pop_zoom((*wp).window);
                 server_redraw_window((*wp).window);
-            } else if !flags & SPAWN_FLOATING != 0 && args_has(args, 'O' as u_char) == 0
-            {
+            } else if !flags & SPAWN_FLOATING != 0 && args_has(args, 'O' as u_char) == 0 {
                 window_pop_zoom((*wp).window);
                 server_redraw_window((*wp).window);
             }
@@ -1360,7 +1268,8 @@ unsafe extern "C" fn cmd_split_window_exec(
                 (*tc).tty.mouse_drag_update = Some(
                     cmd_split_window_mouse_resize
                         as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-                ) as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+                )
+                    as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
                 cmd_split_window_mouse_resize(tc, &raw mut (*event).m);
             }
             if args_has(args, 'P' as u_char) != 0 {
@@ -1409,10 +1318,7 @@ unsafe extern "C" fn cmd_split_window_exec(
     environ_free(sc.environ);
     return cmd_retval::CMD_RETURN_ERROR;
 }
-unsafe extern "C" fn cmd_split_window_mouse_resize(
-    mut c: *mut client,
-    mut m: *mut mouse_event,
-) {
+unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut mouse_event) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -1436,9 +1342,7 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(
     lc = (*wp).layout_cell as *mut layout_cell;
     x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
     y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int
-        && y >= (*m).statuslines as ::core::ffi::c_int
-    {
+    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
         y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
     } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
         y = (*m).statusat - 1 as ::core::ffi::c_int;
@@ -1447,22 +1351,40 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(
     border = (lines.0 != pane_lines::PANE_LINES_NONE.0) as ::core::ffi::c_int;
     if x >= (*c).tty.mouse_drag_x as ::core::ffi::c_int {
         xoff = (*c).tty.mouse_drag_x.wrapping_add(border as u_int) as ::core::ffi::c_int;
-        sx = (x as u_int).wrapping_sub((*c).tty.mouse_drag_x).wrapping_add(1 as u_int);
+        sx = (x as u_int)
+            .wrapping_sub((*c).tty.mouse_drag_x)
+            .wrapping_add(1 as u_int);
     } else {
-        sx = (*c).tty.mouse_drag_x.wrapping_sub(x as u_int).wrapping_add(1 as u_int);
-        xoff = (*c).tty.mouse_drag_x.wrapping_sub(sx).wrapping_add(1 as u_int)
-            as ::core::ffi::c_int;
+        sx = (*c)
+            .tty
+            .mouse_drag_x
+            .wrapping_sub(x as u_int)
+            .wrapping_add(1 as u_int);
+        xoff = (*c)
+            .tty
+            .mouse_drag_x
+            .wrapping_sub(sx)
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int;
         if border != 0 {
             xoff += 1;
         }
     }
     if y >= (*c).tty.mouse_drag_y as ::core::ffi::c_int {
         yoff = (*c).tty.mouse_drag_y.wrapping_add(border as u_int) as ::core::ffi::c_int;
-        sy = (y as u_int).wrapping_sub((*c).tty.mouse_drag_y).wrapping_add(1 as u_int);
+        sy = (y as u_int)
+            .wrapping_sub((*c).tty.mouse_drag_y)
+            .wrapping_add(1 as u_int);
     } else {
-        sy = (*c).tty.mouse_drag_y.wrapping_sub(y as u_int).wrapping_add(1 as u_int);
-        yoff = (*c).tty.mouse_drag_y.wrapping_sub(sy).wrapping_add(1 as u_int)
-            as ::core::ffi::c_int;
+        sy = (*c)
+            .tty
+            .mouse_drag_y
+            .wrapping_sub(y as u_int)
+            .wrapping_add(1 as u_int);
+        yoff = (*c)
+            .tty
+            .mouse_drag_y
+            .wrapping_sub(sy)
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int;
         if border != 0 {
             yoff += 1;
         }

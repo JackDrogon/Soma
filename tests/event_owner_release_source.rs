@@ -88,11 +88,19 @@ fn final_owner_gateways_release_embedded_events() {
         ],
     );
     assert_contains_all(
-        section(WINDOW_CLOCK, "fn window_clock_free", "fn window_clock_resize"),
+        section(
+            WINDOW_CLOCK,
+            "fn window_clock_free",
+            "fn window_clock_resize",
+        ),
         &["event_release(&raw mut (*data).timer)"],
     );
     assert_contains_all(
-        section(WINDOW_PANES, "fn window_panes_free", "fn window_panes_resize"),
+        section(
+            WINDOW_PANES,
+            "fn window_panes_free",
+            "fn window_panes_resize",
+        ),
         &["event_release(&raw mut (*data).timer)"],
     );
     assert_contains_all(
@@ -128,7 +136,11 @@ fn tty_close_releases_events_after_terminal_stop_in_existing_cleanup_order() {
 
 #[test]
 fn client_lost_keeps_cancellations_then_releases_before_peer_and_fd_teardown() {
-    let lost = section(SERVER_CLIENT, "fn server_client_lost", "fn server_client_unref");
+    let lost = section(
+        SERVER_CLIENT,
+        "fn server_client_lost",
+        "fn server_client_unref",
+    );
     assert_contains_all(
         lost,
         &[

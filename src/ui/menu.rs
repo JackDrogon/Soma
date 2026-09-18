@@ -1,20 +1,19 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::mux::session::session;
-
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -132,9 +131,7 @@ unsafe extern "C" {
     unsafe fn style_set(_: *mut style, _: *const grid_cell);
 }
 use crate::platform::libc_bindings::{free, memcpy, memset, strlen};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -224,12 +221,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -238,9 +233,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -383,38 +377,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct menu_data {
@@ -438,9 +400,8 @@ pub struct menu_data {
     pub cb: menu_choice_cb,
     pub data: *mut ::core::ffi::c_void,
 }
-pub type menu_choice_cb = Option<
-    unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> (),
->;
+pub type menu_choice_cb =
+    Option<unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct menu {
@@ -456,20 +417,6 @@ pub struct menu_item {
     pub key: key_code,
     pub command: *const ::core::ffi::c_char,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -532,8 +479,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -580,9 +525,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -593,9 +537,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -728,8 +670,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -820,9 +760,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_ctx {
@@ -879,9 +818,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -2978,14 +2916,10 @@ pub struct cmd_parse_input {
     pub fs: cmd_find_state,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_MOUSE_BUTTON: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
@@ -3023,30 +2957,28 @@ pub unsafe extern "C" fn menu_add_item(
     let mut new_item: *mut menu_item = ::core::ptr::null_mut::<menu_item>();
     let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut suffix: *const ::core::ffi::c_char = b"\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    let mut suffix: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut trimmed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut trimmed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut width: u_int = 0;
     let mut max_width: u_int = 0;
     let mut line: ::core::ffi::c_int = 0;
     let mut keylen: size_t = 0;
     let mut slen: size_t = 0;
-    line = (item.is_null() || (*item).name.is_null()
+    line = (item.is_null()
+        || (*item).name.is_null()
         || *(*item).name as ::core::ffi::c_int == '\0' as ::core::ffi::c_int)
         as ::core::ffi::c_int;
     if line != 0 && (*menu).count == 0 as u_int {
         return;
     }
     if line != 0
-        && (*(*menu).items.offset((*menu).count.wrapping_sub(1 as u_int) as isize))
-            .name
-            .is_null()
+        && (*(*menu)
+            .items
+            .offset((*menu).count.wrapping_sub(1 as u_int) as isize))
+        .name
+        .is_null()
     {
         return;
     }
@@ -3107,8 +3039,7 @@ pub unsafe extern "C" fn menu_add_item(
     if !key.is_null() {
         xasprintf(
             &raw mut name,
-            b"%s%s#[default] #[align=right](%s)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"%s%s#[default] #[align=right](%s)\0".as_ptr() as *const ::core::ffi::c_char,
             trimmed,
             suffix,
             key,
@@ -3152,9 +3083,7 @@ pub unsafe extern "C" fn menu_add_item(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_create(
-    mut title: *const ::core::ffi::c_char,
-) -> *mut menu {
+pub unsafe extern "C" fn menu_create(mut title: *const ::core::ffi::c_char) -> *mut menu {
     let mut menu: *mut menu = ::core::ptr::null_mut::<menu>();
     menu = xcalloc(1 as size_t, ::core::mem::size_of::<menu>()) as *mut menu;
     (*menu).title = xstrdup(title);
@@ -3325,11 +3254,7 @@ pub unsafe extern "C" fn menu_update(mut md: *mut menu_data) {
 unsafe extern "C" fn menu_free_data(mut md: *mut menu_data) {
     if !md.is_null() {
         if (*md).cb.is_some() {
-            (*md)
-                .cb
-                .expect(
-                    "non-null function pointer",
-                )(
+            (*md).cb.expect("non-null function pointer")(
                 (*md).menu,
                 UINT_MAX,
                 C2Rust_Unnamed_38::KEYC_NONE.0 as key_code,
@@ -3369,7 +3294,10 @@ pub unsafe extern "C" fn menu_get_cursor(
     if (*md).choice == -1 as ::core::ffi::c_int {
         *cy = (*md).py;
     } else {
-        *cy = (*md).py.wrapping_add(1 as u_int).wrapping_add((*md).choice as u_int);
+        *cy = (*md)
+            .py
+            .wrapping_add(1 as u_int)
+            .wrapping_add((*md).choice as u_int);
     };
 }
 #[unsafe(no_mangle)]
@@ -3404,9 +3332,7 @@ pub unsafe extern "C" fn menu_key(
     let mut n: ::core::ffi::c_int = (*menu).count as ::core::ffi::c_int;
     let mut old: ::core::ffi::c_int = (*md).choice;
     let mut r#move: ::core::ffi::c_int = 0;
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut item: *const menu_item = ::core::ptr::null::<menu_item>();
     let mut saved_event: key_event = key_event {
         client: ::core::ptr::null_mut::<client>(),
@@ -3436,19 +3362,19 @@ pub unsafe extern "C" fn menu_key(
     };
     let mut state: *mut cmdq_state = ::core::ptr::null_mut::<cmdq_state>();
     let mut status: cmd_parse_status = cmd_parse_status::CMD_PARSE_ERROR;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: key_code = 0;
     '_chosen: {
         if (*event).key & KEYC_MASK_KEY
             == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || (*event).key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && (*event).key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
         {
             r#move = ((*m).b & MOUSE_MASK_DRAG as u_int != 0
                 && (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int)
@@ -3460,7 +3386,11 @@ pub unsafe extern "C" fn menu_key(
                 return 0 as ::core::ffi::c_int;
             }
             if (*m).x < (*md).px
-                || (*m).x > (*md).px.wrapping_add(4 as u_int).wrapping_add((*menu).width)
+                || (*m).x
+                    > (*md)
+                        .px
+                        .wrapping_add(4 as u_int)
+                        .wrapping_add((*menu).width)
                 || (*m).y < (*md).py.wrapping_add(1 as u_int)
                 || (*m).y
                     > (*md)
@@ -3470,17 +3400,15 @@ pub unsafe extern "C" fn menu_key(
                         .wrapping_sub(1 as u_int)
             {
                 if !(*md).flags & MENU_STAYOPEN != 0 {
-                    if r#move == 0 && (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-                    {
+                    if r#move == 0 && (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int {
                         return 1 as ::core::ffi::c_int;
                     }
                 } else if !((*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int)
                     && !((*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
-                        || (*m).b & MOUSE_MASK_BUTTONS as u_int
-                            == MOUSE_WHEEL_DOWN as u_int)
+                        || (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_DOWN as u_int)
                     && (*m).b & MOUSE_MASK_DRAG as u_int == 0
                 {
-                    return 1 as ::core::ffi::c_int
+                    return 1 as ::core::ffi::c_int;
                 }
                 if (*md).choice != -1 as ::core::ffi::c_int {
                     (*md).choice = -1 as ::core::ffi::c_int;
@@ -3498,8 +3426,8 @@ pub unsafe extern "C" fn menu_key(
             {
                 break '_chosen;
             }
-            (*md).choice = (*m).y.wrapping_sub((*md).py.wrapping_add(1 as u_int))
-                as ::core::ffi::c_int;
+            (*md).choice =
+                (*m).y.wrapping_sub((*md).py.wrapping_add(1 as u_int)) as ::core::ffi::c_int;
             if (*md).choice != old {
                 server_redraw_window_menu((*md).w);
             }
@@ -3508,12 +3436,9 @@ pub unsafe extern "C" fn menu_key(
             i = 0 as u_int;
             while i < n as u_int {
                 name = (*(*menu).items.offset(i as isize)).name;
-                if !(name.is_null()
-                    || *name as ::core::ffi::c_int == '-' as ::core::ffi::c_int)
-                {
+                if !(name.is_null() || *name as ::core::ffi::c_int == '-' as ::core::ffi::c_int) {
                     key = ((*event).key & !KEYC_MASK_FLAGS) as key_code;
-                    if key == (*(*menu).items.offset(i as isize)).key & !KEYC_MASK_FLAGS
-                    {
+                    if key == (*(*menu).items.offset(i as isize)).key & !KEYC_MASK_FLAGS {
                         (*md).choice = i as ::core::ffi::c_int;
                         break '_chosen;
                     }
@@ -3549,14 +3474,14 @@ pub unsafe extern "C" fn menu_key(
                         if !(*md).flags & MENU_TAB != 0 {
                             break 's_491;
                         } else {
-                            return 1 as ::core::ffi::c_int
+                            return 1 as ::core::ffi::c_int;
                         }
                     }
                     9 => {
                         if !(*md).flags & MENU_TAB != 0 {
                             break 's_491;
                         } else if (*md).choice == n - 1 as ::core::ffi::c_int {
-                            return 1 as ::core::ffi::c_int
+                            return 1 as ::core::ffi::c_int;
                         }
                     }
                     8589934620 | 106 => {}
@@ -3675,20 +3600,19 @@ pub unsafe extern "C" fn menu_key(
         return 1 as ::core::ffi::c_int;
     }
     item = (*menu).items.offset((*md).choice as isize);
-    if (*item).name.is_null()
-        || *(*item).name as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-    {
+    if (*item).name.is_null() || *(*item).name as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
         if (*md).flags & MENU_STAYOPEN != 0 {
             return 0 as ::core::ffi::c_int;
         }
         return 1 as ::core::ffi::c_int;
     }
     if (*md).cb.is_some() {
-        (*md)
-            .cb
-            .expect(
-                "non-null function pointer",
-            )((*md).menu, (*md).choice as u_int, (*item).key, (*md).data);
+        (*md).cb.expect("non-null function pointer")(
+            (*md).menu,
+            (*md).choice as u_int,
+            (*item).key,
+            (*md).data,
+        );
         (*md).cb = None;
         return 1 as ::core::ffi::c_int;
     }
@@ -3773,9 +3697,7 @@ pub unsafe extern "C" fn menu_display(
     let mut md: *mut menu_data = ::core::ptr::null_mut::<menu_data>();
     let mut event: *mut key_event = ::core::ptr::null_mut::<key_event>();
     let mut choice: ::core::ffi::c_int = 0;
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
@@ -3801,12 +3723,10 @@ pub unsafe extern "C" fn menu_display(
     (*w).menu_last_px = px;
     (*w).menu_last_py = py;
     if lines.0 == box_lines::BOX_LINES_DEFAULT.0 {
-        lines = box_lines(
-            options_get_number(
-                o,
-                b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-            ) as ::core::ffi::c_int,
-        );
+        lines = box_lines(options_get_number(
+            o,
+            b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
+        ) as ::core::ffi::c_int);
     }
     md = xcalloc(1 as size_t, ::core::mem::size_of::<menu_data>()) as *mut menu_data;
     (*md).w = w;
@@ -3851,17 +3771,14 @@ pub unsafe extern "C" fn menu_display(
     (*md).data = data;
     if (*md).flags & MENU_NOMOUSE != 0 {
         if starting_choice >= (*menu).count as ::core::ffi::c_int {
-            starting_choice = (*menu).count.wrapping_sub(1 as u_int)
-                as ::core::ffi::c_int;
+            starting_choice = (*menu).count.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
             choice = starting_choice + 1 as ::core::ffi::c_int;
             loop {
                 name = (*(*menu)
                     .items
                     .offset((choice - 1 as ::core::ffi::c_int) as isize))
-                    .name;
-                if !name.is_null()
-                    && *name as ::core::ffi::c_int != '-' as ::core::ffi::c_int
-                {
+                .name;
+                if !name.is_null() && *name as ::core::ffi::c_int != '-' as ::core::ffi::c_int {
                     (*md).choice = choice - 1 as ::core::ffi::c_int;
                     break;
                 } else {
@@ -3878,9 +3795,7 @@ pub unsafe extern "C" fn menu_display(
             choice = starting_choice;
             loop {
                 name = (*(*menu).items.offset(choice as isize)).name;
-                if !name.is_null()
-                    && *name as ::core::ffi::c_int != '-' as ::core::ffi::c_int
-                {
+                if !name.is_null() && *name as ::core::ffi::c_int != '-' as ::core::ffi::c_int {
                     (*md).choice = choice;
                     break;
                 } else {

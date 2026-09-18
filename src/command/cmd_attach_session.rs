@@ -1,24 +1,24 @@
-use crate::environment::environ;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::environment::environ;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn proc_send(
@@ -50,11 +50,7 @@ unsafe extern "C" {
         _: cmd_find_type,
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_winlink(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn cmd_find_from_winlink(_: *mut cmd_find_state, _: *mut winlink, _: ::core::ffi::c_int);
     unsafe fn cmd_find_from_winlink_pane(
         _: *mut cmd_find_state,
         _: *mut winlink,
@@ -83,10 +79,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut sessions: sessions;
     unsafe fn sessions_empty() -> ::core::ffi::c_int;
-    unsafe fn session_set_current(
-        _: *mut session,
-        _: *mut winlink,
-    ) -> ::core::ffi::c_int;
+    unsafe fn session_set_current(_: *mut session, _: *mut winlink) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::{free, getuid, strcspn};
 pub use crate::platform::libc_bindings::{
@@ -181,12 +174,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -195,9 +186,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -340,38 +330,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -396,20 +354,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -472,8 +416,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -520,9 +462,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -533,9 +474,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -630,8 +569,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -766,8 +703,7 @@ pub static mut cmd_attach_session_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_STARTSERVER | CMD_READONLY,
     exec: Some(
-        cmd_attach_session_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_attach_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -798,16 +734,15 @@ pub unsafe extern "C" fn cmd_attach_session(
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut msgtype_0: msgtype = msgtype(0);
     let mut uid: uid_t = 0;
     if sessions_empty() != 0 {
-        cmdq_error(item, b"no sessions\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"no sessions\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if c.is_null() {
@@ -822,10 +757,9 @@ pub unsafe extern "C" fn cmd_attach_session(
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if !tflag.is_null()
-        && *tflag
-            .offset(
-                strcspn(tflag, b":.\0".as_ptr() as *const ::core::ffi::c_char) as isize,
-            ) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+        && *tflag.offset(strcspn(tflag, b":.\0".as_ptr() as *const ::core::ffi::c_char) as isize)
+            as ::core::ffi::c_int
+            != '\0' as ::core::ffi::c_int
     {
         r#type = cmd_find_type::CMD_FIND_PANE;
         flags = 0 as ::core::ffi::c_int;
@@ -833,9 +767,7 @@ pub unsafe extern "C" fn cmd_attach_session(
         r#type = cmd_find_type::CMD_FIND_SESSION;
         flags = CMD_FIND_PREFER_UNATTACHED;
     }
-    if cmd_find_target(&raw mut target, item, tflag, r#type, flags)
-        != 0 as ::core::ffi::c_int
-    {
+    if cmd_find_target(&raw mut target, item, tflag, r#type, flags) != 0 as ::core::ffi::c_int {
         return cmd_retval::CMD_RETURN_ERROR;
     }
     s = target.s;

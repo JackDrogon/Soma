@@ -3,8 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const INVENTORY_SOURCE: &str = include_str!("fixtures/libc_bindings_inventory.txt");
-const EXTENSION_INVENTORY_SOURCE: &str =
-    include_str!("fixtures/runtime_libc_extensions.txt");
+const EXTENSION_INVENTORY_SOURCE: &str = include_str!("fixtures/runtime_libc_extensions.txt");
 
 #[derive(Debug, Default)]
 struct ExpectedInventory {
@@ -69,7 +68,9 @@ fn expected_inventory_from_sources(sources: &[(&str, &str)]) -> ExpectedInventor
                     assert!(previous.is_none(), "duplicate inventory function {name}");
                 }
                 "[statics.system-libc]" | "[statics.local-compat]" => {
-                    let previous = inventory.statics.insert(line.to_string(), section.to_string());
+                    let previous = inventory
+                        .statics
+                        .insert(line.to_string(), section.to_string());
                     assert!(previous.is_none(), "duplicate inventory static {line}");
                 }
                 "[types]" => {
@@ -93,11 +94,16 @@ fn expected_inventory_from_sources(sources: &[(&str, &str)]) -> ExpectedInventor
                         .parse()
                         .expect("invalid associated-constant count");
                     let fingerprint = u64::from_str_radix(
-                        fields.next().expect("missing associated-constant fingerprint"),
+                        fields
+                            .next()
+                            .expect("missing associated-constant fingerprint"),
                         16,
                     )
                     .expect("invalid associated-constant fingerprint");
-                    assert!(fields.next().is_none(), "extra associated-constant inventory field");
+                    assert!(
+                        fields.next().is_none(),
+                        "extra associated-constant inventory field"
+                    );
                     assert!(
                         inventory
                             .associated_constants
@@ -198,7 +204,9 @@ fn impl_blocks(source: &str) -> Vec<(String, &str)> {
             remaining = declaration;
             continue;
         };
-        let opening = declaration.find('{').expect("impl block is missing an opening brace");
+        let opening = declaration
+            .find('{')
+            .expect("impl block is missing an opening brace");
         if declaration[..opening].contains(" for ") {
             remaining = &declaration[opening + 1..];
             continue;
@@ -265,7 +273,10 @@ fn public_type_names(source: &str) -> BTreeSet<String> {
             let line = line.trim_start();
             ["pub type ", "pub struct ", "pub union "]
                 .into_iter()
-                .find_map(|marker| line.strip_prefix(marker).and_then(|tail| identifier_after(tail, "")))
+                .find_map(|marker| {
+                    line.strip_prefix(marker)
+                        .and_then(|tail| identifier_after(tail, ""))
+                })
         })
         .map(str::to_string)
         .collect()
@@ -306,7 +317,13 @@ fn associated_constant_names(source: &str) -> BTreeMap<String, BTreeSet<String>>
 
 fn fnv1a_names(names: &BTreeSet<String>) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in names.iter().map(String::as_str).collect::<Vec<_>>().join("\n").bytes() {
+    for byte in names
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .bytes()
+    {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
@@ -325,10 +342,7 @@ fn canonical_surface(source: &str) -> CanonicalSurface {
     }
 }
 
-fn libc_type_aliases(
-    source: &str,
-    canonical_types: &BTreeSet<String>,
-) -> BTreeMap<String, String> {
+fn libc_type_aliases(source: &str, canonical_types: &BTreeSet<String>) -> BTreeMap<String, String> {
     let mut aliases = BTreeMap::new();
     for statement in source.split(';') {
         let Some((_, tail)) = statement.rsplit_once("crate::platform::libc_bindings::") else {
@@ -336,7 +350,11 @@ fn libc_type_aliases(
         };
         let tail = tail.trim();
         let entries = if let Some(group) = tail.strip_prefix('{') {
-            group.strip_suffix('}').unwrap_or(group).split(',').collect()
+            group
+                .strip_suffix('}')
+                .unwrap_or(group)
+                .split(',')
+                .collect()
         } else {
             vec![tail]
         };
@@ -404,8 +422,8 @@ fn has_direct_libc_dependency(manifest: &str) -> bool {
             if section.ends_with("dependencies.libc") {
                 return true;
             }
-            dependency_section = section.ends_with("dependencies")
-                || section.contains("dependencies.");
+            dependency_section =
+                section.ends_with("dependencies") || section.contains("dependencies.");
             continue;
         }
         if !dependency_section || !line.contains('=') {
@@ -416,7 +434,10 @@ fn has_direct_libc_dependency(manifest: &str) -> bool {
         if key == "libc"
             || key.starts_with("libc.")
             || (key == "package"
-                && matches!(value.trim().trim_end_matches(',').trim(), "\"libc\"" | "'libc'"))
+                && matches!(
+                    value.trim().trim_end_matches(',').trim(),
+                    "\"libc\"" | "'libc'"
+                ))
             || (value.contains("package")
                 && (value.contains("\"libc\"") || value.contains("'libc'")))
         {
@@ -494,7 +515,10 @@ fn expected_inventory_matches_the_complete_canonical_surface() {
         surface.statics,
         "canonical libc-family static inventory changed"
     );
-    assert_eq!(inventory.types, surface.types, "canonical public type inventory changed");
+    assert_eq!(
+        inventory.types, surface.types,
+        "canonical public type inventory changed"
+    );
     assert_eq!(
         inventory.root_constants, surface.root_constants,
         "canonical root constant inventory changed"
@@ -509,7 +533,11 @@ fn expected_inventory_matches_the_complete_canonical_surface() {
             .associated_constants
             .get(parent)
             .unwrap_or_else(|| panic!("unclassified associated-constant parent {parent}"));
-        assert_eq!(names.len(), expected_count, "associated constants missing from {parent}");
+        assert_eq!(
+            names.len(),
+            expected_count,
+            "associated constants missing from {parent}"
+        );
         assert_eq!(
             fnv1a_names(names),
             expected_fingerprint,
@@ -585,8 +613,8 @@ fn libc_family_items_are_only_declared_by_the_canonical_module() {
 #[test]
 fn cargo_and_rust_sources_do_not_reference_the_third_party_libc_crate_directly() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cargo_toml = fs::read_to_string(manifest.join("Cargo.toml"))
-        .expect("failed to read Cargo.toml");
+    let cargo_toml =
+        fs::read_to_string(manifest.join("Cargo.toml")).expect("failed to read Cargo.toml");
     assert!(
         !has_direct_libc_dependency(&cargo_toml),
         "Cargo.toml contains a direct libc dependency"
@@ -681,11 +709,15 @@ impl NonLibcObject { pub const _ISalpha: Self = Self; }
 
 #[test]
 fn cargo_dependency_audit_catches_direct_and_renamed_libc_dependencies() {
-    assert!(has_direct_libc_dependency("[dependencies]\nlibc = \"0.2\"\n"));
+    assert!(has_direct_libc_dependency(
+        "[dependencies]\nlibc = \"0.2\"\n"
+    ));
     assert!(has_direct_libc_dependency(
         "[target.'cfg(unix)'.dependencies]\nsystem = { package = \"libc\", version = \"0.2\" }\n"
     ));
-    assert!(has_direct_libc_dependency("[dependencies.libc]\nversion = \"0.2\"\n"));
+    assert!(has_direct_libc_dependency(
+        "[dependencies.libc]\nversion = \"0.2\"\n"
+    ));
     assert!(has_direct_libc_dependency(
         "[dependencies.system]\npackage = \"libc\"\nversion = \"0.2\"\n"
     ));

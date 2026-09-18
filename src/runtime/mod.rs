@@ -16,8 +16,7 @@ mod slots;
 #[cfg(feature = "usdt-probes")]
 pub(crate) mod trace;
 
-pub(super) type EventCallback =
-    Option<unsafe extern "C" fn(c_int, c_short, *mut c_void)>;
+pub(super) type EventCallback = Option<unsafe extern "C" fn(c_int, c_short, *mut c_void)>;
 
 /// Backend-neutral identity stored in C-allocated application objects.
 ///
@@ -66,8 +65,7 @@ pub struct bufferevent {
     pub token: EventToken,
 }
 
-pub type bufferevent_data_cb =
-    Option<unsafe extern "C" fn(*mut bufferevent, *mut c_void)>;
+pub type bufferevent_data_cb = Option<unsafe extern "C" fn(*mut bufferevent, *mut c_void)>;
 pub type bufferevent_event_cb =
     Option<unsafe extern "C" fn(*mut bufferevent, c_short, *mut c_void)>;
 
@@ -97,7 +95,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::unix::AsyncFd;
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     use tokio::time::{sleep, timeout};
 
     use super::build_current_thread;

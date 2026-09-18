@@ -40,10 +40,10 @@ unsafe extern "C" {
     ) -> size_t;
 }
 use crate::platform::libc_bindings::{free, strcmp, strlcpy, time};
+pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
 use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
 use std::ops::Bound;
-pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct paste_buffer {
@@ -163,18 +163,14 @@ unsafe extern "C" fn paste_time_tree_RB_INSERT(
     let _ = head;
     return ::core::ptr::null_mut::<paste_buffer>();
 }
-unsafe extern "C" fn paste_time_tree_RB_NEXT(
-    mut elm: *mut paste_buffer,
-) -> *mut paste_buffer {
+unsafe extern "C" fn paste_time_tree_RB_NEXT(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     return (*(&raw mut PASTE_BY_TIME))
         .range((Bound::Excluded(Reverse((*elm).order)), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn paste_time_tree_RB_PREV(
-    mut elm: *mut paste_buffer,
-) -> *mut paste_buffer {
+unsafe extern "C" fn paste_time_tree_RB_PREV(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     return (*(&raw mut PASTE_BY_TIME))
         .range(..Reverse((*elm).order))
         .next_back()
@@ -268,9 +264,7 @@ pub unsafe extern "C" fn paste_get_top(
     return pb;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paste_get_name(
-    mut name: *const ::core::ffi::c_char,
-) -> *mut paste_buffer {
+pub unsafe extern "C" fn paste_get_name(mut name: *const ::core::ffi::c_char) -> *mut paste_buffer {
     let mut pbfind: paste_buffer = paste_buffer {
         data: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         size: 0,
@@ -333,12 +327,10 @@ pub unsafe extern "C" fn paste_add(
         b"buffer-limit\0".as_ptr() as *const ::core::ffi::c_char,
     ) as u_int;
     pb = paste_time_tree_RB_MINMAX(&raw mut paste_by_time, RB_INF);
-    while !pb.is_null()
-        && {
-            pb1 = paste_time_tree_RB_PREV(pb);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !pb.is_null() && {
+        pb1 = paste_time_tree_RB_PREV(pb);
+        1 as ::core::ffi::c_int != 0
+    } {
         if paste_num_automatic < limit {
             break;
         }
@@ -385,25 +377,19 @@ pub unsafe extern "C" fn paste_rename(
 ) -> ::core::ffi::c_int {
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut pb_new: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !cause.is_null() {
         *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    if oldname.is_null() || *oldname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
+    if oldname.is_null() || *oldname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         if !cause.is_null() {
             *cause = xstrdup(b"no buffer\0".as_ptr() as *const ::core::ffi::c_char);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if newname.is_null() || *newname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
+    if newname.is_null() || *newname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         if !cause.is_null() {
-            *cause = xstrdup(
-                b"new name is empty\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *cause = xstrdup(b"new name is empty\0".as_ptr() as *const ::core::ffi::c_char);
         }
         return -1 as ::core::ffi::c_int;
     }
@@ -465,9 +451,7 @@ pub unsafe extern "C" fn paste_set(
 ) -> ::core::ffi::c_int {
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut old: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut newname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut newname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !cause.is_null() {
         *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -481,9 +465,7 @@ pub unsafe extern "C" fn paste_set(
     }
     if *name as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         if !cause.is_null() {
-            *cause = xstrdup(
-                b"empty buffer name\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *cause = xstrdup(b"empty buffer name\0".as_ptr() as *const ::core::ffi::c_char);
         }
         return -1 as ::core::ffi::c_int;
     }
@@ -534,12 +516,8 @@ pub unsafe extern "C" fn paste_replace(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paste_make_sample(
-    mut pb: *mut paste_buffer,
-) -> *mut ::core::ffi::c_char {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn paste_make_sample(mut pb: *mut paste_buffer) -> *mut ::core::ffi::c_char {
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut used: size_t = 0;
     let flags: ::core::ffi::c_int = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;

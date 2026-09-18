@@ -1,11 +1,11 @@
 pub use crate::command::arguments::args;
-pub use crate::ui::prompt::prompt_type;
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::ui::prompt::prompt_type;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;

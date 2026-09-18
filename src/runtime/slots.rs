@@ -85,7 +85,10 @@ impl<T> TokenSlots<T> {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.value.is_some()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.value.is_some())
+            .count()
     }
 
     pub(super) fn tokens(&self) -> impl Iterator<Item = EventToken> + '_ {
@@ -180,7 +183,13 @@ mod tests {
         assert_eq!(slots.take(second), None);
         assert_eq!(slots.get(reused_first), Some(&"reused-first"));
         assert_eq!(slots.get(reused_second), Some(&"reused-second"));
-        assert_eq!(slots.get(EventToken { slot: 0, generation: 1 }), None);
+        assert_eq!(
+            slots.get(EventToken {
+                slot: 0,
+                generation: 1
+            }),
+            None
+        );
     }
 
     #[test]
@@ -191,10 +200,22 @@ mod tests {
         slots.slots[0].generation = u32::MAX - 1;
 
         let last = reserve(&mut slots, "last");
-        assert_eq!(last, EventToken { slot: 1, generation: u32::MAX });
+        assert_eq!(
+            last,
+            EventToken {
+                slot: 1,
+                generation: u32::MAX
+            }
+        );
         assert_eq!(slots.take(last), Some("last"));
         let next = reserve(&mut slots, "next");
-        assert_eq!(next, EventToken { slot: 2, generation: 1 });
+        assert_eq!(
+            next,
+            EventToken {
+                slot: 2,
+                generation: 1
+            }
+        );
         assert_eq!(new_slot_number(usize::MAX), None);
     }
 
@@ -217,7 +238,13 @@ mod tests {
                 Err(())
             })
             .expect("vacant slot did not bypass the new-slot hook");
-        assert_eq!(reused, EventToken { slot: 1, generation: 2 });
+        assert_eq!(
+            reused,
+            EventToken {
+                slot: 1,
+                generation: 2
+            }
+        );
         assert_eq!(hook_calls.get(), 1);
 
         slots
@@ -237,7 +264,13 @@ mod tests {
         assert_eq!(slots.values().copied().collect::<Vec<_>>(), ["reused"]);
 
         let second = reserve(&mut slots, "second");
-        assert_eq!(second, EventToken { slot: 2, generation: 1 });
+        assert_eq!(
+            second,
+            EventToken {
+                slot: 2,
+                generation: 1
+            }
+        );
     }
 
     #[test]

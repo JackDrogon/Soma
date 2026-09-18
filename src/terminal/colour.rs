@@ -1,32 +1,28 @@
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, free, round, sscanf, strcasecmp, strcmp, strlen, strncasecmp, strtonum,
 };
-pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 pub use crate::config::options::options_entry;
 
 pub use crate::config::options::options_array_item;
 
 unsafe extern "C" {
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_getv(
         _: *mut options_entry,
         _: *const ::core::ffi::c_char,
@@ -35,10 +31,7 @@ unsafe extern "C" {
     unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -47,7 +40,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, CTypeMask as C2Rust_Unnamed,
+    CTypeMask as C2Rust_Unnamed, size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,12 +131,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -152,9 +143,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -297,38 +287,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -353,20 +311,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -429,8 +373,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -477,9 +419,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -490,9 +431,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -587,8 +526,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -794,9 +731,7 @@ pub unsafe extern "C" fn colour_theme_option(
     return colour_theme_table[n as usize].dark_option;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_theme_terminal_colour(
-    mut n: u_int,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_theme_terminal_colour(mut n: u_int) -> ::core::ffi::c_int {
     if n as usize
         >= ::core::mem::size_of::<[C2Rust_Unnamed_36; 10]>()
             .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_36>())
@@ -855,14 +790,18 @@ pub unsafe extern "C" fn colour_find_rgb(
     cg = q2c[qg as usize];
     qb = colour_to_6cube(b as ::core::ffi::c_int);
     cb = q2c[qb as usize];
-    if cr == r as ::core::ffi::c_int && cg == g as ::core::ffi::c_int
+    if cr == r as ::core::ffi::c_int
+        && cg == g as ::core::ffi::c_int
         && cb == b as ::core::ffi::c_int
     {
-        return 16 as ::core::ffi::c_int + 36 as ::core::ffi::c_int * qr
-            + 6 as ::core::ffi::c_int * qg + qb | COLOUR_FLAG_256;
+        return 16 as ::core::ffi::c_int
+            + 36 as ::core::ffi::c_int * qr
+            + 6 as ::core::ffi::c_int * qg
+            + qb
+            | COLOUR_FLAG_256;
     }
-    grey_avg = (r as ::core::ffi::c_int + g as ::core::ffi::c_int
-        + b as ::core::ffi::c_int) / 3 as ::core::ffi::c_int;
+    grey_avg = (r as ::core::ffi::c_int + g as ::core::ffi::c_int + b as ::core::ffi::c_int)
+        / 3 as ::core::ffi::c_int;
     if grey_avg > 238 as ::core::ffi::c_int {
         grey_idx = 23 as ::core::ffi::c_int;
     } else {
@@ -888,8 +827,10 @@ pub unsafe extern "C" fn colour_find_rgb(
     {
         idx = 232 as ::core::ffi::c_int + grey_idx;
     } else {
-        idx = 16 as ::core::ffi::c_int + 36 as ::core::ffi::c_int * qr
-            + 6 as ::core::ffi::c_int * qg + qb;
+        idx = 16 as ::core::ffi::c_int
+            + 36 as ::core::ffi::c_int * qr
+            + 6 as ::core::ffi::c_int * qg
+            + qb;
     }
     return idx | COLOUR_FLAG_256;
 }
@@ -899,11 +840,10 @@ pub unsafe extern "C" fn colour_join_rgb(
     mut g: u_char,
     mut b: u_char,
 ) -> ::core::ffi::c_int {
-    return (r as ::core::ffi::c_int & 0xff as ::core::ffi::c_int)
-        << 16 as ::core::ffi::c_int
-        | (g as ::core::ffi::c_int & 0xff as ::core::ffi::c_int)
-            << 8 as ::core::ffi::c_int
-        | b as ::core::ffi::c_int & 0xff as ::core::ffi::c_int | COLOUR_FLAG_RGB;
+    return (r as ::core::ffi::c_int & 0xff as ::core::ffi::c_int) << 16 as ::core::ffi::c_int
+        | (g as ::core::ffi::c_int & 0xff as ::core::ffi::c_int) << 8 as ::core::ffi::c_int
+        | b as ::core::ffi::c_int & 0xff as ::core::ffi::c_int
+        | COLOUR_FLAG_RGB;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn colour_split_rgb(
@@ -917,9 +857,7 @@ pub unsafe extern "C" fn colour_split_rgb(
     *b = (c & 0xff as ::core::ffi::c_int) as u_char;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_force_rgb(
-    mut c: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_force_rgb(mut c: ::core::ffi::c_int) -> ::core::ffi::c_int {
     if c & COLOUR_FLAG_RGB != 0 {
         return c;
     }
@@ -968,9 +906,7 @@ pub unsafe extern "C" fn colour_dim(
     return colour_join_rgb(r, g, b);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_tostring(
-    mut c: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn colour_tostring(mut c: ::core::ffi::c_int) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 32] = [0; 32];
     let mut r: u_char = 0;
     let mut g: u_char = 0;
@@ -1150,11 +1086,9 @@ pub unsafe extern "C" fn colour_totheme(mut c: ::core::ffi::c_int) -> client_the
                 return colour_totheme(colour_256toRGB(c));
             }
             if c >= 90 as ::core::ffi::c_int && c <= 97 as ::core::ffi::c_int {
-                return colour_totheme(
-                    colour_256toRGB(
-                        8 as ::core::ffi::c_int + c - 90 as ::core::ffi::c_int,
-                    ),
-                );
+                return colour_totheme(colour_256toRGB(
+                    8 as ::core::ffi::c_int + c - 90 as ::core::ffi::c_int,
+                ));
             }
         }
     }
@@ -1164,22 +1098,20 @@ pub unsafe extern "C" fn colour_totheme(mut c: ::core::ffi::c_int) -> client_the
 pub unsafe extern "C" fn colour_fromstring(
     mut s: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut n: ::core::ffi::c_int = 0;
     let mut r: u_char = 0;
     let mut g: u_char = 0;
     let mut b: u_char = 0;
     let mut i: u_int = 0;
-    if *s as ::core::ffi::c_int == '#' as ::core::ffi::c_int && strlen(s) == 7 as size_t
-    {
+    if *s as ::core::ffi::c_int == '#' as ::core::ffi::c_int && strlen(s) == 7 as size_t {
         cp = s.offset(1 as ::core::ffi::c_int as isize);
         while *(*__ctype_b_loc()).offset(*cp as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISxdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int != 0
+                as ::core::ffi::c_int
+            != 0
         {
             cp = cp.offset(1);
         }
@@ -1205,8 +1137,7 @@ pub unsafe extern "C" fn colour_fromstring(
     ) == 0 as ::core::ffi::c_int
     {
         n = strtonum(
-            s
-                .offset(::core::mem::size_of::<[::core::ffi::c_char; 7]>() as isize)
+            s.offset(::core::mem::size_of::<[::core::ffi::c_char; 7]>() as isize)
                 .offset(-(1 as ::core::ffi::c_int as isize)),
             0 as ::core::ffi::c_longlong,
             255 as ::core::ffi::c_longlong,
@@ -1224,8 +1155,7 @@ pub unsafe extern "C" fn colour_fromstring(
     ) == 0 as ::core::ffi::c_int
     {
         n = strtonum(
-            s
-                .offset(::core::mem::size_of::<[::core::ffi::c_char; 6]>() as isize)
+            s.offset(::core::mem::size_of::<[::core::ffi::c_char; 6]>() as isize)
                 .offset(-(1 as ::core::ffi::c_int as isize)),
             0 as ::core::ffi::c_longlong,
             255 as ::core::ffi::c_longlong,
@@ -1236,8 +1166,7 @@ pub unsafe extern "C" fn colour_fromstring(
         }
         return n | COLOUR_FLAG_256;
     }
-    if strcasecmp(s, b"default\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"default\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 8 as ::core::ffi::c_int;
     }
@@ -1251,130 +1180,103 @@ pub unsafe extern "C" fn colour_fromstring(
         < ::core::mem::size_of::<[C2Rust_Unnamed_36; 10]>()
             .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_36>())
     {
-        if strcasecmp(s, colour_theme_table[i as usize].name) == 0 as ::core::ffi::c_int
-        {
+        if strcasecmp(s, colour_theme_table[i as usize].name) == 0 as ::core::ffi::c_int {
             return (i | COLOUR_FLAG_THEME as u_int) as ::core::ffi::c_int;
         }
         i = i.wrapping_add(1);
     }
-    if strcasecmp(s, b"black\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"0\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"black\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"0\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"red\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"1\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"red\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"1\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 1 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"green\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"2\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"green\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"2\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 2 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"yellow\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"3\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"yellow\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"3\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 3 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"blue\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"4\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"blue\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"4\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 4 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"magenta\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"5\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"magenta\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"5\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 5 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"cyan\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"6\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"cyan\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"6\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 6 as ::core::ffi::c_int;
     }
-    if strcasecmp(s, b"white\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(s, b"7\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcasecmp(s, b"white\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(s, b"7\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 7 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightblack\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"90\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"90\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 90 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightred\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"91\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"91\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 91 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightgreen\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"92\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"92\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 92 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightyellow\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"93\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"93\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 93 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightblue\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"94\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"94\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 94 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightmagenta\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"95\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"95\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 95 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightcyan\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"96\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"96\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 96 as ::core::ffi::c_int;
     }
     if strcasecmp(s, b"brightwhite\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
-        || strcmp(s, b"97\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(s, b"97\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         return 97 as ::core::ffi::c_int;
     }
     return colour_byname(s);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_256toRGB(
-    mut c: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_256toRGB(mut c: ::core::ffi::c_int) -> ::core::ffi::c_int {
     static mut table: [::core::ffi::c_int; 256] = [
         0 as ::core::ffi::c_int,
         0x800000 as ::core::ffi::c_int,
@@ -1636,9 +1538,7 @@ pub unsafe extern "C" fn colour_256toRGB(
     return table[(c & 0xff as ::core::ffi::c_int) as usize] | COLOUR_FLAG_RGB;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_256to16(
-    mut c: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_256to16(mut c: ::core::ffi::c_int) -> ::core::ffi::c_int {
     static mut table: [::core::ffi::c_char; 256] = [
         0 as ::core::ffi::c_char,
         1 as ::core::ffi::c_char,
@@ -1900,9 +1800,7 @@ pub unsafe extern "C" fn colour_256to16(
     return table[(c & 0xff as ::core::ffi::c_int) as usize] as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_byname(
-    mut name: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_byname(mut name: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
     static mut colours: [C2Rust_Unnamed_37; 578] = [
         C2Rust_Unnamed_37 {
             name: b"AliceBlue\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4219,11 +4117,12 @@ pub unsafe extern "C" fn colour_byname(
     ];
     let mut i: u_int = 0;
     let mut c: ::core::ffi::c_int = 0;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    if strncasecmp(name, b"grey\0".as_ptr() as *const ::core::ffi::c_char, 4 as size_t)
-        == 0 as ::core::ffi::c_int
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    if strncasecmp(
+        name,
+        b"grey\0".as_ptr() as *const ::core::ffi::c_char,
+        4 as size_t,
+    ) == 0 as ::core::ffi::c_int
         || strncasecmp(
             name,
             b"gray\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4261,9 +4160,7 @@ pub unsafe extern "C" fn colour_byname(
     return -1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn colour_parseX11(
-    mut p: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn colour_parseX11(mut p: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
     let mut c: ::core::ffi::c_double = 0.;
     let mut m: ::core::ffi::c_double = 0.;
     let mut y: ::core::ffi::c_double = 0.;
@@ -4273,9 +4170,7 @@ pub unsafe extern "C" fn colour_parseX11(
     let mut b: u_int = 0;
     let mut len: size_t = strlen(p);
     let mut colour: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if len == 12 as size_t
         && sscanf(
             p,
@@ -4359,8 +4254,7 @@ pub unsafe extern "C" fn colour_parseX11(
                 * 255 as ::core::ffi::c_int as ::core::ffi::c_double) as u_char,
         );
     } else {
-        while len != 0 as size_t && *p as ::core::ffi::c_int == ' ' as ::core::ffi::c_int
-        {
+        while len != 0 as size_t && *p as ::core::ffi::c_int == ' ' as ::core::ffi::c_int {
             p = p.offset(1);
             len = len.wrapping_sub(1);
         }
@@ -4420,11 +4314,9 @@ pub unsafe extern "C" fn colour_palette_get(
     } else if n & COLOUR_FLAG_256 != 0 {
         n &= !COLOUR_FLAG_256;
     } else if n >= 8 as ::core::ffi::c_int {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
-    if !(*p).palette.is_null()
-        && *(*p).palette.offset(n as isize) != -1 as ::core::ffi::c_int
-    {
+    if !(*p).palette.is_null() && *(*p).palette.offset(n as isize) != -1 as ::core::ffi::c_int {
         return *(*p).palette.offset(n as isize);
     }
     if !(*p).default_palette.is_null()
@@ -4448,10 +4340,8 @@ pub unsafe extern "C" fn colour_palette_set(
         return 0 as ::core::ffi::c_int;
     }
     if (*p).palette.is_null() {
-        (*p).palette = xcalloc(
-            256 as size_t,
-            ::core::mem::size_of::<::core::ffi::c_int>(),
-        ) as *mut ::core::ffi::c_int;
+        (*p).palette = xcalloc(256 as size_t, ::core::mem::size_of::<::core::ffi::c_int>())
+            as *mut ::core::ffi::c_int;
         i = 0 as u_int;
         while i < 256 as u_int {
             *(*p).palette.offset(i as isize) = -1 as ::core::ffi::c_int;
@@ -4484,10 +4374,8 @@ pub unsafe extern "C" fn colour_palette_from_option(
         return;
     }
     if (*p).default_palette.is_null() {
-        (*p).default_palette = xcalloc(
-            256 as size_t,
-            ::core::mem::size_of::<::core::ffi::c_int>(),
-        ) as *mut ::core::ffi::c_int;
+        (*p).default_palette = xcalloc(256 as size_t, ::core::mem::size_of::<::core::ffi::c_int>())
+            as *mut ::core::ffi::c_int;
     }
     i = 0 as u_int;
     while i < 256 as u_int {

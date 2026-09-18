@@ -1,13 +1,15 @@
-use crate::platform::libc_bindings::strtonum;
+use crate::app::server_client::server_client_unref;
+pub use crate::app::server_client::{
+    client, client_file, client_file_cb, client_theme, clients, mouse_event, prompt,
+};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
 use crate::mux::session::session_has;
 pub use crate::mux::session::{options, session};
-pub use crate::terminal::grid::{
-    grid, grid_cell,
-    utf8_data,
-};
+use crate::platform::libc_bindings::strtonum;
+use crate::runtime::backend::soma_event_release as event_release;
 use crate::terminal::grid::grid_cells_look_equal;
+pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
 pub use crate::terminal::screen::{
     hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
@@ -15,34 +17,26 @@ pub use crate::terminal::screen::{
 use crate::terminal::screen::{
     screen_free, screen_init, screen_resize, screen_set_default_cursor, screen_set_title,
 };
-pub use crate::app::server_client::{
-    client, client_file, client_file_cb, client_theme, clients, mouse_event, prompt,
-};
-use crate::app::server_client::server_client_unref;
-use crate::ui::status::status_at_line;
 pub use crate::terminal::style::{
-    format_tree, style, style_align, style_default_type, style_line_entry, style_list,
-    style_range, style_range_type, style_ranges,
+    format_tree, style, style_align, style_default_type, style_line_entry, style_list, style_range,
+    style_range_type, style_ranges,
 };
 use crate::terminal::style::{
     style_ranges_free, style_ranges_get_range, style_ranges_init,
     style_set_scrollbar_style_from_option,
 };
 use crate::terminal::tty::{tty_default_colours, tty_update_window_offset};
+use crate::ui::status::status_at_line;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-use crate::runtime::backend::soma_event_release as event_release;
 
 pub use crate::command::arguments::args;
-pub use crate::ui::prompt::{
-    prompt_create_data, prompt_key_result, prompt_result, prompt_type,
-};
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_ctx;
+pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::spawn::spawn_editor_state;
+pub use crate::terminal::input::input_ctx;
 pub use crate::ui::menu::menu_data;
-
+pub use crate::ui::prompt::{prompt_create_data, prompt_key_result, prompt_result, prompt_type};
 
 pub use crate::events::payload::event_payload;
 
@@ -72,10 +66,7 @@ unsafe extern "C" {
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     #[link_name = "soma_bufferevent_free"]
     unsafe fn bufferevent_free(bufev: *mut bufferevent);
     #[link_name = "soma_bufferevent_get_input"]
@@ -249,11 +240,7 @@ unsafe extern "C" {
     unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
     unsafe fn layout_init(_: *mut window, _: *mut window_pane);
     unsafe fn layout_free(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn layout_assign_pane(
-        _: *mut layout_cell,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn layout_assign_pane(_: *mut layout_cell, _: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn layout_floating_pane(
         _: *mut window,
         _: *mut window_pane,
@@ -269,17 +256,18 @@ unsafe extern "C" {
     unsafe fn menu_resize(_: *mut menu_data, _: *mut window);
     unsafe fn spawn_editor_finish(_: *mut window_pane);
 }
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, close, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset,
-    regcomp, regexec, regfree, strcasecmp, strlen,
+    __ctype_b_loc, close, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset, regcomp,
+    regexec, regfree, strcasecmp, strlen,
 };
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t,
-    FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX, pid_t, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval, u_char, u_int, uint64_t, winsize,
+    __suseconds_t, __time_t, FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ,
+    UINT_MAX, pid_t, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval, u_char,
+    u_int, uint64_t, winsize,
 };
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, event};
-pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -648,9 +636,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -661,9 +648,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -2905,12 +2890,9 @@ pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const DEFAULT_XPIXEL: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const DEFAULT_YPIXEL: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const MODE_FOCUSON: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const MODE_THEME_UPDATES: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
@@ -2940,13 +2922,12 @@ pub const WINDOW_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINDOW_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const WINDOW_WASZOOMED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY
-    | WINDOW_SILENCE;
+pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY | WINDOW_SILENCE;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY
-    | WINLINK_SILENCE;
+pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
+    WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const WINLINK_VISITED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const PANE_STATUS_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_STATUS_TOP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -2967,8 +2948,7 @@ pub const CLIENT_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CLIENT_FOCUSED: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED
-    | CLIENT_EXIT;
+pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
 pub const SPAWN_BEFORE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const SPAWN_FULLSIZE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const SPAWN_FLOATING: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
@@ -3250,9 +3230,7 @@ pub unsafe extern "C" fn window_pane_tree_RB_MINMAX(
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_PREV(
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_RB_PREV(mut elm: *mut window_pane) -> *mut window_pane {
     return (*(&raw mut ALL_WINDOW_PANES))
         .range(..(*elm).id)
         .next_back()
@@ -3260,9 +3238,7 @@ pub unsafe extern "C" fn window_pane_tree_RB_PREV(
         .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_NEXT(
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_RB_NEXT(mut elm: *mut window_pane) -> *mut window_pane {
     return (*(&raw mut ALL_WINDOW_PANES))
         .range((Bound::Excluded((*elm).id), Bound::Unbounded))
         .next()
@@ -3306,7 +3282,10 @@ unsafe extern "C" fn window_fire_renamed(
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         (*w).name,
     );
-    events_fire(b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 unsafe extern "C" fn window_fire_pane_changed(
     mut w: *mut window,
@@ -3336,7 +3315,10 @@ unsafe extern "C" fn window_fire_pane_changed(
             lastwp,
         );
     }
-    events_fire(b"window-pane-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"window-pane-changed\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_fire_pane_moved(
@@ -3598,7 +3580,7 @@ pub unsafe extern "C" fn winlink_add(
             return ::core::ptr::null_mut::<winlink>();
         }
     } else if !winlink_find_by_index(wwl, idx).is_null() {
-        return ::core::ptr::null_mut::<winlink>()
+        return ::core::ptr::null_mut::<winlink>();
     }
     wl = xcalloc(1 as size_t, ::core::mem::size_of::<winlink>()) as *mut winlink;
     (*wl).idx = idx;
@@ -3611,8 +3593,7 @@ pub unsafe extern "C" fn winlink_set_window(mut wl: *mut winlink, mut w: *mut wi
         if !(*wl).wentry.tqe_next.is_null() {
             (*(*wl).wentry.tqe_next).wentry.tqe_prev = (*wl).wentry.tqe_prev;
         } else {
-            (*(*wl).window).winlinks.tqh_last = (*wl).wentry.tqe_prev
-                as *mut *mut winlink;
+            (*(*wl).window).winlinks.tqh_last = (*wl).wentry.tqe_prev as *mut *mut winlink;
         }
         *(*wl).wentry.tqe_prev = (*wl).wentry.tqe_next;
         window_remove_ref(
@@ -3625,7 +3606,10 @@ pub unsafe extern "C" fn winlink_set_window(mut wl: *mut winlink, mut w: *mut wi
     *(*w).winlinks.tqh_last = wl as *mut winlink;
     (*w).winlinks.tqh_last = &raw mut (*wl).wentry.tqe_next as *mut *mut winlink;
     (*wl).window = w;
-    window_add_ref(w, b"winlink_set_window\0".as_ptr() as *const ::core::ffi::c_char);
+    window_add_ref(
+        w,
+        b"winlink_set_window\0".as_ptr() as *const ::core::ffi::c_char,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_remove(mut wwl: *mut winlinks, mut wl: *mut winlink) {
@@ -3637,7 +3621,10 @@ pub unsafe extern "C" fn winlink_remove(mut wwl: *mut winlinks, mut wl: *mut win
             (*w).winlinks.tqh_last = (*wl).wentry.tqe_prev as *mut *mut winlink;
         }
         *(*wl).wentry.tqe_prev = (*wl).wentry.tqe_next;
-        window_remove_ref(w, b"winlink_remove\0".as_ptr() as *const ::core::ffi::c_char);
+        window_remove_ref(
+            w,
+            b"winlink_remove\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
     winlinks_RB_REMOVE(wwl, wl);
     free(wl as *mut ::core::ffi::c_void);
@@ -3681,10 +3668,7 @@ pub unsafe extern "C" fn winlink_previous_by_number(
     return wl;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlink_stack_push(
-    mut stack: *mut winlink_stack,
-    mut wl: *mut winlink,
-) {
+pub unsafe extern "C" fn winlink_stack_push(mut stack: *mut winlink_stack, mut wl: *mut winlink) {
     if wl.is_null() {
         return;
     }
@@ -3700,10 +3684,7 @@ pub unsafe extern "C" fn winlink_stack_push(
     (*wl).flags |= WINLINK_VISITED;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlink_stack_remove(
-    mut stack: *mut winlink_stack,
-    mut wl: *mut winlink,
-) {
+pub unsafe extern "C" fn winlink_stack_remove(mut stack: *mut winlink_stack, mut wl: *mut winlink) {
     if !wl.is_null() && (*wl).flags & WINLINK_VISITED != 0 {
         if !(*wl).sentry.tqe_next.is_null() {
             (*(*wl).sentry.tqe_next).sentry.tqe_prev = (*wl).sentry.tqe_prev;
@@ -3715,12 +3696,8 @@ pub unsafe extern "C" fn winlink_stack_remove(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_find_by_id_str(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut window {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn window_find_by_id_str(mut s: *const ::core::ffi::c_char) -> *mut window {
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut id: u_int = 0;
     if *s as ::core::ffi::c_int != '@' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<window>();
@@ -3743,11 +3720,20 @@ pub unsafe extern "C" fn window_find_by_id(mut id: u_int) -> *mut window {
         latest: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         name_event: event::ZERO,
-        name_time: timeval { tv_sec: 0, tv_usec: 0 },
+        name_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         alerts_timer: event::ZERO,
         offset_timer: event::ZERO,
-        activity_time: timeval { tv_sec: 0, tv_usec: 0 },
-        creation_time: timeval { tv_sec: 0, tv_usec: 0 },
+        activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        creation_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         active: ::core::ptr::null_mut::<window_pane>(),
         modal: ::core::ptr::null_mut::<window_pane>(),
         modal_last: ::core::ptr::null_mut::<window_pane>(),
@@ -3931,18 +3917,14 @@ unsafe extern "C" fn window_destroy(mut w: *mut window) {
     free(w as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_destroy_ready(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_destroy_ready(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut n: ::core::ffi::c_int = 0;
     #[cfg(soma_internal_resource_probe)]
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
         crate::runtime::probe::observe_pipe_queue(
             (*wp).id,
             "destroy_ready",
-            evbuffer_get_length(
-                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
-            ),
+            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
         );
     }
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int
@@ -3951,8 +3933,8 @@ pub unsafe extern "C" fn window_pane_destroy_ready(
     {
         return 0 as ::core::ffi::c_int;
     }
-    if ioctl((*wp).fd, FIONREAD as ::core::ffi::c_ulong, &raw mut n)
-        != -1 as ::core::ffi::c_int && n > 0 as ::core::ffi::c_int
+    if ioctl((*wp).fd, FIONREAD as ::core::ffi::c_ulong, &raw mut n) != -1 as ::core::ffi::c_int
+        && n > 0 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
@@ -3968,10 +3950,7 @@ pub unsafe extern "C" fn window_pane_destroy_ready(
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_add_ref(
-    mut w: *mut window,
-    mut from: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn window_add_ref(mut w: *mut window, mut from: *const ::core::ffi::c_char) {
     (*w).references = (*w).references.wrapping_add(1);
     log_debug(
         b"%s: @%u %s, now %d\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4038,12 +4017,8 @@ pub unsafe extern "C" fn window_set_name(
     mut new_name: *const ::core::ffi::c_char,
     mut untrusted: ::core::ffi::c_int,
 ) {
-    let mut last: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut last: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     name = clean_name(new_name, untrusted);
     if !name.is_null() {
         last = xstrdup((*w).name);
@@ -4073,8 +4048,16 @@ pub unsafe extern "C" fn window_resize(
         (*w).id,
         sx,
         sy,
-        if xpixel == -1 as ::core::ffi::c_int { (*w).xpixel } else { xpixel as u_int },
-        if ypixel == -1 as ::core::ffi::c_int { (*w).ypixel } else { ypixel as u_int },
+        if xpixel == -1 as ::core::ffi::c_int {
+            (*w).xpixel
+        } else {
+            xpixel as u_int
+        },
+        if ypixel == -1 as ::core::ffi::c_int {
+            (*w).ypixel
+        } else {
+            ypixel as u_int
+        },
     );
     (*w).sx = sx;
     (*w).sy = sy;
@@ -4122,16 +4105,13 @@ pub unsafe extern "C" fn window_pane_send_resize(
     ws.ws_row = sy as ::core::ffi::c_ushort;
     ws.ws_xpixel = (*w).xpixel.wrapping_mul(ws.ws_col as u_int) as ::core::ffi::c_ushort;
     ws.ws_ypixel = (*w).ypixel.wrapping_mul(ws.ws_row as u_int) as ::core::ffi::c_ushort;
-    if ioctl((*wp).fd, TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws)
-        == -1 as ::core::ffi::c_int
+    if ioctl((*wp).fd, TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1 as ::core::ffi::c_int
     {
         fatal(b"ioctl failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_has_floating_panes(
-    mut w: *mut window,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_has_floating_panes(mut w: *mut window) -> ::core::ffi::c_int {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     wp = (*w).panes.tqh_first;
     while !wp.is_null() {
@@ -4170,13 +4150,7 @@ pub unsafe extern "C" fn window_pane_contains(
     if window_pane_is_visible(wp) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    window_pane_full_size_offset(
-        wp,
-        &raw mut xoff,
-        &raw mut yoff,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    window_pane_full_size_offset(wp, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
     if window_pane_is_floating(wp) == 0 {
         if (x as ::core::ffi::c_int) < xoff || x > (xoff as u_int).wrapping_add(sx) {
             return 0 as ::core::ffi::c_int;
@@ -4230,10 +4204,12 @@ pub unsafe extern "C" fn window_pane_update_focus(mut wp: *mut window_pane) {
         } else {
             c = clients.tqh_first;
             while !c.is_null() {
-                if !(*c).session.is_null() && (*(*c).session).attached != 0 as u_int
+                if !(*c).session.is_null()
+                    && (*(*c).session).attached != 0 as u_int
                     && (*c).flags & CLIENT_FOCUSED as uint64_t != 0
                     && (*(*(*c).session).curw).window == (*wp).window
-                    && (*c).overlay_draw.is_none() && (*(*wp).window).menu.is_null()
+                    && (*c).overlay_draw.is_none()
+                    && (*(*wp).window).menu.is_null()
                 {
                     focused = 1 as ::core::ffi::c_int;
                     break;
@@ -4343,10 +4319,7 @@ unsafe extern "C" fn window_pane_get_palette(
     return colour_palette_get(&raw mut (*wp).palette, c);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_redraw_active_switch(
-    mut w: *mut window,
-    mut wp: *mut window_pane,
-) {
+pub unsafe extern "C" fn window_redraw_active_switch(mut w: *mut window, mut wp: *mut window_pane) {
     let mut gc1: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
     let mut gc2: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
     let mut c1: ::core::ffi::c_int = 0;
@@ -4389,9 +4362,7 @@ pub unsafe extern "C" fn window_redraw_active_switch(
             *(*wp).zentry.tqe_prev = (*wp).zentry.tqe_next;
             (*wp).zentry.tqe_next = (*w).z_index.tqh_first;
             if !(*wp).zentry.tqe_next.is_null() {
-                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp)
-                    .zentry
-                    .tqe_next;
+                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
@@ -4404,7 +4375,7 @@ pub unsafe extern "C" fn window_redraw_active_switch(
         if wp.is_null() {
             break;
         }
-    };
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_get_active_at(
@@ -4436,9 +4407,7 @@ pub unsafe extern "C" fn window_get_active_at(
                     &raw mut sx,
                     &raw mut sy,
                 );
-                if !((x as ::core::ffi::c_int) < xoff
-                    || x > (xoff as u_int).wrapping_add(sx))
-                {
+                if !((x as ::core::ffi::c_int) < xoff || x > (xoff as u_int).wrapping_add(sx)) {
                     if y as ::core::ffi::c_int == yoff - 1 as ::core::ffi::c_int {
                         return wp;
                     }
@@ -4459,9 +4428,7 @@ pub unsafe extern "C" fn window_get_active_at(
                     &raw mut sy,
                 );
                 if window_pane_is_floating(wp) == 0 {
-                    if (x as ::core::ffi::c_int) < xoff
-                        || x > (xoff as u_int).wrapping_add(sx)
-                    {
+                    if (x as ::core::ffi::c_int) < xoff || x > (xoff as u_int).wrapping_add(sx) {
                         break 's_73;
                     } else if pane_status == PANE_STATUS_TOP {
                         if (y as ::core::ffi::c_int) < yoff - 1 as ::core::ffi::c_int
@@ -4474,9 +4441,7 @@ pub unsafe extern "C" fn window_get_active_at(
                     {
                         break 's_73;
                     }
-                } else if window_pane_get_pane_lines(wp).0
-                    == pane_lines::PANE_LINES_NONE.0
-                {
+                } else if window_pane_get_pane_lines(wp).0 == pane_lines::PANE_LINES_NONE.0 {
                     if (x as ::core::ffi::c_int) < xoff
                         || x as ::core::ffi::c_int >= xoff + sx as ::core::ffi::c_int
                     {
@@ -4520,9 +4485,7 @@ pub unsafe extern "C" fn window_find_string(
     } else if status == PANE_STATUS_BOTTOM {
         bottom = bottom.wrapping_sub(1);
     }
-    if strcasecmp(s, b"top\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcasecmp(s, b"top\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         y = top;
     } else if strcasecmp(s, b"bottom\0".as_ptr() as *const ::core::ffi::c_char)
         == 0 as ::core::ffi::c_int
@@ -4557,7 +4520,7 @@ pub unsafe extern "C" fn window_find_string(
         x = (*w).sx.wrapping_sub(1 as u_int);
         y = bottom;
     } else {
-        return ::core::ptr::null_mut::<window_pane>()
+        return ::core::ptr::null_mut::<window_pane>();
     }
     return window_get_active_at(w, x, y);
 }
@@ -4579,7 +4542,8 @@ pub unsafe extern "C" fn window_zoom(mut wp: *mut window_pane) -> ::core::ffi::c
         return -1 as ::core::ffi::c_int;
     }
     if (*w).active != wp
-        && ((*w).active.is_null() || !(*(*w).active).flags & PANE_FLOATOVERZOOM != 0
+        && ((*w).active.is_null()
+            || !(*(*w).active).flags & PANE_FLOATOVERZOOM != 0
             || window_pane_is_floating((*w).active) == 0)
     {
         window_set_active_pane(w, wp, 1 as ::core::ffi::c_int);
@@ -4596,7 +4560,9 @@ pub unsafe extern "C" fn window_zoom(mut wp: *mut window_pane) -> ::core::ffi::c
     wp1 = (*w).panes.tqh_first;
     while !wp1.is_null() {
         lc = (*wp1).saved_layout_cell as *mut layout_cell;
-        if !(wp1 == wp || !(*wp1).flags & PANE_FLOATOVERZOOM != 0 || lc.is_null()
+        if !(wp1 == wp
+            || !(*wp1).flags & PANE_FLOATOVERZOOM != 0
+            || lc.is_null()
             || !(*lc).flags & LAYOUT_CELL_FLOATING != 0)
         {
             memcpy(
@@ -4686,9 +4652,7 @@ pub unsafe extern "C" fn window_unzoom(
         if zoomed == (*w).active {
             (*zoomed).zentry.tqe_next = (*w).z_index.tqh_first;
             if !(*zoomed).zentry.tqe_next.is_null() {
-                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*zoomed)
-                    .zentry
-                    .tqe_next;
+                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*zoomed).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*zoomed).zentry.tqe_next;
             }
@@ -4745,9 +4709,7 @@ pub unsafe extern "C" fn window_zoomed_pane(mut w: *mut window) -> *mut window_p
     return ::core::ptr::null_mut::<window_pane>();
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_active_pane_is_over_zoom(
-    mut w: *mut window,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_active_pane_is_over_zoom(mut w: *mut window) -> ::core::ffi::c_int {
     if !(*w).flags & WINDOW_ZOOMED != 0 {
         return 0 as ::core::ffi::c_int;
     }
@@ -4960,10 +4922,7 @@ pub unsafe extern "C" fn window_lost_pane(mut w: *mut window, mut wp: *mut windo
     redraw_invalidate_scene(w);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_remove_pane(
-    mut w: *mut window,
-    mut wp: *mut window_pane,
-) {
+pub unsafe extern "C" fn window_remove_pane(mut w: *mut window, mut wp: *mut window_pane) {
     window_lost_pane(w, wp);
     if !(*wp).entry.tqe_next.is_null() {
         (*(*wp).entry.tqe_next).entry.tqe_prev = (*wp).entry.tqe_prev;
@@ -5233,9 +5192,7 @@ pub unsafe extern "C" fn window_pane_printable_flags(
 pub unsafe extern "C" fn window_pane_find_by_id_str(
     mut s: *const ::core::ffi::c_char,
 ) -> *mut window_pane {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut id: u_int = 0;
     if *s as ::core::ffi::c_int != '%' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<window_pane>();
@@ -5280,7 +5237,10 @@ pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pa
         pid: 0,
         tty: [0; 32],
         status: 0,
-        dead_time: timeval { tv_sec: 0, tv_usec: 0 },
+        dead_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         wait_item: ::core::ptr::null_mut::<cmdq_item>(),
         editor: ::core::ptr::null_mut::<spawn_editor_state>(),
         output_generation: 0,
@@ -5566,7 +5526,12 @@ unsafe extern "C" fn window_pane_create(
     screen_init(&raw mut (*wp).base, sx, sy, hlimit);
     (*wp).screen = &raw mut (*wp).base;
     window_pane_default_cursor(wp);
-    screen_init(&raw mut (*wp).status_screen, 1 as u_int, 1 as u_int, 0 as u_int);
+    screen_init(
+        &raw mut (*wp).status_screen,
+        1 as u_int,
+        1 as u_int,
+        0 as u_int,
+    );
     style_ranges_init(&raw mut (*wp).border_status_line.ranges);
     event_set(
         &raw mut (*wp).sb_auto_timer,
@@ -5606,14 +5571,13 @@ pub unsafe extern "C" fn window_pane_wait_finish(mut wp: *mut window_pane) {
     (*wp).wait_item = ::core::ptr::null_mut::<cmdq_item>();
     if (*wp).flags & PANE_STATUSREADY != 0 {
         if (*wp).status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
-            retval = ((*wp).status & 0xff00 as ::core::ffi::c_int)
-                >> 8 as ::core::ffi::c_int;
+            retval = ((*wp).status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int;
         } else if (((*wp).status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-            as ::core::ffi::c_schar as ::core::ffi::c_int >> 1 as ::core::ffi::c_int
+            as ::core::ffi::c_schar as ::core::ffi::c_int
+            >> 1 as ::core::ffi::c_int
             > 0 as ::core::ffi::c_int
         {
-            retval = ((*wp).status & 0x7f as ::core::ffi::c_int)
-                + 128 as ::core::ffi::c_int;
+            retval = ((*wp).status & 0x7f as ::core::ffi::c_int) + 128 as ::core::ffi::c_int;
         }
     }
     c = cmdq_get_client(item);
@@ -5656,8 +5620,8 @@ unsafe extern "C" fn window_pane_scrollbar_auto_hide(
 pub unsafe extern "C" fn window_pane_scrollbar_overlay_visible(
     mut wp: *mut window_pane,
 ) -> ::core::ffi::c_int {
-    return (window_pane_scrollbar_overlay(wp) != 0
-        && window_pane_scrollbar_visible(wp) != 0) as ::core::ffi::c_int;
+    return (window_pane_scrollbar_overlay(wp) != 0 && window_pane_scrollbar_visible(wp) != 0)
+        as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_scrollbar_redraw(mut wp: *mut window_pane) {
@@ -5697,9 +5661,7 @@ unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_pipe_before_free(
             (*wp).id,
-            evbuffer_get_length(
-                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
-            ),
+            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
         );
         bufferevent_free((*wp).pipe_event);
         (*wp).pipe_event = ::core::ptr::null_mut::<bufferevent>();
@@ -5748,19 +5710,15 @@ unsafe extern "C" fn window_pane_read_callback(
     let mut evb: *mut evbuffer = bufferevent_get_input((*wp).event);
     let mut wpo: *mut window_pane_offset = &raw mut (*wp).pipe_offset;
     let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
-    let mut new_data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut new_data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut new_size: size_t = 0;
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
-        new_data = window_pane_get_new_data(wp, wpo, &raw mut new_size)
-            as *mut ::core::ffi::c_char;
+        new_data = window_pane_get_new_data(wp, wpo, &raw mut new_size) as *mut ::core::ffi::c_char;
         if new_size > 0 as size_t {
             #[cfg(soma_internal_resource_probe)]
-            let probe_pipe_before = evbuffer_get_length(
-                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
-            );
+            let probe_pipe_before =
+                evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer);
             bufferevent_write(
                 (*wp).pipe_event,
                 new_data as *const ::core::ffi::c_void,
@@ -5771,9 +5729,7 @@ unsafe extern "C" fn window_pane_read_callback(
                 (*wp).id,
                 new_size,
                 probe_pipe_before,
-                evbuffer_get_length(
-                    bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
-                ),
+                evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
             );
             window_pane_update_used_data(wp, wpo, new_size);
         }
@@ -5799,7 +5755,10 @@ unsafe extern "C" fn window_pane_error_callback(
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = data as *mut window_pane;
-    log_debug(b"%%%u error\0".as_ptr() as *const ::core::ffi::c_char, (*wp).id);
+    log_debug(
+        b"%%%u error\0".as_ptr() as *const ::core::ffi::c_char,
+        (*wp).id,
+    );
     (*wp).flags |= PANE_EXITED;
     if window_pane_destroy_ready(wp) != 0 {
         server_destroy_pane(wp, 1 as ::core::ffi::c_int);
@@ -5844,12 +5803,10 @@ pub unsafe extern "C" fn window_pane_clear_resizes(
     let mut r: *mut window_pane_resize = ::core::ptr::null_mut::<window_pane_resize>();
     let mut r1: *mut window_pane_resize = ::core::ptr::null_mut::<window_pane_resize>();
     r = (*wp).resize_queue.tqh_first;
-    while !r.is_null()
-        && {
-            r1 = (*r).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !r.is_null() && {
+        r1 = (*r).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if r != except {
             if !(*r).entry.tqe_next.is_null() {
                 (*(*r).entry.tqe_next).entry.tqe_prev = (*r).entry.tqe_prev;
@@ -5947,9 +5904,7 @@ pub unsafe extern "C" fn window_pane_set_mode(
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut w: *mut window = (*wp).window;
     let mut name: *const ::core::ffi::c_char = (*mode).name;
-    let mut oname: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut oname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if !(*wp).modes.tqh_first.is_null() {
         if (*(*wp).modes.tqh_first).mode == mode {
             return 1 as ::core::ffi::c_int;
@@ -5998,9 +5953,8 @@ pub unsafe extern "C" fn window_pane_set_mode(
         }
         (*wp).modes.tqh_first = wme;
         (*wme).entry.tqe_prev = &raw mut (*wp).modes.tqh_first;
-        (*wme).screen = (*(*wme).mode)
-            .init
-            .expect("non-null function pointer")(wme, item, fs, args);
+        (*wme).screen =
+            (*(*wme).mode).init.expect("non-null function pointer")(wme, item, fs, args);
         if (*wme).screen.is_null() {
             if !(*wme).entry.tqe_next.is_null() {
                 (*(*wme).entry.tqe_next).entry.tqe_prev = (*wme).entry.tqe_prev;
@@ -6044,9 +5998,7 @@ pub unsafe extern "C" fn window_pane_reset_mode(mut wp: *mut window_pane) {
     let mut next: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut w: *mut window = (*wp).window;
     let mut kill: ::core::ffi::c_int = 0;
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut p: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if (*wp).modes.tqh_first.is_null() {
         return;
@@ -6078,9 +6030,7 @@ pub unsafe extern "C" fn window_pane_reset_mode(mut wp: *mut window_pane) {
         );
         (*wp).screen = (*next).screen;
         if (*(*next).mode).resize.is_some() {
-            (*(*next).mode)
-                .resize
-                .expect("non-null function pointer")(next, (*wp).sx, (*wp).sy);
+            (*(*next).mode).resize.expect("non-null function pointer")(next, (*wp).sx, (*wp).sy);
         }
     }
     name = if next.is_null() {
@@ -6123,15 +6073,11 @@ unsafe extern "C" fn window_pane_prompt_input_callback(
 ) -> prompt_result {
     let mut wpp: *mut window_pane_prompt = data as *mut window_pane_prompt;
     if (*wpp).inputcb.is_some() {
-        return (*wpp)
-            .inputcb
-            .expect("non-null function pointer")((*wpp).c, (*wpp).data, s, key);
+        return (*wpp).inputcb.expect("non-null function pointer")((*wpp).c, (*wpp).data, s, key);
     }
     return prompt_result::PROMPT_CLOSE;
 }
-unsafe extern "C" fn window_pane_prompt_free_callback(
-    mut data: *mut ::core::ffi::c_void,
-) {
+unsafe extern "C" fn window_pane_prompt_free_callback(mut data: *mut ::core::ffi::c_void) {
     let mut wpp: *mut window_pane_prompt = data as *mut window_pane_prompt;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     wp = window_pane_find_by_id((*wpp).wp_id);
@@ -6239,8 +6185,7 @@ pub unsafe extern "C" fn window_pane_set_prompt(
             ) -> prompt_result,
     ) as prompt_input_cb;
     pd.freecb = Some(
-        window_pane_prompt_free_callback
-            as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
+        window_pane_prompt_free_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
     ) as prompt_free_cb;
     pd.data = wpp as *mut ::core::ffi::c_void;
     (*wp).prompt = prompt_create(&raw mut pd);
@@ -6275,9 +6220,7 @@ pub unsafe extern "C" fn window_pane_clear_prompt(mut wp: *mut window_pane) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_has_prompt(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_has_prompt(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     return !(*wp).prompt.is_null() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -6315,12 +6258,15 @@ pub unsafe extern "C" fn window_pane_prompt_key(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
-        if m.is_null() || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
+        if m.is_null()
+            || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
             || (*m).b & MOUSE_MASK_DRAG as u_int != 0
             || (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
             || cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
@@ -6350,8 +6296,7 @@ pub unsafe extern "C" fn window_pane_prompt_key(
         (*wpp).c = ::core::ptr::null_mut::<client>();
     }
     if std::ptr::addr_eq((*wp).prompt, prompt)
-        && (result.0 == prompt_key_result::PROMPT_KEY_CLOSE.0
-            || prompt_closed(prompt) != 0)
+        && (result.0 == prompt_key_result::PROMPT_KEY_CLOSE.0 || prompt_closed(prompt) != 0)
     {
         window_pane_clear_prompt(wp);
     }
@@ -6368,7 +6313,8 @@ unsafe extern "C" fn window_pane_copy_paste(
     let mut r#loop: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     r#loop = (*(*wp).window).panes.tqh_first;
     while !r#loop.is_null() {
-        if r#loop != wp && (*r#loop).modes.tqh_first.is_null()
+        if r#loop != wp
+            && (*r#loop).modes.tqh_first.is_null()
             && (*r#loop).fd != -1 as ::core::ffi::c_int
             && !(*r#loop).flags & PANE_INPUTOFF != 0
             && window_pane_is_visible(r#loop) != 0
@@ -6392,7 +6338,8 @@ unsafe extern "C" fn window_pane_copy_key(mut wp: *mut window_pane, mut key: key
     let mut r#loop: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     r#loop = (*(*wp).window).panes.tqh_first;
     while !r#loop.is_null() {
-        if r#loop != wp && (*r#loop).modes.tqh_first.is_null()
+        if r#loop != wp
+            && (*r#loop).modes.tqh_first.is_null()
             && (*r#loop).fd != -1 as ::core::ffi::c_int
             && !(*r#loop).flags & PANE_INPUTOFF != 0
             && window_pane_is_visible(r#loop) != 0
@@ -6420,8 +6367,8 @@ pub unsafe extern "C" fn window_pane_paste(
         return;
     }
     if key & KEYC_MASK_TYPE
-        == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+        == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+            << 32 as ::core::ffi::c_int
         && (key & KEYC_MASK_KEY
             == C2Rust_Unnamed_36::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
             || key & KEYC_MASK_KEY
@@ -6455,14 +6402,15 @@ pub unsafe extern "C" fn window_pane_key(
     mut m: *mut mouse_event,
 ) -> ::core::ffi::c_int {
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    if (key & KEYC_MASK_KEY
-        == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+    if (key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int)
         && m.is_null()
     {
         return -1 as ::core::ffi::c_int;
@@ -6471,15 +6419,14 @@ pub unsafe extern "C" fn window_pane_key(
     if !wme.is_null() {
         if key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
         {
             return 0 as ::core::ffi::c_int;
         }
         if (*(*wme).mode).key.is_some() && !c.is_null() {
             key &= !KEYC_MASK_FLAGS;
-            (*(*wme).mode)
-                .key
-                .expect("non-null function pointer")(wme, c, s, wl, key, m);
+            (*(*wme).mode).key.expect("non-null function pointer")(wme, c, s, wl, key, m);
         }
         return 0 as ::core::ffi::c_int;
     }
@@ -6492,10 +6439,12 @@ pub unsafe extern "C" fn window_pane_key(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
@@ -6509,18 +6458,14 @@ pub unsafe extern "C" fn window_pane_key(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_is_visible(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_is_visible(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     if !(*(*wp).window).flags & WINDOW_ZOOMED != 0 {
         return 1 as ::core::ffi::c_int;
     }
     return !(*wp).layout_cell.is_null() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_exited(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_exited(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     return ((*wp).fd == -1 as ::core::ffi::c_int || (*wp).flags & PANE_EXITED != 0)
         as ::core::ffi::c_int;
 }
@@ -6543,12 +6488,8 @@ pub unsafe extern "C" fn window_pane_search(
         can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [0; 1],
         c2rust_padding: [0; 7],
     };
-    let mut new: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut new: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut found: ::core::ffi::c_int = 0;
@@ -6557,7 +6498,11 @@ pub unsafe extern "C" fn window_pane_search(
         if ignore != 0 {
             flags |= FNM_CASEFOLD;
         }
-        xasprintf(&raw mut new, b"*%s*\0".as_ptr() as *const ::core::ffi::c_char, term);
+        xasprintf(
+            &raw mut new,
+            b"*%s*\0".as_ptr() as *const ::core::ffi::c_char,
+            term,
+        );
     } else {
         if ignore != 0 {
             flags |= REG_ICASE;
@@ -6571,18 +6516,15 @@ pub unsafe extern "C" fn window_pane_search(
         line = grid_view_string_cells((*s).grid, 0 as u_int, i, (*(*s).grid).sx);
         n = strlen(line);
         while n > 0 as size_t {
-            if *(*__ctype_b_loc())
-                .offset(
-                    *line.offset(n.wrapping_sub(1 as size_t) as isize) as u_char
-                        as ::core::ffi::c_int as isize,
-                ) as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISspace.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int == 0
+            if *(*__ctype_b_loc()).offset(*line.offset(n.wrapping_sub(1 as size_t) as isize)
+                as u_char as ::core::ffi::c_int as isize) as ::core::ffi::c_int
+                & C2Rust_Unnamed::_ISspace.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                == 0
             {
                 break;
             }
-            *line.offset(n.wrapping_sub(1 as size_t) as isize) = '\0'
-                as ::core::ffi::c_char;
+            *line.offset(n.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
             n = n.wrapping_sub(1);
         }
         log_debug(
@@ -6591,8 +6533,7 @@ pub unsafe extern "C" fn window_pane_search(
             line,
         );
         if regex == 0 {
-            found = (fnmatch(new, line, flags) == 0 as ::core::ffi::c_int)
-                as ::core::ffi::c_int;
+            found = (fnmatch(new, line, flags) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
         } else {
             found = (regexec(
                 &raw mut r,
@@ -6664,9 +6605,7 @@ unsafe extern "C" fn window_pane_full_size_offset(
     *sy = (*wp).sy;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_find_up(
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_find_up(mut wp: *mut window_pane) -> *mut window_pane {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut next: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut best: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -6689,13 +6628,7 @@ pub unsafe extern "C" fn window_pane_find_up(
     status = window_get_pane_status(w);
     list = ::core::ptr::null_mut::<*mut window_pane>();
     size = 0 as u_int;
-    window_pane_full_size_offset(
-        wp,
-        &raw mut xoff,
-        &raw mut yoff,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    window_pane_full_size_offset(wp, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
     edge = yoff;
     if status == PANE_STATUS_TOP {
         if edge == 1 as ::core::ffi::c_int {
@@ -6712,13 +6645,7 @@ pub unsafe extern "C" fn window_pane_find_up(
     right = xoff + sx as ::core::ffi::c_int;
     next = (*w).panes.tqh_first;
     while !next.is_null() {
-        window_pane_full_size_offset(
-            next,
-            &raw mut xoff,
-            &raw mut yoff,
-            &raw mut sx,
-            &raw mut sy,
-        );
+        window_pane_full_size_offset(next, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
         if next != wp {
             if yoff + sy as ::core::ffi::c_int + 1 as ::core::ffi::c_int == edge {
                 end = xoff + sx as ::core::ffi::c_int - 1 as ::core::ffi::c_int;
@@ -6749,9 +6676,7 @@ pub unsafe extern "C" fn window_pane_find_up(
     return best;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_find_down(
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_find_down(mut wp: *mut window_pane) -> *mut window_pane {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut next: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut best: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -6774,13 +6699,7 @@ pub unsafe extern "C" fn window_pane_find_down(
     status = window_get_pane_status(w);
     list = ::core::ptr::null_mut::<*mut window_pane>();
     size = 0 as u_int;
-    window_pane_full_size_offset(
-        wp,
-        &raw mut xoff,
-        &raw mut yoff,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    window_pane_full_size_offset(wp, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
     edge = yoff + sy as ::core::ffi::c_int + 1 as ::core::ffi::c_int;
     if status == PANE_STATUS_TOP {
         if edge >= (*w).sy as ::core::ffi::c_int {
@@ -6797,13 +6716,7 @@ pub unsafe extern "C" fn window_pane_find_down(
     right = (*wp).xoff + (*wp).sx as ::core::ffi::c_int;
     next = (*w).panes.tqh_first;
     while !next.is_null() {
-        window_pane_full_size_offset(
-            next,
-            &raw mut xoff,
-            &raw mut yoff,
-            &raw mut sx,
-            &raw mut sy,
-        );
+        window_pane_full_size_offset(next, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
         if next != wp {
             if yoff == edge {
                 end = xoff + sx as ::core::ffi::c_int - 1 as ::core::ffi::c_int;
@@ -6834,9 +6747,7 @@ pub unsafe extern "C" fn window_pane_find_down(
     return best;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_find_left(
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_find_left(mut wp: *mut window_pane) -> *mut window_pane {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut next: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut best: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -6857,13 +6768,7 @@ pub unsafe extern "C" fn window_pane_find_left(
     w = (*wp).window as *mut window;
     list = ::core::ptr::null_mut::<*mut window_pane>();
     size = 0 as u_int;
-    window_pane_full_size_offset(
-        wp,
-        &raw mut xoff,
-        &raw mut yoff,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    window_pane_full_size_offset(wp, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
     edge = xoff;
     if edge == 0 as ::core::ffi::c_int {
         edge = (*w).sx as ::core::ffi::c_int + 1 as ::core::ffi::c_int;
@@ -6872,13 +6777,7 @@ pub unsafe extern "C" fn window_pane_find_left(
     bottom = yoff + sy as ::core::ffi::c_int;
     next = (*w).panes.tqh_first;
     while !next.is_null() {
-        window_pane_full_size_offset(
-            next,
-            &raw mut xoff,
-            &raw mut yoff,
-            &raw mut sx,
-            &raw mut sy,
-        );
+        window_pane_full_size_offset(next, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
         if next != wp {
             if xoff + sx as ::core::ffi::c_int + 1 as ::core::ffi::c_int == edge {
                 end = yoff + sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int;
@@ -6909,9 +6808,7 @@ pub unsafe extern "C" fn window_pane_find_left(
     return best;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_find_right(
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_find_right(mut wp: *mut window_pane) -> *mut window_pane {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut next: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut best: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -6932,13 +6829,7 @@ pub unsafe extern "C" fn window_pane_find_right(
     w = (*wp).window as *mut window;
     list = ::core::ptr::null_mut::<*mut window_pane>();
     size = 0 as u_int;
-    window_pane_full_size_offset(
-        wp,
-        &raw mut xoff,
-        &raw mut yoff,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    window_pane_full_size_offset(wp, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
     edge = xoff + sx as ::core::ffi::c_int + 1 as ::core::ffi::c_int;
     if edge >= (*w).sx as ::core::ffi::c_int {
         edge = 0 as ::core::ffi::c_int;
@@ -6947,13 +6838,7 @@ pub unsafe extern "C" fn window_pane_find_right(
     bottom = (*wp).yoff + (*wp).sy as ::core::ffi::c_int;
     next = (*w).panes.tqh_first;
     while !next.is_null() {
-        window_pane_full_size_offset(
-            next,
-            &raw mut xoff,
-            &raw mut yoff,
-            &raw mut sx,
-            &raw mut sy,
-        );
+        window_pane_full_size_offset(next, &raw mut xoff, &raw mut yoff, &raw mut sx, &raw mut sy);
         if next != wp {
             if xoff == edge {
                 end = yoff + sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int;
@@ -7056,10 +6941,7 @@ pub unsafe extern "C" fn winlink_shuffle_up(
         return -1 as ::core::ffi::c_int;
     }
     while last > idx {
-        wl = winlink_find_by_index(
-            &raw mut (*s).windows,
-            last - 1 as ::core::ffi::c_int,
-        );
+        wl = winlink_find_by_index(&raw mut (*s).windows, last - 1 as ::core::ffi::c_int);
         winlinks_RB_REMOVE(&raw mut (*s).windows, wl);
         (*wl).idx += 1;
         winlinks_RB_INSERT(&raw mut (*s).windows, wl);
@@ -7080,16 +6962,13 @@ unsafe extern "C" fn window_pane_input_callback(
     let mut buf: *mut u_char = evbuffer_pullup(buffer, -1 as ssize_t);
     let mut len: size_t = evbuffer_get_length(buffer as *const evbuffer);
     wp = window_pane_find_by_id((*cdata).wp);
-    if !(*cdata).file.is_null()
-        && (wp.is_null() || (*c).flags & CLIENT_DEAD as uint64_t != 0)
-    {
+    if !(*cdata).file.is_null() && (wp.is_null() || (*c).flags & CLIENT_DEAD as uint64_t != 0) {
         if wp.is_null() {
             (*c).retval = 1 as ::core::ffi::c_int;
             (*c).flags |= CLIENT_EXIT as uint64_t;
         }
         file_cancel((*cdata).file);
-    } else if (*cdata).file.is_null() || closed != 0 || error != 0 as ::core::ffi::c_int
-    {
+    } else if (*cdata).file.is_null() || closed != 0 || error != 0 as ::core::ffi::c_int {
         cmdq_continue((*cdata).item);
         server_client_unref(c);
         free(cdata as *mut ::core::ffi::c_void);
@@ -7105,9 +6984,7 @@ pub unsafe extern "C" fn window_pane_start_input(
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = cmdq_get_client(item);
-    let mut cdata: *mut window_pane_input_data = ::core::ptr::null_mut::<
-        window_pane_input_data,
-    >();
+    let mut cdata: *mut window_pane_input_data = ::core::ptr::null_mut::<window_pane_input_data>();
     if !(*wp).flags & PANE_EMPTY != 0 {
         *cause = xstrdup(b"pane is not empty\0".as_ptr() as *const ::core::ffi::c_char);
         return -1 as ::core::ffi::c_int;
@@ -7118,8 +6995,8 @@ pub unsafe extern "C" fn window_pane_start_input(
     if !(*c).session.is_null() {
         return 1 as ::core::ffi::c_int;
     }
-    cdata = xmalloc(::core::mem::size_of::<window_pane_input_data>())
-        as *mut window_pane_input_data;
+    cdata =
+        xmalloc(::core::mem::size_of::<window_pane_input_data>()) as *mut window_pane_input_data;
     (*cdata).item = item;
     (*cdata).wp = (*wp).id;
     (*cdata).file = file_read(
@@ -7161,7 +7038,8 @@ pub unsafe extern "C" fn window_pane_update_used_data(
 ) {
     let mut used: size_t = (*wpo).used.wrapping_sub((*wp).base_offset);
     if size
-        > evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer).wrapping_sub(used)
+        > evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
+            .wrapping_sub(used)
     {
         size = evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
             .wrapping_sub(used);
@@ -7173,9 +7051,7 @@ pub unsafe extern "C" fn window_pane_default_cursor(mut wp: *mut window_pane) {
     screen_set_default_cursor((*wp).screen, (*wp).options);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_mode(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_mode(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     if !(*wp).modes.tqh_first.is_null() {
         if (*(*wp).modes.tqh_first).mode == &raw const window_copy_mode {
             return WINDOW_PANE_COPY_MODE;
@@ -7201,9 +7077,9 @@ pub unsafe extern "C" fn window_pane_show_scrollbar(
             return 0 as ::core::ffi::c_int;
         }
     }
-    if (*w).sb == PANE_SCROLLBARS_ALWAYS || (*w).sb == PANE_SCROLLBARS_AUTOHIDE
-        || (*w).sb == PANE_SCROLLBARS_MODAL
-            && window_pane_mode(wp) != WINDOW_PANE_NO_MODE
+    if (*w).sb == PANE_SCROLLBARS_ALWAYS
+        || (*w).sb == PANE_SCROLLBARS_AUTOHIDE
+        || (*w).sb == PANE_SCROLLBARS_MODAL && window_pane_mode(wp) != WINDOW_PANE_NO_MODE
     {
         return 1 as ::core::ffi::c_int;
     }
@@ -7241,7 +7117,10 @@ pub unsafe extern "C" fn window_pane_scrollbar_visible(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_scrollbar_start_timer(mut wp: *mut window_pane) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut delay: u_int = 0;
     if window_pane_scrollbar_auto_hide(wp) == 0 || (*wp).sb_auto_visible == 0 {
         return;
@@ -7293,9 +7172,7 @@ pub unsafe extern "C" fn window_pane_scrollbar_hide(mut wp: *mut window_pane) {
     window_pane_scrollbar_redraw_visibility(wp);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_bg(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_get_bg(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut c: ::core::ffi::c_int = 0;
     let mut defaults: grid_cell = grid_cell {
         data: utf8_data {
@@ -7314,9 +7191,7 @@ pub unsafe extern "C" fn window_pane_get_bg(
     c = window_pane_get_bg_control_client(wp);
     if c == -1 as ::core::ffi::c_int {
         tty_default_colours(&raw mut defaults, wp, ::core::ptr::null_mut::<u_int>());
-        if defaults.bg == 8 as ::core::ffi::c_int
-            || defaults.bg == 9 as ::core::ffi::c_int
-        {
+        if defaults.bg == 8 as ::core::ffi::c_int || defaults.bg == 9 as ::core::ffi::c_int {
             c = window_get_bg_client(wp);
         } else {
             c = defaults.bg;
@@ -7325,9 +7200,7 @@ pub unsafe extern "C" fn window_pane_get_bg(
     return c;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_get_bg_client(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_get_bg_client(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut w: *mut window = (*wp).window;
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     r#loop = clients.tqh_first;
@@ -7361,9 +7234,7 @@ pub unsafe extern "C" fn window_pane_get_bg_control_client(
     return -1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_fg(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_get_fg(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut w: *mut window = (*wp).window;
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     r#loop = clients.tqh_first;
@@ -7397,9 +7268,7 @@ pub unsafe extern "C" fn window_pane_get_fg_control_client(
     return -1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_theme(
-    mut wp: *mut window_pane,
-) -> client_theme {
+pub unsafe extern "C" fn window_pane_get_theme(mut wp: *mut window_pane) -> client_theme {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut found_light: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -7455,8 +7324,7 @@ pub unsafe extern "C" fn window_pane_send_theme_update(mut wp: *mut window_pane)
         client_theme::THEME_LIGHT => {
             log_debug(
                 b"%s: %%%u light theme\0".as_ptr() as *const ::core::ffi::c_char,
-                b"window_pane_send_theme_update\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wp).id,
             );
             bufferevent_write(
@@ -7469,8 +7337,7 @@ pub unsafe extern "C" fn window_pane_send_theme_update(mut wp: *mut window_pane)
         client_theme::THEME_DARK => {
             log_debug(
                 b"%s: %%%u dark theme\0".as_ptr() as *const ::core::ffi::c_char,
-                b"window_pane_send_theme_update\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wp).id,
             );
             bufferevent_write(
@@ -7483,8 +7350,7 @@ pub unsafe extern "C" fn window_pane_send_theme_update(mut wp: *mut window_pane)
         client_theme::THEME_UNKNOWN => {
             log_debug(
                 b"%s: %%%u unknown theme\0".as_ptr() as *const ::core::ffi::c_char,
-                b"window_pane_send_theme_update\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wp).id,
             );
         }
@@ -7522,34 +7388,26 @@ pub unsafe extern "C" fn window_pane_status_get_range(
 pub unsafe extern "C" fn window_get_pane_lines(mut w: *mut window) -> pane_lines {
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
     oo = (*w).options;
-    return pane_lines(
-        options_get_number(
-            oo,
-            b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as ::core::ffi::c_uint,
-    );
+    return pane_lines(options_get_number(
+        oo,
+        b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
+    ) as ::core::ffi::c_uint);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_pane_lines(
-    mut wp: *mut window_pane,
-) -> pane_lines {
+pub unsafe extern "C" fn window_pane_get_pane_lines(mut wp: *mut window_pane) -> pane_lines {
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
     if window_pane_is_floating(wp) == 0 {
         oo = (*(*wp).window).options;
     } else {
         oo = (*wp).options;
     }
-    return pane_lines(
-        options_get_number(
-            oo,
-            b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as ::core::ffi::c_uint,
-    );
+    return pane_lines(options_get_number(
+        oo,
+        b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
+    ) as ::core::ffi::c_uint);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_get_pane_status(
-    mut w: *mut window,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_get_pane_status(mut w: *mut window) -> ::core::ffi::c_int {
     let mut status: ::core::ffi::c_int = 0;
     status = options_get_number(
         (*w).options,
@@ -7567,7 +7425,8 @@ pub unsafe extern "C" fn window_pane_get_pane_status(
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut status: ::core::ffi::c_int = 0;
     wme = (*wp).modes.tqh_first;
-    if !wme.is_null() && (*(*wme).mode).flags & WINDOW_MODE_HIDE_PANE_STATUS != 0
+    if !wme.is_null()
+        && (*(*wme).mode).flags & WINDOW_MODE_HIDE_PANE_STATUS != 0
         && (*wp).flags & PANE_ZOOMED != 0
     {
         return PANE_STATUS_OFF;
@@ -7591,9 +7450,7 @@ pub unsafe extern "C" fn window_pane_get_pane_status(
     return status;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_is_floating(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn window_pane_is_floating(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut lc: *mut layout_cell = (*wp).layout_cell;
     if lc.is_null() || (*lc).flags & LAYOUT_CELL_FLOATING == 0 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;

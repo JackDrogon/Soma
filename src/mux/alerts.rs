@@ -1,18 +1,17 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -70,10 +69,7 @@ unsafe extern "C" {
     unsafe fn windows_RB_NEXT(_: *mut window) -> *mut window;
     unsafe fn windows_RB_MINMAX(_: *mut windows, _: ::core::ffi::c_int) -> *mut window;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
@@ -170,12 +166,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -184,9 +178,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -329,38 +322,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -385,20 +346,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -461,8 +408,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -509,9 +454,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -522,9 +466,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -619,8 +561,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -979,8 +919,7 @@ pub const VISUAL_BOTH: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const WINDOW_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINDOW_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY
-    | WINDOW_SILENCE;
+pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY | WINDOW_SILENCE;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -1012,12 +951,10 @@ unsafe extern "C" fn alerts_callback(
     let mut w1: *mut window = ::core::ptr::null_mut::<window>();
     let mut alerts: ::core::ffi::c_int = 0;
     w = alerts_list.tqh_first;
-    while !w.is_null()
-        && {
-            w1 = (*w).alerts_entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !w.is_null() && {
+        w1 = (*w).alerts_entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         alerts = alerts_check_all(w);
         log_debug(
             b"@%u alerts check, alerts %#x\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1026,9 +963,7 @@ unsafe extern "C" fn alerts_callback(
         );
         (*w).alerts_queued = 0 as ::core::ffi::c_int;
         if !(*w).alerts_entry.tqe_next.is_null() {
-            (*(*w).alerts_entry.tqe_next).alerts_entry.tqe_prev = (*w)
-                .alerts_entry
-                .tqe_prev;
+            (*(*w).alerts_entry.tqe_next).alerts_entry.tqe_prev = (*w).alerts_entry.tqe_prev;
         } else {
             alerts_list.tqh_last = (*w).alerts_entry.tqe_prev;
         }
@@ -1118,7 +1053,10 @@ pub unsafe extern "C" fn alerts_reset_all() {
     }
 }
 unsafe extern "C" fn alerts_reset(mut w: *mut window) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     if event_initialized(&raw mut (*w).alerts_timer as *const event) == 0 {
         event_set(
             &raw mut (*w).alerts_timer,
@@ -1153,10 +1091,7 @@ unsafe extern "C" fn alerts_reset(mut w: *mut window) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn alerts_queue(
-    mut w: *mut window,
-    mut flags: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn alerts_queue(mut w: *mut window, mut flags: ::core::ffi::c_int) {
     alerts_reset(w);
     if (*w).flags & flags != flags {
         (*w).flags |= flags;
@@ -1223,15 +1158,8 @@ unsafe extern "C" fn alerts_check_bell(mut w: *mut window) -> ::core::ffi::c_int
             (*wl).flags |= WINLINK_BELL;
             server_status_session(s);
         }
-        if alerts_action_applies(
-            wl,
-            b"bell-action\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
-        {
-            events_fire_winlink(
-                b"alert-bell\0".as_ptr() as *const ::core::ffi::c_char,
-                wl,
-            );
+        if alerts_action_applies(wl, b"bell-action\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
+            events_fire_winlink(b"alert-bell\0".as_ptr() as *const ::core::ffi::c_char, wl);
             if (*s).flags & SESSION_ALERTED == 0 {
                 (*s).flags |= SESSION_ALERTED;
                 alerts_set_message(
@@ -1353,9 +1281,7 @@ unsafe extern "C" fn alerts_set_message(
     visual = options_get_number((*(*wl).session).options, option) as ::core::ffi::c_int;
     c = clients.tqh_first;
     while !c.is_null() {
-        if !((*c).session != (*wl).session
-            || (*c).flags & CLIENT_CONTROL as uint64_t != 0)
-        {
+        if !((*c).session != (*wl).session || (*c).flags & CLIENT_CONTROL as uint64_t != 0) {
             if visual == VISUAL_OFF || visual == VISUAL_BOTH {
                 tty_putcode(&raw mut (*c).tty, tty_code_code::TTYC_BEL);
             }

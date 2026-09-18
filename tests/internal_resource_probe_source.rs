@@ -10,7 +10,9 @@ const SERVER_FN: &str = include_str!("../src/app/server_fn.rs");
 const PIPE_PANE: &str = include_str!("../src/command/cmd_pipe_pane.rs");
 
 fn cfg_guarded(source: &str, needle: &str) -> bool {
-    let offset = source.find(needle).unwrap_or_else(|| panic!("missing source hook: {needle}"));
+    let offset = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing source hook: {needle}"));
     source[..offset]
         .lines()
         .rev()
@@ -35,7 +37,10 @@ fn internal_resource_probe_is_absent_without_its_private_cfg() {
         (SERVER_FN, "crate::runtime::probe::"),
         (PIPE_PANE, "crate::runtime::probe::"),
     ] {
-        assert!(cfg_guarded(source, hook), "probe hook lacks a direct cfg guard");
+        assert!(
+            cfg_guarded(source, hook),
+            "probe hook lacks a direct cfg guard"
+        );
     }
 }
 
@@ -79,7 +84,10 @@ fn observations_cover_real_queue_mutations_and_final_maintenance_decision() {
         "fn control_pane_offset",
     ] {
         let section = CONTROL.split_once(function).unwrap().1;
-        assert!(section.contains("crate::runtime::probe::"), "missing hook in {function}");
+        assert!(
+            section.contains("crate::runtime::probe::"),
+            "missing hook in {function}"
+        );
     }
 
     let read = WINDOW.split_once("fn window_pane_read_callback").unwrap().1;

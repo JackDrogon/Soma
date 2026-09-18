@@ -1,19 +1,13 @@
-use crate::platform::libc_bindings::strtonum;
-use crate::environment::{self as environment, EnvironmentValue};
-pub use crate::app::server_client::{
-    client,
-    key_event, mouse_event,
-};
 use crate::app::server_client::clients as client_tree;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::environment::{self as environment, EnvironmentValue};
 pub use crate::mux::session::session;
 use crate::mux::session::sessions as session_tree;
-pub use crate::mux::window::{
-    winlink, winlinks, window,
-    window_pane, window_pane_tree,
-};
+pub use crate::mux::window::{window, window_pane, window_pane_tree, winlink, winlinks};
+use crate::platform::libc_bindings::strtonum;
 
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -22,10 +16,7 @@ unsafe extern "C" {
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_mouse_window(
-        _: *mut mouse_event,
-        _: *mut *mut session,
-    ) -> *mut winlink;
+    unsafe fn cmd_mouse_window(_: *mut mouse_event, _: *mut *mut session) -> *mut winlink;
     unsafe fn cmd_mouse_pane(
         _: *mut mouse_event,
         _: *mut *mut session,
@@ -40,19 +31,13 @@ unsafe extern "C" {
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
     static mut all_window_panes: window_pane_tree;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_pane_tree_RB_NEXT(_: *mut window_pane) -> *mut window_pane;
     unsafe fn window_pane_tree_RB_MINMAX(
         _: *mut window_pane_tree,
         _: ::core::ffi::c_int,
     ) -> *mut window_pane;
-    unsafe fn winlink_find_by_index(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_next_by_number(
         _: *mut winlink,
         _: *mut session,
@@ -64,10 +49,8 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> *mut winlink;
     unsafe fn window_find_by_id_str(_: *const ::core::ffi::c_char) -> *mut window;
-    unsafe fn window_find_string(
-        _: *mut window,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut window_pane;
+    unsafe fn window_find_string(_: *mut window, _: *const ::core::ffi::c_char)
+    -> *mut window_pane;
     unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_at_index(_: *mut window, _: u_int) -> *mut window_pane;
     unsafe fn window_pane_next_by_number(
@@ -80,19 +63,14 @@ unsafe extern "C" {
         _: *mut window_pane,
         _: u_int,
     ) -> *mut window_pane;
-    unsafe fn window_pane_find_by_id_str(
-        _: *const ::core::ffi::c_char,
-    ) -> *mut window_pane;
+    unsafe fn window_pane_find_by_id_str(_: *const ::core::ffi::c_char) -> *mut window_pane;
     unsafe fn window_pane_find_up(_: *mut window_pane) -> *mut window_pane;
     unsafe fn window_pane_find_down(_: *mut window_pane) -> *mut window_pane;
     unsafe fn window_pane_find_left(_: *mut window_pane) -> *mut window_pane;
     unsafe fn window_pane_find_right(_: *mut window_pane) -> *mut window_pane;
     static mut sessions: session_tree;
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut session_tree,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut session_tree, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn session_alive(_: *mut session) -> ::core::ffi::c_int;
     unsafe fn session_find(_: *const ::core::ffi::c_char) -> *mut session;
     unsafe fn session_find_by_id_str(_: *const ::core::ffi::c_char) -> *mut session;
@@ -100,9 +78,9 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::platform::libc_bindings::{free, fnmatch, memset, strchr, strcmp, strlcat, strlen, strncmp};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_int, INT_MAX, _PATH_DEV,
+pub use crate::platform::libc_bindings::{_PATH_DEV, INT_MAX, size_t, timeval, u_int};
+use crate::platform::libc_bindings::{
+    fnmatch, free, memset, strchr, strcmp, strlcat, strlen, strncmp,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -228,12 +206,10 @@ pub const CMD_FIND_DEFAULT_MARKED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_in
 pub const CMD_FIND_EXACT_SESSION: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CMD_FIND_EXACT_WINDOW: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-static mut cmd_find_session_table: [[*const ::core::ffi::c_char; 2]; 1] = [
-    [
-        ::core::ptr::null::<::core::ffi::c_char>(),
-        ::core::ptr::null::<::core::ffi::c_char>(),
-    ],
-];
+static mut cmd_find_session_table: [[*const ::core::ffi::c_char; 2]; 1] = [[
+    ::core::ptr::null::<::core::ffi::c_char>(),
+    ::core::ptr::null::<::core::ffi::c_char>(),
+]];
 static mut cmd_find_window_table: [[*const ::core::ffi::c_char; 2]; 6] = [
     [
         b"{start}\0".as_ptr() as *const ::core::ffi::c_char,
@@ -371,8 +347,7 @@ unsafe extern "C" fn cmd_find_client_better(
         return 1 as ::core::ffi::c_int;
     }
     return if (*c).activity_time.tv_sec == (*than).activity_time.tv_sec {
-        ((*c).activity_time.tv_usec > (*than).activity_time.tv_usec)
-            as ::core::ffi::c_int
+        ((*c).activity_time.tv_usec > (*than).activity_time.tv_usec) as ::core::ffi::c_int
     } else {
         ((*c).activity_time.tv_sec > (*than).activity_time.tv_sec) as ::core::ffi::c_int
     };
@@ -410,20 +385,21 @@ unsafe extern "C" fn cmd_find_session_better(
     if flags & CMD_FIND_PREFER_UNATTACHED != 0 {
         attached = ((*than).attached != 0 as u_int) as ::core::ffi::c_int;
         if attached != 0 && (*s).attached == 0 as u_int {
-            return 1 as ::core::ffi::c_int
+            return 1 as ::core::ffi::c_int;
         } else if attached == 0 && (*s).attached != 0 as u_int {
-            return 0 as ::core::ffi::c_int
+            return 0 as ::core::ffi::c_int;
         }
     }
     return if (*s).activity_time.tv_sec == (*than).activity_time.tv_sec {
-        ((*s).activity_time.tv_usec > (*than).activity_time.tv_usec)
-            as ::core::ffi::c_int
+        ((*s).activity_time.tv_usec > (*than).activity_time.tv_usec) as ::core::ffi::c_int
     } else {
         ((*s).activity_time.tv_sec > (*than).activity_time.tv_sec) as ::core::ffi::c_int
     };
 }
 unsafe extern "C" fn cmd_find_session_valid(mut s: *mut session) -> ::core::ffi::c_int {
-    if session_alive(s) == 0 || (*s).curw.is_null() || (*(*s).curw).window.is_null()
+    if session_alive(s) == 0
+        || (*s).curw.is_null()
+        || (*(*s).curw).window.is_null()
         || (*(*(*s).curw).window).active.is_null()
     {
         return 0 as ::core::ffi::c_int;
@@ -601,9 +577,7 @@ unsafe extern "C" fn cmd_find_get_session(
     s = ::core::ptr::null_mut::<session>();
     s_loop = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
     while !s_loop.is_null() {
-        if fnmatch(session, (*s_loop).name, 0 as ::core::ffi::c_int)
-            == 0 as ::core::ffi::c_int
-        {
+        if fnmatch(session, (*s_loop).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int {
             if !s.is_null() {
                 return -1 as ::core::ffi::c_int;
             }
@@ -653,9 +627,7 @@ unsafe extern "C" fn cmd_find_get_window_with_session(
     mut window: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
     let mut exact: ::core::ffi::c_int = 0;
@@ -694,8 +666,7 @@ unsafe extern "C" fn cmd_find_get_window_with_session(
         }
         s = (*fs).s;
         if (*fs).flags & CMD_FIND_WINDOW_INDEX != 0 {
-            if *window.offset(0isize) as ::core::ffi::c_int == '+' as ::core::ffi::c_int
-            {
+            if *window.offset(0isize) as ::core::ffi::c_int == '+' as ::core::ffi::c_int {
                 if INT_MAX - (*(*s).curw).idx < n {
                     return -1 as ::core::ffi::c_int;
                 }
@@ -720,8 +691,7 @@ unsafe extern "C" fn cmd_find_get_window_with_session(
         }
     }
     if exact == 0 {
-        if strcmp(window, b"!\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        if strcmp(window, b"!\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
         {
             (*fs).wl = (*(*fs).s).lastw.tqh_first;
             if (*fs).wl.is_null() {
@@ -796,9 +766,7 @@ unsafe extern "C" fn cmd_find_get_window_with_session(
     (*fs).wl = ::core::ptr::null_mut::<winlink>();
     wl = winlinks_RB_MINMAX(&raw mut (*(*fs).s).windows, RB_NEGINF);
     while !wl.is_null() {
-        if strncmp(window, (*(*wl).window).name, strlen(window))
-            == 0 as ::core::ffi::c_int
-        {
+        if strncmp(window, (*(*wl).window).name, strlen(window)) == 0 as ::core::ffi::c_int {
             if !(*fs).wl.is_null() {
                 return -1 as ::core::ffi::c_int;
             }
@@ -814,8 +782,7 @@ unsafe extern "C" fn cmd_find_get_window_with_session(
     (*fs).wl = ::core::ptr::null_mut::<winlink>();
     wl = winlinks_RB_MINMAX(&raw mut (*(*fs).s).windows, RB_NEGINF);
     while !wl.is_null() {
-        if fnmatch(window, (*(*wl).window).name, 0 as ::core::ffi::c_int)
-            == 0 as ::core::ffi::c_int
+        if fnmatch(window, (*(*wl).window).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
         {
             if !(*fs).wl.is_null() {
                 return -1 as ::core::ffi::c_int;
@@ -857,8 +824,7 @@ unsafe extern "C" fn cmd_find_get_pane(
         return 0 as ::core::ffi::c_int;
     }
     if only == 0
-        && cmd_find_get_window(fs, pane, 0 as ::core::ffi::c_int)
-            == 0 as ::core::ffi::c_int
+        && cmd_find_get_window(fs, pane, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
     {
         (*fs).wp = (*(*fs).w).active;
         return 0 as ::core::ffi::c_int;
@@ -891,9 +857,7 @@ unsafe extern "C" fn cmd_find_get_pane_with_window(
     mut fs: *mut cmd_find_state,
     mut pane: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_int = 0;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut n: u_int = 0;
@@ -912,9 +876,7 @@ unsafe extern "C" fn cmd_find_get_pane_with_window(
         }
         return 0 as ::core::ffi::c_int;
     }
-    if strcmp(pane, b"!\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcmp(pane, b"!\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         (*fs).wp = (*(*fs).w).last_panes.tqh_first;
         if (*fs).wp.is_null() {
             return -1 as ::core::ffi::c_int;
@@ -1011,22 +973,16 @@ pub unsafe extern "C" fn cmd_find_clear_state(
     (*fs).idx = -1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_find_empty_state(
-    mut fs: *mut cmd_find_state,
-) -> ::core::ffi::c_int {
-    if (*fs).s.is_null() && (*fs).wl.is_null() && (*fs).w.is_null() && (*fs).wp.is_null()
-    {
+pub unsafe extern "C" fn cmd_find_empty_state(mut fs: *mut cmd_find_state) -> ::core::ffi::c_int {
+    if (*fs).s.is_null() && (*fs).wl.is_null() && (*fs).w.is_null() && (*fs).wp.is_null() {
         return 1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_find_valid_state(
-    mut fs: *mut cmd_find_state,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn cmd_find_valid_state(mut fs: *mut cmd_find_state) -> ::core::ffi::c_int {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if (*fs).s.is_null() || (*fs).wl.is_null() || (*fs).w.is_null() || (*fs).wp.is_null()
-    {
+    if (*fs).s.is_null() || (*fs).wl.is_null() || (*fs).w.is_null() || (*fs).wp.is_null() {
         return 0 as ::core::ffi::c_int;
     }
     if session_alive((*fs).s) == 0 {
@@ -1070,7 +1026,10 @@ unsafe extern "C" fn cmd_find_log_state(
             (*(*fs).s).name,
         );
     } else {
-        log_debug(b"%s: s=none\0".as_ptr() as *const ::core::ffi::c_char, prefix);
+        log_debug(
+            b"%s: s=none\0".as_ptr() as *const ::core::ffi::c_char,
+            prefix,
+        );
     }
     if !(*fs).wl.is_null() {
         log_debug(
@@ -1082,7 +1041,10 @@ unsafe extern "C" fn cmd_find_log_state(
             (*(*fs).w).name,
         );
     } else {
-        log_debug(b"%s: wl=none\0".as_ptr() as *const ::core::ffi::c_char, prefix);
+        log_debug(
+            b"%s: wl=none\0".as_ptr() as *const ::core::ffi::c_char,
+            prefix,
+        );
     }
     if !(*fs).wp.is_null() {
         log_debug(
@@ -1091,7 +1053,10 @@ unsafe extern "C" fn cmd_find_log_state(
             (*(*fs).wp).id,
         );
     } else {
-        log_debug(b"%s: wp=none\0".as_ptr() as *const ::core::ffi::c_char, prefix);
+        log_debug(
+            b"%s: wp=none\0".as_ptr() as *const ::core::ffi::c_char,
+            prefix,
+        );
     }
     if (*fs).idx != -1 as ::core::ffi::c_int {
         log_debug(
@@ -1100,7 +1065,10 @@ unsafe extern "C" fn cmd_find_log_state(
             (*fs).idx,
         );
     } else {
-        log_debug(b"%s: idx=none\0".as_ptr() as *const ::core::ffi::c_char, prefix);
+        log_debug(
+            b"%s: idx=none\0".as_ptr() as *const ::core::ffi::c_char,
+            prefix,
+        );
     };
 }
 #[unsafe(no_mangle)]
@@ -1219,11 +1187,7 @@ pub unsafe extern "C" fn cmd_find_from_nothing(
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     cmd_find_clear_state(fs, flags);
-    (*fs).s = cmd_find_best_session(
-        ::core::ptr::null_mut::<*mut session>(),
-        0 as u_int,
-        flags,
-    );
+    (*fs).s = cmd_find_best_session(::core::ptr::null_mut::<*mut session>(), 0 as u_int, flags);
     if (*fs).s.is_null() {
         cmd_find_clear_state(fs, flags);
         return -1 as ::core::ffi::c_int;
@@ -1322,25 +1286,13 @@ pub unsafe extern "C" fn cmd_find_target(
         wp: ::core::ptr::null_mut::<window_pane>(),
         idx: 0,
     };
-    let mut colon: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut period: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut colon: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut period: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tmp: [::core::ffi::c_char; 256] = [0; 256];
-    let mut session: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut window: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut pane: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut session: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut window: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut pane: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut window_only: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut pane_only: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -1409,8 +1361,8 @@ pub unsafe extern "C" fn cmd_find_target(
     if *(&raw mut tmp as *mut ::core::ffi::c_char) as ::core::ffi::c_int
         != '\0' as ::core::ffi::c_int
     {
-        tmp[strlen(&raw mut tmp as *mut ::core::ffi::c_char)
-            .wrapping_sub(1 as size_t)] = '\0' as ::core::ffi::c_char;
+        tmp[strlen(&raw mut tmp as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+            '\0' as ::core::ffi::c_char;
     } else {
         strlcat(
             &raw mut tmp as *mut ::core::ffi::c_char,
@@ -1419,8 +1371,7 @@ pub unsafe extern "C" fn cmd_find_target(
         );
     }
     log_debug(
-        b"%s: target %s, type %s, item %p, flags %s\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"%s: target %s, type %s, item %p, flags %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"cmd_find_target\0".as_ptr() as *const ::core::ffi::c_char,
         if target.is_null() {
             b"none\0".as_ptr() as *const ::core::ffi::c_char
@@ -1463,9 +1414,7 @@ pub unsafe extern "C" fn cmd_find_target(
             break '_error;
         }
         if cmd_find_valid_state((*fs).current) == 0 {
-            fatalx(
-                b"invalid current find state\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            fatalx(b"invalid current find state\0".as_ptr() as *const ::core::ffi::c_char);
         }
         '_found: {
             '_current: {
@@ -1474,10 +1423,8 @@ pub unsafe extern "C" fn cmd_find_target(
                 {
                     if strcmp(target, b"@\0".as_ptr() as *const ::core::ffi::c_char)
                         == 0 as ::core::ffi::c_int
-                        || strcmp(
-                            target,
-                            b"{active}\0".as_ptr() as *const ::core::ffi::c_char,
-                        ) == 0 as ::core::ffi::c_int
+                        || strcmp(target, b"{active}\0".as_ptr() as *const ::core::ffi::c_char)
+                            == 0 as ::core::ffi::c_int
                         || strcmp(
                             target,
                             b"{current}\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1487,8 +1434,7 @@ pub unsafe extern "C" fn cmd_find_target(
                         if c.is_null() || (*c).session.is_null() {
                             cmdq_error(
                                 item,
-                                b"no current client\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
+                                b"no current client\0".as_ptr() as *const ::core::ffi::c_char,
                             );
                             break '_error;
                         } else {
@@ -1497,28 +1443,21 @@ pub unsafe extern "C" fn cmd_find_target(
                             (*fs).w = (*(*(*c).session).curw).window;
                             break '_found;
                         }
-                    } else if strcmp(
-                        target,
-                        b"=\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) == 0 as ::core::ffi::c_int
-                        || strcmp(
-                            target,
-                            b"{mouse}\0".as_ptr() as *const ::core::ffi::c_char,
-                        ) == 0 as ::core::ffi::c_int
+                    } else if strcmp(target, b"=\0".as_ptr() as *const ::core::ffi::c_char)
+                        == 0 as ::core::ffi::c_int
+                        || strcmp(target, b"{mouse}\0".as_ptr() as *const ::core::ffi::c_char)
+                            == 0 as ::core::ffi::c_int
                     {
                         m = &raw mut (*(cmdq_get_event
-                            as unsafe extern "C" fn(
-                                *mut cmdq_item,
-                            ) -> *mut key_event)(item))
-                            .m;
+                            as unsafe extern "C" fn(*mut cmdq_item) -> *mut key_event)(
+                            item
+                        ))
+                        .m;
                         's_281: {
                             match r#type {
                                 cmd_find_type::CMD_FIND_PANE => {
-                                    (*fs).wp = cmd_mouse_pane(
-                                        m,
-                                        &raw mut (*fs).s,
-                                        &raw mut (*fs).wl,
-                                    );
+                                    (*fs).wp =
+                                        cmd_mouse_pane(m, &raw mut (*fs).s, &raw mut (*fs).wl);
                                     if !(*fs).wp.is_null() {
                                         (*fs).w = (*(*fs).wl).window;
                                         break 's_281;
@@ -1550,14 +1489,10 @@ pub unsafe extern "C" fn cmd_find_target(
                         } else {
                             break '_found;
                         }
-                    } else if strcmp(
-                        target,
-                        b"~\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) == 0 as ::core::ffi::c_int
-                        || strcmp(
-                            target,
-                            b"{marked}\0".as_ptr() as *const ::core::ffi::c_char,
-                        ) == 0 as ::core::ffi::c_int
+                    } else if strcmp(target, b"~\0".as_ptr() as *const ::core::ffi::c_char)
+                        == 0 as ::core::ffi::c_int
+                        || strcmp(target, b"{marked}\0".as_ptr() as *const ::core::ffi::c_char)
+                            == 0 as ::core::ffi::c_int
                     {
                         if server_check_marked() == 0 {
                             if !flags & CMD_FIND_QUIET != 0 {
@@ -1606,17 +1541,11 @@ pub unsafe extern "C" fn cmd_find_target(
                             window = copy;
                             pane = period;
                             pane_only = 1 as ::core::ffi::c_int;
-                        } else if *copy as ::core::ffi::c_int
-                            == '$' as ::core::ffi::c_int
-                        {
+                        } else if *copy as ::core::ffi::c_int == '$' as ::core::ffi::c_int {
                             session = copy;
-                        } else if *copy as ::core::ffi::c_int
-                            == '@' as ::core::ffi::c_int
-                        {
+                        } else if *copy as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
                             window = copy;
-                        } else if *copy as ::core::ffi::c_int
-                            == '%' as ::core::ffi::c_int
-                        {
+                        } else if *copy as ::core::ffi::c_int == '%' as ::core::ffi::c_int {
                             pane = copy;
                         } else {
                             match r#type {
@@ -1633,8 +1562,7 @@ pub unsafe extern "C" fn cmd_find_target(
                             }
                         }
                         if !session.is_null()
-                            && *session as ::core::ffi::c_int
-                                == '=' as ::core::ffi::c_int
+                            && *session as ::core::ffi::c_int == '=' as ::core::ffi::c_int
                         {
                             session = session.offset(1);
                             (*fs).flags |= CMD_FIND_EXACT_SESSION;
@@ -1646,14 +1574,12 @@ pub unsafe extern "C" fn cmd_find_target(
                             (*fs).flags |= CMD_FIND_EXACT_WINDOW;
                         }
                         if !session.is_null()
-                            && *session as ::core::ffi::c_int
-                                == '\0' as ::core::ffi::c_int
+                            && *session as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
                         {
                             session = ::core::ptr::null::<::core::ffi::c_char>();
                         }
                         if !window.is_null()
-                            && *window as ::core::ffi::c_int
-                                == '\0' as ::core::ffi::c_int
+                            && *window as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
                         {
                             window = ::core::ptr::null::<::core::ffi::c_char>();
                         }
@@ -1733,8 +1659,7 @@ pub unsafe extern "C" fn cmd_find_target(
                         } else {
                             '_no_window: {
                                 if !session.is_null() {
-                                    if cmd_find_get_session(fs, session)
-                                        != 0 as ::core::ffi::c_int
+                                    if cmd_find_get_session(fs, session) != 0 as ::core::ffi::c_int
                                     {
                                         if !flags & CMD_FIND_QUIET != 0 {
                                             cmdq_error(
@@ -1878,12 +1803,10 @@ unsafe extern "C" fn cmd_find_current_client(
         return c;
     }
     found = ::core::ptr::null_mut::<client>();
-    if !c.is_null()
-        && {
-            wp = cmd_find_inside_pane(c);
-            !wp.is_null()
-        }
-    {
+    if !c.is_null() && {
+        wp = cmd_find_inside_pane(c);
+        !wp.is_null()
+    } {
         cmd_find_clear_state(&raw mut fs, CMD_FIND_QUIET);
         fs.w = (*wp).window as *mut window;
         if cmd_find_best_session_with_window(&raw mut fs) == 0 as ::core::ffi::c_int {
@@ -1900,7 +1823,10 @@ unsafe extern "C" fn cmd_find_current_client(
         }
     }
     if found.is_null() && !item.is_null() && quiet == 0 {
-        cmdq_error(item, b"no current client\0".as_ptr() as *const ::core::ffi::c_char);
+        cmdq_error(
+            item,
+            b"no current client\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
     log_debug(
         b"%s: no target, return %p\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1916,9 +1842,7 @@ pub unsafe extern "C" fn cmd_find_client(
     mut quiet: ::core::ffi::c_int,
 ) -> *mut client {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     if target.is_null() {
         return cmd_find_current_client(item, quiet);
@@ -1929,8 +1853,7 @@ pub unsafe extern "C" fn cmd_find_client(
         && *copy.offset(size.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
             == ':' as ::core::ffi::c_int
     {
-        *copy.offset(size.wrapping_sub(1 as size_t) as isize) = '\0'
-            as ::core::ffi::c_char;
+        *copy.offset(size.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
     }
     c = clients.tqh_first;
     while !c.is_null() {
@@ -1945,17 +1868,13 @@ pub unsafe extern "C" fn cmd_find_client(
                 if strncmp(
                     (*c).ttyname,
                     _PATH_DEV.as_ptr(),
-                    ::core::mem::size_of::<[::core::ffi::c_char; 6]>()
-                        .wrapping_sub(1 as size_t),
+                    ::core::mem::size_of::<[::core::ffi::c_char; 6]>().wrapping_sub(1 as size_t),
                 ) == 0 as ::core::ffi::c_int
                 {
                     if strcmp(
                         copy,
-                        (*c)
-                            .ttyname
-                            .offset(
-                                ::core::mem::size_of::<[::core::ffi::c_char; 6]>() as isize,
-                            )
+                        (*c).ttyname
+                            .offset(::core::mem::size_of::<[::core::ffi::c_char; 6]>() as isize)
                             .offset(-(1 as ::core::ffi::c_int as isize)),
                     ) == 0 as ::core::ffi::c_int
                     {

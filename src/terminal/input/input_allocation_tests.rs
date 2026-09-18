@@ -2,7 +2,7 @@ use std::process::Command;
 
 use crate::app::log::{log_add_level, log_open};
 
-use super::{free, input_calloc, input_ctx, input_free, input_init, INPUT_CTX_ALIGNMENT};
+use super::{INPUT_CTX_ALIGNMENT, free, input_calloc, input_ctx, input_free, input_init};
 
 const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
 const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
@@ -28,14 +28,25 @@ fn input_ctx_hot_field_layout_is_unchanged() {
 #[test]
 fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let run_root = root
-        .join("_ref/tmp")
-        .join(format!("input-posix-memalign-failure-{}", std::process::id()));
+    let run_root = root.join("_ref/tmp").join(format!(
+        "input-posix-memalign-failure-{}",
+        std::process::id()
+    ));
     std::fs::create_dir(&run_root).expect("failed to create allocation-failure test directory");
     let preload = run_root.join("input-posix-memalign-failure.so");
     let compile = Command::new("/usr/bin/timeout")
-        .args(["--kill-after=1s", "10s", "cc", "-shared", "-fPIC", "-Werror"])
-        .arg(format!("-DINPUT_CTX_SIZE={}", core::mem::size_of::<input_ctx>()))
+        .args([
+            "--kill-after=1s",
+            "10s",
+            "cc",
+            "-shared",
+            "-fPIC",
+            "-Werror",
+        ])
+        .arg(format!(
+            "-DINPUT_CTX_SIZE={}",
+            core::mem::size_of::<input_ctx>()
+        ))
         .arg(root.join("tests/fixtures/input_posix_memalign_failure.c"))
         .arg("-o")
         .arg(&preload)
@@ -51,7 +62,12 @@ fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
     let output = Command::new("/usr/bin/timeout")
         .args(["--signal=TERM", "--kill-after=1s", "5s"])
         .arg(executable)
-        .args(["--exact", INPUT_ALLOC_FAILURE_CHILD_TEST, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            INPUT_ALLOC_FAILURE_CHILD_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(INPUT_ALLOC_FAILURE_CHILD_ENV, "1")
         .env("LD_PRELOAD", &preload)
         .env("LC_ALL", "C")
@@ -60,7 +76,11 @@ fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
         .expect("failed to launch allocation-failure child");
     let log_path = std::fs::read_dir(&run_root)
         .expect("failed to inspect allocation-failure test directory")
-        .map(|entry| entry.expect("failed to inspect allocation-failure artifact").path())
+        .map(|entry| {
+            entry
+                .expect("failed to inspect allocation-failure artifact")
+                .path()
+        })
         .find(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -70,7 +90,8 @@ fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
     let fatal_log = std::fs::read_to_string(log_path).expect("failed to read allocation fatal log");
     assert!(
         output.status.code() == Some(1),
-        "allocation failure was not fatal: {}\n{fatal_log}", output.status,
+        "allocation failure was not fatal: {}\n{fatal_log}",
+        output.status,
     );
     let expected = format!(
         "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
@@ -95,8 +116,10 @@ fn input_ctx_allocation_failure_child() {
     // The injected first allocation must fail before any event backend is touched.
     let input = unsafe {
         input_init(
-            std::ptr::null_mut(), std::ptr::null_mut(),
-            std::ptr::null_mut(), std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
         )
     };
     unsafe { input_free(input) };

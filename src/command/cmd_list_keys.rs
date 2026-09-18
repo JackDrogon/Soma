@@ -1,23 +1,22 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -28,10 +27,7 @@ unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_s_options: *mut options;
     unsafe fn sort_order_from_string(_: *const ::core::ffi::c_char) -> sort_order;
-    unsafe fn sort_get_key_bindings(
-        _: *mut u_int,
-        _: *mut sort_criteria,
-    ) -> *mut *mut key_binding;
+    unsafe fn sort_get_key_bindings(_: *mut u_int, _: *mut sort_criteria) -> *mut *mut key_binding;
     unsafe fn sort_get_key_bindings_table(
         _: *mut key_table,
         _: *mut u_int,
@@ -69,10 +65,8 @@ unsafe extern "C" {
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_list_print(
-        _: *const cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
+    -> *mut ::core::ffi::c_char;
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
@@ -81,10 +75,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut key_table;
-    unsafe fn key_bindings_has_repeat(
-        _: *mut *mut key_binding,
-        _: u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn key_bindings_has_repeat(_: *mut *mut key_binding, _: u_int) -> ::core::ffi::c_int;
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
     unsafe fn key_string_lookup_key(
         _: key_code,
@@ -102,10 +93,7 @@ unsafe extern "C" {
     unsafe fn utf8_cstrwidth(_: *const ::core::ffi::c_char) -> u_int;
 }
 use crate::platform::libc_bindings::{free, memcpy};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-    uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -195,12 +183,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -209,9 +195,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -354,38 +339,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -410,20 +363,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -486,8 +425,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -534,9 +471,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -547,9 +483,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -644,8 +578,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2816,10 +2748,9 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
@@ -2845,8 +2776,8 @@ pub static mut cmd_list_keys_entry: cmd_entry = cmd_entry {
         upper: 1 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-1aNr] [-F format] [-O order] [-P prefix-string][-T key-table] [key]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
+    usage: b"[-1aNr] [-F format] [-O order] [-P prefix-string][-T key-table] [key]\0".as_ptr()
+        as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 0,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -2858,14 +2789,9 @@ pub static mut cmd_list_keys_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: CMD_STARTSERVER | CMD_AFTERHOOK,
-    exec: Some(
-        cmd_list_keys_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_list_keys_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
-unsafe extern "C" fn cmd_list_keys_get_prefix(
-    mut args: *mut args,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn cmd_list_keys_get_prefix(mut args: *mut args) -> *mut ::core::ffi::c_char {
     let mut prefix: key_code = 0;
     if args_has(args, 'P' as u_char) != 0 {
         return xstrdup(args_get(args, 'P' as u_char));
@@ -2879,18 +2805,16 @@ unsafe extern "C" fn cmd_list_keys_get_prefix(
     }
     return xstrdup(key_string_lookup_key(prefix, 0 as ::core::ffi::c_int));
 }
-unsafe extern "C" fn cmd_list_keys_get_width(
-    mut l: *mut *mut key_binding,
-    mut n: u_int,
-) -> u_int {
+unsafe extern "C" fn cmd_list_keys_get_width(mut l: *mut *mut key_binding, mut n: u_int) -> u_int {
     let mut i: u_int = 0;
     let mut width: u_int = 0;
     let mut keywidth: u_int = 0 as u_int;
     i = 0 as u_int;
     while i < n {
-        width = utf8_cstrwidth(
-            key_string_lookup_key((**l.offset(i as isize)).key, 0 as ::core::ffi::c_int),
-        );
+        width = utf8_cstrwidth(key_string_lookup_key(
+            (**l.offset(i as isize)).key,
+            0 as ::core::ffi::c_int,
+        ));
         if width > keywidth {
             keywidth = width;
         }
@@ -2970,8 +2894,7 @@ unsafe extern "C" fn cmd_list_keys_filter_key_list(
     let mut j: u_int = 0 as u_int;
     i = 0 as u_int;
     while i < *n {
-        key = ((**l.offset(i as isize)).key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS))
-            as key_code;
+        key = ((**l.offset(i as isize)).key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)) as key_code;
         if !(filter_key != 0 && only != key) {
             if !(filter_notes != 0 && (**l.offset(i as isize)).note.is_null()) {
                 let c2rust_fresh0 = j;
@@ -3035,7 +2958,10 @@ unsafe extern "C" fn cmd_list_keys_format_add_key_binding(
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int),
     );
-    s = cmd_list_print((*bd).cmdlist, CMD_LIST_PRINT_ESCAPED | CMD_LIST_PRINT_NO_GROUPS);
+    s = cmd_list_print(
+        (*bd).cmdlist,
+        CMD_LIST_PRINT_ESCAPED | CMD_LIST_PRINT_NO_GROUPS,
+    );
     format_add(
         ft,
         b"key_command\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3054,21 +2980,11 @@ unsafe extern "C" fn cmd_list_keys_exec(
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut l: *mut *mut key_binding = ::core::ptr::null_mut::<*mut key_binding>();
     let mut only: key_code = C2Rust_Unnamed_35::KEYC_UNKNOWN.0 as key_code;
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut n: u_int = 0;
     let mut single: ::core::ffi::c_int = 0;
@@ -3094,9 +3010,11 @@ unsafe extern "C" fn cmd_list_keys_exec(
         only &= KEYC_MASK_KEY | KEYC_MASK_MODIFIERS;
     }
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
-    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0
-    {
-        cmdq_error(item, b"invalid sort order\0".as_ptr() as *const ::core::ffi::c_char);
+    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0 {
+        cmdq_error(
+            item,
+            b"invalid sort order\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return cmd_retval::CMD_RETURN_ERROR;
     }
     sort_crit.reversed = args_has(args, 'r' as u_char);
@@ -3126,10 +3044,8 @@ unsafe extern "C" fn cmd_list_keys_exec(
     } else {
         l = sort_get_key_bindings(&raw mut n, &raw mut sort_crit);
     }
-    filter_notes = (notes_only != 0 && args_has(args, 'a' as u_char) == 0)
-        as ::core::ffi::c_int;
-    filter_key = (only != C2Rust_Unnamed_35::KEYC_UNKNOWN.0 as key_code)
-        as ::core::ffi::c_int;
+    filter_notes = (notes_only != 0 && args_has(args, 'a' as u_char) == 0) as ::core::ffi::c_int;
+    filter_key = (only != C2Rust_Unnamed_35::KEYC_UNKNOWN.0 as key_code) as ::core::ffi::c_int;
     if filter_notes != 0 || filter_key != 0 {
         cmd_list_keys_filter_key_list(filter_notes, filter_key, only, l, &raw mut n);
     }
@@ -3186,8 +3102,7 @@ unsafe extern "C" fn cmd_list_keys_exec(
     while i < n {
         cmd_list_keys_format_add_key_binding(ft, *l.offset(i as isize), prefix);
         line = format_expand(ft, template);
-        if single != 0 && !tc.is_null() && !(*tc).flags & CLIENT_CONTROL as uint64_t != 0
-        {
+        if single != 0 && !tc.is_null() && !(*tc).flags & CLIENT_CONTROL as uint64_t != 0 {
             status_message_set(
                 tc,
                 -1 as ::core::ffi::c_int,

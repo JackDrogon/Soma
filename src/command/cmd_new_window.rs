@@ -1,24 +1,24 @@
-use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::environment::{environ, environ_create, environ_free, environ_put};
+use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-use crate::environment::{environ, environ_create, environ_free, environ_put};
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn clean_name(
@@ -45,11 +45,7 @@ unsafe extern "C" {
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn args_first_value(_: *mut args, _: u_char) -> *mut args_value;
     unsafe fn args_next_value(_: *mut args_value) -> *mut args_value;
-    unsafe fn cmd_find_from_winlink(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn cmd_find_from_winlink(_: *mut cmd_find_state, _: *mut winlink, _: ::core::ffi::c_int);
     unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
@@ -69,32 +65,19 @@ unsafe extern "C" {
     unsafe fn server_redraw_session_group(_: *mut session);
     unsafe fn server_status_session_group(_: *mut session);
     unsafe fn recalculate_sizes();
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlink_find_by_index(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_shuffle_up(
         _: *mut session,
         _: *mut winlink,
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    unsafe fn session_set_current(
-        _: *mut session,
-        _: *mut winlink,
-    ) -> ::core::ffi::c_int;
-    unsafe fn spawn_window(
-        _: *mut spawn_context,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut winlink;
+    unsafe fn session_set_current(_: *mut session, _: *mut winlink) -> ::core::ffi::c_int;
+    unsafe fn spawn_window(_: *mut spawn_context, _: *mut *mut ::core::ffi::c_char)
+    -> *mut winlink;
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -184,12 +167,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -198,9 +179,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -343,38 +323,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -399,20 +347,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -475,8 +409,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -523,9 +455,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -536,9 +467,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -633,8 +562,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -777,10 +704,9 @@ pub const SPAWN_KILL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const SPAWN_DETACHED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const SPAWN_EMPTY: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const NEW_WINDOW_TEMPLATE: [::core::ffi::c_char; 46] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 46],
-        [::core::ffi::c_char; 46],
-    >(*b"#{session_name}:#{window_index}.#{pane_index}\0")
+    ::core::mem::transmute::<[u8; 46], [::core::ffi::c_char; 46]>(
+        *b"#{session_name}:#{window_index}.#{pane_index}\0",
+    )
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_new_window_entry: cmd_entry = cmd_entry {
@@ -840,24 +766,12 @@ unsafe extern "C" fn cmd_new_window_exec(
     let mut idx: ::core::ffi::c_int = (*target).idx;
     let mut before: ::core::ffi::c_int = 0;
     let mut count: ::core::ffi::c_int = args_count(args) as ::core::ffi::c_int;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut wname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut wname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut fs: cmd_find_state = cmd_find_state {
         flags: 0,
         current: ::core::ptr::null_mut::<cmd_find_state>(),
@@ -868,15 +782,14 @@ unsafe extern "C" fn cmd_new_window_exec(
         idx: 0,
     };
     let mut av: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    if args_has(args, 'E' as u_char) != 0 && count != 0 as ::core::ffi::c_int
+    if args_has(args, 'E' as u_char) != 0
+        && count != 0 as ::core::ffi::c_int
         && (count != 1 as ::core::ffi::c_int
-            || *args_string(args, 0 as u_int) as ::core::ffi::c_int
-                != '\0' as ::core::ffi::c_int)
+            || *args_string(args, 0 as u_int) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int)
     {
         cmdq_error(
             item,
-            b"command cannot be given for empty pane\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"command cannot be given for empty pane\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -922,8 +835,7 @@ unsafe extern "C" fn cmd_new_window_exec(
                     } else {
                         cmdq_error(
                             item,
-                            b"multiple windows named %s\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"multiple windows named %s\0".as_ptr() as *const ::core::ffi::c_char,
                             wname,
                         );
                         free(wname as *mut ::core::ffi::c_void);
@@ -965,7 +877,11 @@ unsafe extern "C" fn cmd_new_window_exec(
     sc.environ = environ_create();
     av = args_first_value(args, 'e' as u_char);
     while !av.is_null() {
-        environ_put(sc.environ, (*av).c2rust_unnamed.string, 0 as ::core::ffi::c_int);
+        environ_put(
+            sc.environ,
+            (*av).c2rust_unnamed.string,
+            0 as ::core::ffi::c_int,
+        );
         av = args_next_value(av);
     }
     sc.idx = idx;
@@ -973,8 +889,7 @@ unsafe extern "C" fn cmd_new_window_exec(
     sc.flags = 0 as ::core::ffi::c_int;
     if args_has(args, 'E' as u_char) != 0
         || count == 1 as ::core::ffi::c_int
-            && *args_string(args, 0 as u_int) as ::core::ffi::c_int
-                == '\0' as ::core::ffi::c_int
+            && *args_string(args, 0 as u_int) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         sc.flags |= SPAWN_EMPTY;
     }
@@ -1010,14 +925,7 @@ unsafe extern "C" fn cmd_new_window_exec(
             if template.is_null() {
                 template = NEW_WINDOW_TEMPLATE.as_ptr();
             }
-            cp = format_single(
-                item,
-                template,
-                tc,
-                s,
-                new_wl,
-                (*(*new_wl).window).active,
-            );
+            cp = format_single(item, template, tc, s, new_wl, (*(*new_wl).window).active);
             cmdq_print(item, b"%s\0".as_ptr() as *const ::core::ffi::c_char, cp);
             free(cp as *mut ::core::ffi::c_void);
         }

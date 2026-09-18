@@ -1,39 +1,35 @@
-use crate::platform::libc_bindings::{__ctype_b_loc, free, glob, globfree, strcmp, strerror, strlen};
 pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-pub use crate::platform::libc_bindings::{
-    __size_t,
-    glob_t, size_t, ssize_t,
-    timeval, u_char, u_int, u_short, uint64_t, EINVAL, ENOENT, ENOMEM, GLOB_NOMATCH,
-    GLOB_NOSPACE,
-};
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::libc_bindings::{
+    __ctype_b_loc, free, glob, globfree, strcmp, strerror, strlen,
+};
+pub use crate::platform::libc_bindings::{
+    __size_t, EINVAL, ENOENT, ENOMEM, GLOB_NOMATCH, GLOB_NOSPACE, glob_t, size_t, ssize_t, timeval,
+    u_char, u_int, u_short, uint64_t,
+};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_get_length"]
     unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
@@ -85,10 +81,7 @@ unsafe extern "C" {
         _: *mut ::core::ffi::c_void,
     ) -> *mut client_file;
     unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_get_cwd(
-        _: *mut client,
-        _: *mut session,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::runtime::{bufferevent, evbuffer, event};
@@ -180,12 +173,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -194,9 +185,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -339,38 +329,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -395,20 +353,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -471,8 +415,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -519,9 +461,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -532,9 +473,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -630,8 +569,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -722,9 +659,8 @@ pub struct C2Rust_Unnamed_35 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type cmdq_cb = Option<
-    unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
->;
+pub type cmdq_cb =
+    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_source_file_data {
@@ -767,8 +703,7 @@ pub static mut cmd_source_file_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_source_file_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_source_file_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_source_file_free_data(mut cdata: *mut cmd_source_file_data) {
@@ -816,8 +751,7 @@ unsafe extern "C" fn cmd_source_file_complete(mut cdata: *mut cmd_source_file_da
         cmd_source_file_free_data(cdata);
         return;
     }
-    if (*cdata).retval.0 == cmd_retval::CMD_RETURN_ERROR.0 && !c.is_null()
-        && (*c).session.is_null()
+    if (*cdata).retval.0 == cmd_retval::CMD_RETURN_ERROR.0 && !c.is_null() && (*c).session.is_null()
     {
         (*c).retval = 1 as ::core::ffi::c_int;
     }
@@ -825,10 +759,7 @@ unsafe extern "C" fn cmd_source_file_complete(mut cdata: *mut cmd_source_file_da
         b"cmd_source_file_complete_cb\0".as_ptr() as *const ::core::ffi::c_char,
         Some(
             cmd_source_file_complete_cb
-                as unsafe extern "C" fn(
-                    *mut cmdq_item,
-                    *mut ::core::ffi::c_void,
-                ) -> cmd_retval,
+                as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
         ),
         cdata as *mut ::core::ffi::c_void,
     );
@@ -845,8 +776,8 @@ unsafe extern "C" fn cmd_source_file_done(
     let mut cdata: *mut cmd_source_file_data = data as *mut cmd_source_file_data;
     let mut item: *mut cmdq_item = (*cdata).item;
     let mut c: *mut client = (*cdata).client;
-    let mut bdata: *mut ::core::ffi::c_void = evbuffer_pullup(buffer, -1 as ssize_t)
-        as *mut ::core::ffi::c_void;
+    let mut bdata: *mut ::core::ffi::c_void =
+        evbuffer_pullup(buffer, -1 as ssize_t) as *mut ::core::ffi::c_void;
     let mut bsize: size_t = evbuffer_get_length(buffer as *const evbuffer);
     let mut n: u_int = 0;
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
@@ -924,7 +855,9 @@ unsafe extern "C" fn cmd_source_file_quote_for_glob(
     mut path: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
     let mut quoted: *mut ::core::ffi::c_char = xmalloc(
-        (2 as size_t).wrapping_mul(strlen(path)).wrapping_add(1 as size_t),
+        (2 as size_t)
+            .wrapping_mul(strlen(path))
+            .wrapping_add(1 as size_t),
     ) as *mut ::core::ffi::c_char;
     let mut q: *mut ::core::ffi::c_char = quoted;
     let mut p: *const ::core::ffi::c_char = path;
@@ -932,8 +865,9 @@ unsafe extern "C" fn cmd_source_file_quote_for_glob(
         if (*p as u_char as ::core::ffi::c_int) < 128 as ::core::ffi::c_int
             && *(*__ctype_b_loc()).offset(*p as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int == 0
+                & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                == 0
             && *p as ::core::ffi::c_int != '/' as ::core::ffi::c_int
         {
             let c2rust_fresh1 = q;
@@ -954,26 +888,14 @@ unsafe extern "C" fn cmd_source_file_exec(
     mut item: *mut cmdq_item,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
-    let mut cdata: *mut cmd_source_file_data = ::core::ptr::null_mut::<
-        cmd_source_file_data,
-    >();
+    let mut cdata: *mut cmd_source_file_data = ::core::ptr::null_mut::<cmd_source_file_data>();
     let mut c: *mut client = cmdq_get_client(item);
     let mut retval: cmd_retval = cmd_retval::CMD_RETURN_NORMAL;
-    let mut pattern: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut error: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut pattern: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut error: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut g: glob_t = glob_t {
         gl_pathc: 0,
         gl_pathv: ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
@@ -1037,9 +959,10 @@ unsafe extern "C" fn cmd_source_file_exec(
             (*cdata).flags |= CMD_PARSE_VERBOSE;
         }
     }
-    cwd = cmd_source_file_quote_for_glob(
-        server_client_get_cwd(c, ::core::ptr::null_mut::<session>()),
-    );
+    cwd = cmd_source_file_quote_for_glob(server_client_get_cwd(
+        c,
+        ::core::ptr::null_mut::<session>(),
+    ));
     i = 0 as u_int;
     while i < args_count(args) {
         path = args_string(args, i);
@@ -1048,9 +971,7 @@ unsafe extern "C" fn cmd_source_file_exec(
             expanded = format_single_from_target(item, path);
             path = expanded;
         }
-        if strcmp(path, b"-\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-        {
+        if strcmp(path, b"-\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
             cmd_source_file_add(cdata, b"-\0".as_ptr() as *const ::core::ffi::c_char);
         } else {
             if *path as ::core::ffi::c_int == '/' as ::core::ffi::c_int {

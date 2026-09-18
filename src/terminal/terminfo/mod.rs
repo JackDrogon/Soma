@@ -19,14 +19,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use terminfokit::{
-    BooleanState, CapabilityKind, CapabilityState, CapabilityValueRef, Entry,
-    ExtendedKind, ExtendedValue, NameNamespace, binary, caps,
+    BooleanState, CapabilityKind, CapabilityState, CapabilityValueRef, Entry, ExtendedKind,
+    ExtendedValue, NameNamespace, binary, caps,
 };
 
 // These are data paths from the frozen Linux configuration, not native libraries.
 const DEFAULT_DIRECTORY: &str = "/home/linuxbrew/.linuxbrew/Cellar/ncurses/6.6/share/terminfo";
 const DEFAULT_DIRECTORIES: [&str; 4] = [
-    DEFAULT_DIRECTORY, "/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo",
+    DEFAULT_DIRECTORY,
+    "/etc/terminfo",
+    "/lib/terminfo",
+    "/usr/share/terminfo",
 ];
 const MAX_ENTRY_SIZE: usize = 32768;
 
@@ -44,15 +47,19 @@ impl Database {
         // Query names come from the existing ASCII capability table, not the database.
         let name = name.to_str().expect("ASCII capability name");
         if let Some(id) = caps::lookup_all(NameNamespace::Short, name)
-            .into_iter().find(|id| id.kind() == kind)
+            .into_iter()
+            .find(|id| id.kind() == kind)
         {
             return Some(self.0.capability(id));
         }
         let extended = self.0.extended().iter().find(|cap| {
-            cap.name() == name && matches!((cap.kind(), kind),
-                (ExtendedKind::Boolean, CapabilityKind::Boolean)
-                | (ExtendedKind::Number, CapabilityKind::Number)
-                | (ExtendedKind::String, CapabilityKind::String))
+            cap.name() == name
+                && matches!(
+                    (cap.kind(), kind),
+                    (ExtendedKind::Boolean, CapabilityKind::Boolean)
+                        | (ExtendedKind::Number, CapabilityKind::Number)
+                        | (ExtendedKind::String, CapabilityKind::String)
+                )
         })?;
         match (kind, extended.state()) {
             (CapabilityKind::Boolean, state) => Some(CapabilityValueRef::Boolean(
@@ -114,38 +121,55 @@ impl Database {
 pub(crate) fn load(name: &CStr) -> Result<Database, LoadError> {
     // The fixed ncurses build enables ROOT_ENVIRON and SETUID_ENVIRON:
     // use_terminfo_vars() is unconditional, not an AT_SECURE policy decision.
-    load_paths(name, &search_paths(
-        std::env::var_os("TERMINFO"),
-        std::env::var_os("HOME"),
-        std::env::var_os("TERMINFO_DIRS"),
-    ))
+    load_paths(
+        name,
+        &search_paths(
+            std::env::var_os("TERMINFO"),
+            std::env::var_os("HOME"),
+            std::env::var_os("TERMINFO_DIRS"),
+        ),
+    )
 }
 
-fn search_paths(terminfo: Option<OsString>, home: Option<OsString>, dirs: Option<OsString>) -> Vec<OsString> {
-    let home = home.map(|mut path| { path.push("/.terminfo"); path });
+fn search_paths(
+    terminfo: Option<OsString>,
+    home: Option<OsString>,
+    dirs: Option<OsString>,
+) -> Vec<OsString> {
+    let home = home.map(|mut path| {
+        path.push("/.terminfo");
+        path
+    });
     let mut result = Vec::new();
-    for value in [terminfo, home, dirs].into_iter().flatten()
+    for value in [terminfo, home, dirs]
+        .into_iter()
+        .flatten()
         .chain(DEFAULT_DIRECTORIES.map(OsString::from))
         .filter(|value| !value.is_empty())
     {
         let bytes = value.as_bytes();
         let mut start = 0;
         for end in 0..=bytes.len() {
-            if end != bytes.len() && (bytes[end] != b':'
-                || (end - start == 3 && inline_encoding(&bytes[start..]).is_some()))
+            if end != bytes.len()
+                && (bytes[end] != b':'
+                    || (end - start == 3 && inline_encoding(&bytes[start..]).is_some()))
             {
                 continue;
             }
             let mut path = Vec::new();
             for (i, &byte) in bytes[start..end].iter().enumerate() {
-                if byte != b'\n' && byte != b'\t'
+                if byte != b'\n'
+                    && byte != b'\t'
                     && !(byte == b'\\' && bytes.get(start + i + 1) == Some(&b'\n'))
                 {
                     path.push(byte);
                 }
             }
-            let path = if start == end { OsString::from(DEFAULT_DIRECTORY) }
-                else { OsString::from_vec(path) };
+            let path = if start == end {
+                OsString::from(DEFAULT_DIRECTORY)
+            } else {
+                OsString::from_vec(path)
+            };
             if !result.contains(&path) {
                 result.push(path);
             }
@@ -169,26 +193,36 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
         if payload.len() % 2 != 0 || payload.len() / 2 > MAX_ENTRY_SIZE {
             return None;
         }
-        payload.chunks_exact(2).map(|pair| {
-            u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()
-        }).collect()
+        payload
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
     } else {
         if payload.len() > MAX_ENTRY_SIZE.div_ceil(3) * 4
-            || !payload.iter().all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(b))
+            || !payload
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(b))
         {
             return None;
         }
         // ncurses writes URL-safe quickdumps but accepts both Base64 alphabets.
-        let standard: Vec<_> = payload.iter().map(|&byte| match byte {
-            b'-' => b'+',
-            b'_' => b'/',
-            other => other,
-        }).collect();
+        let standard: Vec<_> = payload
+            .iter()
+            .map(|&byte| match byte {
+                b'-' => b'+',
+                b'_' => b'/',
+                other => other,
+            })
+            .collect();
         let input = CString::new(standard).ok()?;
         let mut output = vec![0; MAX_ENTRY_SIZE];
         // Reuse Soma's existing libresolv decoder. Both buffers remain owned for the call.
         let length = unsafe {
-            crate::platform::libc_bindings::__b64_pton(input.as_ptr(), output.as_mut_ptr(), output.len())
+            crate::platform::libc_bindings::__b64_pton(
+                input.as_ptr(),
+                output.as_mut_ptr(),
+                output.len(),
+            )
         };
         let length = usize::try_from(length).ok()?;
         output.truncate(length);
@@ -231,16 +265,22 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
     };
     let align = |at: usize| -> Option<usize> {
         let padding = at % 2;
-        if padding != 0 && bytes.get(at) != Some(&0) { return None; }
+        if padding != 0 && bytes.get(at) != Some(&0) {
+            return None;
+        }
         at.checked_add(padding)
     };
     let standard_end = align(12usize.checked_add(count(2)?)?.checked_add(count(4)?)?)?
         .checked_add(count(6)?.checked_mul(number_width)?)?
         .checked_add(count(8)?.checked_mul(2)?)?
         .checked_add(count(10)?)?;
-    if standard_end == bytes.len() { return Some(()); }
+    if standard_end == bytes.len() {
+        return Some(());
+    }
     let extended = align(standard_end)?;
-    if extended == bytes.len() { return Some(()); }
+    if extended == bytes.len() {
+        return Some(());
+    }
     let booleans = count(extended)?;
     let numbers = count(extended.checked_add(2)?)?;
     let strings = count(extended.checked_add(4)?)?;
@@ -251,23 +291,36 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
     let names = booleans.checked_add(numbers)?.checked_add(strings)?;
     let table_start = offsets_end.checked_add(names.checked_mul(2)?)?;
     let table_end = table_start.checked_add(table_size)?;
-    if table_end != bytes.len() { return None; }
+    if table_end != bytes.len() {
+        return None;
+    }
     let table = bytes.get(table_start..table_end)?;
     let mut value_owned = vec![false; table.len()];
     let mut name_base = 0usize;
     for word in bytes.get(value_offsets..offsets_end)?.chunks_exact(2) {
         let offset = i16::from_le_bytes([word[0], word[1]]);
-        if matches!(offset, -1 | -2) { continue; }
+        if matches!(offset, -1 | -2) {
+            continue;
+        }
         let start = usize::try_from(offset).ok()?;
-        let length = table.get(start..)?.iter().position(|&byte| byte == 0)?.checked_add(1)?;
-        value_owned.get_mut(start..start.checked_add(length)?)?.fill(true);
+        let length = table
+            .get(start..)?
+            .iter()
+            .position(|&byte| byte == 0)?
+            .checked_add(1)?;
+        value_owned
+            .get_mut(start..start.checked_add(length)?)?
+            .fill(true);
         name_base = name_base.checked_add(length)?;
     }
     table.get(name_base..)?;
     // Value offsets may alias the names area. Never rewrite value-owned bytes:
     // an overlapping invalid name remains invalid rather than corrupting output.
-    for (byte, occupied) in bytes.get_mut(table_start..table_end)?.iter_mut()
-        .zip(value_owned).skip(name_base)
+    for (byte, occupied) in bytes
+        .get_mut(table_start..table_end)?
+        .iter_mut()
+        .zip(value_owned)
+        .skip(name_base)
     {
         if !occupied && !byte.is_ascii() {
             // DEL cannot collide with a name in Soma's printable ASCII query table.
@@ -282,7 +335,12 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
     if name.len() > 512 {
         return Err(LoadError::NoDatabase);
     }
-    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&b':') {
+    if name.is_empty()
+        || name == b"."
+        || name == b".."
+        || name.contains(&b'/')
+        || name.contains(&b':')
+    {
         return Err(LoadError::Missing);
     }
     let mut database_exists = false;
@@ -290,33 +348,52 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
         let inline = inline_encoding(root.as_bytes()).is_some();
         let mut bytes = if inline {
             database_exists = true;
-            let Some(bytes) = decode_inline(root.as_bytes()) else { continue };
+            let Some(bytes) = decode_inline(root.as_bytes()) else {
+                continue;
+            };
             bytes
         } else {
-            let Ok(metadata) = fs::metadata(root) else { continue };
+            let Ok(metadata) = fs::metadata(root) else {
+                continue;
+            };
             if !metadata.is_dir() && !(metadata.is_file() && metadata.len() != 0) {
                 continue;
             }
             database_exists = true;
             // This Linux ncurses configuration uses literal first-byte directories, not hex.
-            let path = Path::new(root).join(OsStr::from_bytes(&name[..1])).join(OsStr::from_bytes(name));
-            let Ok(file) = OpenOptions::new().read(true)
-                .custom_flags(crate::platform::libc_bindings::O_NONBLOCK).open(path) else { continue };
+            let path = Path::new(root)
+                .join(OsStr::from_bytes(&name[..1]))
+                .join(OsStr::from_bytes(name));
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(crate::platform::libc_bindings::O_NONBLOCK)
+                .open(path)
+            else {
+                continue;
+            };
             if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
                 continue;
             }
             let mut bytes = Vec::new();
-            if file.take(MAX_ENTRY_SIZE as u64).read_to_end(&mut bytes).is_err() {
+            if file
+                .take(MAX_ENTRY_SIZE as u64)
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
                 continue;
             }
             bytes
         };
-        let Some(header) = bytes.get(..12) else { continue };
+        let Some(header) = bytes.get(..12) else {
+            continue;
+        };
         let names_len = usize::from(u16::from_le_bytes([header[2], header[3]]));
         if names_len < 2 {
             continue;
         }
-        let Some(names) = bytes.get_mut(12..12 + names_len) else { continue };
+        let Some(names) = bytes.get_mut(12..12 + names_len) else {
+            continue;
+        };
         if names.last() != Some(&0) || (inline && !inline_name_matches(names, name)) {
             continue;
         }
@@ -325,13 +402,24 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
         // This avoids imposing UTF-8/text-name validation on a byte-format database,
         // without shifting any capability section or modifying capability values.
         names[..names_len - 1].fill(b'x');
-        if normalize_extended_names(&mut bytes).is_none() { continue; }
-        let Ok(document) = binary::decode_with(&bytes, terminfokit::DecodeOptions::new()
-            .with_limits(terminfokit::BinaryLimits::standard().with_max_input(MAX_ENTRY_SIZE))) else { continue };
+        if normalize_extended_names(&mut bytes).is_none() {
+            continue;
+        }
+        let Ok(document) = binary::decode_with(
+            &bytes,
+            terminfokit::DecodeOptions::new()
+                .with_limits(terminfokit::BinaryLimits::standard().with_max_input(MAX_ENTRY_SIZE)),
+        ) else {
+            continue;
+        };
         let entry = document.into_entry();
         return Database(entry).usable();
     }
-    Err(if database_exists { LoadError::Missing } else { LoadError::NoDatabase })
+    Err(if database_exists {
+        LoadError::Missing
+    } else {
+        LoadError::NoDatabase
+    })
 }
 
 #[cfg(test)]

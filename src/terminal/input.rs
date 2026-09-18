@@ -1,30 +1,27 @@
-use crate::platform::libc_bindings::{
-    __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
-    strchr, strcmp, strlen, strncmp, strpbrk, strsep, strtonum, strstr, strtol, time,
-};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{
+    __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
+    strchr, strcmp, strlen, strncmp, strpbrk, strsep, strstr, strtol, strtonum, time,
+};
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::{tty, tty_ctx};
-use crate::runtime::backend::soma_event_release as event_release;
 
-pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
 pub use crate::app::server_client::client_theme;
-pub use crate::mux::window::window_pane_offset;
-pub use crate::terminal::screen::{screen, screen_cursor_style};
-pub use crate::terminal::grid::{
-    grid, grid_cell, grid_line, osc133_data, utf8_data,
-};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::window_pane_offset;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen::{screen, screen_cursor_style};
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::config::options::options_entry;
 
@@ -73,15 +70,9 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xvasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -97,16 +88,10 @@ unsafe extern "C" {
     static mut global_w_options: *mut options;
     unsafe fn get_timer() -> uint64_t;
     unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn paste_buffer_data(
-        _: *mut paste_buffer,
-        _: *mut size_t,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn paste_buffer_data(_: *mut paste_buffer, _: *mut size_t)
+    -> *const ::core::ffi::c_char;
     unsafe fn paste_get_top(_: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer;
-    unsafe fn paste_add(
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    );
+    unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
     unsafe fn event_payload_create() -> *mut event_payload;
     unsafe fn event_payload_set_target(_: *mut event_payload, _: *mut cmd_find_state);
     unsafe fn event_payload_set_string(
@@ -209,10 +194,8 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static grid_default_cell: grid_cell;
     unsafe fn grid_set_tab(_: *mut grid_cell, _: u_int);
-    unsafe fn grid_cells_look_equal(
-        _: *const grid_cell,
-        _: *const grid_cell,
-    ) -> ::core::ffi::c_int;
+    unsafe fn grid_cells_look_equal(_: *const grid_cell, _: *const grid_cell)
+    -> ::core::ffi::c_int;
     unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
     unsafe fn screen_write_start_pane(
@@ -256,11 +239,7 @@ unsafe extern "C" {
     );
     unsafe fn screen_write_reverseindex(_: *mut screen_write_ctx, _: u_int);
     unsafe fn screen_write_scrollregion(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_linefeed(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: u_int,
-    );
+    unsafe fn screen_write_linefeed(_: *mut screen_write_ctx, _: ::core::ffi::c_int, _: u_int);
     unsafe fn screen_write_scrollup(_: *mut screen_write_ctx, _: u_int, _: u_int);
     unsafe fn screen_write_scrolldown(_: *mut screen_write_ctx, _: u_int, _: u_int);
     unsafe fn screen_write_carriagereturn(_: *mut screen_write_ctx);
@@ -311,17 +290,9 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn screen_push_title(_: *mut screen);
     unsafe fn screen_pop_title(_: *mut screen);
-    unsafe fn screen_set_progress_bar(
-        _: *mut screen,
-        _: progress_bar_state,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn screen_set_progress_bar(_: *mut screen, _: progress_bar_state, _: ::core::ffi::c_int);
     unsafe fn window_update_activity(_: *mut window);
-    unsafe fn window_set_name(
-        _: *mut window,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn window_pane_get_new_data(
         _: *mut window_pane,
         _: *mut window_pane_offset,
@@ -334,9 +305,7 @@ unsafe extern "C" {
     );
     unsafe fn window_pane_get_bg(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_get_fg(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_fg_control_client(
-        _: *mut window_pane,
-    ) -> ::core::ffi::c_int;
+    unsafe fn window_pane_get_fg_control_client(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_get_theme(_: *mut window_pane) -> client_theme;
     unsafe fn session_has(_: *mut session, _: *mut window) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
@@ -353,12 +322,11 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> u_int;
 }
+pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t, time_t,
-    timeval, u_char, u_int, u_short, uint64_t,
+    __suseconds_t, __time_t, size_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -447,12 +415,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -461,9 +427,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -472,8 +437,6 @@ pub type overlay_mode_cb = Option<
         *mut u_int,
     ) -> *mut screen,
 >;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -492,21 +455,7 @@ impl progress_bar_state {
     pub const PROGRESS_BAR_PAUSED: Self = Self(4);
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
 pub type utf8_char = u_int;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -522,9 +471,6 @@ pub struct C2Rust_Unnamed_13 {
     pub bg: u_char,
     pub data: u_char,
 }
-
-
-
 
 pub type overlay_check_cb = Option<
     unsafe extern "C" fn(
@@ -548,38 +494,6 @@ pub struct visible_range {
     pub px: u_int,
     pub nx: u_int,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -605,20 +519,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -681,8 +581,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -729,9 +627,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -742,13 +639,9 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -911,9 +804,8 @@ pub struct input_cell {
     pub g0set: ::core::ffi::c_int,
     pub g1set: ::core::ffi::c_int,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -943,9 +835,8 @@ pub struct C2Rust_Unnamed_36 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -990,8 +881,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1466,10 +1355,9 @@ pub const MODE_CURSOR_BLINKING_SET: ::core::ffi::c_int = 0x20000 as ::core::ffi:
 pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
 pub const MODE_THEME_UPDATES: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
 pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON
-    | MODE_MOUSE_ALL;
-pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED
-    | MODE_KEYS_EXTENDED_2;
+pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
+    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
+pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
 pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -1486,7 +1374,9 @@ pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_i
 pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const GRID_ATTR_ALL_UNDERSCORE: ::core::ffi::c_int = GRID_ATTR_UNDERSCORE
-    | GRID_ATTR_UNDERSCORE_2 | GRID_ATTR_UNDERSCORE_3 | GRID_ATTR_UNDERSCORE_4
+    | GRID_ATTR_UNDERSCORE_2
+    | GRID_ATTR_UNDERSCORE_3
+    | GRID_ATTR_UNDERSCORE_4
     | GRID_ATTR_UNDERSCORE_5;
 pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const GRID_LINE_SECOND_PROMPT: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
@@ -1504,8 +1394,7 @@ pub const TTY_STARTED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED
-    | CLIENT_EXIT;
+pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
 pub const INPUT_BUF_DEFAULT_SIZE: ::core::ffi::c_int = 1048576 as ::core::ffi::c_int;
 pub const INPUT_REQUEST_TIMEOUT: ::core::ffi::c_int = 500 as ::core::ffi::c_int;
 pub const INPUT_BUF_START: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
@@ -1912,8 +1801,7 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -1921,8 +1809,7 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -1936,8 +1823,7 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -1945,8 +1831,7 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -1954,17 +1839,14 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
         first: 0x20 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
-        handler: Some(
-            input_print as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_print as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -1977,8 +1859,7 @@ static mut input_state_ground_table: [input_transition; 10] = [
         first: 0x80 as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
         handler: Some(
-            input_top_bit_set
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_top_bit_set as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -1994,8 +1875,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2003,8 +1883,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2018,8 +1897,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2027,8 +1905,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2036,8 +1913,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2045,8 +1921,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_esc_intermediate,
     },
@@ -2054,8 +1929,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x30 as ::core::ffi::c_int,
         last: 0x4f as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2069,8 +1943,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x51 as ::core::ffi::c_int,
         last: 0x57 as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2084,8 +1957,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x59 as ::core::ffi::c_int,
         last: 0x59 as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2093,8 +1965,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x5a as ::core::ffi::c_int,
         last: 0x5a as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2108,8 +1979,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x5c as ::core::ffi::c_int,
         last: 0x5c as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2135,8 +2005,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x60 as ::core::ffi::c_int,
         last: 0x6a as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2150,8 +2019,7 @@ static mut input_state_esc_enter_table: [input_transition; 23] = [
         first: 0x6c as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2173,8 +2041,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2182,8 +2049,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2197,8 +2063,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2206,8 +2071,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2215,8 +2079,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2224,8 +2087,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2233,8 +2095,7 @@ static mut input_state_esc_intermediate_table: [input_transition; 10] = [
         first: 0x30 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
         handler: Some(
-            input_esc_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_esc_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2256,8 +2117,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2265,8 +2125,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2280,8 +2139,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2289,8 +2147,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2298,8 +2155,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2307,8 +2163,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_csi_intermediate,
     },
@@ -2340,8 +2195,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x3c as ::core::ffi::c_int,
         last: 0x3f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_csi_parameter,
     },
@@ -2349,8 +2203,7 @@ static mut input_state_csi_enter_table: [input_transition; 14] = [
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
         handler: Some(
-            input_csi_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_csi_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2372,8 +2225,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2381,8 +2233,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2396,8 +2247,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2405,8 +2255,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2414,8 +2263,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2423,8 +2271,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_csi_intermediate,
     },
@@ -2462,8 +2309,7 @@ static mut input_state_csi_parameter_table: [input_transition; 14] = [
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
         handler: Some(
-            input_csi_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_csi_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2485,8 +2331,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2494,8 +2339,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2509,8 +2353,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2518,8 +2361,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2527,8 +2369,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2536,8 +2377,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2551,8 +2391,7 @@ static mut input_state_csi_intermediate_table: [input_transition; 11] = [
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
         handler: Some(
-            input_csi_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_csi_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2574,8 +2413,7 @@ static mut input_state_csi_ignore_table: [input_transition; 10] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2583,8 +2421,7 @@ static mut input_state_csi_ignore_table: [input_transition; 10] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2598,8 +2435,7 @@ static mut input_state_csi_ignore_table: [input_transition; 10] = [
         first: 0 as ::core::ffi::c_int,
         last: 0x17 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2607,8 +2443,7 @@ static mut input_state_csi_ignore_table: [input_transition; 10] = [
         first: 0x19 as ::core::ffi::c_int,
         last: 0x19 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2616,8 +2451,7 @@ static mut input_state_csi_ignore_table: [input_transition; 10] = [
         first: 0x1c as ::core::ffi::c_int,
         last: 0x1f as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2651,8 +2485,7 @@ static mut input_state_dcs_enter_table: [input_transition; 14] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2660,8 +2493,7 @@ static mut input_state_dcs_enter_table: [input_transition; 14] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2693,8 +2525,7 @@ static mut input_state_dcs_enter_table: [input_transition; 14] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_dcs_intermediate,
     },
@@ -2724,17 +2555,14 @@ static mut input_state_dcs_enter_table: [input_transition; 14] = [
         first: 0x3c as ::core::ffi::c_int,
         last: 0x3f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_dcs_parameter,
     },
     input_transition {
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_dcs_handler,
     },
     input_transition {
@@ -2755,8 +2583,7 @@ static mut input_state_dcs_parameter_table: [input_transition; 14] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2764,8 +2591,7 @@ static mut input_state_dcs_parameter_table: [input_transition; 14] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2797,8 +2623,7 @@ static mut input_state_dcs_parameter_table: [input_transition; 14] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_dcs_intermediate,
     },
@@ -2833,9 +2658,7 @@ static mut input_state_dcs_parameter_table: [input_transition; 14] = [
     input_transition {
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_dcs_handler,
     },
     input_transition {
@@ -2856,8 +2679,7 @@ static mut input_state_dcs_intermediate_table: [input_transition; 11] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2865,8 +2687,7 @@ static mut input_state_dcs_intermediate_table: [input_transition; 11] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -2898,8 +2719,7 @@ static mut input_state_dcs_intermediate_table: [input_transition; 11] = [
         first: 0x20 as ::core::ffi::c_int,
         last: 0x2f as ::core::ffi::c_int,
         handler: Some(
-            input_intermediate
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_intermediate as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: ::core::ptr::null::<input_state>(),
     },
@@ -2912,9 +2732,7 @@ static mut input_state_dcs_intermediate_table: [input_transition; 11] = [
     input_transition {
         first: 0x40 as ::core::ffi::c_int,
         last: 0x7e as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_dcs_handler,
     },
     input_transition {
@@ -2934,9 +2752,7 @@ static mut input_state_dcs_handler_table: [input_transition; 4] = [
     input_transition {
         first: 0 as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -2948,9 +2764,7 @@ static mut input_state_dcs_handler_table: [input_transition; 4] = [
     input_transition {
         first: 0x1c as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -2964,26 +2778,21 @@ static mut input_state_dcs_escape_table: [input_transition; 4] = [
     input_transition {
         first: 0 as ::core::ffi::c_int,
         last: 0x5b as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_dcs_handler,
     },
     input_transition {
         first: 0x5c as ::core::ffi::c_int,
         last: 0x5c as ::core::ffi::c_int,
         handler: Some(
-            input_dcs_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_dcs_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
     input_transition {
         first: 0x5d as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_dcs_handler,
     },
     input_transition {
@@ -2998,8 +2807,7 @@ static mut input_state_dcs_ignore_table: [input_transition; 8] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3007,8 +2815,7 @@ static mut input_state_dcs_ignore_table: [input_transition; 8] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3054,8 +2861,7 @@ static mut input_state_osc_string_table: [input_transition; 10] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3063,8 +2869,7 @@ static mut input_state_osc_string_table: [input_transition; 10] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3083,9 +2888,7 @@ static mut input_state_osc_string_table: [input_transition; 10] = [
     input_transition {
         first: 0x7 as ::core::ffi::c_int,
         last: 0x7 as ::core::ffi::c_int,
-        handler: Some(
-            input_end_bel as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_end_bel as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: &raw const input_state_ground,
     },
     input_transition {
@@ -3109,9 +2912,7 @@ static mut input_state_osc_string_table: [input_transition; 10] = [
     input_transition {
         first: 0x20 as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -3126,8 +2927,7 @@ static mut input_state_apc_string_table: [input_transition; 8] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3135,8 +2935,7 @@ static mut input_state_apc_string_table: [input_transition; 8] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3167,9 +2966,7 @@ static mut input_state_apc_string_table: [input_transition; 8] = [
     input_transition {
         first: 0x20 as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -3184,8 +2981,7 @@ static mut input_state_rename_string_table: [input_transition; 8] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3193,8 +2989,7 @@ static mut input_state_rename_string_table: [input_transition; 8] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3225,9 +3020,7 @@ static mut input_state_rename_string_table: [input_transition; 8] = [
     input_transition {
         first: 0x20 as ::core::ffi::c_int,
         last: 0xff as ::core::ffi::c_int,
-        handler: Some(
-            input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
-        ),
+        handler: Some(input_input as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int),
         state: ::core::ptr::null::<input_state>(),
     },
     input_transition {
@@ -3242,8 +3035,7 @@ static mut input_state_consume_st_table: [input_transition; 8] = [
         first: 0x18 as ::core::ffi::c_int,
         last: 0x18 as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3251,8 +3043,7 @@ static mut input_state_consume_st_table: [input_transition; 8] = [
         first: 0x1a as ::core::ffi::c_int,
         last: 0x1a as ::core::ffi::c_int,
         handler: Some(
-            input_c0_dispatch
-                as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
+            input_c0_dispatch as unsafe extern "C" fn(*mut input_ctx) -> ::core::ffi::c_int,
         ),
         state: &raw const input_state_ground,
     },
@@ -3312,10 +3103,7 @@ unsafe extern "C" fn input_stop_utf8(mut ictx: *mut input_ctx) {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
     static mut rc: utf8_data = unsafe {
         utf8_data {
-            data: ::core::mem::transmute::<
-                [u8; 32],
-                [u_char; 32],
-            >(
+            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
                 *b"\xEF\xBF\xBD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
             ),
             have: 3 as u_char,
@@ -3358,7 +3146,10 @@ unsafe extern "C" fn input_fire_pane_title_changed(
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         title,
     );
-    events_fire(b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 unsafe extern "C" fn input_ground_timer_callback(
     _fd: ::core::ffi::c_int,
@@ -3510,20 +3301,15 @@ pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
     i = 0 as u_int;
     while i < (*ictx).param_list_len {
         if (*ictx).param_list[i as usize].r#type.0 == C2Rust_Unnamed_33::INPUT_STRING.0 {
-            free(
-                (*ictx).param_list[i as usize].c2rust_unnamed.str
-                    as *mut ::core::ffi::c_void,
-            );
+            free((*ictx).param_list[i as usize].c2rust_unnamed.str as *mut ::core::ffi::c_void);
         }
         i = i.wrapping_add(1);
     }
     ir = (*ictx).requests.tqh_first as *mut input_request;
-    while !ir.is_null()
-        && {
-            ir1 = (*ir).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !ir.is_null() && {
+        ir1 = (*ir).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         input_free_request(ir);
         ir = ir1;
     }
@@ -3535,10 +3321,7 @@ pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
     free(ictx as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_reset(
-    mut ictx: *mut input_ctx,
-    mut clear: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn input_reset(mut ictx: *mut input_ctx, mut clear: ::core::ffi::c_int) {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
     let mut wp: *mut window_pane = (*ictx).wp;
     input_reset_cell(ictx);
@@ -3559,10 +3342,7 @@ pub unsafe extern "C" fn input_reset(
 pub unsafe extern "C" fn input_pending(mut ictx: *mut input_ctx) -> *mut evbuffer {
     return (*ictx).since_ground;
 }
-unsafe extern "C" fn input_set_state(
-    mut ictx: *mut input_ctx,
-    mut itr: *const input_transition,
-) {
+unsafe extern "C" fn input_set_state(mut ictx: *mut input_ctx, mut itr: *const input_transition) {
     if (*(*ictx).state).exit.is_some() {
         (*(*ictx).state).exit.expect("non-null function pointer")(ictx);
     }
@@ -3584,7 +3364,9 @@ unsafe extern "C" fn input_parse(
         let c2rust_fresh13 = off;
         off = off.wrapping_add(1);
         (*ictx).ch = *buf.offset(c2rust_fresh13 as isize) as ::core::ffi::c_int;
-        if (*ictx).state != state || itr.is_null() || (*ictx).ch < (*itr).first
+        if (*ictx).state != state
+            || itr.is_null()
+            || (*ictx).ch < (*itr).first
             || (*ictx).ch > (*itr).last
         {
             itr = (*(*ictx).state).transitions;
@@ -3596,12 +3378,8 @@ unsafe extern "C" fn input_parse(
                 }
                 itr = itr.offset(1);
             }
-            if (*itr).first == -1 as ::core::ffi::c_int
-                || (*itr).last == -1 as ::core::ffi::c_int
-            {
-                fatalx(
-                    b"no transition from state\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+            if (*itr).first == -1 as ::core::ffi::c_int || (*itr).last == -1 as ::core::ffi::c_int {
+                fatalx(b"no transition from state\0".as_ptr() as *const ::core::ffi::c_char);
             }
         }
         state = (*ictx).state as *const input_state;
@@ -3614,8 +3392,7 @@ unsafe extern "C" fn input_parse(
             screen_write_collect_end(sctx);
         }
         if (*itr).handler.is_some()
-            && (*itr).handler.expect("non-null function pointer")(ictx)
-                != 0 as ::core::ffi::c_int
+            && (*itr).handler.expect("non-null function pointer")(ictx) != 0 as ::core::ffi::c_int
         {
             continue;
         }
@@ -3633,9 +3410,7 @@ unsafe extern "C" fn input_parse(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_parse_pane(mut wp: *mut window_pane) {
-    let mut new_data: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
+    let mut new_data: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     let mut new_size: size_t = 0;
     new_data = window_pane_get_new_data(wp, &raw mut (*wp).offset, &raw mut new_size);
     if new_size != 0 as size_t {
@@ -3659,7 +3434,10 @@ pub unsafe extern "C" fn input_parse_buffer(
     window_update_activity((*wp).window);
     if !(*wp).flags & PANE_ACTIVITY != 0 {
         (*wp).flags |= PANE_ACTIVITY;
-        events_fire_pane(b"pane-activity\0".as_ptr() as *const ::core::ffi::c_char, wp);
+        events_fire_pane(
+            b"pane-activity\0".as_ptr() as *const ::core::ffi::c_char,
+            wp,
+        );
     }
     (*wp).flags |= PANE_CHANGED;
     if !(*wp).modes.tqh_first.is_null() {
@@ -3700,24 +3478,15 @@ pub unsafe extern "C" fn input_parse_screen(
     screen_write_stop(sctx);
 }
 unsafe extern "C" fn input_split(mut ictx: *mut input_ctx) -> ::core::ffi::c_int {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ip: *mut input_param = ::core::ptr::null_mut::<input_param>();
     let mut i: u_int = 0;
     i = 0 as u_int;
     while i < (*ictx).param_list_len {
         if (*ictx).param_list[i as usize].r#type.0 == C2Rust_Unnamed_33::INPUT_STRING.0 {
-            free(
-                (*ictx).param_list[i as usize].c2rust_unnamed.str
-                    as *mut ::core::ffi::c_void,
-            );
+            free((*ictx).param_list[i as usize].c2rust_unnamed.str as *mut ::core::ffi::c_void);
         }
         i = i.wrapping_add(1);
     }
@@ -3833,9 +3602,7 @@ unsafe extern "C" fn input_reply(
 ) {
     let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut ap: ::core::ffi::VaList;
-    let mut reply: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut reply: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     xvasprintf(&raw mut reply, fmt, ap.clone());
     if add != 0 && !(*ictx).requests.tqh_first.is_null() {
@@ -3881,18 +3648,18 @@ unsafe extern "C" fn input_print(mut ictx: *mut input_ctx) -> ::core::ffi::c_int
         (*ictx).cell.g1set
     };
     if set == 1 as ::core::ffi::c_int {
-        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
-            | GRID_ATTR_CHARSET) as u_short;
+        (*ictx).cell.cell.attr =
+            ((*ictx).cell.cell.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
     } else {
-        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
-            & !GRID_ATTR_CHARSET) as u_short;
+        (*ictx).cell.cell.attr =
+            ((*ictx).cell.cell.attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
     }
     utf8_set(&raw mut (*ictx).cell.cell.data, (*ictx).ch as u_char);
     screen_write_collect_add(sctx, &raw mut (*ictx).cell.cell);
     utf8_copy(&raw mut (*ictx).last, &raw mut (*ictx).cell.cell.data);
     (*ictx).flags |= INPUT_LAST;
-    (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
-        & !GRID_ATTR_CHARSET) as u_short;
+    (*ictx).cell.cell.attr =
+        ((*ictx).cell.cell.attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
     return 0 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn input_intermediate(mut ictx: *mut input_ctx) -> ::core::ffi::c_int {
@@ -3926,10 +3693,8 @@ unsafe extern "C" fn input_input(mut ictx: *mut input_ctx) -> ::core::ffi::c_int
             (*ictx).flags |= INPUT_DISCARD;
             return 0 as ::core::ffi::c_int;
         }
-        (*ictx).input_buf = xrealloc(
-            (*ictx).input_buf as *mut ::core::ffi::c_void,
-            available,
-        ) as *mut u_char;
+        (*ictx).input_buf =
+            xrealloc((*ictx).input_buf as *mut ::core::ffi::c_void, available) as *mut u_char;
         (*ictx).input_space = available;
     }
     let c2rust_fresh0 = (*ictx).input_len;
@@ -3984,10 +3749,7 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
         0 => {}
         7 => {
             if !wp.is_null() {
-                events_fire_pane(
-                    b"pane-bell\0".as_ptr() as *const ::core::ffi::c_char,
-                    wp,
-                );
+                events_fire_pane(b"pane-bell\0".as_ptr() as *const ::core::ffi::c_char, wp);
                 alerts_queue((*wp).window, WINDOW_BELL);
             }
         }
@@ -4003,8 +3765,8 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
                     if has_content == 0 {
                         grid_get_cell((*s).grid, cx, line, &raw mut gc);
                         if gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-                            || *(&raw mut gc.data.data as *mut u_char)
-                                as ::core::ffi::c_int != ' ' as ::core::ffi::c_int
+                            || *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                                != ' ' as ::core::ffi::c_int
                             || grid_cells_look_equal(&raw mut gc, &raw mut first_gc) == 0
                         {
                             has_content = 1 as ::core::ffi::c_int;
@@ -4013,7 +3775,8 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
                     cx = cx.wrapping_add(1);
                     if *(*s).tabs.offset((cx >> 3 as ::core::ffi::c_int) as isize)
                         as ::core::ffi::c_int
-                        & (1 as ::core::ffi::c_int) << (cx & 0x7 as u_int) != 0
+                        & (1 as ::core::ffi::c_int) << (cx & 0x7 as u_int)
+                        != 0
                     {
                         break;
                     }
@@ -4022,9 +3785,7 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
                     }
                 }
                 width = cx.wrapping_sub((*s).cx);
-                if has_content != 0
-                    || width as usize > ::core::mem::size_of::<[u_char; 32]>()
-                {
+                if has_content != 0 || width as usize > ::core::mem::size_of::<[u_char; 32]>() {
                     (*s).cx = cx;
                 } else {
                     grid_get_cell((*s).grid, (*s).cx, line, &raw mut gc);
@@ -4034,11 +3795,7 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
             }
         }
         10 | 11 | 12 => {
-            screen_write_linefeed(
-                sctx,
-                0 as ::core::ffi::c_int,
-                (*ictx).cell.cell.bg as u_int,
-            );
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
             if (*s).mode & MODE_CRLF != 0 {
                 screen_write_carriagereturn(sctx);
             }
@@ -4078,8 +3835,7 @@ unsafe extern "C" fn input_esc_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
     );
     entry = bsearch(
         ictx as *const ::core::ffi::c_void,
-        &raw const input_esc_table as *const input_table_entry
-            as *const ::core::ffi::c_void,
+        &raw const input_esc_table as *const input_table_entry as *const ::core::ffi::c_void,
         ::core::mem::size_of::<[input_table_entry; 15]>()
             .wrapping_div(::core::mem::size_of::<input_table_entry>()),
         ::core::mem::size_of::<input_table_entry>(),
@@ -4107,27 +3863,22 @@ unsafe extern "C" fn input_esc_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
             screen_write_fullredraw(sctx);
         }
         6 => {
-            screen_write_linefeed(
-                sctx,
-                0 as ::core::ffi::c_int,
-                (*ictx).cell.cell.bg as u_int,
-            );
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
         }
         7 => {
             screen_write_carriagereturn(sctx);
-            screen_write_linefeed(
-                sctx,
-                0 as ::core::ffi::c_int,
-                (*ictx).cell.cell.bg as u_int,
-            );
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
         }
         5 => {
             if (*s).cx < (*(*s).grid).sx {
-                *(*s).tabs.offset(((*s).cx >> 3 as ::core::ffi::c_int) as isize) = (*(*s)
+                *(*s)
+                    .tabs
+                    .offset(((*s).cx >> 3 as ::core::ffi::c_int) as isize) = (*(*s)
                     .tabs
                     .offset(((*s).cx >> 3 as ::core::ffi::c_int) as isize)
                     as ::core::ffi::c_int
-                    | (1 as ::core::ffi::c_int) << ((*s).cx & 0x7 as u_int)) as bitstr_t;
+                    | (1 as ::core::ffi::c_int) << ((*s).cx & 0x7 as u_int))
+                    as bitstr_t;
             }
         }
         8 => {
@@ -4193,8 +3944,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
     }
     entry = bsearch(
         ictx as *const ::core::ffi::c_void,
-        &raw const input_csi_table as *const input_table_entry
-            as *const ::core::ffi::c_void,
+        &raw const input_csi_table as *const input_table_entry as *const ::core::ffi::c_void,
         ::core::mem::size_of::<[input_table_entry; 43]>()
             .wrapping_div(::core::mem::size_of::<input_table_entry>()),
         ::core::mem::size_of::<input_table_entry>(),
@@ -4227,21 +3977,18 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 1 as ::core::ffi::c_int,
             );
             if n != -1 as ::core::ffi::c_int {
-                while cx > 0 as u_int
-                    && {
-                        let c2rust_fresh9 = n;
-                        n -= 1;
-                        c2rust_fresh9 > 0 as ::core::ffi::c_int
-                    }
-                {
+                while cx > 0 as u_int && {
+                    let c2rust_fresh9 = n;
+                    n -= 1;
+                    c2rust_fresh9 > 0 as ::core::ffi::c_int
+                } {
                     loop {
                         cx = cx.wrapping_sub(1);
                         if !(cx > 0 as u_int
-                            && *(*s)
-                                .tabs
-                                .offset((cx >> 3 as ::core::ffi::c_int) as isize)
+                            && *(*s).tabs.offset((cx >> 3 as ::core::ffi::c_int) as isize)
                                 as ::core::ffi::c_int
-                                & (1 as ::core::ffi::c_int) << (cx & 0x7 as u_int) == 0)
+                                & (1 as ::core::ffi::c_int) << (cx & 0x7 as u_int)
+                                == 0)
                         {
                             break;
                         }
@@ -4327,9 +4074,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                     screen_write_mode_clear(sctx, EXTENDED_KEY_MODES);
                     if m == 2 as ::core::ffi::c_int {
                         screen_write_mode_set(sctx, MODE_KEYS_EXTENDED_2);
-                    } else if m == 1 as ::core::ffi::c_int
-                        || ek == 2 as ::core::ffi::c_int
-                    {
+                    } else if m == 1 as ::core::ffi::c_int || ek == 2 as ::core::ffi::c_int {
                         screen_write_mode_set(sctx, MODE_KEYS_EXTENDED);
                     }
                 }
@@ -4840,11 +4585,13 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                         (*ictx).cell.g1set
                     };
                     if set == 1 as ::core::ffi::c_int {
-                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr
-                            as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
+                            | GRID_ATTR_CHARSET)
+                            as u_short;
                     } else {
-                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr
-                            as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
+                            & !GRID_ATTR_CHARSET)
+                            as u_short;
                     }
                     utf8_copy(&raw mut (*ictx).cell.cell.data, &raw mut (*ictx).last);
                     i = 0 as ::core::ffi::c_int;
@@ -4924,15 +4671,14 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 3 => {
                     let mut _name: *mut bitstr_t = (*s).tabs;
                     let mut _start: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-                    let mut _stop: ::core::ffi::c_int = (*(*s).grid)
-                        .sx
-                        .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+                    let mut _stop: ::core::ffi::c_int =
+                        (*(*s).grid).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
                     while _start <= _stop {
                         *_name.offset((_start >> 3 as ::core::ffi::c_int) as isize) = (*_name
                             .offset((_start >> 3 as ::core::ffi::c_int) as isize)
                             as ::core::ffi::c_int
-                            & !((1 as ::core::ffi::c_int)
-                                << (_start & 0x7 as ::core::ffi::c_int))) as bitstr_t;
+                            & !((1 as ::core::ffi::c_int) << (_start & 0x7 as ::core::ffi::c_int)))
+                            as bitstr_t;
                         _start += 1;
                     }
                 }
@@ -4969,11 +4715,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 0 as ::core::ffi::c_int,
             );
             if n != -1 as ::core::ffi::c_int {
-                screen_set_cursor_style(
-                    n as u_int,
-                    &raw mut (*s).cstyle,
-                    &raw mut (*s).mode,
-                );
+                screen_set_cursor_style(n as u_int, &raw mut (*s).cstyle, &raw mut (*s).mode);
                 if n == 0 as ::core::ffi::c_int {
                     screen_write_mode_clear(sctx, MODE_CURSOR_BLINKING_SET);
                 }
@@ -5096,8 +4838,7 @@ unsafe extern "C" fn input_csi_dispatch_rm_private(mut ictx: *mut input_ctx) {
             _ => {
                 log_debug(
                     b"%s: unknown '%c'\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"input_csi_dispatch_rm_private\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"input_csi_dispatch_rm_private\0".as_ptr() as *const ::core::ffi::c_char,
                     (*ictx).ch,
                 );
             }
@@ -5211,8 +4952,7 @@ unsafe extern "C" fn input_csi_dispatch_sm_private(mut ictx: *mut input_ctx) {
             _ => {
                 log_debug(
                     b"%s: unknown '%c'\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"input_csi_dispatch_sm_private\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"input_csi_dispatch_sm_private\0".as_ptr() as *const ::core::ffi::c_char,
                     (*ictx).ch,
                 );
             }
@@ -5364,8 +5104,7 @@ unsafe extern "C" fn input_csi_dispatch_winops(mut ictx: *mut input_ctx) {
                 _ => {
                     log_debug(
                         b"%s: unknown '%c'\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"input_csi_dispatch_winops\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"input_csi_dispatch_winops\0".as_ptr() as *const ::core::ffi::c_char,
                         (*ictx).ch,
                     );
                     break 's_198;
@@ -5383,7 +5122,7 @@ unsafe extern "C" fn input_csi_dispatch_winops(mut ictx: *mut input_ctx) {
             }
         }
         m += 1;
-    };
+    }
 }
 unsafe extern "C" fn input_csi_dispatch_sgr_256_do(
     mut ictx: *mut input_ctx,
@@ -5478,29 +5217,15 @@ unsafe extern "C" fn input_csi_dispatch_sgr_rgb(
         *i = (*i).wrapping_add(3 as u_int);
     }
 }
-unsafe extern "C" fn input_csi_dispatch_sgr_colon(
-    mut ictx: *mut input_ctx,
-    mut i: u_int,
-) {
+unsafe extern "C" fn input_csi_dispatch_sgr_colon(mut ictx: *mut input_ctx, mut i: u_int) {
     let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
-    let mut s: *mut ::core::ffi::c_char = (*ictx)
-        .param_list[i as usize]
-        .c2rust_unnamed
-        .str;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut s: *mut ::core::ffi::c_char = (*ictx).param_list[i as usize].c2rust_unnamed.str;
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: [::core::ffi::c_int; 8] = [0; 8];
     let mut n: u_int = 0;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     n = 0 as u_int;
     while (n as usize)
         < ::core::mem::size_of::<[::core::ffi::c_int; 8]>()
@@ -5561,45 +5286,41 @@ unsafe extern "C" fn input_csi_dispatch_sgr_colon(
         }
         match p[1usize] {
             0 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
             }
             1 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE)
-                    as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE) as u_short;
             }
             2 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_2)
-                    as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_2) as u_short;
             }
             3 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_3)
-                    as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_3) as u_short;
             }
             4 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_4)
-                    as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_4) as u_short;
             }
             5 => {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                    & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_5)
-                    as u_short;
+                (*gc).attr =
+                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_5) as u_short;
             }
             _ => {}
         }
         return;
     }
     if n < 2 as u_int
-        || p[0usize] != 38 as ::core::ffi::c_int && p[0usize] != 48 as ::core::ffi::c_int
+        || p[0usize] != 38 as ::core::ffi::c_int
+            && p[0usize] != 48 as ::core::ffi::c_int
             && p[0usize] != 58 as ::core::ffi::c_int
     {
         return;
@@ -5651,16 +5372,12 @@ unsafe extern "C" fn input_csi_dispatch_sgr(mut ictx: *mut input_ctx) {
         } else {
             n = input_get(ictx, i, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
             if n != -1 as ::core::ffi::c_int {
-                if n == 38 as ::core::ffi::c_int || n == 48 as ::core::ffi::c_int
+                if n == 38 as ::core::ffi::c_int
+                    || n == 48 as ::core::ffi::c_int
                     || n == 58 as ::core::ffi::c_int
                 {
                     i = i.wrapping_add(1);
-                    match input_get(
-                        ictx,
-                        i,
-                        0 as ::core::ffi::c_int,
-                        -1 as ::core::ffi::c_int,
-                    ) {
+                    match input_get(ictx, i, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int) {
                         2 => {
                             input_csi_dispatch_sgr_rgb(ictx, n, &raw mut i);
                         }
@@ -5681,72 +5398,78 @@ unsafe extern "C" fn input_csi_dispatch_sgr(mut ictx: *mut input_ctx) {
                             (*gc).link = link;
                         }
                         1 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_BRIGHT) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_BRIGHT) as u_short;
                         }
                         2 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_DIM) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_DIM) as u_short;
                         }
                         3 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_ITALICS) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_ITALICS) as u_short;
                         }
                         4 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_UNDERSCORE) as u_short;
+                                & !GRID_ATTR_ALL_UNDERSCORE)
+                                as u_short;
+                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE)
+                                as u_short;
                         }
                         5 | 6 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_BLINK) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_BLINK) as u_short;
                         }
                         7 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_REVERSE) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_REVERSE) as u_short;
                         }
                         8 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_HIDDEN) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_HIDDEN) as u_short;
                         }
                         9 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_STRIKETHROUGH) as u_short;
+                                | GRID_ATTR_STRIKETHROUGH)
+                                as u_short;
                         }
                         21 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_UNDERSCORE_2) as u_short;
+                                & !GRID_ATTR_ALL_UNDERSCORE)
+                                as u_short;
+                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_2)
+                                as u_short;
                         }
                         22 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !(GRID_ATTR_BRIGHT | GRID_ATTR_DIM)) as u_short;
+                                & !(GRID_ATTR_BRIGHT | GRID_ATTR_DIM))
+                                as u_short;
                         }
                         23 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ITALICS) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ITALICS) as u_short;
                         }
                         24 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                                & !GRID_ATTR_ALL_UNDERSCORE)
+                                as u_short;
                         }
                         25 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_BLINK) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_BLINK) as u_short;
                         }
                         27 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_REVERSE) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_REVERSE) as u_short;
                         }
                         28 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_HIDDEN) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_HIDDEN) as u_short;
                         }
                         29 => {
                             (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_STRIKETHROUGH) as u_short;
+                                & !GRID_ATTR_STRIKETHROUGH)
+                                as u_short;
                         }
                         30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 => {
                             (*gc).fg = n - 30 as ::core::ffi::c_int;
@@ -5761,12 +5484,12 @@ unsafe extern "C" fn input_csi_dispatch_sgr(mut ictx: *mut input_ctx) {
                             (*gc).bg = 8 as ::core::ffi::c_int;
                         }
                         53 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_OVERLINE) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_OVERLINE) as u_short;
                         }
                         55 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_OVERLINE) as u_short;
+                            (*gc).attr =
+                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_OVERLINE) as u_short;
                         }
                         59 => {
                             (*gc).us = 8 as ::core::ffi::c_int;
@@ -5802,9 +5525,7 @@ unsafe extern "C" fn input_enter_dcs(mut ictx: *mut input_ctx) {
     input_start_ground_timer(ictx);
     (*ictx).flags &= !INPUT_LAST;
 }
-unsafe extern "C" fn input_handle_decrqss(
-    mut ictx: *mut input_ctx,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn input_handle_decrqss(mut ictx: *mut input_ctx) -> ::core::ffi::c_int {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
@@ -5829,8 +5550,8 @@ unsafe extern "C" fn input_handle_decrqss(
             || (*s).cstyle.0 == screen_cursor_style::SCREEN_CURSOR_UNDERLINE.0
             || (*s).cstyle.0 == screen_cursor_style::SCREEN_CURSOR_BAR.0
         {
-            blinking = ((*s).mode & MODE_CURSOR_BLINKING != 0 as ::core::ffi::c_int)
-                as ::core::ffi::c_int;
+            blinking =
+                ((*s).mode & MODE_CURSOR_BLINKING != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
             match (*s).cstyle {
                 screen_cursor_style::SCREEN_CURSOR_BLOCK => {
                     ps = if blinking != 0 {
@@ -5863,10 +5584,9 @@ unsafe extern "C" fn input_handle_decrqss(
             } else {
                 oo = global_w_options;
             }
-            opt_ps = options_get_number(
-                oo,
-                b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char,
-            ) as ::core::ffi::c_int;
+            opt_ps =
+                options_get_number(oo, b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char)
+                    as ::core::ffi::c_int;
             if opt_ps < 0 as ::core::ffi::c_int || opt_ps > 6 as ::core::ffi::c_int {
                 opt_ps = 0 as ::core::ffi::c_int;
             }
@@ -5895,12 +5615,10 @@ unsafe extern "C" fn input_dcs_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
     let mut buf: *mut u_char = (*ictx).input_buf;
     let mut len: size_t = (*ictx).input_len;
-    let prefix: [::core::ffi::c_char; 6] = ::core::mem::transmute::<
-        [u8; 6],
-        [::core::ffi::c_char; 6],
-    >(*b"tmux;\0");
-    let prefixlen: u_int = ::core::mem::size_of::<[::core::ffi::c_char; 6]>()
-        .wrapping_sub(1usize) as u_int;
+    let prefix: [::core::ffi::c_char; 6] =
+        ::core::mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"tmux;\0");
+    let prefixlen: u_int =
+        ::core::mem::size_of::<[::core::ffi::c_char; 6]>().wrapping_sub(1usize) as u_int;
     let mut allow_passthrough: ::core::ffi::c_longlong = 0 as ::core::ffi::c_longlong;
     if wp.is_null() {
         oo = global_w_options;
@@ -6110,10 +5828,7 @@ unsafe extern "C" fn input_exit_apc(mut ictx: *mut input_ctx) {
             1 as ::core::ffi::c_int,
         ) != 0
     {
-        input_fire_pane_title_changed(
-            wp,
-            (*ictx).input_buf as *const ::core::ffi::c_char,
-        );
+        input_fire_pane_title_changed(wp, (*ictx).input_buf as *const ::core::ffi::c_char);
         server_redraw_window_borders((*wp).window);
         server_status_window((*wp).window);
     }
@@ -6282,17 +5997,10 @@ unsafe extern "C" fn input_osc_colour_reply(
         );
     };
 }
-unsafe extern "C" fn input_osc_4(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_long = 0;
     let mut c: ::core::ffi::c_int = 0;
     let mut bad: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -6312,9 +6020,7 @@ unsafe extern "C" fn input_osc_4(
             break;
         } else {
             s = strsep(&raw mut next, b";\0".as_ptr() as *const ::core::ffi::c_char);
-            if strcmp(s, b"?\0".as_ptr() as *const ::core::ffi::c_char)
-                == 0 as ::core::ffi::c_int
-            {
+            if strcmp(s, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
                 c = colour_palette_get(
                     palette,
                     (idx | COLOUR_FLAG_256 as ::core::ffi::c_long) as ::core::ffi::c_int,
@@ -6358,20 +6064,13 @@ unsafe extern "C" fn input_osc_4(
     }
     free(copy as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn input_osc_8(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_8(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut hl: *mut hyperlinks = (*(*ictx).ctx.s).hyperlinks;
     let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
-    let mut start: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut start: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut id: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     start = p;
     '_bad: {
         loop {
@@ -6410,15 +6109,13 @@ unsafe extern "C" fn input_osc_8(
             (*gc).link = hyperlinks_put(hl, uri, id);
             if id.is_null() {
                 log_debug(
-                    b"hyperlink (anonymous) %s = %u\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"hyperlink (anonymous) %s = %u\0".as_ptr() as *const ::core::ffi::c_char,
                     uri,
                     (*gc).link,
                 );
             } else {
                 log_debug(
-                    b"hyperlink (id=%s) %s = %u\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"hyperlink (id=%s) %s = %u\0".as_ptr() as *const ::core::ffi::c_char,
                     id,
                     uri,
                     (*gc).link,
@@ -6442,10 +6139,7 @@ unsafe extern "C" fn input_set_progress_bar(
         server_status_window((*(*ictx).wp).window);
     }
 }
-unsafe extern "C" fn input_osc_9(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_9(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut pb: *const ::core::ffi::c_char = p;
     let mut state: progress_bar_state = progress_bar_state::PROGRESS_BAR_HIDDEN;
     let mut progress: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -6477,8 +6171,7 @@ unsafe extern "C" fn input_osc_9(
             );
             if *pb as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
                 || *pb as ::core::ffi::c_int == ';' as ::core::ffi::c_int
-                    && *pb.offset(1isize) as ::core::ffi::c_int
-                        == '\0' as ::core::ffi::c_int
+                    && *pb.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
             {
                 input_set_progress_bar(ictx, state, -1 as ::core::ffi::c_int);
                 return;
@@ -6508,12 +6201,12 @@ unsafe extern "C" fn input_osc_9(
             }
         }
     }
-    log_debug(b"bad OSC 9;4 %s\0".as_ptr() as *const ::core::ffi::c_char, p);
+    log_debug(
+        b"bad OSC 9;4 %s\0".as_ptr() as *const ::core::ffi::c_char,
+        p,
+    );
 }
-unsafe extern "C" fn input_osc_10(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_10(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut defaults: grid_cell = grid_cell {
         data: utf8_data {
@@ -6530,18 +6223,14 @@ unsafe extern "C" fn input_osc_10(
         link: 0,
     };
     let mut c: ::core::ffi::c_int = 0;
-    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         if wp.is_null() {
             return;
         }
         c = window_pane_get_fg_control_client(wp);
         if c == -1 as ::core::ffi::c_int {
             tty_default_colours(&raw mut defaults, wp, ::core::ptr::null_mut::<u_int>());
-            if defaults.fg == 8 as ::core::ffi::c_int
-                || defaults.fg == 9 as ::core::ffi::c_int
-            {
+            if defaults.fg == 8 as ::core::ffi::c_int || defaults.fg == 9 as ::core::ffi::c_int {
                 c = window_pane_get_fg(wp);
             } else {
                 c = defaults.fg;
@@ -6559,7 +6248,10 @@ unsafe extern "C" fn input_osc_10(
     }
     c = colour_parseX11(p);
     if c == -1 as ::core::ffi::c_int {
-        log_debug(b"bad OSC 10: %s\0".as_ptr() as *const ::core::ffi::c_char, p);
+        log_debug(
+            b"bad OSC 10: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            p,
+        );
         return;
     }
     if !(*ictx).palette.is_null() {
@@ -6570,10 +6262,7 @@ unsafe extern "C" fn input_osc_10(
         screen_write_fullredraw(&raw mut (*ictx).ctx);
     }
 }
-unsafe extern "C" fn input_osc_110(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_110(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     if *p as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         return;
@@ -6586,15 +6275,10 @@ unsafe extern "C" fn input_osc_110(
         screen_write_fullredraw(&raw mut (*ictx).ctx);
     }
 }
-unsafe extern "C" fn input_osc_11(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_11(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut c: ::core::ffi::c_int = 0;
-    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         if wp.is_null() {
             return;
         }
@@ -6611,7 +6295,10 @@ unsafe extern "C" fn input_osc_11(
     }
     c = colour_parseX11(p);
     if c == -1 as ::core::ffi::c_int {
-        log_debug(b"bad OSC 11: %s\0".as_ptr() as *const ::core::ffi::c_char, p);
+        log_debug(
+            b"bad OSC 11: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            p,
+        );
         return;
     }
     if !(*ictx).palette.is_null() {
@@ -6622,10 +6309,7 @@ unsafe extern "C" fn input_osc_11(
         screen_write_fullredraw(&raw mut (*ictx).ctx);
     }
 }
-unsafe extern "C" fn input_osc_111(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_111(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     if *p as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         return;
@@ -6638,15 +6322,10 @@ unsafe extern "C" fn input_osc_111(
         screen_write_fullredraw(&raw mut (*ictx).ctx);
     }
 }
-unsafe extern "C" fn input_osc_12(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_12(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut c: ::core::ffi::c_int = 0;
-    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         if !wp.is_null() {
             c = (*(*ictx).ctx.s).ccolour;
             if c == -1 as ::core::ffi::c_int {
@@ -6665,15 +6344,15 @@ unsafe extern "C" fn input_osc_12(
     }
     c = colour_parseX11(p);
     if c == -1 as ::core::ffi::c_int {
-        log_debug(b"bad OSC 12: %s\0".as_ptr() as *const ::core::ffi::c_char, p);
+        log_debug(
+            b"bad OSC 12: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            p,
+        );
         return;
     }
     screen_set_cursor_colour((*ictx).ctx.s, c);
 }
-unsafe extern "C" fn input_osc_112(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_112(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     if *p as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         screen_set_cursor_colour((*ictx).ctx.s, -1 as ::core::ffi::c_int);
     }
@@ -6682,22 +6361,23 @@ unsafe extern "C" fn input_osc_133_exit_status(
     mut p: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut status: ::core::ffi::c_longlong = 0;
     if *p.offset(1isize) as ::core::ffi::c_int != ';' as ::core::ffi::c_int
         || *p.offset(2isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        || strchr(p.offset(2 as ::core::ffi::c_int as isize), '=' as ::core::ffi::c_int)
-            as *const ::core::ffi::c_char == p.offset(2 as ::core::ffi::c_int as isize)
+        || strchr(
+            p.offset(2 as ::core::ffi::c_int as isize),
+            '=' as ::core::ffi::c_int,
+        ) as *const ::core::ffi::c_char
+            == p.offset(2 as ::core::ffi::c_int as isize)
     {
         return 0 as ::core::ffi::c_int;
     }
-    end = strchr(p.offset(2 as ::core::ffi::c_int as isize), ';' as ::core::ffi::c_int)
-        as *const ::core::ffi::c_char;
+    end = strchr(
+        p.offset(2 as ::core::ffi::c_int as isize),
+        ';' as ::core::ffi::c_int,
+    ) as *const ::core::ffi::c_char;
     if end == p.offset(2 as ::core::ffi::c_int as isize) {
         return 0 as ::core::ffi::c_int;
     }
@@ -6804,10 +6484,7 @@ unsafe extern "C" fn input_fire_command_event(
     }
     events_fire(name, ep);
 }
-unsafe extern "C" fn input_osc_133(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_133(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut s: *mut screen = (*ictx).ctx.s;
     let mut gd: *mut grid = (*s).grid;
@@ -6827,8 +6504,8 @@ unsafe extern "C" fn input_osc_133(
                     ::core::mem::size_of::<osc133_data>(),
                 );
                 (*gl).osc133_data.prompt_col = (*s).cx as u_short;
-                (*gl).flags = ((*gl).flags as ::core::ffi::c_int
-                    | GRID_LINE_START_PROMPT) as u_short;
+                (*gl).flags =
+                    ((*gl).flags as ::core::ffi::c_int | GRID_LINE_START_PROMPT) as u_short;
             }
             if !wp.is_null() {
                 (*wp).last_prompt_time = time(::core::ptr::null_mut::<time_t>());
@@ -6843,31 +6520,29 @@ unsafe extern "C" fn input_osc_133(
                 cp = strstr(p, b";k=s\0".as_ptr() as *const ::core::ffi::c_char)
                     as *const ::core::ffi::c_char;
                 if !cp.is_null()
-                    && (*cp.offset(4isize) as ::core::ffi::c_int
-                        == ';' as ::core::ffi::c_int
-                        || *cp.offset(4isize) as ::core::ffi::c_int
-                            == '\0' as ::core::ffi::c_int)
+                    && (*cp.offset(4isize) as ::core::ffi::c_int == ';' as ::core::ffi::c_int
+                        || *cp.offset(4isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int)
                 {
-                    (*gl).flags = ((*gl).flags as ::core::ffi::c_int
-                        | GRID_LINE_SECOND_PROMPT) as u_short;
+                    (*gl).flags =
+                        ((*gl).flags as ::core::ffi::c_int | GRID_LINE_SECOND_PROMPT) as u_short;
                 } else {
-                    (*gl).flags = ((*gl).flags as ::core::ffi::c_int
-                        | GRID_LINE_START_PROMPT) as u_short;
+                    (*gl).flags =
+                        ((*gl).flags as ::core::ffi::c_int | GRID_LINE_START_PROMPT) as u_short;
                 }
                 (*gl).osc133_data.prompt_col = (*s).cx as u_short;
             }
         }
         66 | 73 => {
             if !gl.is_null() {
-                (*gl).flags = ((*gl).flags as ::core::ffi::c_int
-                    | GRID_LINE_START_COMMAND) as u_short;
+                (*gl).flags =
+                    ((*gl).flags as ::core::ffi::c_int | GRID_LINE_START_COMMAND) as u_short;
                 (*gl).osc133_data.cmd_col = (*s).cx as u_short;
             }
         }
         67 => {
             if !gl.is_null() {
-                (*gl).flags = ((*gl).flags as ::core::ffi::c_int
-                    | GRID_LINE_START_OUTPUT) as u_short;
+                (*gl).flags =
+                    ((*gl).flags as ::core::ffi::c_int | GRID_LINE_START_OUTPUT) as u_short;
                 (*gl).osc133_data.out_start_col = (*s).cx as u_short;
             }
             if !wp.is_null() {
@@ -6893,8 +6568,7 @@ unsafe extern "C" fn input_osc_133(
                 );
             }
             if !gl.is_null() {
-                (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_END_OUTPUT)
-                    as u_short;
+                (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_END_OUTPUT) as u_short;
                 (*gl).osc133_data.out_end_col = (*s).cx as u_short;
                 (*gl).osc133_data.exit_status = status as u_char;
             }
@@ -6902,10 +6576,7 @@ unsafe extern "C" fn input_osc_133(
         _ => {}
     };
 }
-unsafe extern "C" fn input_osc_52_reply(
-    mut ictx: *mut input_ctx,
-    mut clip: ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_52_reply(mut ictx: *mut input_ctx, mut clip: ::core::ffi::c_char) {
     let mut ev: *mut bufferevent = (*ictx).event;
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut state: ::core::ffi::c_int = 0;
@@ -6958,8 +6629,8 @@ unsafe extern "C" fn input_osc_52_parse(
 ) -> ::core::ffi::c_int {
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut len: size_t = 0;
-    let mut allow: *const ::core::ffi::c_char = b"cpqs01234567\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    let mut allow: *const ::core::ffi::c_char =
+        b"cpqs01234567\0".as_ptr() as *const ::core::ffi::c_char;
     let mut i: u_int = 0;
     let mut j: u_int = 0 as u_int;
     if options_get_number(
@@ -7002,9 +6673,7 @@ unsafe extern "C" fn input_osc_52_parse(
         p,
         clip,
     );
-    if strcmp(end, b"?\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    if strcmp(end, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         input_osc_52_reply(ictx, *clip);
         return 0 as ::core::ffi::c_int;
     }
@@ -7024,10 +6693,7 @@ unsafe extern "C" fn input_osc_52_parse(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn input_osc_52(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn input_osc_52(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut ctx: screen_write_ctx = screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
@@ -7091,13 +6757,8 @@ unsafe extern "C" fn input_osc_52(
         );
     };
 }
-unsafe extern "C" fn input_osc_104(
-    mut ictx: *mut input_ctx,
-    mut p: *const ::core::ffi::c_char,
-) {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+unsafe extern "C" fn input_osc_104(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_long = 0;
     let mut bad: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -7134,7 +6795,10 @@ unsafe extern "C" fn input_osc_104(
         }
     }
     if bad != 0 {
-        log_debug(b"bad OSC 104: %s\0".as_ptr() as *const ::core::ffi::c_char, p);
+        log_debug(
+            b"bad OSC 104: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            p,
+        );
     }
     if redraw != 0 {
         screen_write_fullredraw(&raw mut (*ictx).ctx);
@@ -7149,9 +6813,7 @@ pub unsafe extern "C" fn input_reply_clipboard(
     mut end: *const ::core::ffi::c_char,
     mut clip: ::core::ffi::c_char,
 ) {
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut outlen: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if !buf.is_null() && len != 0 as size_t {
         if len
@@ -7179,12 +6841,15 @@ pub unsafe extern "C" fn input_reply_clipboard(
     }
     bufferevent_write(
         bev,
-        b"\x1B]52;\0".as_ptr() as *const ::core::ffi::c_char
-            as *const ::core::ffi::c_void,
+        b"\x1B]52;\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         5 as size_t,
     );
     if clip as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        bufferevent_write(bev, &raw mut clip as *const ::core::ffi::c_void, 1 as size_t);
+        bufferevent_write(
+            bev,
+            &raw mut clip as *const ::core::ffi::c_void,
+            1 as size_t,
+        );
     }
     bufferevent_write(
         bev,
@@ -7217,12 +6882,10 @@ unsafe extern "C" fn input_request_timer_callback(
     let mut ir1: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut t: uint64_t = get_timer();
     ir = (*ictx).requests.tqh_first as *mut input_request;
-    while !ir.is_null()
-        && {
-            ir1 = (*ir).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !ir.is_null() && {
+        ir1 = (*ir).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*ir).t < t.wrapping_sub(INPUT_REQUEST_TIMEOUT as uint64_t) {
             if (*ir).r#type.0 == input_request_type::INPUT_REQUEST_QUEUE.0 {
                 input_send_reply((*ir).ictx, (*ir).data as *const ::core::ffi::c_char);
@@ -7248,8 +6911,7 @@ unsafe extern "C" fn input_make_request(
     mut r#type: input_request_type,
 ) -> *mut input_request {
     let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
-    ir = xcalloc(1 as size_t, ::core::mem::size_of::<input_request>())
-        as *mut input_request;
+    ir = xcalloc(1 as size_t, ::core::mem::size_of::<input_request>()) as *mut input_request;
     (*ir).r#type = r#type;
     (*ir).ictx = ictx as *mut input_ctx;
     (*ir).t = get_timer();
@@ -7269,8 +6931,7 @@ unsafe extern "C" fn input_free_request(mut ir: *mut input_request) {
         if !(*ir).centry.tqe_next.is_null() {
             (*(*ir).centry.tqe_next).centry.tqe_prev = (*ir).centry.tqe_prev;
         } else {
-            (*(*ir).c).input_requests.tqh_last = (*ir).centry.tqe_prev
-                as *mut *mut input_request;
+            (*(*ir).c).input_requests.tqh_last = (*ir).centry.tqe_prev as *mut *mut input_request;
         }
         *(*ir).centry.tqe_prev = (*ir).centry.tqe_next;
     }
@@ -7306,9 +6967,7 @@ unsafe extern "C" fn input_add_request(
                 if !(*r#loop).tty.flags & TTY_STARTED == 0 {
                     if c.is_null() {
                         c = r#loop;
-                    } else if if (*r#loop).activity_time.tv_sec
-                        == (*c).activity_time.tv_sec
-                    {
+                    } else if if (*r#loop).activity_time.tv_sec == (*c).activity_time.tv_sec {
                         ((*r#loop).activity_time.tv_usec > (*c).activity_time.tv_usec)
                             as ::core::ffi::c_int
                     } else {
@@ -7333,8 +6992,7 @@ unsafe extern "C" fn input_add_request(
     (*ir).centry.tqe_next = ::core::ptr::null_mut::<input_request>();
     (*ir).centry.tqe_prev = (*c).input_requests.tqh_last as *mut *mut input_request;
     *(*c).input_requests.tqh_last = ir as *mut input_request;
-    (*c).input_requests.tqh_last = &raw mut (*ir).centry.tqe_next
-        as *mut *mut input_request;
+    (*c).input_requests.tqh_last = &raw mut (*ir).centry.tqe_next as *mut *mut input_request;
     match r#type {
         input_request_type::INPUT_REQUEST_PALETTE => {
             xsnprintf(
@@ -7361,8 +7019,7 @@ unsafe extern "C" fn input_request_palette_reply(
     mut ir: *mut input_request,
     mut data: *mut ::core::ffi::c_void,
 ) {
-    let mut pd: *mut input_request_palette_data = data
-        as *mut input_request_palette_data;
+    let mut pd: *mut input_request_palette_data = data as *mut input_request_palette_data;
     input_osc_colour_reply(
         (*ir).ictx,
         0 as ::core::ffi::c_int,
@@ -7378,12 +7035,9 @@ unsafe extern "C" fn input_request_clipboard_reply(
 ) {
     let mut ictx: *mut input_ctx = (*ir).ictx;
     let mut ev: *mut bufferevent = (*ictx).event;
-    let mut cd: *mut input_request_clipboard_data = data
-        as *mut input_request_clipboard_data;
+    let mut cd: *mut input_request_clipboard_data = data as *mut input_request_clipboard_data;
     let mut state: ::core::ffi::c_int = 0;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     state = options_get_number(
         global_options,
         b"get-clipboard\0".as_ptr() as *const ::core::ffi::c_char,
@@ -7427,16 +7081,13 @@ pub unsafe extern "C" fn input_request_reply(
     let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut ir1: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut found: *mut input_request = ::core::ptr::null_mut::<input_request>();
-    let mut pd: *mut input_request_palette_data = data
-        as *mut input_request_palette_data;
+    let mut pd: *mut input_request_palette_data = data as *mut input_request_palette_data;
     let mut complete: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     ir = (*c).input_requests.tqh_first as *mut input_request;
-    while !ir.is_null()
-        && {
-            ir1 = (*ir).centry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !ir.is_null() && {
+        ir1 = (*ir).centry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*ir).r#type.0 != r#type.0 {
             input_free_request(ir);
         } else if r#type.0 == input_request_type::INPUT_REQUEST_PALETTE.0 {
@@ -7456,12 +7107,10 @@ pub unsafe extern "C" fn input_request_reply(
         return;
     }
     ir = (*(*found).ictx).requests.tqh_first as *mut input_request;
-    while !ir.is_null()
-        && {
-            ir1 = (*ir).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !ir.is_null() && {
+        ir1 = (*ir).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if complete != 0 && (*ir).r#type.0 != input_request_type::INPUT_REQUEST_QUEUE.0 {
             break;
         }
@@ -7484,12 +7133,10 @@ pub unsafe extern "C" fn input_cancel_requests(mut c: *mut client) {
     let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut ir1: *mut input_request = ::core::ptr::null_mut::<input_request>();
     ir = (*c).input_requests.tqh_first as *mut input_request;
-    while !ir.is_null()
-        && {
-            ir1 = (*ir).centry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !ir.is_null() && {
+        ir1 = (*ir).centry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         input_free_request(ir);
         ir = ir1;
     }
@@ -7503,8 +7150,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
             client_theme::THEME_DARK => {
                 log_debug(
                     b"%s: %%%u dark theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"input_report_current_theme\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
                 input_reply(
@@ -7516,8 +7162,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
             client_theme::THEME_LIGHT => {
                 log_debug(
                     b"%s: %%%u light theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"input_report_current_theme\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
                 input_reply(
@@ -7529,8 +7174,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
             client_theme::THEME_UNKNOWN => {
                 log_debug(
                     b"%s: %%%u unknown theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"input_report_current_theme\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
             }

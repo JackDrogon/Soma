@@ -1,6 +1,4 @@
-pub use crate::platform::libc_bindings::{
-    INT_MAX, SHRT_MAX, UINT_MAX, USHRT_MAX, u_int,
-};
+pub use crate::platform::libc_bindings::{INT_MAX, SHRT_MAX, UINT_MAX, USHRT_MAX, u_int};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct C2Rust_Unnamed(pub ::core::ffi::c_ulong);
@@ -2126,8 +2124,7 @@ pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_VI};
 pub const ALERT_ANY: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const ALERT_OTHER: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
 pub const VISUAL_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_BORDER_COLOUR: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const WINDOW_SIZE_LATEST: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -2418,12 +2415,10 @@ pub static mut options_table: [options_table_entry; 273] = [options_table_entry 
     text: ::core::ptr::null::<::core::ffi::c_char>(),
     unit: ::core::ptr::null::<::core::ffi::c_char>(),
 }; 273];
-pub const TMUX_LOCK_CMD: [::core::ffi::c_char; 9] = unsafe {
-    ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"lock -np\0")
-};
-pub const TMUX_TERM: [::core::ffi::c_char; 14] = unsafe {
-    ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"tmux-256color\0")
-};
+pub const TMUX_LOCK_CMD: [::core::ffi::c_char; 9] =
+    unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"lock -np\0") };
+pub const TMUX_TERM: [::core::ffi::c_char; 14] =
+    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"tmux-256color\0") };
 pub const TMUX_MOUSE: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 unsafe extern "C" fn c2rust_run_static_initializers() {
     options_table = [

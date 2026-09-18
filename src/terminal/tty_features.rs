@@ -1,17 +1,16 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -27,9 +26,7 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::{free, strcasecmp, strcmp, strcspn, strlcat, strlen, strsep};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct progress_bar {
@@ -230,12 +227,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -244,9 +239,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -278,38 +272,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -334,20 +296,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -410,8 +358,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -458,9 +404,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -471,9 +416,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -568,8 +511,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -688,8 +629,7 @@ static mut tty_feature_title_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_title: tty_feature = tty_feature {
     name: b"title\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_title_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_title_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_osc7_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -699,8 +639,7 @@ static mut tty_feature_osc7_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_osc7: tty_feature = tty_feature {
     name: b"osc7\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_osc7_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_osc7_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_mouse_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -709,8 +648,7 @@ static mut tty_feature_mouse_capabilities: [*const ::core::ffi::c_char; 2] = [
 ];
 static mut tty_feature_mouse: tty_feature = tty_feature {
     name: b"mouse\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_mouse_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_mouse_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_clipboard_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -724,14 +662,12 @@ static mut tty_feature_clipboard: tty_feature = tty_feature {
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_hyperlinks_capabilities: [*const ::core::ffi::c_char; 2] = [
-    b"Hls=\\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\\E\\\\\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    b"Hls=\\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\\E\\\\\0".as_ptr() as *const ::core::ffi::c_char,
     ::core::ptr::null::<::core::ffi::c_char>(),
 ];
 static mut tty_feature_hyperlinks: tty_feature = tty_feature {
     name: b"hyperlinks\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_hyperlinks_capabilities
-        as *mut *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_hyperlinks_capabilities as *mut *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_rgb_capabilities: [*const ::core::ffi::c_char; 6] = [
@@ -746,8 +682,7 @@ static mut tty_feature_rgb_capabilities: [*const ::core::ffi::c_char; 6] = [
 ];
 static mut tty_feature_rgb: tty_feature = tty_feature {
     name: b"RGB\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_rgb_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_rgb_capabilities as *const *const ::core::ffi::c_char,
     flags: TERM_256COLOURS | TERM_RGBCOLOURS,
 };
 static mut tty_feature_256_capabilities: [*const ::core::ffi::c_char; 4] = [
@@ -760,8 +695,7 @@ static mut tty_feature_256_capabilities: [*const ::core::ffi::c_char; 4] = [
 ];
 static mut tty_feature_256: tty_feature = tty_feature {
     name: b"256\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_256_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_256_capabilities as *const *const ::core::ffi::c_char,
     flags: TERM_256COLOURS,
 };
 static mut tty_feature_overline_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -770,22 +704,20 @@ static mut tty_feature_overline_capabilities: [*const ::core::ffi::c_char; 2] = 
 ];
 static mut tty_feature_overline: tty_feature = tty_feature {
     name: b"overline\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_overline_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_overline_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_usstyle_capabilities: [*const ::core::ffi::c_char; 5] = [
     b"Smulx=\\E[4::%p1%dm\0".as_ptr() as *const ::core::ffi::c_char,
-    b"Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m\0"
-        .as_ptr() as *const ::core::ffi::c_char,
+    b"Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m\0".as_ptr()
+        as *const ::core::ffi::c_char,
     b"Setulc1=\\E[58::5::%p1%dm\0".as_ptr() as *const ::core::ffi::c_char,
     b"ol=\\E[59m\0".as_ptr() as *const ::core::ffi::c_char,
     ::core::ptr::null::<::core::ffi::c_char>(),
 ];
 static mut tty_feature_usstyle: tty_feature = tty_feature {
     name: b"usstyle\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_usstyle_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_usstyle_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_bpaste_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -795,8 +727,7 @@ static mut tty_feature_bpaste_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_bpaste: tty_feature = tty_feature {
     name: b"bpaste\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_bpaste_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_bpaste_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_focus_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -806,8 +737,7 @@ static mut tty_feature_focus_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_focus: tty_feature = tty_feature {
     name: b"focus\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_focus_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_focus_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_cstyle_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -817,8 +747,7 @@ static mut tty_feature_cstyle_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_cstyle: tty_feature = tty_feature {
     name: b"cstyle\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_cstyle_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_cstyle_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_ccolour_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -828,8 +757,7 @@ static mut tty_feature_ccolour_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_ccolour: tty_feature = tty_feature {
     name: b"ccolour\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_ccolour_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_ccolour_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_strikethrough_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -848,8 +776,7 @@ static mut tty_feature_sync_capabilities: [*const ::core::ffi::c_char; 2] = [
 ];
 static mut tty_feature_sync: tty_feature = tty_feature {
     name: b"sync\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_sync_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_sync_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_extkeys_capabilities: [*const ::core::ffi::c_char; 3] = [
@@ -859,8 +786,7 @@ static mut tty_feature_extkeys_capabilities: [*const ::core::ffi::c_char; 3] = [
 ];
 static mut tty_feature_extkeys: tty_feature = tty_feature {
     name: b"extkeys\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_extkeys_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_extkeys_capabilities as *const *const ::core::ffi::c_char,
     flags: 0 as ::core::ffi::c_int,
 };
 static mut tty_feature_margins_capabilities: [*const ::core::ffi::c_char; 5] = [
@@ -872,8 +798,7 @@ static mut tty_feature_margins_capabilities: [*const ::core::ffi::c_char; 5] = [
 ];
 static mut tty_feature_margins: tty_feature = tty_feature {
     name: b"margins\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_margins_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_margins_capabilities as *const *const ::core::ffi::c_char,
     flags: TERM_DECSLRM,
 };
 static mut tty_feature_rectfill_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -882,8 +807,7 @@ static mut tty_feature_rectfill_capabilities: [*const ::core::ffi::c_char; 2] = 
 ];
 static mut tty_feature_rectfill: tty_feature = tty_feature {
     name: b"rectfill\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_rectfill_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_rectfill_capabilities as *const *const ::core::ffi::c_char,
     flags: TERM_DECFRA,
 };
 static mut tty_feature_ignorefkeys_capabilities: [*const ::core::ffi::c_char; 65] = [
@@ -965,8 +889,7 @@ static mut tty_feature_sixel_capabilities: [*const ::core::ffi::c_char; 2] = [
 ];
 static mut tty_feature_sixel: tty_feature = tty_feature {
     name: b"sixel\0".as_ptr() as *const ::core::ffi::c_char,
-    capabilities: &raw const tty_feature_sixel_capabilities
-        as *const *const ::core::ffi::c_char,
+    capabilities: &raw const tty_feature_sixel_capabilities as *const *const ::core::ffi::c_char,
     flags: TERM_SIXEL,
 };
 static mut tty_feature_progressbar_capabilities: [*const ::core::ffi::c_char; 2] = [
@@ -1029,15 +952,9 @@ pub unsafe extern "C" fn tty_parse_features(
     mut disabled: *mut ::core::ffi::c_int,
 ) {
     let mut tf: *const tty_feature = ::core::ptr::null::<tty_feature>();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut r#loop: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut r#loop: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut remove: ::core::ffi::c_int = 0;
     log_debug(
@@ -1052,12 +969,11 @@ pub unsafe extern "C" fn tty_parse_features(
             break;
         }
         remove = (*next as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-            && *next.offset(strlen(next).wrapping_sub(1 as size_t) as isize)
-                as ::core::ffi::c_int == '@' as ::core::ffi::c_int)
-            as ::core::ffi::c_int;
+            && *next.offset(strlen(next).wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                == '@' as ::core::ffi::c_int) as ::core::ffi::c_int;
         if remove != 0 {
-            *next.offset(strlen(next).wrapping_sub(1 as size_t) as isize) = '\0'
-                as ::core::ffi::c_char;
+            *next.offset(strlen(next).wrapping_sub(1 as size_t) as isize) =
+                '\0' as ::core::ffi::c_char;
         }
         i = 0 as u_int;
         while (i as usize)
@@ -1081,8 +997,7 @@ pub unsafe extern "C" fn tty_parse_features(
             break;
         } else if remove != 0 {
             log_debug(
-                b"removing terminal feature: %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"removing terminal feature: %s\0".as_ptr() as *const ::core::ffi::c_char,
                 (*tf).name,
             );
             *enabled &= !((1 as ::core::ffi::c_int) << i);
@@ -1095,8 +1010,7 @@ pub unsafe extern "C" fn tty_parse_features(
             }
             if !*enabled & (1 as ::core::ffi::c_int) << i != 0 {
                 log_debug(
-                    b"adding terminal feature: %s\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"adding terminal feature: %s\0".as_ptr() as *const ::core::ffi::c_char,
                     (*tf).name,
                 );
                 *enabled |= (1 as ::core::ffi::c_int) << i;
@@ -1133,11 +1047,10 @@ pub unsafe extern "C" fn tty_get_features(
         }
         i = i.wrapping_add(1);
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        != '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
-        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] = '\0'
-            as ::core::ffi::c_char;
+        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+            '\0' as ::core::ffi::c_char;
     }
     return &raw mut s as *mut ::core::ffi::c_char;
 }
@@ -1147,18 +1060,13 @@ pub unsafe extern "C" fn tty_feature_present(
     mut name: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut tf: *const tty_feature = ::core::ptr::null::<tty_feature>();
-    let mut capability: *const *const ::core::ffi::c_char = ::core::ptr::null::<
-        *const ::core::ffi::c_char,
-    >();
+    let mut capability: *const *const ::core::ffi::c_char =
+        ::core::ptr::null::<*const ::core::ffi::c_char>();
     let mut i: u_int = 0;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if strcmp(name, b"utf8\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
-        return ((*(*(*term).tty).client).flags & CLIENT_UTF8 as uint64_t
-            != 0 as uint64_t) as ::core::ffi::c_int;
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if strcmp(name, b"utf8\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+        return ((*(*(*term).tty).client).flags & CLIENT_UTF8 as uint64_t != 0 as uint64_t)
+            as ::core::ffi::c_int;
     }
     i = 0 as u_int;
     while (i as usize)
@@ -1175,24 +1083,23 @@ pub unsafe extern "C" fn tty_feature_present(
             i = i.wrapping_add(1);
         }
     }
-    if tf.is_null() || (*tf).capabilities.is_null()
-        || strcmp(name, b"ignorefkeys\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if tf.is_null()
+        || (*tf).capabilities.is_null()
+        || strcmp(
+            name,
+            b"ignorefkeys\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    if (*tf).flags != 0 as ::core::ffi::c_int
-        && (*term).flags & (*tf).flags != (*tf).flags
-    {
+    if (*tf).flags != 0 as ::core::ffi::c_int && (*term).flags & (*tf).flags != (*tf).flags {
         return 0 as ::core::ffi::c_int;
     }
     capability = (*tf).capabilities;
     while !(*capability).is_null() {
         copy = xstrdup(*capability);
-        *copy
-            .offset(
-                strcspn(copy, b"=\0".as_ptr() as *const ::core::ffi::c_char) as isize,
-            ) = '\0' as ::core::ffi::c_char;
+        *copy.offset(strcspn(copy, b"=\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
+            '\0' as ::core::ffi::c_char;
         if tty_term_has_name(term, copy) == 0 {
             free(copy as *mut ::core::ffi::c_void);
             return 0 as ::core::ffi::c_int;
@@ -1203,14 +1110,11 @@ pub unsafe extern "C" fn tty_feature_present(
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_apply_features(
-    mut term: *mut tty_term,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn tty_apply_features(mut term: *mut tty_term) -> ::core::ffi::c_int {
     let mut c: *mut client = (*(*term).tty).client;
     let mut tf: *const tty_feature = ::core::ptr::null::<tty_feature>();
-    let mut capability: *const *const ::core::ffi::c_char = ::core::ptr::null::<
-        *const ::core::ffi::c_char,
-    >();
+    let mut capability: *const *const ::core::ffi::c_char =
+        ::core::ptr::null::<*const ::core::ffi::c_char>();
     let mut feat: ::core::ffi::c_int = 0;
     let mut i: u_int = 0;
     feat = (*c).term_features & !(*c).term_nofeatures;
@@ -1231,16 +1135,14 @@ pub unsafe extern "C" fn tty_apply_features(
         {
             tf = tty_features[i as usize];
             log_debug(
-                b"applying terminal feature: %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"applying terminal feature: %s\0".as_ptr() as *const ::core::ffi::c_char,
                 (*tf).name,
             );
             if !(*tf).capabilities.is_null() {
                 capability = (*tf).capabilities;
                 while !(*capability).is_null() {
                     log_debug(
-                        b"adding capability: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"adding capability: %s\0".as_ptr() as *const ::core::ffi::c_char,
                         *capability,
                     );
                     tty_term_apply(term, *capability, 1 as ::core::ffi::c_int);

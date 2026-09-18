@@ -30,14 +30,8 @@ unsafe extern "C" {
     );
     unsafe fn imsgbuf_init(_: *mut imsgbuf, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_allow_fdpass(imsgbuf: *mut imsgbuf);
-    unsafe fn imsgbuf_read_event(
-        _: *mut imsgbuf,
-        _: *const event,
-    ) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_write_event(
-        _: *mut imsgbuf,
-        _: *const event,
-    ) -> ::core::ffi::c_int;
+    unsafe fn imsgbuf_read_event(_: *mut imsgbuf, _: *const event) -> ::core::ffi::c_int;
+    unsafe fn imsgbuf_write_event(_: *mut imsgbuf, _: *const event) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_flush(_: *mut imsgbuf) -> ::core::ffi::c_int;
     unsafe fn imsgbuf_clear(_: *mut imsgbuf);
     unsafe fn imsgbuf_queuelen(_: *mut imsgbuf) -> uint32_t;
@@ -61,18 +55,17 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
 }
+pub use crate::platform::libc_bindings::{
+    __sighandler_t, __sigset_t, __socket_type, AF_UNIX, PF_UNSPEC, SA_RESTART, SIG_DFL,
+    SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN,
+    SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, gid_t, pid_t, sigaction,
+    sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, timeval, uid_t, uint32_t, utsname,
+};
 use crate::platform::libc_bindings::{
     close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
     setproctitle, sigemptyset, sigprocmask, socketpair, uname,
 };
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::platform::libc_bindings::{
-    __sighandler_t, __sigset_t, gid_t, pid_t, sigaction,
-    sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, timeval,
-    AF_UNIX, PF_UNSPEC, SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGPIPE,
-    SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, SIG_DFL, SIGINT,
-    SIG_SETMASK, __socket_type, uid_t, uint32_t, utsname,
-};
 pub use crate::runtime::event;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -100,7 +93,6 @@ pub struct imsgbuf {
     pub fd: ::core::ffi::c_int,
     pub flags: ::core::ffi::c_int,
 }
-
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -158,9 +150,7 @@ pub struct tmuxpeer {
     pub uid: uid_t,
     pub gid: gid_t,
     pub flags: ::core::ffi::c_int,
-    pub dispatchcb: Option<
-        unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> (),
-    >,
+    pub dispatchcb: Option<unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()>,
     pub arg: *mut ::core::ffi::c_void,
     pub entry: C2Rust_Unnamed_20,
 }
@@ -218,26 +208,21 @@ unsafe extern "C" fn proc_event_cb(
         buf: ::core::ptr::null_mut::<imsg_ibuf>(),
     };
     if (*peer).flags & PEER_BAD == 0 && events as ::core::ffi::c_int & EV_READ != 0 {
-        let read_result = imsgbuf_read_event(
-            &raw mut (*peer).ibuf,
-            &raw const (*peer).event,
-        );
+        let read_result = imsgbuf_read_event(&raw mut (*peer).ibuf, &raw const (*peer).event);
         if read_result != 1 as ::core::ffi::c_int {
-            (*peer)
-                .dispatchcb
-                .expect(
-                    "non-null function pointer",
-                )(::core::ptr::null_mut::<imsg>(), (*peer).arg);
+            (*peer).dispatchcb.expect("non-null function pointer")(
+                ::core::ptr::null_mut::<imsg>(),
+                (*peer).arg,
+            );
             return;
         }
         loop {
             n = imsgbuf_get(&raw mut (*peer).ibuf, &raw mut imsg);
             if n == -1 as ::core::ffi::c_int {
-                (*peer)
-                    .dispatchcb
-                    .expect(
-                        "non-null function pointer",
-                    )(::core::ptr::null_mut::<imsg>(), (*peer).arg);
+                (*peer).dispatchcb.expect("non-null function pointer")(
+                    ::core::ptr::null_mut::<imsg>(),
+                    (*peer).arg,
+                );
                 return;
             }
             if n == 0 as ::core::ffi::c_int {
@@ -252,35 +237,26 @@ unsafe extern "C" fn proc_event_cb(
                 imsg_free(&raw mut imsg);
                 break;
             } else {
-                (*peer)
-                    .dispatchcb
-                    .expect("non-null function pointer")(&raw mut imsg, (*peer).arg);
+                (*peer).dispatchcb.expect("non-null function pointer")(&raw mut imsg, (*peer).arg);
                 imsg_free(&raw mut imsg);
             }
         }
     }
     if events as ::core::ffi::c_int & EV_WRITE != 0 {
-        let write_result = imsgbuf_write_event(
-            &raw mut (*peer).ibuf,
-            &raw const (*peer).event,
-        );
+        let write_result = imsgbuf_write_event(&raw mut (*peer).ibuf, &raw const (*peer).event);
         if write_result == -1 as ::core::ffi::c_int {
-            (*peer)
-                .dispatchcb
-                .expect(
-                    "non-null function pointer",
-                )(::core::ptr::null_mut::<imsg>(), (*peer).arg);
+            (*peer).dispatchcb.expect("non-null function pointer")(
+                ::core::ptr::null_mut::<imsg>(),
+                (*peer).arg,
+            );
             return;
         }
     }
-    if (*peer).flags & PEER_BAD != 0
-        && imsgbuf_queuelen(&raw mut (*peer).ibuf) == 0 as uint32_t
-    {
-        (*peer)
-            .dispatchcb
-            .expect(
-                "non-null function pointer",
-            )(::core::ptr::null_mut::<imsg>(), (*peer).arg);
+    if (*peer).flags & PEER_BAD != 0 && imsgbuf_queuelen(&raw mut (*peer).ibuf) == 0 as uint32_t {
+        (*peer).dispatchcb.expect("non-null function pointer")(
+            ::core::ptr::null_mut::<imsg>(),
+            (*peer).arg,
+        );
         return;
     }
     proc_update_event(peer);
@@ -358,8 +334,7 @@ pub unsafe extern "C" fn proc_send(
     }
     let queue_was_empty = imsgbuf_queuelen(ibuf) == 0;
     log_debug(
-        b"sending message %d to peer %p (%zu bytes)\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"sending message %d to peer %p (%zu bytes)\0".as_ptr() as *const ::core::ffi::c_char,
         r#type.0,
         peer,
         len,
@@ -378,16 +353,18 @@ pub unsafe extern "C" fn proc_send(
     }
     // Reuse existing write interest, but preserve recovery from a failed event_add.
     if queue_was_empty
-        || event_pending(&raw const (*peer).event, EV_WRITE as ::core::ffi::c_short, ::core::ptr::null_mut()) == 0
+        || event_pending(
+            &raw const (*peer).event,
+            EV_WRITE as ::core::ffi::c_short,
+            ::core::ptr::null_mut(),
+        ) == 0
     {
         proc_update_event(peer);
     }
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_start(
-    mut name: *const ::core::ffi::c_char,
-) -> *mut tmuxproc {
+pub unsafe extern "C" fn proc_start(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
     let mut u: utsname = utsname {
         sysname: [0; 65],
         nodename: [0; 65],
@@ -397,7 +374,11 @@ pub unsafe extern "C" fn proc_start(
         domainname: [0; 65],
     };
     log_open(name);
-    setproctitle(b"%s (%s)\0".as_ptr() as *const ::core::ffi::c_char, name, socket_path);
+    setproctitle(
+        b"%s (%s)\0".as_ptr() as *const ::core::ffi::c_char,
+        name,
+        socket_path,
+    );
     if uname(&raw mut u) < 0 as ::core::ffi::c_int {
         memset(
             &raw mut u as *mut ::core::ffi::c_void,
@@ -420,14 +401,10 @@ pub unsafe extern "C" fn proc_start(
         &raw mut u.release as *mut ::core::ffi::c_char,
         &raw mut u.version as *mut ::core::ffi::c_char,
     );
-    log_debug(
-        b"using Rust terminfo\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    log_debug(b"using Rust terminfo\0".as_ptr() as *const ::core::ffi::c_char);
     return proc_prepare(name);
 }
-unsafe fn proc_prepare(
-    mut name: *const ::core::ffi::c_char,
-) -> *mut tmuxproc {
+unsafe fn proc_prepare(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
     let mut tp: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
     tp = xcalloc(1 as size_t, ::core::mem::size_of::<tmuxproc>()) as *mut tmuxproc;
     (*tp).name = xstrdup(name);
@@ -456,7 +433,10 @@ pub unsafe extern "C" fn proc_loop(
     mut tp: *mut tmuxproc,
     mut loopcb: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>,
 ) {
-    log_debug(b"%s loop enter\0".as_ptr() as *const ::core::ffi::c_char, (*tp).name);
+    log_debug(
+        b"%s loop enter\0".as_ptr() as *const ::core::ffi::c_char,
+        (*tp).name,
+    );
     loop {
         event_loop(EVLOOP_ONCE);
         if !((*tp).exit == 0
@@ -465,7 +445,10 @@ pub unsafe extern "C" fn proc_loop(
             break;
         }
     }
-    log_debug(b"%s loop exit\0".as_ptr() as *const ::core::ffi::c_char, (*tp).name);
+    log_debug(
+        b"%s loop exit\0".as_ptr() as *const ::core::ffi::c_char,
+        (*tp).name,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_exit(mut tp: *mut tmuxproc) {
@@ -482,10 +465,7 @@ pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[
     SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
 ];
 
-pub(crate) unsafe fn reset_signal_dispositions(
-    signals: &[::core::ffi::c_int],
-    action: &sigaction,
-) {
+pub(crate) unsafe fn reset_signal_dispositions(signals: &[::core::ffi::c_int], action: &sigaction) {
     let mut signal = signals.as_ptr();
     let end = signal.add(signals.len());
     while signal != end {
@@ -507,9 +487,7 @@ pub unsafe extern "C" fn proc_prepare_signals(
     mut signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
 ) {
     let mut sa: sigaction = sigaction {
-        __sigaction_handler: C2Rust_Unnamed_9 {
-            sa_handler: None,
-        },
+        __sigaction_handler: C2Rust_Unnamed_9 { sa_handler: None },
         sa_mask: __sigset_t { __val: [0; 16] },
         sa_flags: 0,
         sa_restorer: None,
@@ -522,10 +500,8 @@ pub unsafe extern "C" fn proc_prepare_signals(
     );
     sigemptyset(&raw mut sa.sa_mask);
     sa.sa_flags = SA_RESTART;
-    sa.__sigaction_handler.sa_handler = ::core::mem::transmute::<
-        intptr_t,
-        __sighandler_t,
-    >(1 as ::core::ffi::c_int as intptr_t);
+    sa.__sigaction_handler.sa_handler =
+        ::core::mem::transmute::<intptr_t, __sighandler_t>(1 as ::core::ffi::c_int as intptr_t);
     sigaction(SIGPIPE, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
     sigaction(SIGTSTP, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
     sigaction(SIGTTIN, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
@@ -661,9 +637,7 @@ pub unsafe extern "C" fn proc_clear_signals(
     mut defaults: ::core::ffi::c_int,
 ) {
     let mut sa: sigaction = sigaction {
-        __sigaction_handler: C2Rust_Unnamed_9 {
-            sa_handler: None,
-        },
+        __sigaction_handler: C2Rust_Unnamed_9 { sa_handler: None },
         sa_mask: __sigset_t { __val: [0; 16] },
         sa_flags: 0,
         sa_restorer: None,
@@ -693,9 +667,7 @@ pub unsafe extern "C" fn proc_clear_signals(
 pub unsafe extern "C" fn proc_add_peer(
     mut tp: *mut tmuxproc,
     mut fd: ::core::ffi::c_int,
-    mut dispatchcb: Option<
-        unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> (),
-    >,
+    mut dispatchcb: Option<unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()>,
     mut arg: *mut ::core::ffi::c_void,
 ) -> *mut tmuxpeer {
     let mut peer: *mut tmuxpeer = ::core::ptr::null_mut::<tmuxpeer>();
@@ -721,9 +693,7 @@ pub unsafe extern "C" fn proc_add_peer(
         ),
         peer as *mut ::core::ffi::c_void,
     );
-    if getpeereid(fd, &raw mut (*peer).uid, &raw mut (*peer).gid)
-        != 0 as ::core::ffi::c_int
-    {
+    if getpeereid(fd, &raw mut (*peer).uid, &raw mut (*peer).gid) != 0 as ::core::ffi::c_int {
         (*peer).uid = -1 as ::core::ffi::c_int as uid_t;
         (*peer).gid = -1 as ::core::ffi::c_int as gid_t;
     }
@@ -748,7 +718,10 @@ pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
         (*(*peer).parent).peers.tqh_last = (*peer).entry.tqe_prev as *mut *mut tmuxpeer;
     }
     *(*peer).entry.tqe_prev = (*peer).entry.tqe_next;
-    log_debug(b"remove peer %p\0".as_ptr() as *const ::core::ffi::c_char, peer);
+    log_debug(
+        b"remove peer %p\0".as_ptr() as *const ::core::ffi::c_char,
+        peer,
+    );
     event_release(&raw mut (*peer).event);
     imsgbuf_clear(&raw mut (*peer).ibuf);
     close((*peer).ibuf.fd);
@@ -787,9 +760,7 @@ pub unsafe extern "C" fn proc_fork_and_daemon(mut fd: *mut ::core::ffi::c_int) -
         0 => {
             close(pair[0usize]);
             *fd = pair[1usize];
-            if daemon(1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int)
-                != 0 as ::core::ffi::c_int
-            {
+            if daemon(1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int {
                 fatal(b"daemon failed\0".as_ptr() as *const ::core::ffi::c_char);
             }
             return 0 as pid_t;

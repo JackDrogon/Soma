@@ -1,22 +1,21 @@
-use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -61,11 +60,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn screen_write_putc(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_char,
-    );
+    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
     unsafe fn screen_write_cursormove(
         _: *mut screen_write_ctx,
         _: ::core::ffi::c_int,
@@ -84,12 +79,12 @@ unsafe extern "C" {
         _: *mut format_tree,
     );
 }
+pub use crate::platform::libc_bindings::{
+    __suseconds_t, __syscall_slong_t, __time_t, CLOCK_REALTIME, size_t, time_t, timespec, timeval,
+    tm, u_char, u_int, u_short,
+};
 use crate::platform::libc_bindings::{
     clock_gettime, free, gmtime_r, localtime, memcpy, strftime, strlcat, strlen, time,
-};
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __syscall_slong_t, __time_t, size_t, time_t,
-    CLOCK_REALTIME, timespec, timeval, tm, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -180,12 +175,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -194,9 +187,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -339,38 +331,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -395,20 +355,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -471,8 +417,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -519,9 +463,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -532,9 +475,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -630,8 +571,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -722,9 +661,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_ctx {
@@ -781,9 +719,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -811,8 +748,7 @@ pub static mut window_clock_mode: window_mode = window_mode {
     ),
     free: Some(window_clock_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
     resize: Some(
-        window_clock_resize
-            as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
+        window_clock_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
     ),
     update: None,
     style_changed: None,
@@ -1354,19 +1290,22 @@ pub static mut window_clock_table: [[[::core::ffi::c_char; 5]; 5]; 14] = [
     ],
 ];
 unsafe extern "C" fn window_clock_start_timer(mut wme: *mut window_mode_entry) {
-    let mut data: *mut window_clock_mode_data = (*wme).data
-        as *mut window_clock_mode_data;
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
-    let mut ts: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut ts: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     let mut delay: ::core::ffi::c_long = 0;
     clock_gettime(CLOCK_REALTIME, &raw mut ts);
     delay = (1000000 as __syscall_slong_t - ts.tv_nsec / 1000 as __syscall_slong_t)
         as ::core::ffi::c_long;
     tv.tv_sec = (delay / 1000000 as ::core::ffi::c_long) as __time_t;
     tv.tv_usec = (delay % 1000000 as ::core::ffi::c_long) as __suseconds_t;
-    if tv.tv_sec < 0 as __time_t
-        || tv.tv_sec == 0 as __time_t && tv.tv_usec <= 0 as __suseconds_t
-    {
+    if tv.tv_sec < 0 as __time_t || tv.tv_sec == 0 as __time_t && tv.tv_usec <= 0 as __suseconds_t {
         tv.tv_sec = 1 as __time_t;
         tv.tv_usec = 0 as __suseconds_t;
     }
@@ -1379,8 +1318,7 @@ unsafe extern "C" fn window_clock_timer_callback(
 ) {
     let mut wme: *mut window_mode_entry = arg as *mut window_mode_entry;
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_clock_mode_data = (*wme).data
-        as *mut window_clock_mode_data;
+    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
     let mut now: tm = tm {
         tm_sec: 0,
         tm_min: 0,
@@ -1426,12 +1364,12 @@ unsafe extern "C" fn window_clock_init(
     _args: *mut args,
 ) -> *mut screen {
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_clock_mode_data = ::core::ptr::null_mut::<
-        window_clock_mode_data,
-    >();
+    let mut data: *mut window_clock_mode_data = ::core::ptr::null_mut::<window_clock_mode_data>();
     let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
-    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_clock_mode_data>())
-        as *mut window_clock_mode_data;
+    data = xcalloc(
+        1 as size_t,
+        ::core::mem::size_of::<window_clock_mode_data>(),
+    ) as *mut window_clock_mode_data;
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).tim = time(::core::ptr::null_mut::<time_t>());
     event_set(
@@ -1456,8 +1394,7 @@ unsafe extern "C" fn window_clock_init(
     return s;
 }
 unsafe extern "C" fn window_clock_free(mut wme: *mut window_mode_entry) {
-    let mut data: *mut window_clock_mode_data = (*wme).data
-        as *mut window_clock_mode_data;
+    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
     event_release(&raw mut (*data).timer);
     screen_free(&raw mut (*data).screen);
     free(data as *mut ::core::ffi::c_void);
@@ -1467,8 +1404,7 @@ unsafe extern "C" fn window_clock_resize(
     mut sx: u_int,
     mut sy: u_int,
 ) {
-    let mut data: *mut window_clock_mode_data = (*wme).data
-        as *mut window_clock_mode_data;
+    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
     let mut s: *mut screen = &raw mut (*data).screen;
     screen_resize(s, sx, sy, 0 as ::core::ffi::c_int);
     window_clock_draw_screen(wme);
@@ -1486,8 +1422,7 @@ unsafe extern "C" fn window_clock_key(
 unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut w: *mut window = (*wp).window;
-    let mut data: *mut window_clock_mode_data = (*wme).data
-        as *mut window_clock_mode_data;
+    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
     let mut ctx: screen_write_ctx = screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
         s: ::core::ptr::null_mut::<screen>(),
@@ -1517,9 +1452,7 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
     };
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut tim: [::core::ffi::c_char; 64] = [0; 64];
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut t: time_t = 0;
     let mut tm: *mut tm = ::core::ptr::null_mut::<tm>();
     let mut i: u_int = 0;
@@ -1601,11 +1534,9 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         if (*(*s).grid).sx as size_t >= strlen(&raw mut tim as *mut ::core::ffi::c_char)
             && (*(*s).grid).sy != 0 as u_int
         {
-            x = ((*(*s).grid).sx.wrapping_div(2 as u_int) as size_t)
-                .wrapping_sub(
-                    strlen(&raw mut tim as *mut ::core::ffi::c_char)
-                        .wrapping_div(2 as size_t),
-                ) as u_int;
+            x = ((*(*s).grid).sx.wrapping_div(2 as u_int) as size_t).wrapping_sub(
+                strlen(&raw mut tim as *mut ::core::ffi::c_char).wrapping_div(2 as size_t),
+            ) as u_int;
             y = (*(*s).grid).sy.wrapping_div(2 as u_int);
             screen_write_cursormove(
                 &raw mut ctx,
@@ -1631,10 +1562,12 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         return;
     }
     x = ((*(*s).grid).sx.wrapping_div(2 as u_int) as size_t)
-        .wrapping_sub(
-            (3 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char)),
-        ) as u_int;
-    y = (*(*s).grid).sy.wrapping_div(2 as u_int).wrapping_sub(3 as u_int);
+        .wrapping_sub((3 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char)))
+        as u_int;
+    y = (*(*s).grid)
+        .sy
+        .wrapping_div(2 as u_int)
+        .wrapping_sub(3 as u_int);
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,

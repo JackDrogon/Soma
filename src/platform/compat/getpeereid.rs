@@ -1,15 +1,16 @@
 use crate::platform::libc_bindings::getsockopt;
-pub use crate::platform::libc_bindings::{
-    gid_t, socklen_t, ucred, uid_t,
-    SOL_SOCKET, SO_PEERCRED,
-};
+pub use crate::platform::libc_bindings::{SO_PEERCRED, SOL_SOCKET, gid_t, socklen_t, ucred, uid_t};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getpeereid(
     mut s: ::core::ffi::c_int,
     mut uid: *mut uid_t,
     mut gid: *mut gid_t,
 ) -> ::core::ffi::c_int {
-    let mut uc: ucred = ucred { pid: 0, uid: 0, gid: 0 };
+    let mut uc: ucred = ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut len: socklen_t = ::core::mem::size_of::<ucred>() as socklen_t;
     if getsockopt(
         s,

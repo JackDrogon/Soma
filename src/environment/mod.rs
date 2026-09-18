@@ -1,21 +1,21 @@
-use crate::platform::libc_bindings::{environ, fnmatch, free, getpid, setenv, vasprintf};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{environ, fnmatch, free, getpid, setenv, vasprintf};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
 pub use crate::config::options::options_entry;
 
@@ -34,10 +34,7 @@ unsafe extern "C" {
     static mut global_environ: *mut environ;
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
     unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
@@ -47,10 +44,7 @@ unsafe extern "C" {
     ) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::platform::libc_bindings::{
-    size_t,
-    timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -140,12 +134,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -154,9 +146,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -299,8 +290,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
 /// Private environment storage. Cross-module code only holds `*mut environ`.
 struct EnvironInner {
     entries: BTreeMap<CString, Entry>,
@@ -315,32 +304,6 @@ struct Entry {
 unsafe fn environ_inner<'a>(env: *mut environ) -> &'a mut EnvironInner {
     &mut *(env as *mut EnvironInner)
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -366,20 +329,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -442,8 +391,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -490,9 +437,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -503,9 +449,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -600,8 +544,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -810,10 +752,7 @@ pub unsafe extern "C" fn environ_set(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_clear(
-    env: *mut environ,
-    name: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn environ_clear(env: *mut environ, name: *const ::core::ffi::c_char) {
     let name = CStr::from_ptr(name);
     if let Some(entry) = environ_inner(env).entries.get_mut(name) {
         entry.value = None;
@@ -848,10 +787,7 @@ pub unsafe extern "C" fn environ_put(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_unset(
-    env: *mut environ,
-    name: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn environ_unset(env: *mut environ, name: *const ::core::ffi::c_char) {
     environ_inner(env).entries.remove(CStr::from_ptr(name));
 }
 
@@ -871,10 +807,7 @@ pub(crate) unsafe fn set_value(
     );
 }
 
-pub(crate) unsafe fn clear_value(
-    env: *mut environ,
-    name: *const ::core::ffi::c_char,
-) {
+pub(crate) unsafe fn clear_value(env: *mut environ, name: *const ::core::ffi::c_char) {
     environ_clear(env, name);
 }
 
@@ -882,11 +815,7 @@ pub(crate) unsafe fn remove(env: *mut environ, name: *const ::core::ffi::c_char)
     environ_unset(env, name);
 }
 
-pub(crate) unsafe fn put(
-    env: *mut environ,
-    variable: *const ::core::ffi::c_char,
-    hidden: bool,
-) {
+pub(crate) unsafe fn put(env: *mut environ, variable: *const ::core::ffi::c_char, hidden: bool) {
     let flags = if hidden { ENVIRON_HIDDEN } else { 0 };
     environ_put(env, variable, flags);
 }
@@ -915,10 +844,7 @@ pub(crate) unsafe fn find_entry(
         .map(|(name, entry)| entry_view(name, entry))
 }
 
-pub(crate) unsafe fn visit_entries(
-    env: *mut environ,
-    mut visit: impl FnMut(EnvironmentEntryView),
-) {
+pub(crate) unsafe fn visit_entries(env: *mut environ, mut visit: impl FnMut(EnvironmentEntryView)) {
     for (name, entry) in &environ_inner(env).entries {
         visit(entry_view(name, entry));
     }
@@ -931,16 +857,15 @@ pub(crate) unsafe fn snapshot(env: *mut environ) -> Vec<EnvironmentEntryView> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_update(
-    oo: *mut options,
-    src: *mut environ,
-    dst: *mut environ,
-) {
+pub unsafe extern "C" fn environ_update(oo: *mut options, src: *mut environ, dst: *mut environ) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut found: ::core::ffi::c_int = 0;
-    o = options_get(oo, b"update-environment\0".as_ptr() as *const ::core::ffi::c_char);
+    o = options_get(
+        oo,
+        b"update-environment\0".as_ptr() as *const ::core::ffi::c_char,
+    );
     if o.is_null() {
         return;
     }
@@ -973,8 +898,10 @@ pub unsafe extern "C" fn environ_update(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn environ_push(env: *mut environ) {
-    environ = xcalloc(1 as size_t, ::core::mem::size_of::<*mut ::core::ffi::c_char>())
-        as *mut *mut ::core::ffi::c_char;
+    environ = xcalloc(
+        1 as size_t,
+        ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
+    ) as *mut *mut ::core::ffi::c_char;
     for (name, entry) in &environ_inner(env).entries {
         if let Some(value) = &entry.value {
             if !name.as_bytes().is_empty() && entry.flags & ENVIRON_HIDDEN == 0 {
@@ -990,9 +917,7 @@ pub unsafe extern "C" fn environ_log(
     mut c2rust_args: ...
 ) {
     let mut ap: ::core::ffi::VaList;
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     vasprintf(&raw mut prefix, fmt, ap.clone());
     for (name, entry) in &environ_inner(env).entries {
@@ -1015,9 +940,7 @@ pub unsafe extern "C" fn environ_for_session(
     mut no_TERM: ::core::ffi::c_int,
 ) -> *mut environ {
     let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut idx: ::core::ffi::c_int = 0;
     env = environ_create() as *mut environ;
     environ_copy(global_environ, env);
@@ -1123,12 +1046,36 @@ mod rust_api_tests {
         unsafe {
             let source = environ_create();
             let destination = environ_create();
-            environ_set(source, c"VALUE".as_ptr(), 1, c"%s".as_ptr(), c"old".as_ptr());
-            environ_set(source, c"VALUE".as_ptr(), 0x2345, c"%s".as_ptr(), c"new".as_ptr());
-            environ_set(source, c"KEEP_FLAGS".as_ptr(), 0x55, c"%s".as_ptr(), c"source".as_ptr());
+            environ_set(
+                source,
+                c"VALUE".as_ptr(),
+                1,
+                c"%s".as_ptr(),
+                c"old".as_ptr(),
+            );
+            environ_set(
+                source,
+                c"VALUE".as_ptr(),
+                0x2345,
+                c"%s".as_ptr(),
+                c"new".as_ptr(),
+            );
+            environ_set(
+                source,
+                c"KEEP_FLAGS".as_ptr(),
+                0x55,
+                c"%s".as_ptr(),
+                c"source".as_ptr(),
+            );
             environ_clear(source, c"KEEP_FLAGS".as_ptr());
             environ_clear(source, c"NEW_CLEAR".as_ptr());
-            environ_set(destination, c"KEEP_FLAGS".as_ptr(), 0x77, c"%s".as_ptr(), c"destination".as_ptr());
+            environ_set(
+                destination,
+                c"KEEP_FLAGS".as_ptr(),
+                0x77,
+                c"%s".as_ptr(),
+                c"destination".as_ptr(),
+            );
 
             environ_copy(source, destination);
 

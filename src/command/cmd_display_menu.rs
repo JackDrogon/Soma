@@ -1,27 +1,27 @@
-use crate::environment::{environ, environ_create, environ_free, environ_put};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::environment::{environ, environ_create, environ_free, environ_put};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
-pub use crate::ui::menu::{box_lines, menu, menu_item};
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
+pub use crate::ui::menu::{box_lines, menu, menu_item};
 
 pub use crate::config::options::options_entry;
 
+pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::{args_parse, args_parse_type};
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -43,10 +43,7 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn format_create_from_target(_: *mut cmdq_item) -> *mut format_tree;
     unsafe fn options_table_entry(_: *mut options_entry) -> *const options_table_entry;
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_get_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -106,10 +103,7 @@ unsafe extern "C" {
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
     unsafe fn server_client_clear_overlay(_: *mut client);
-    unsafe fn server_client_get_cwd(
-        _: *mut client,
-        _: *mut session,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn status_at_line(_: *mut client) -> ::core::ffi::c_int;
     unsafe fn status_line_size(_: *mut client) -> u_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
@@ -169,11 +163,10 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
 }
-use crate::platform::libc_bindings::{free, strcmp, strtol};
 pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-    uint64_t, UINT_MAX, _PATH_BSHELL,
+    _PATH_BSHELL, UINT_MAX, size_t, timeval, u_char, u_int, u_short, uint64_t,
 };
+use crate::platform::libc_bindings::{free, strcmp, strtol};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -263,12 +256,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -277,9 +268,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -422,38 +412,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -478,20 +436,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -554,8 +498,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -602,9 +544,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -615,9 +556,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -713,8 +652,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -806,9 +743,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_prev: *mut *mut tty_term,
 }
 
-pub type menu_choice_cb = Option<
-    unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> (),
->;
+pub type menu_choice_cb =
+    Option<unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct args_type(pub ::core::ffi::c_uint);
@@ -868,9 +804,8 @@ pub struct options_table_entry {
     pub text: *const ::core::ffi::c_char,
     pub unit: *const ::core::ffi::c_char,
 }
-pub type popup_close_cb = Option<
-    unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> (),
->;
+pub type popup_close_cb =
+    Option<unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> ()>;
 pub use crate::platform::libc_bindings::NULL;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_CLIENT_CFLAG: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
@@ -958,9 +893,7 @@ unsafe extern "C" fn cmd_display_menu_args_parse(
         }
         let c2rust_fresh0 = i;
         i = i.wrapping_add(1);
-        if *args_string(args, c2rust_fresh0) as ::core::ffi::c_int
-            == '\0' as ::core::ffi::c_int
-        {
+        if *args_string(args, c2rust_fresh0) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
             continue;
         }
         r#type = args_parse_type::ARGS_PARSE_STRING;
@@ -1054,7 +987,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         while line < lines {
             ranges = &raw mut (*(&raw mut (*tc).status.entries as *mut style_line_entry)
                 .offset(line as isize))
-                .ranges;
+            .ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
                 if (*sr).r#type.0 == style_range_type::STYLE_RANGE_WINDOW.0 {
@@ -1079,16 +1012,14 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             if position == 0 as u_int {
                 format_add(
                     ft,
-                    b"popup_window_status_line_y\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                     line.wrapping_add(1 as u_int).wrapping_add(h),
                 );
             } else {
                 format_add(
                     ft,
-                    b"popup_window_status_line_y\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                     (*tty).sy.wrapping_sub(lines).wrapping_add(line),
                 );
@@ -1124,8 +1055,8 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         b"%u\0".as_ptr() as *const ::core::ffi::c_char,
         h,
     );
-    n = (*tty).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_long
-        / 2 as ::core::ffi::c_long - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
+    n = (*tty).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_long / 2 as ::core::ffi::c_long
+        - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
         format_add(
             ft,
@@ -1162,8 +1093,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         );
     }
     if (*event).m.valid != 0 {
-        n = (*event).m.x as ::core::ffi::c_long
-            - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
+        n = (*event).m.x as ::core::ffi::c_long - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
         if n < 0 as ::core::ffi::c_long {
             format_add(
                 ft,
@@ -1235,8 +1165,9 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         &raw mut sx,
         &raw mut sy,
     );
-    n = ((top + (*wp).yoff) as u_int).wrapping_sub(oy).wrapping_add(h)
-        as ::core::ffi::c_long;
+    n = ((top + (*wp).yoff) as u_int)
+        .wrapping_sub(oy)
+        .wrapping_add(h) as ::core::ffi::c_long;
     if n >= (*tty).sy as ::core::ffi::c_long {
         format_add(
             ft,
@@ -1256,7 +1187,9 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         ft,
         b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
         b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        ((top + (*wp).yoff) as u_int).wrapping_add((*wp).sy).wrapping_sub(oy),
+        ((top + (*wp).yoff) as u_int)
+            .wrapping_add((*wp).sy)
+            .wrapping_sub(oy),
     );
     format_add(
         ft,
@@ -1265,7 +1198,8 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         ((*wp).xoff as u_int).wrapping_sub(ox),
     );
     n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long
-        - ox as ::core::ffi::c_long - w as ::core::ffi::c_long;
+        - ox as ::core::ffi::c_long
+        - w as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
         format_add(
             ft,
@@ -1283,29 +1217,18 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     }
     xp = args_get(args, 'x' as u_char);
     if xp.is_null()
-        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         xp = b"#{popup_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_right}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"P\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_left}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"M\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"M\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_mouse_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"L\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"L\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_last_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"W\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"W\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_window_status_line_x}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, xp);
@@ -1331,29 +1254,18 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     free(p as *mut ::core::ffi::c_void);
     yp = args_get(args, 'y' as u_char);
     if yp.is_null()
-        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         yp = b"#{popup_centre_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_pane_bottom}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"M\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"M\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_mouse_top}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"L\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"L\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_last_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"S\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"S\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"W\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"W\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_window_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, yp);
@@ -1418,10 +1330,16 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     let mut mouse_x: ::core::ffi::c_long = 0 as ::core::ffi::c_long;
     let mut mouse_y: ::core::ffi::c_long = 0 as ::core::ffi::c_long;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    max_x = (if (*window).sx > w { (*window).sx.wrapping_sub(w) } else { 0 as u_int })
-        as ::core::ffi::c_long;
-    max_y = (if (*window).sy > h { (*window).sy.wrapping_sub(h) } else { 0 as u_int })
-        as ::core::ffi::c_long;
+    max_x = (if (*window).sx > w {
+        (*window).sx.wrapping_sub(w)
+    } else {
+        0 as u_int
+    }) as ::core::ffi::c_long;
+    max_y = (if (*window).sy > h {
+        (*window).sy.wrapping_sub(h)
+    } else {
+        0 as u_int
+    }) as ::core::ffi::c_long;
     tty_window_offset(
         &raw mut (*tc).tty,
         &raw mut ox,
@@ -1445,8 +1363,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         } else if (*event).m.statusat > 0 as ::core::ffi::c_int
             && (*event).m.y >= (*event).m.statusat as u_int
         {
-            mouse_y = oy.wrapping_add(sy).wrapping_sub(1 as u_int)
-                as ::core::ffi::c_long;
+            mouse_y = oy.wrapping_add(sy).wrapping_sub(1 as u_int) as ::core::ffi::c_long;
         } else {
             mouse_y = (*event).m.y.wrapping_add(oy) as ::core::ffi::c_long;
         }
@@ -1485,7 +1402,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         while line < lines {
             ranges = &raw mut (*(&raw mut (*tc).status.entries as *mut style_line_entry)
                 .offset(line as isize))
-                .ranges;
+            .ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
                 if (*sr).r#type.0 == style_range_type::STYLE_RANGE_WINDOW.0 {
@@ -1510,16 +1427,14 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             if position == 0 as u_int {
                 format_add(
                     ft,
-                    b"popup_window_status_line_y\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                     h,
                 );
             } else {
                 format_add(
                     ft,
-                    b"popup_window_status_line_y\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                     (*window).sy,
                 );
@@ -1553,8 +1468,8 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         b"%u\0".as_ptr() as *const ::core::ffi::c_char,
         h,
     );
-    n = ((*window).sx as ::core::ffi::c_long - 1 as ::core::ffi::c_long)
-        / 2 as ::core::ffi::c_long - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
+    n = ((*window).sx as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
+        - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
         format_add(
             ft,
@@ -1570,8 +1485,8 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             n,
         );
     }
-    n = ((*window).sy as ::core::ffi::c_long - 1 as ::core::ffi::c_long)
-        / 2 as ::core::ffi::c_long + h.wrapping_div(2 as u_int) as ::core::ffi::c_long;
+    n = ((*window).sy as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
+        + h.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n >= (*window).sy as ::core::ffi::c_long {
         format_add(
             ft,
@@ -1700,29 +1615,18 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     }
     xp = args_get(args, 'x' as u_char);
     if xp.is_null()
-        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         xp = b"#{popup_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_right}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"P\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_left}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"M\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"M\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_mouse_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"L\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"L\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_last_x}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(xp, b"W\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(xp, b"W\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_window_status_line_x}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, xp);
@@ -1749,29 +1653,18 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     free(p as *mut ::core::ffi::c_void);
     yp = args_get(args, 'y' as u_char);
     if yp.is_null()
-        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         yp = b"#{popup_centre_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_pane_bottom}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"M\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"M\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_mouse_top}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"L\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"L\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_last_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"S\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"S\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if strcmp(yp, b"W\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(yp, b"W\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_window_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, yp);
@@ -1819,22 +1712,14 @@ unsafe extern "C" fn cmd_display_menu_exec(
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     };
     let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut style: *const ::core::ffi::c_char = args_get(args, 's' as u_char);
     let mut border_style: *const ::core::ffi::c_char = args_get(args, 'S' as u_char);
     let mut selected_style: *const ::core::ffi::c_char = args_get(args, 'H' as u_char);
     let mut lines: box_lines = box_lines::BOX_LINES_DEFAULT;
-    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut starting_choice: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut px: u_int = 0;
@@ -1924,18 +1809,15 @@ unsafe extern "C" fn cmd_display_menu_exec(
                             o,
                             b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
                         );
-                        lines = box_lines(
-                            options_find_choice(
-                                options_table_entry(oe),
-                                value,
-                                &raw mut cause,
-                            ),
-                        );
+                        lines = box_lines(options_find_choice(
+                            options_table_entry(oe),
+                            value,
+                            &raw mut cause,
+                        ));
                         if lines.0 == -1 as ::core::ffi::c_int {
                             cmdq_error(
                                 item,
-                                b"menu-border-lines %s\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
+                                b"menu-border-lines %s\0".as_ptr() as *const ::core::ffi::c_char,
                                 cause,
                             );
                             break '_fail;
@@ -1985,29 +1867,16 @@ unsafe extern "C" fn cmd_display_popup_exec(
     let mut s: *mut session = (*target).s;
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut tty: *mut tty = &raw mut (*tc).tty;
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut shellcmd: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut shellcmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut style: *const ::core::ffi::c_char = args_get(args, 's' as u_char);
     let mut border_style: *const ::core::ffi::c_char = args_get(args, 'S' as u_char);
-    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
-    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut argv: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut modify: ::core::ffi::c_int = popup_present(tc);
     let mut flags: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     let mut argc: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -2078,15 +1947,8 @@ unsafe extern "C" fn cmd_display_popup_exec(
                 if h > (*tty).sy {
                     h = (*tty).sy;
                 }
-                if cmd_display_menu_get_popup_pos(
-                    tc,
-                    item,
-                    args,
-                    &raw mut px,
-                    &raw mut py,
-                    w,
-                    h,
-                ) == 0
+                if cmd_display_menu_get_popup_pos(tc, item, args, &raw mut px, &raw mut py, w, h)
+                    == 0
                 {
                     break '_out;
                 } else {
@@ -2106,8 +1968,7 @@ unsafe extern "C" fn cmd_display_popup_exec(
                     }
                     if count <= 1 as u_int
                         && (shellcmd.is_null()
-                            || *shellcmd as ::core::ffi::c_int
-                                == '\0' as ::core::ffi::c_int)
+                            || *shellcmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int)
                     {
                         shellcmd = ::core::ptr::null::<::core::ffi::c_char>();
                         shell = options_get_string(
@@ -2125,11 +1986,7 @@ unsafe extern "C" fn cmd_display_popup_exec(
                         env = environ_create();
                         av = args_first_value(args, 'e' as u_char);
                         while !av.is_null() {
-                            environ_put(
-                                env,
-                                (*av).c2rust_unnamed.string,
-                                0 as ::core::ffi::c_int,
-                            );
+                            environ_put(env, (*av).c2rust_unnamed.string, 0 as ::core::ffi::c_int);
                             av = args_next_value(av);
                         }
                     }
@@ -2143,14 +2000,15 @@ unsafe extern "C" fn cmd_display_popup_exec(
                     o,
                     b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
                 );
-                lines = box_lines(
-                    options_find_choice(options_table_entry(oe), value, &raw mut cause),
-                );
+                lines = box_lines(options_find_choice(
+                    options_table_entry(oe),
+                    value,
+                    &raw mut cause,
+                ));
                 if !cause.is_null() {
                     cmdq_error(
                         item,
-                        b"popup-border-lines %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"popup-border-lines %s\0".as_ptr() as *const ::core::ffi::c_char,
                         cause,
                     );
                     break '_fail;

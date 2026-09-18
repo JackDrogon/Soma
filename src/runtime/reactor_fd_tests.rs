@@ -50,7 +50,10 @@ fn retained_registration_reserves_owner_slots_across_disarm_and_release() -> io:
     let lease = host.retain_registration(fd, [read_owner.token, write_owner.token])?;
     assert_eq!(host.live_counts(), (2, 1, 0));
     assert_eq!(host.registration_binding_count_for_test(fd), 2);
-    assert!(!host.has_pending_sources(), "an idle lease became a poll source");
+    assert!(
+        !host.has_pending_sources(),
+        "an idle lease became a poll source"
+    );
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
 
     let mut syscall_calls = 0;
@@ -76,18 +79,29 @@ fn retained_registration_reserves_owner_slots_across_disarm_and_release() -> io:
     let injected = host
         .arm(&subscriber, None)
         .expect_err("another subscriber consumed retained binding capacity");
-    assert_eq!(injected.raw_os_error(), Some(crate::platform::libc_bindings::ENOMEM));
+    assert_eq!(
+        injected.raw_os_error(),
+        Some(crate::platform::libc_bindings::ENOMEM)
+    );
     host.release(&mut subscriber);
 
     host.release(&mut read_owner);
     host.release(&mut write_owner);
     assert_eq!(host.live_counts(), (0, 1, 0));
     assert_eq!(host.registration_binding_count_for_test(fd), 2);
-    assert_ne!(unsafe { fcntl(fd, F_GETFL) }, -1, "owner release closed borrowed FD");
+    assert_ne!(
+        unsafe { fcntl(fd, F_GETFL) },
+        -1,
+        "owner release closed borrowed FD"
+    );
 
     drop(lease);
     assert_eq!(host.live_counts(), (0, 0, 0));
-    assert_ne!(unsafe { fcntl(fd, F_GETFL) }, -1, "lease drop closed borrowed FD");
+    assert_ne!(
+        unsafe { fcntl(fd, F_GETFL) },
+        -1,
+        "lease drop closed borrowed FD"
+    );
     Ok(())
 }
 
@@ -133,7 +147,10 @@ fn immediate_read(path: &str, expected: impl FnOnce(IoAttempt<usize>)) -> io::Re
     // SAFETY: file remains open through the real read and explicit release.
     unsafe { initialize_io(&host, &mut owner, file.as_raw_fd(), EV_READ | EV_PERSIST) }?;
     host.arm(&owner, None)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     let mut bytes = [0_u8; 16];
     let attempt = host.try_io(&owner, IoDirection::Read, |fd| {
         let mut source = fd;
@@ -162,7 +179,10 @@ fn explicit_immediate_classes_run_real_io_and_disarm_to_idle() -> io::Result<()>
     // SAFETY: full remains open through the real write and explicit release.
     unsafe { initialize_io(&host, &mut owner, full.as_raw_fd(), EV_WRITE | EV_PERSIST) }?;
     host.arm(&owner, None)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     match host.try_io(&owner, IoDirection::Write, |fd| {
         let mut sink = fd;
         sink.write(b"x")
@@ -187,7 +207,9 @@ fn unsupported_directory_rolls_back_arm_and_retain_exactly() -> io::Result<()> {
     // SAFETY: directory remains open through both rejected registration attempts.
     unsafe { initialize_pair(&host, fd, &mut read_owner, &mut write_owner) }?;
 
-    let arm_error = host.arm(&read_owner, None).expect_err("directory entered epoll");
+    let arm_error = host
+        .arm(&read_owner, None)
+        .expect_err("directory entered epoll");
     assert_eq!(arm_error.raw_os_error(), Some(1));
     let retain_error = host
         .retain_registration(fd, [read_owner.token, write_owner.token])
@@ -232,7 +254,10 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_WP6_ROUTING_CHILD 1 \
         .arg(executable)
         .status()
         .expect("failed to launch isolated FD routing child");
-    assert!(status.success(), "isolated FD routing child failed: {status}");
+    assert!(
+        status.success(),
+        "isolated FD routing child failed: {status}"
+    );
 }
 
 #[test]
@@ -258,7 +283,10 @@ fn fd_generation_and_misclassification_child() -> io::Result<()> {
     let (new_reader, mut new_writer) = socketpair()?;
     let duplicated = new_reader.as_raw_fd() != reused_fd;
     if duplicated {
-        assert_eq!(unsafe { dup2(new_reader.as_raw_fd(), reused_fd) }, reused_fd);
+        assert_eq!(
+            unsafe { dup2(new_reader.as_raw_fd(), reused_fd) },
+            reused_fd
+        );
     }
     let mut new_read = event::ZERO;
     let mut new_write = event::ZERO;
@@ -269,7 +297,10 @@ fn fd_generation_and_misclassification_child() -> io::Result<()> {
     drop(stale_lease);
     assert_eq!(host.registration_binding_count_for_test(reused_fd), 2);
     new_writer.write_all(b"fresh")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(host.pending(&new_read, EV_READ), 0);
 
     host.before_fd_change(reused_fd)?;
@@ -295,7 +326,10 @@ fn fd_generation_and_misclassification_child() -> io::Result<()> {
     unsafe { initialize_io(&host, &mut pipe_owner, pipe_fd, EV_READ | EV_PERSIST) }?;
     host.arm(&pipe_owner, None)?;
     host.set_fd_source_immediate_for_test(pipe_fd, ImmediateKind::RegularFile);
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     let mut byte = [0_u8; 1];
     match host.try_io(&pipe_owner, IoDirection::Read, |fd| {
         let mut source = fd;

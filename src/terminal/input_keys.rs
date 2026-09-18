@@ -1,21 +1,20 @@
-use crate::platform::libc_bindings::{strchr, strcspn, strlen};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{strchr, strcspn, strlen};
 pub use crate::terminal::tty::tty;
 use std::collections::BTreeMap;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::terminal::screen::screen;
-pub use crate::process::proc::tmuxpeer;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     #[link_name = "soma_bufferevent_write"]
@@ -54,9 +53,7 @@ unsafe extern "C" {
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, wchar_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, wchar_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -146,12 +143,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -160,9 +155,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -171,8 +165,6 @@ pub type overlay_mode_cb = Option<
         *mut u_int,
     ) -> *mut screen,
 >;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -308,38 +300,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -364,20 +324,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -440,8 +386,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -488,9 +432,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -501,9 +444,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -598,8 +539,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2819,30 +2758,20 @@ pub struct input_key_entry {
     pub key: key_code,
     pub data: *const ::core::ffi::c_char,
 }
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_LITERAL: ::core::ffi::c_ulonglong = 0x1000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_BUILD_MODIFIERS: ::core::ffi::c_ulonglong = 0x10000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_LITERAL: ::core::ffi::c_ulonglong = 0x1000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_BUILD_MODIFIERS: ::core::ffi::c_ulonglong =
+    0x10000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_KCURSOR: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const MODE_KKEYPAD: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const MODE_MOUSE_STANDARD: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
@@ -2853,11 +2782,10 @@ pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const MODE_KEYS_EXTENDED: ::core::ffi::c_int = 32768;
 pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 262144;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON
-    | MODE_MOUSE_ALL;
+pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
+    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
 pub const MOTION_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
-pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED
-    | MODE_KEYS_EXTENDED_2;
+pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
 pub const MOUSE_PARAM_MAX: ::core::ffi::c_int = 0xff as ::core::ffi::c_int;
 pub const MOUSE_PARAM_UTF8_MAX: ::core::ffi::c_int = 0x7ff as ::core::ffi::c_int;
 pub const MOUSE_PARAM_BTN_OFF: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
@@ -3239,9 +3167,7 @@ pub unsafe extern "C" fn input_key_build() {
     let mut new: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
     let mut i: u_int = 0;
     let mut j: u_int = 0;
-    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: key_code = 0;
     i = 0 as u_int;
     while (i as usize)
@@ -3301,14 +3227,14 @@ pub unsafe extern "C" fn input_key_pane(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
-        if !m.is_null() && (*m).wp != -1 as ::core::ffi::c_int
-            && (*m).wp as u_int == (*wp).id
-        {
+        if !m.is_null() && (*m).wp != -1 as ::core::ffi::c_int && (*m).wp as u_int == (*wp).id {
             input_key_mouse(wp, m);
         }
         return 0 as ::core::ffi::c_int;
@@ -3367,15 +3293,15 @@ unsafe extern "C" fn input_key_extended(
         _ => return -1 as ::core::ffi::c_int,
     }
     if key & KEYC_MASK_TYPE
-        == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+        == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+            << 32 as ::core::ffi::c_int
         && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong
     {
         utf8_to_data((key & KEYC_MASK_KEY) as utf8_char, &raw mut ud);
         if utf8_towc(&raw mut ud, &raw mut wc).0 == utf8_state::UTF8_DONE.0 {
             key = wc as key_code;
         } else {
-            return -1 as ::core::ffi::c_int
+            return -1 as ::core::ffi::c_int;
         }
     } else {
         key &= KEYC_MASK_KEY;
@@ -3439,8 +3365,8 @@ unsafe extern "C" fn input_key_vt10x(
         );
     }
     if key & KEYC_MASK_TYPE
-        == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+        == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+            << 32 as ::core::ffi::c_int
         && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong
     {
         utf8_to_data(key as utf8_char, &raw mut ud);
@@ -3453,23 +3379,21 @@ unsafe extern "C" fn input_key_vt10x(
         return 0 as ::core::ffi::c_int;
     }
     onlykey = (key & KEYC_MASK_KEY) as key_code;
-    if onlykey == '\r' as key_code || onlykey == '\n' as key_code
-        || onlykey == '\t' as key_code
-    {
+    if onlykey == '\r' as key_code || onlykey == '\n' as key_code || onlykey == '\t' as key_code {
         key &= !KEYC_CTRL;
     }
     if key & KEYC_CTRL != 0 {
         p = strchr(standard_map[0usize], onlykey as ::core::ffi::c_int)
             as *const ::core::ffi::c_char;
         if !p.is_null() {
-            key = *standard_map[1usize]
-                .offset(p.offset_from(standard_map[0usize]) as isize) as key_code;
+            key = *standard_map[1usize].offset(p.offset_from(standard_map[0usize]) as isize)
+                as key_code;
         } else if onlykey >= '3' as key_code && onlykey <= '7' as key_code {
             key = onlykey.wrapping_sub('\u{18}' as key_code);
         } else if onlykey >= '@' as key_code && onlykey <= '~' as key_code {
             key = onlykey & 0x1f as key_code;
         } else {
-            return -1 as ::core::ffi::c_int
+            return -1 as ::core::ffi::c_int;
         }
     }
     log_debug(
@@ -3501,8 +3425,10 @@ unsafe extern "C" fn input_key_mode1(
     }
     onlykey = (key & KEYC_MASK_KEY) as key_code;
     if key & KEYC_CTRL != 0
-        && (onlykey == ' ' as key_code || onlykey == '/' as key_code
-            || onlykey == '@' as key_code || onlykey == '^' as key_code
+        && (onlykey == ' ' as key_code
+            || onlykey == '/' as key_code
+            || onlykey == '@' as key_code
+            || onlykey == '^' as key_code
             || onlykey >= '2' as key_code && onlykey <= '8' as key_code
             || onlykey >= '@' as key_code && onlykey <= '~' as key_code)
     {
@@ -3527,10 +3453,12 @@ pub unsafe extern "C" fn input_key(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
@@ -3539,22 +3467,18 @@ pub unsafe extern "C" fn input_key(
         input_key_write(
             b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
             bev,
-            (&raw mut ud.data as *mut u_char).offset(0isize)
-                as *const ::core::ffi::c_char,
+            (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
             1 as size_t,
         );
         return 0 as ::core::ffi::c_int;
     }
-    if key & KEYC_MASK_KEY
-        == C2Rust_Unnamed_36::KEYC_BSPACE.0 as ::core::ffi::c_ulonglong
-    {
+    if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_BSPACE.0 as ::core::ffi::c_ulonglong {
         newkey = options_get_number(
             global_options,
             b"backspace\0".as_ptr() as *const ::core::ffi::c_char,
         ) as key_code;
         log_debug(
-            b"%s: key 0x%llx is backspace -> 0x%llx\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"%s: key 0x%llx is backspace -> 0x%llx\0".as_ptr() as *const ::core::ffi::c_char,
             b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
             key,
             newkey,
@@ -3577,8 +3501,7 @@ pub unsafe extern "C" fn input_key(
                 input_key_write(
                     b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
                     bev,
-                    (&raw mut ud.data as *mut u_char).offset(0isize)
-                        as *const ::core::ffi::c_char,
+                    (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
                     1 as size_t,
                 );
             }
@@ -3586,11 +3509,10 @@ pub unsafe extern "C" fn input_key(
         }
         key = (newkey | key & (KEYC_MASK_FLAGS | KEYC_MASK_MODIFIERS)) as key_code;
     }
-    if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_BTAB.0 as ::core::ffi::c_ulonglong
-    {
+    if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_BTAB.0 as ::core::ffi::c_ulonglong {
         if (*s).mode & MODE_KEYS_EXTENDED_2 != 0 {
-            key = ('\t' as ::core::ffi::c_ulonglong | key & !KEYC_MASK_KEY | KEYC_SHIFT)
-                as key_code;
+            key =
+                ('\t' as ::core::ffi::c_ulonglong | key & !KEYC_MASK_KEY | KEYC_SHIFT) as key_code;
         } else {
             key &= !KEYC_MASK_MODIFIERS;
         }
@@ -3605,15 +3527,15 @@ pub unsafe extern "C" fn input_key(
             input_key_write(
                 b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
                 bev,
-                (&raw mut ud.data as *mut u_char).offset(0isize)
-                    as *const ::core::ffi::c_char,
+                (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
                 1 as size_t,
             );
             return 0 as ::core::ffi::c_int;
         }
         if key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong
         {
             utf8_to_data(key as utf8_char, &raw mut ud);
@@ -3653,7 +3575,8 @@ pub unsafe extern "C" fn input_key(
         );
         if key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && (key & KEYC_MASK_KEY
                 == C2Rust_Unnamed_36::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
                 || key & KEYC_MASK_KEY
@@ -3679,19 +3602,21 @@ pub unsafe extern "C" fn input_key(
         return 0 as ::core::ffi::c_int;
     }
     if key & KEYC_MASK_TYPE
-        == (key_code_type::KEYC_TYPE_USER.0 as ::core::ffi::c_int
-            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+        == (key_code_type::KEYC_TYPE_USER.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+            << 32 as ::core::ffi::c_int
         || key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
-        || (key & KEYC_MASK_KEY
-            == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
+        || (key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int)
     {
         log_debug(
             b"%s: ignoring key 0x%llx\0".as_ptr() as *const ::core::ffi::c_char,
@@ -3744,7 +3669,7 @@ pub unsafe extern "C" fn input_key_get_mouse(
         && (*m).lb & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
         && !(*s).mode & MODE_MOUSE_ALL != 0
     {
-        return 0 as ::core::ffi::c_int
+        return 0 as ::core::ffi::c_int;
     }
     if (*m).sgr_type != ' ' as u_int && (*s).mode & MODE_MOUSE_SGR != 0 {
         len = xsnprintf(
@@ -3768,30 +3693,18 @@ pub unsafe extern "C" fn input_key_get_mouse(
             ::core::mem::size_of::<[::core::ffi::c_char; 40]>(),
             b"\x1B[M\0".as_ptr() as *const ::core::ffi::c_char,
         ) as size_t;
-        len = len
-            .wrapping_add(
-                input_key_split2(
-                    (*m).b.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int),
-                    (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize)
-                        as *mut u_char,
-                ),
-            );
-        len = len
-            .wrapping_add(
-                input_key_split2(
-                    x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
-                    (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize)
-                        as *mut u_char,
-                ),
-            );
-        len = len
-            .wrapping_add(
-                input_key_split2(
-                    y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
-                    (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize)
-                        as *mut u_char,
-                ),
-            );
+        len = len.wrapping_add(input_key_split2(
+            (*m).b.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int),
+            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
+        ));
+        len = len.wrapping_add(input_key_split2(
+            x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
+            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
+        ));
+        len = len.wrapping_add(input_key_split2(
+            y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
+            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
+        ));
     } else {
         if (*m).b.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
             return 0 as ::core::ffi::c_int;
@@ -3803,8 +3716,8 @@ pub unsafe extern "C" fn input_key_get_mouse(
         ) as size_t;
         let c2rust_fresh0 = len;
         len = len.wrapping_add(1);
-        buf[c2rust_fresh0] = (*m).b.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int)
-            as ::core::ffi::c_char;
+        buf[c2rust_fresh0] =
+            (*m).b.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int) as ::core::ffi::c_char;
         if x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
             let c2rust_fresh1 = len;
             len = len.wrapping_add(1);
@@ -3812,8 +3725,8 @@ pub unsafe extern "C" fn input_key_get_mouse(
         } else {
             let c2rust_fresh2 = len;
             len = len.wrapping_add(1);
-            buf[c2rust_fresh2] = x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int)
-                as ::core::ffi::c_char;
+            buf[c2rust_fresh2] =
+                x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) as ::core::ffi::c_char;
         }
         if y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
             let c2rust_fresh3 = len;
@@ -3822,8 +3735,8 @@ pub unsafe extern "C" fn input_key_get_mouse(
         } else {
             let c2rust_fresh4 = len;
             len = len.wrapping_add(1);
-            buf[c2rust_fresh4] = y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int)
-                as ::core::ffi::c_char;
+            buf[c2rust_fresh4] =
+                y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) as ::core::ffi::c_char;
         }
     }
     *rbuf = &raw mut buf as *mut ::core::ffi::c_char;

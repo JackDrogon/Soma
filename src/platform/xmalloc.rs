@@ -2,17 +2,13 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
+pub use crate::platform::libc_bindings::{INT_MAX, SIZE_MAX, size_t};
 use crate::platform::libc_bindings::{
     calloc, malloc, memcpy, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
 };
-pub use crate::platform::libc_bindings::{
-    INT_MAX, SIZE_MAX, size_t,
-};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xmalloc(mut size: size_t) -> *mut ::core::ffi::c_void {
-    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
+    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     if size == 0 as size_t {
         fatalx(b"xmalloc: zero size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -26,20 +22,13 @@ pub unsafe extern "C" fn xmalloc(mut size: size_t) -> *mut ::core::ffi::c_void {
     return ptr;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xcalloc(
-    mut nmemb: size_t,
-    mut size: size_t,
-) -> *mut ::core::ffi::c_void {
-    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
+pub unsafe extern "C" fn xcalloc(mut nmemb: size_t, mut size: size_t) -> *mut ::core::ffi::c_void {
+    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     if size == 0 as size_t || nmemb == 0 as size_t {
         fatalx(b"xcalloc: zero size\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if (SIZE_MAX as size_t).wrapping_div(nmemb) < size {
-        fatalx(
-            b"xcalloc: nmemb * size > SIZE_MAX\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        fatalx(b"xcalloc: nmemb * size > SIZE_MAX\0".as_ptr() as *const ::core::ffi::c_char);
     }
     ptr = calloc(nmemb, size);
     if ptr.is_null() {
@@ -63,17 +52,14 @@ pub unsafe extern "C" fn xreallocarray(
     mut nmemb: size_t,
     mut size: size_t,
 ) -> *mut ::core::ffi::c_void {
-    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
+    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     if nmemb == 0 as size_t || size == 0 as size_t {
         fatalx(b"xreallocarray: zero size\0".as_ptr() as *const ::core::ffi::c_char);
     }
     new_ptr = reallocarray(ptr, nmemb, size);
     if new_ptr.is_null() {
         fatal(
-            b"xreallocarray: allocating %zu bytes\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"xreallocarray: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
             size.wrapping_mul(nmemb),
         );
     }
@@ -86,29 +72,22 @@ pub unsafe extern "C" fn xrecallocarray(
     mut nmemb: size_t,
     mut size: size_t,
 ) -> *mut ::core::ffi::c_void {
-    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
+    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     if nmemb == 0 as size_t || size == 0 as size_t {
         fatalx(b"xrecallocarray: zero size\0".as_ptr() as *const ::core::ffi::c_char);
     }
     new_ptr = recallocarray(ptr, oldnmemb, nmemb, size);
     if new_ptr.is_null() {
         fatal(
-            b"xrecallocarray: allocating %zu bytes\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"xrecallocarray: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
             size.wrapping_mul(nmemb),
         );
     }
     return new_ptr;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xstrdup(
-    mut str: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn xstrdup(mut str: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     cp = strdup(str);
     if cp.is_null() {
         fatal(b"xstrdup\0".as_ptr() as *const ::core::ffi::c_char);
@@ -120,9 +99,7 @@ pub unsafe extern "C" fn xstrndup(
     mut str: *const ::core::ffi::c_char,
     mut maxlen: size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     cp = strndup(str, maxlen);
     if cp.is_null() {
         fatal(b"xstrndup\0".as_ptr() as *const ::core::ffi::c_char);
@@ -134,9 +111,7 @@ pub unsafe extern "C" fn xmemdup(
     mut ptr: *const ::core::ffi::c_void,
     mut len: size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     cp = xmalloc(len.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
     if len != 0 as size_t {
         memcpy(cp as *mut ::core::ffi::c_void, ptr, len);

@@ -8,9 +8,13 @@ const PROC: &str = include_str!("../src/process/proc.rs");
 const TMUX: &str = include_str!("../src/app/tmux.rs");
 
 fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let start = source.find(start).unwrap_or_else(|| panic!("missing start marker: {start}"));
+    let start = source
+        .find(start)
+        .unwrap_or_else(|| panic!("missing start marker: {start}"));
     let tail = &source[start..];
-    let end = tail.find(end).unwrap_or_else(|| panic!("missing end marker: {end}"));
+    let end = tail
+        .find(end)
+        .unwrap_or_else(|| panic!("missing end marker: {end}"));
     &tail[..end]
 }
 
@@ -94,11 +98,7 @@ fn parent_prepares_spawn_data_and_keeps_existing_cleanup_stages() {
 fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
     let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/mod.rs");
     let spawn = fs::read_to_string(&spawn_path).expect("missing private process_spawn module");
-    let trampoline = section(
-        &spawn,
-        "pub(crate) unsafe fn pipe_pane_child_exec",
-        "\n}",
-    );
+    let trampoline = section(&spawn, "pub(crate) unsafe fn pipe_pane_child_exec", "\n}");
 
     for forbidden in [
         "proc_clear_signals",
@@ -141,13 +141,12 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
         "execl(",
         "_exit(",
     ] {
-        assert!(trampoline.contains(required), "child trampoline omits `{required}`");
+        assert!(
+            trampoline.contains(required),
+            "child trampoline omits `{required}`"
+        );
     }
-    let reset_dispositions = section(
-        &spawn,
-        "pub(crate) unsafe fn reset_dispositions",
-        "\n}",
-    );
+    let reset_dispositions = section(&spawn, "pub(crate) unsafe fn reset_dispositions", "\n}");
     assert_order(
         reset_dispositions,
         &[
@@ -155,7 +154,9 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
             "reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND",
         ],
     );
-    for forbidden in ["event_", "runtime", "tokio", "log", "alloc", "unwrap", "expect", "panic"] {
+    for forbidden in [
+        "event_", "runtime", "tokio", "log", "alloc", "unwrap", "expect", "panic",
+    ] {
         assert!(
             !reset_dispositions.contains(forbidden),
             "signal reset contains forbidden work `{forbidden}`:\n{reset_dispositions}"
@@ -171,7 +172,9 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
         "#[unsafe(no_mangle)]",
     );
     assert!(reset.contains("sigaction(*signal, action"));
-    for forbidden in ["event_", "runtime", "tokio", "log", "alloc", "unwrap", "expect", "panic"] {
+    for forbidden in [
+        "event_", "runtime", "tokio", "log", "alloc", "unwrap", "expect", "panic",
+    ] {
         assert!(
             !reset.contains(forbidden),
             "shared disposition reset contains forbidden work `{forbidden}`:\n{reset}"
@@ -196,13 +199,21 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
     assert!(PROC.contains(
         "SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH"
     ));
-    assert!(!PROC.contains("PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[SIGTTIN"));
-    assert!(!PROC.contains("PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[SIGTTOU"));
+    assert!(
+        !PROC.contains("PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[SIGTTIN")
+    );
+    assert!(
+        !PROC.contains("PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[SIGTTOU")
+    );
 }
 
 #[test]
 fn job_post_fork_branch_is_only_the_private_trampoline() {
-    let function = section(JOB, "pub unsafe extern \"C\" fn job_run", "pub unsafe extern \"C\" fn job_transfer");
+    let function = section(
+        JOB,
+        "pub unsafe extern \"C\" fn job_run",
+        "pub unsafe extern \"C\" fn job_transfer",
+    );
     let child = section(function, "            0 => {", "            _ => {");
 
     for forbidden in [
@@ -284,11 +295,7 @@ fn shell_argv0_name_selection_is_shared_without_changing_the_c_wrapper() {
 fn job_trampoline_is_all_syscalls_and_keeps_the_original_order() {
     let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/mod.rs");
     let spawn = fs::read_to_string(&spawn_path).expect("missing private process_spawn module");
-    let trampoline = section(
-        &spawn,
-        "pub(crate) unsafe fn job_child_exec",
-        "\n}",
-    );
+    let trampoline = section(&spawn, "pub(crate) unsafe fn job_child_exec", "\n}");
 
     for forbidden in [
         "proc_clear_signals",
@@ -336,10 +343,32 @@ fn job_trampoline_is_all_syscalls_and_keeps_the_original_order() {
 
     assert_eq!(spawn.matches("libc_environ =").count(), 1);
     let install = section(&spawn, "pub(crate) unsafe fn install", "\n}");
-    assert_order(install, &["if self.prep_failed", "return false", "libc_environ =", "true"]);
+    assert_order(
+        install,
+        &[
+            "if self.prep_failed",
+            "return false",
+            "libc_environ =",
+            "true",
+        ],
+    );
     for forbidden in [
-        "event_", "bufferevent_", "runtime", "tokio", "log", "Vec", "String", "CString",
-        "Box", "alloc", "drop", "free(", "unwrap", "expect", "panic", "format!",
+        "event_",
+        "bufferevent_",
+        "runtime",
+        "tokio",
+        "log",
+        "Vec",
+        "String",
+        "CString",
+        "Box",
+        "alloc",
+        "drop",
+        "free(",
+        "unwrap",
+        "expect",
+        "panic",
+        "format!",
     ] {
         assert!(
             !install.contains(forbidden),

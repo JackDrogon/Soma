@@ -2155,30 +2155,19 @@ pub struct C2Rust_Unnamed_1 {
     pub key: key_code,
 }
 pub use crate::platform::libc_bindings::MB_LEN_MAX;
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_LITERAL: ::core::ffi::c_ulonglong = 0x1000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_BUILD_MODIFIERS: ::core::ffi::c_ulonglong = 0x10000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SENT: ::core::ffi::c_ulonglong = 0x40000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_LITERAL: ::core::ffi::c_ulonglong = 0x1000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_BUILD_MODIFIERS: ::core::ffi::c_ulonglong =
+    0x10000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SENT: ::core::ffi::c_ulonglong = 0x40000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const KEYC_NUSER: ::core::ffi::c_int = 1000 as ::core::ffi::c_int;
 static mut key_string_table: [C2Rust_Unnamed_1; 1379] = [
     C2Rust_Unnamed_1 {
@@ -5242,8 +5231,7 @@ static mut key_string_table: [C2Rust_Unnamed_1; 1379] = [
         key: C2Rust_Unnamed_0::KEYC_MOUSEDRAGEND10_SCROLLBAR_UP.0 as key_code,
     },
     C2Rust_Unnamed_1 {
-        string: b"MouseDragEnd10ScrollbarSlider\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        string: b"MouseDragEnd10ScrollbarSlider\0".as_ptr() as *const ::core::ffi::c_char,
         key: C2Rust_Unnamed_0::KEYC_MOUSEDRAGEND10_SCROLLBAR_SLIDER.0 as key_code,
     },
     C2Rust_Unnamed_1 {
@@ -5323,8 +5311,7 @@ static mut key_string_table: [C2Rust_Unnamed_1; 1379] = [
         key: C2Rust_Unnamed_0::KEYC_MOUSEDRAGEND11_SCROLLBAR_UP.0 as key_code,
     },
     C2Rust_Unnamed_1 {
-        string: b"MouseDragEnd11ScrollbarSlider\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        string: b"MouseDragEnd11ScrollbarSlider\0".as_ptr() as *const ::core::ffi::c_char,
         key: C2Rust_Unnamed_0::KEYC_MOUSEDRAGEND11_SCROLLBAR_SLIDER.0 as key_code,
     },
     C2Rust_Unnamed_1 {
@@ -7700,9 +7687,7 @@ static mut key_string_table: [C2Rust_Unnamed_1; 1379] = [
         key: C2Rust_Unnamed_0::KEYC_TRIPLECLICK11_CONTROL9.0 as key_code,
     },
 ];
-unsafe extern "C" fn key_string_search_table(
-    mut string: *const ::core::ffi::c_char,
-) -> key_code {
+unsafe extern "C" fn key_string_search_table(mut string: *const ::core::ffi::c_char) -> key_code {
     let mut i: u_int = 0;
     let mut user: u_int = 0;
     i = 0 as u_int;
@@ -7710,18 +7695,21 @@ unsafe extern "C" fn key_string_search_table(
         < ::core::mem::size_of::<[C2Rust_Unnamed_1; 1379]>()
             .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
     {
-        if strcasecmp(string, key_string_table[i as usize].string)
-            == 0 as ::core::ffi::c_int
-        {
+        if strcasecmp(string, key_string_table[i as usize].string) == 0 as ::core::ffi::c_int {
             return key_string_table[i as usize].key;
         }
         i = i.wrapping_add(1);
     }
-    if sscanf(string, b"User%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut user)
-        == 1 as ::core::ffi::c_int && user <= KEYC_NUSER as u_int
+    if sscanf(
+        string,
+        b"User%u\0".as_ptr() as *const ::core::ffi::c_char,
+        &raw mut user,
+    ) == 1 as ::core::ffi::c_int
+        && user <= KEYC_NUSER as u_int
     {
-        return C2Rust_Unnamed_0::KEYC_USER.0.wrapping_add(user as ::core::ffi::c_ulong)
-            as key_code;
+        return C2Rust_Unnamed_0::KEYC_USER
+            .0
+            .wrapping_add(user as ::core::ffi::c_ulong) as key_code;
     }
     return C2Rust_Unnamed_0::KEYC_UNKNOWN.0 as key_code;
 }
@@ -7802,12 +7790,9 @@ pub unsafe extern "C" fn key_string_lookup_string(
         m[mlen as usize] = '\0' as ::core::ffi::c_char;
         udp = utf8_fromcstr(&raw mut m as *mut ::core::ffi::c_char);
         if udp.is_null()
-            || (*udp.offset(0isize)).size as ::core::ffi::c_int
-                == 0 as ::core::ffi::c_int
-            || (*udp.offset(1isize)).size as ::core::ffi::c_int
-                != 0 as ::core::ffi::c_int
-            || utf8_from_data(udp.offset(0isize), &raw mut uc).0
-                != utf8_state::UTF8_DONE.0
+            || (*udp.offset(0isize)).size as ::core::ffi::c_int == 0 as ::core::ffi::c_int
+            || (*udp.offset(1isize)).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+            || utf8_from_data(udp.offset(0isize), &raw mut uc).0 != utf8_state::UTF8_DONE.0
         {
             free(udp as *mut ::core::ffi::c_void);
             return C2Rust_Unnamed_0::KEYC_UNKNOWN.0 as key_code;
@@ -7819,8 +7804,8 @@ pub unsafe extern "C" fn key_string_lookup_string(
         && *string.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
         if *string.offset(2isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-            return tolower(*string.offset(1isize) as u_char as ::core::ffi::c_int)
-                as key_code | KEYC_CTRL;
+            return tolower(*string.offset(1isize) as u_char as ::core::ffi::c_int) as key_code
+                | KEYC_CTRL;
         }
         modifiers |= KEYC_CTRL;
         string = string.offset(1);
@@ -7832,8 +7817,7 @@ pub unsafe extern "C" fn key_string_lookup_string(
         return C2Rust_Unnamed_0::KEYC_UNKNOWN.0 as key_code;
     }
     if *string.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        && *string.offset(0isize) as u_char as ::core::ffi::c_int
-            <= 127 as ::core::ffi::c_int
+        && *string.offset(0isize) as u_char as ::core::ffi::c_int <= 127 as ::core::ffi::c_int
     {
         key = *string.offset(0isize) as u_char as key_code;
         if key < 32 as key_code {
@@ -7945,14 +7929,14 @@ pub unsafe extern "C" fn key_string_lookup_key(
                 s = b"MouseMoveStatus\0".as_ptr() as *const ::core::ffi::c_char;
             } else if key == C2Rust_Unnamed_0::KEYC_MOUSEMOVE_STATUS_LEFT.0 as key_code {
                 s = b"MouseMoveStatusLeft\0".as_ptr() as *const ::core::ffi::c_char;
-            } else if key == C2Rust_Unnamed_0::KEYC_MOUSEMOVE_STATUS_RIGHT.0 as key_code
-            {
+            } else if key == C2Rust_Unnamed_0::KEYC_MOUSEMOVE_STATUS_RIGHT.0 as key_code {
                 s = b"MouseMoveStatusRight\0".as_ptr() as *const ::core::ffi::c_char;
             } else if key == C2Rust_Unnamed_0::KEYC_MOUSEMOVE_BORDER.0 as key_code {
                 s = b"MouseMoveBorder\0".as_ptr() as *const ::core::ffi::c_char;
             } else if key & KEYC_MASK_TYPE
                 == (key_code_type::KEYC_TYPE_USER.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
             {
                 snprintf(
                     &raw mut tmp as *mut ::core::ffi::c_char,
@@ -7989,7 +7973,8 @@ pub unsafe extern "C" fn key_string_lookup_key(
                     break '_out;
                 } else if key & KEYC_MASK_TYPE
                     == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
                     && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong
                 {
                     utf8_to_data(key as utf8_char, &raw mut ud);
@@ -8000,8 +7985,7 @@ pub unsafe extern "C" fn key_string_lookup_key(
                         &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
                         ud.size as size_t,
                     );
-                    out[off.wrapping_add(ud.size as size_t)] = '\0'
-                        as ::core::ffi::c_char;
+                    out[off.wrapping_add(ud.size as size_t)] = '\0' as ::core::ffi::c_char;
                     break '_out;
                 } else if key > 255 as key_code {
                     snprintf(

@@ -1,36 +1,33 @@
-use crate::platform::libc_bindings::{
-    __ctype_b_loc, free, getc, getpwnam, getpwuid, getuid, malloc, memcpy, memset, sscanf,
-    strchr, strcmp, strlen, ungetc, wctomb,
-};
 pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-use crate::environment::{self as environment, environ, EnvironmentValue};
-pub use crate::platform::libc_bindings::{
-    passwd, size_t, timeval, u_char, u_int, u_short, wchar_t, EOF, FILE, SIZE_MAX, UINT_MAX,
-};
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
 pub use crate::command::cmd::cmd;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+use crate::environment::{self as environment, EnvironmentValue, environ};
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::libc_bindings::{
+    __ctype_b_loc, free, getc, getpwnam, getpwuid, getuid, malloc, memcpy, memset, sscanf, strchr,
+    strcmp, strlen, ungetc, wctomb,
+};
+pub use crate::platform::libc_bindings::{
+    EOF, FILE, SIZE_MAX, UINT_MAX, passwd, size_t, timeval, u_char, u_int, u_short, wchar_t,
+};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrecallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -89,10 +86,8 @@ unsafe extern "C" {
     unsafe fn cmd_list_append_all(_: *mut cmd_list, _: *mut cmd_list);
     unsafe fn cmd_list_move(_: *mut cmd_list, _: *mut cmd_list);
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_print(
-        _: *const cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
+    -> *mut ::core::ffi::c_char;
     unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
@@ -189,12 +184,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -203,9 +196,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -348,38 +340,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -404,20 +364,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -480,8 +426,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -528,9 +472,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -541,9 +484,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -638,8 +579,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -983,8 +922,8 @@ pub const ENDIF: ::core::ffi::c_int = 263 as ::core::ffi::c_int;
 pub const FORMAT: ::core::ffi::c_int = 264 as ::core::ffi::c_int;
 pub const TOKEN: ::core::ffi::c_int = 265 as ::core::ffi::c_int;
 pub const EQUALS: ::core::ffi::c_int = 266 as ::core::ffi::c_int;
-pub const YYSTACK_GAP_MAXIMUM: ::core::ffi::c_long = ::core::mem::size_of::<yyalloc>()
-    as ::core::ffi::c_long - 1 as ::core::ffi::c_long;
+pub const YYSTACK_GAP_MAXIMUM: ::core::ffi::c_long =
+    ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long - 1 as ::core::ffi::c_long;
 unsafe extern "C" fn cmd_parse_get_error(
     mut file: *const ::core::ffi::c_char,
     mut line: u_int,
@@ -1052,16 +991,12 @@ pub const YYNTOKENS: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const YYMAXUTOK: ::core::ffi::c_int = 266 as ::core::ffi::c_int;
 unsafe extern "C" fn cmd_parse_free_arguments(mut args: *mut cmd_parse_arguments) {
     let mut arg: *mut cmd_parse_argument = ::core::ptr::null_mut::<cmd_parse_argument>();
-    let mut arg1: *mut cmd_parse_argument = ::core::ptr::null_mut::<
-        cmd_parse_argument,
-    >();
+    let mut arg1: *mut cmd_parse_argument = ::core::ptr::null_mut::<cmd_parse_argument>();
     arg = (*args).tqh_first;
-    while !arg.is_null()
-        && {
-            arg1 = (*arg).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !arg.is_null() && {
+        arg1 = (*arg).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*arg).entry.tqe_next.is_null() {
             (*(*arg).entry.tqe_next).entry.tqe_prev = (*arg).entry.tqe_prev;
         } else {
@@ -1346,11 +1281,8 @@ unsafe extern "C" fn cmd_parse_free_command(mut cmd: *mut cmd_parse_command) {
     free(cmd as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn cmd_parse_new_commands() -> *mut cmd_parse_commands {
-    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<
-        cmd_parse_commands,
-    >();
-    cmds = xmalloc(::core::mem::size_of::<cmd_parse_commands>())
-        as *mut cmd_parse_commands;
+    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<cmd_parse_commands>();
+    cmds = xmalloc(::core::mem::size_of::<cmd_parse_commands>()) as *mut cmd_parse_commands;
     (*cmds).tqh_first = ::core::ptr::null_mut::<cmd_parse_command>();
     (*cmds).tqh_last = &raw mut (*cmds).tqh_first;
     return cmds;
@@ -1359,12 +1291,10 @@ unsafe extern "C" fn cmd_parse_free_commands(mut cmds: *mut cmd_parse_commands) 
     let mut cmd: *mut cmd_parse_command = ::core::ptr::null_mut::<cmd_parse_command>();
     let mut cmd1: *mut cmd_parse_command = ::core::ptr::null_mut::<cmd_parse_command>();
     cmd = (*cmds).tqh_first;
-    while !cmd.is_null()
-        && {
-            cmd1 = (*cmd).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !cmd.is_null() && {
+        cmd1 = (*cmd).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*cmd).entry.tqe_next.is_null() {
             (*(*cmd).entry.tqe_next).entry.tqe_prev = (*cmd).entry.tqe_prev;
         } else {
@@ -1388,12 +1318,10 @@ unsafe extern "C" fn cmd_parse_run_parser(
     (*ps).stack.tqh_last = &raw mut (*ps).stack.tqh_first;
     retval = yyparse();
     scope = (*ps).stack.tqh_first;
-    while !scope.is_null()
-        && {
-            scope1 = (*scope).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !scope.is_null() && {
+        scope1 = (*scope).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*scope).entry.tqe_next.is_null() {
             (*(*scope).entry.tqe_next).entry.tqe_prev = (*scope).entry.tqe_prev;
         } else {
@@ -1684,22 +1612,12 @@ unsafe extern "C" fn cmd_parse_expand_alias(
     mut pi: *mut cmd_parse_input,
     mut pr: *mut cmd_parse_result,
 ) -> ::core::ffi::c_int {
-    let mut first: *mut cmd_parse_argument = ::core::ptr::null_mut::<
-        cmd_parse_argument,
-    >();
-    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<
-        cmd_parse_commands,
-    >();
+    let mut first: *mut cmd_parse_argument = ::core::ptr::null_mut::<cmd_parse_argument>();
+    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<cmd_parse_commands>();
     let mut last: *mut cmd_parse_command = ::core::ptr::null_mut::<cmd_parse_command>();
-    let mut alias: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut alias: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*pi).flags & CMD_PARSE_NOALIAS != 0 {
         return 0 as ::core::ffi::c_int;
     }
@@ -1709,9 +1627,7 @@ unsafe extern "C" fn cmd_parse_expand_alias(
         ::core::mem::size_of::<cmd_parse_result>(),
     );
     first = (*cmd).arguments.tqh_first;
-    if first.is_null()
-        || (*first).r#type.0 != cmd_parse_argument_type::CMD_PARSE_STRING.0
-    {
+    if first.is_null() || (*first).r#type.0 != cmd_parse_argument_type::CMD_PARSE_STRING.0 {
         (*pr).status = cmd_parse_status::CMD_PARSE_SUCCESS;
         (*pr).cmdlist = cmd_list_new();
         return 1 as ::core::ffi::c_int;
@@ -2138,9 +2054,7 @@ unsafe extern "C" fn cmd_parse_build_command(
 ) {
     let mut arg: *mut cmd_parse_argument = ::core::ptr::null_mut::<cmd_parse_argument>();
     let mut add: *mut cmd = ::core::ptr::null_mut::<cmd>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut values: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut count: u_int = 0 as u_int;
     let mut idx: u_int = 0;
@@ -2164,9 +2078,7 @@ unsafe extern "C" fn cmd_parse_build_command(
             match (*arg).r#type {
                 cmd_parse_argument_type::CMD_PARSE_STRING => {
                     (*values.offset(count as isize)).r#type = args_type::ARGS_STRING;
-                    (*values.offset(count as isize)).c2rust_unnamed.string = xstrdup(
-                        (*arg).string,
-                    );
+                    (*values.offset(count as isize)).c2rust_unnamed.string = xstrdup((*arg).string);
                 }
                 cmd_parse_argument_type::CMD_PARSE_COMMANDS => {
                     cmd_parse_build_commands((*arg).commands, pi, pr);
@@ -2174,15 +2086,14 @@ unsafe extern "C" fn cmd_parse_build_command(
                         break '_out;
                     }
                     (*values.offset(count as isize)).r#type = args_type::ARGS_COMMANDS;
-                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist = (*pr)
-                        .cmdlist as *mut cmd_list;
+                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist =
+                        (*pr).cmdlist as *mut cmd_list;
                 }
                 cmd_parse_argument_type::CMD_PARSE_PARSED_COMMANDS => {
                     (*values.offset(count as isize)).r#type = args_type::ARGS_COMMANDS;
-                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist = (*arg)
-                        .cmdlist as *mut cmd_list;
-                    (*(*values.offset(count as isize)).c2rust_unnamed.cmdlist).references
-                        += 1;
+                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist =
+                        (*arg).cmdlist as *mut cmd_list;
+                    (*(*values.offset(count as isize)).c2rust_unnamed.cmdlist).references += 1;
                 }
                 _ => {}
             }
@@ -2355,12 +2266,8 @@ pub unsafe extern "C" fn cmd_parse_from_file(
             idx: 0,
         },
     };
-    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<
-        cmd_parse_commands,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<cmd_parse_commands>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if pi.is_null() {
         memset(
             &raw mut input as *mut ::core::ffi::c_void,
@@ -2510,12 +2417,8 @@ pub unsafe extern "C" fn cmd_parse_from_buffer(
             idx: 0,
         },
     };
-    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<
-        cmd_parse_commands,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<cmd_parse_commands>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if pi.is_null() {
         memset(
             &raw mut input as *mut ::core::ffi::c_void,
@@ -2534,12 +2437,7 @@ pub unsafe extern "C" fn cmd_parse_from_buffer(
         pr.cmdlist = cmd_list_new();
         return &raw mut pr;
     }
-    cmds = cmd_parse_do_buffer(
-        buf as *const ::core::ffi::c_char,
-        len,
-        pi,
-        &raw mut cause,
-    );
+    cmds = cmd_parse_do_buffer(buf as *const ::core::ffi::c_char, len, pi, &raw mut cause);
     if cmds.is_null() {
         pr.status = cmd_parse_status::CMD_PARSE_ERROR;
         pr.error = cause;
@@ -2581,15 +2479,16 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
         '_yyabortlab: {
             loop {
                 (false
-                    && (0 as ::core::ffi::c_int <= yystate
-                        && yystate < 75 as ::core::ffi::c_int)) as ::core::ffi::c_int;
+                    && (0 as ::core::ffi::c_int <= yystate && yystate < 75 as ::core::ffi::c_int))
+                    as ::core::ffi::c_int;
                 *yyssp = yystate as yy_state_t;
                 if yyss
                     .offset(yystacksize as isize)
-                    .offset(-(1 as ::core::ffi::c_int as isize)) <= yyssp
+                    .offset(-(1 as ::core::ffi::c_int as isize))
+                    <= yyssp
                 {
-                    let mut yysize: ::core::ffi::c_long = yyssp.offset_from(yyss)
-                        as ::core::ffi::c_long + 1 as ::core::ffi::c_long;
+                    let mut yysize: ::core::ffi::c_long =
+                        yyssp.offset_from(yyss) as ::core::ffi::c_long + 1 as ::core::ffi::c_long;
                     if YYMAXDEPTH as ::core::ffi::c_long <= yystacksize {
                         break;
                     }
@@ -2600,8 +2499,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                     let mut yyss1: *mut yy_state_t = yyss;
                     let mut yyptr: *mut yyalloc = malloc(
                         (yystacksize
-                            * (::core::mem::size_of::<yy_state_t>()
-                                as ::core::ffi::c_long
+                            * (::core::mem::size_of::<yy_state_t>() as ::core::ffi::c_long
                                 + ::core::mem::size_of::<YYSTYPE>() as ::core::ffi::c_long)
                             + (::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long
                                 - 1 as ::core::ffi::c_long)) as size_t,
@@ -2613,37 +2511,31 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                     memcpy(
                         &raw mut (*yyptr).yyss_alloc as *mut ::core::ffi::c_void,
                         yyss as *const ::core::ffi::c_void,
-                        (yysize as usize)
-                            .wrapping_mul(::core::mem::size_of::<yy_state_t>())
+                        (yysize as usize).wrapping_mul(::core::mem::size_of::<yy_state_t>())
                             as size_t,
                     );
                     yyss = &raw mut (*yyptr).yyss_alloc;
                     yynewbytes = yystacksize
                         * ::core::mem::size_of::<yy_state_t>() as ::core::ffi::c_long
                         + YYSTACK_GAP_MAXIMUM;
-                    yyptr = yyptr
-                        .offset(
-                            (yynewbytes
-                                / ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long)
-                                as isize,
-                        );
+                    yyptr = yyptr.offset(
+                        (yynewbytes / ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long)
+                            as isize,
+                    );
                     let mut yynewbytes_0: ::core::ffi::c_long = 0;
                     memcpy(
                         &raw mut (*yyptr).yyvs_alloc as *mut ::core::ffi::c_void,
                         yyvs as *const ::core::ffi::c_void,
-                        (yysize as usize).wrapping_mul(::core::mem::size_of::<YYSTYPE>())
-                            as size_t,
+                        (yysize as usize).wrapping_mul(::core::mem::size_of::<YYSTYPE>()) as size_t,
                     );
                     yyvs = &raw mut (*yyptr).yyvs_alloc;
                     yynewbytes_0 = yystacksize
                         * ::core::mem::size_of::<YYSTYPE>() as ::core::ffi::c_long
                         + YYSTACK_GAP_MAXIMUM;
-                    yyptr = yyptr
-                        .offset(
-                            (yynewbytes_0
-                                / ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long)
-                                as isize,
-                        );
+                    yyptr = yyptr.offset(
+                        (yynewbytes_0 / ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long)
+                            as isize,
+                    );
                     if yyss1 != &raw mut yyssa as *mut yy_state_t {
                         free(yyss1 as *mut ::core::ffi::c_void);
                     }
@@ -2655,7 +2547,8 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                         .offset(-(1 as ::core::ffi::c_int as isize));
                     if yyss
                         .offset(yystacksize as isize)
-                        .offset(-(1 as ::core::ffi::c_int as isize)) <= yyssp
+                        .offset(-(1 as ::core::ffi::c_int as isize))
+                        <= yyssp
                     {
                         break '_yyabortlab;
                     }
@@ -2681,19 +2574,22 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                         break '_yyerrlab1;
                                     } else {
                                         yytoken = yysymbol_kind_t(
-                                            if 0 as ::core::ffi::c_int <= yychar && yychar <= YYMAXUTOK
+                                            if 0 as ::core::ffi::c_int <= yychar
+                                                && yychar <= YYMAXUTOK
                                             {
                                                 yysymbol_kind_t(
-                                                        yytranslate[yychar as usize] as ::core::ffi::c_int,
-                                                    )
-                                                    .0
+                                                    yytranslate[yychar as usize]
+                                                        as ::core::ffi::c_int,
+                                                )
+                                                .0
                                             } else {
                                                 yysymbol_kind_t::YYSYMBOL_YYUNDEF.0
                                             },
                                         );
                                     }
                                     yyn += yytoken.0;
-                                    if !(yyn < 0 as ::core::ffi::c_int || YYLAST < yyn
+                                    if !(yyn < 0 as ::core::ffi::c_int
+                                        || YYLAST < yyn
                                         || yycheck[yyn as usize] as ::core::ffi::c_int != yytoken.0)
                                     {
                                         yyn = yytable[yyn as usize] as ::core::ffi::c_int;
@@ -2714,25 +2610,22 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 }
                                 yyn = yydefact[yystate as usize] as ::core::ffi::c_int;
                                 if yyn == 0 as ::core::ffi::c_int {
-                                    yytoken = yysymbol_kind_t(
-                                        if yychar == YYEMPTY {
-                                            yysymbol_kind_t::YYSYMBOL_YYEMPTY.0
-                                        } else if 0 as ::core::ffi::c_int <= yychar
-                                            && yychar <= YYMAXUTOK
-                                        {
-                                            yysymbol_kind_t(
-                                                    yytranslate[yychar as usize] as ::core::ffi::c_int,
-                                                )
-                                                .0
-                                        } else {
-                                            yysymbol_kind_t::YYSYMBOL_YYUNDEF.0
-                                        },
-                                    );
+                                    yytoken = yysymbol_kind_t(if yychar == YYEMPTY {
+                                        yysymbol_kind_t::YYSYMBOL_YYEMPTY.0
+                                    } else if 0 as ::core::ffi::c_int <= yychar
+                                        && yychar <= YYMAXUTOK
+                                    {
+                                        yysymbol_kind_t(
+                                            yytranslate[yychar as usize] as ::core::ffi::c_int,
+                                        )
+                                        .0
+                                    } else {
+                                        yysymbol_kind_t::YYSYMBOL_YYUNDEF.0
+                                    });
                                     if yyerrstatus == 0 {
                                         yynerrs += 1;
-                                        yyerror(
-                                            b"syntax error\0".as_ptr() as *const ::core::ffi::c_char,
-                                        );
+                                        yyerror(b"syntax error\0".as_ptr()
+                                            as *const ::core::ffi::c_char);
                                     }
                                     if yyerrstatus == 3 as ::core::ffi::c_int {
                                         if yychar <= YYEOF {
@@ -2758,7 +2651,8 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 yyn = yypact[yystate as usize] as ::core::ffi::c_int;
                                 if !(yyn == YYPACT_NINF) {
                                     yyn += yysymbol_kind_t::YYSYMBOL_YYerror.0;
-                                    if 0 as ::core::ffi::c_int <= yyn && yyn <= YYLAST
+                                    if 0 as ::core::ffi::c_int <= yyn
+                                        && yyn <= YYLAST
                                         && yycheck[yyn as usize] as ::core::ffi::c_int
                                             == yysymbol_kind_t::YYSYMBOL_YYerror.0
                                     {
@@ -2773,9 +2667,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 }
                                 yydestruct(
                                     b"Error: popping\0".as_ptr() as *const ::core::ffi::c_char,
-                                    yysymbol_kind_t(
-                                        yystos[yystate as usize] as ::core::ffi::c_int,
-                                    ),
+                                    yysymbol_kind_t(yystos[yystate as usize] as ::core::ffi::c_int),
                                     yyvsp,
                                 );
                                 yyvsp = yyvsp.offset(-(1 as ::core::ffi::c_int as isize));
@@ -2788,8 +2680,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             break '_yynewstate;
                         }
                         yylen = yyr2[yyn as usize] as ::core::ffi::c_int;
-                        yyval = *yyvsp
-                            .offset((1 as ::core::ffi::c_int - yylen) as isize);
+                        yyval = *yyvsp.offset((1 as ::core::ffi::c_int - yylen) as isize);
                         match yyn {
                             3 => {
                                 let mut ps: *mut cmd_parse_state = &raw mut parse_state;
@@ -2800,49 +2691,36 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             }
                             5 => {
                                 yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                if !(*(*yyvsp.offset(-1isize)).commands).tqh_first.is_null()
-                                {
-                                    *(*yyval.commands).tqh_last = (*(*yyvsp.offset(-1isize))
-                                        .commands)
-                                        .tqh_first;
+                                if !(*(*yyvsp.offset(-1isize)).commands).tqh_first.is_null() {
+                                    *(*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(-1isize)).commands).tqh_first;
                                     (*(*(*yyvsp.offset(-1isize)).commands).tqh_first)
                                         .entry
                                         .tqe_prev = (*yyval.commands).tqh_last;
-                                    (*yyval.commands).tqh_last = (*(*yyvsp.offset(-1isize))
-                                        .commands)
-                                        .tqh_last;
-                                    (*(*yyvsp.offset(-1isize)).commands).tqh_first = ::core::ptr::null_mut::<
-                                        cmd_parse_command,
-                                    >();
-                                    (*(*yyvsp.offset(-1isize)).commands).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(-1isize))
-                                        .commands)
-                                        .tqh_first;
+                                    (*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(-1isize)).commands).tqh_last;
+                                    (*(*yyvsp.offset(-1isize)).commands).tqh_first =
+                                        ::core::ptr::null_mut::<cmd_parse_command>();
+                                    (*(*yyvsp.offset(-1isize)).commands).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(-1isize)).commands).tqh_first;
                                 }
-                                free(
-                                    (*yyvsp.offset(-1isize)).commands
-                                        as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(-1isize)).commands as *mut ::core::ffi::c_void);
                             }
                             6 => {
-                                yyval.commands = xmalloc(
-                                    ::core::mem::size_of::<cmd_parse_commands>(),
-                                ) as *mut cmd_parse_commands;
-                                (*yyval.commands).tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_command,
-                                >();
-                                (*yyval.commands).tqh_last = &raw mut (*yyval.commands)
-                                    .tqh_first;
+                                yyval.commands =
+                                    xmalloc(::core::mem::size_of::<cmd_parse_commands>())
+                                        as *mut cmd_parse_commands;
+                                (*yyval.commands).tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_command>();
+                                (*yyval.commands).tqh_last = &raw mut (*yyval.commands).tqh_first;
                             }
                             7 => {
-                                yyval.commands = xmalloc(
-                                    ::core::mem::size_of::<cmd_parse_commands>(),
-                                ) as *mut cmd_parse_commands;
-                                (*yyval.commands).tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_command,
-                                >();
-                                (*yyval.commands).tqh_last = &raw mut (*yyval.commands)
-                                    .tqh_first;
+                                yyval.commands =
+                                    xmalloc(::core::mem::size_of::<cmd_parse_commands>())
+                                        as *mut cmd_parse_commands;
+                                (*yyval.commands).tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_command>();
+                                (*yyval.commands).tqh_last = &raw mut (*yyval.commands).tqh_first;
                             }
                             8 => {
                                 let mut ps_0: *mut cmd_parse_state = &raw mut parse_state;
@@ -2871,13 +2749,11 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             12 => {
                                 let mut ps_2: *mut cmd_parse_state = &raw mut parse_state;
                                 let mut pi: *mut cmd_parse_input = (*ps_2).input;
-                                let mut ft: *mut format_tree = ::core::ptr::null_mut::<
-                                    format_tree,
-                                >();
+                                let mut ft: *mut format_tree =
+                                    ::core::ptr::null_mut::<format_tree>();
                                 let mut c: *mut client = (*pi).c;
-                                let mut fsp: *mut cmd_find_state = ::core::ptr::null_mut::<
-                                    cmd_find_state,
-                                >();
+                                let mut fsp: *mut cmd_find_state =
+                                    ::core::ptr::null_mut::<cmd_find_state>();
                                 let mut fs: cmd_find_state = cmd_find_state {
                                     flags: 0,
                                     current: ::core::ptr::null_mut::<cmd_find_state>(),
@@ -2891,48 +2767,35 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if cmd_find_valid_state(&raw mut (*pi).fs) != 0 {
                                     fsp = &raw mut (*pi).fs;
                                 } else {
-                                    cmd_find_from_client(
-                                        &raw mut fs,
-                                        c,
-                                        0 as ::core::ffi::c_int,
-                                    );
+                                    cmd_find_from_client(&raw mut fs, c, 0 as ::core::ffi::c_int);
                                     fsp = &raw mut fs;
                                 }
                                 ft = format_create(c, (*pi).item, FORMAT_NONE, flags);
                                 format_defaults(ft, c, (*fsp).s, (*fsp).wl, (*fsp).wp);
-                                yyval.token = format_expand(
-                                    ft,
-                                    (*yyvsp.offset(0isize)).token,
-                                );
+                                yyval.token = format_expand(ft, (*yyvsp.offset(0isize)).token);
                                 format_free(ft);
-                                free(
-                                    (*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void);
                             }
                             15 => {
                                 let mut ps_3: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut flags_0: ::core::ffi::c_int = (*(*ps_3).input)
-                                    .flags;
+                                let mut flags_0: ::core::ffi::c_int = (*(*ps_3).input).flags;
                                 let mut flag: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-                                let mut scope: *mut cmd_parse_scope = ::core::ptr::null_mut::<
-                                    cmd_parse_scope,
-                                >();
+                                let mut scope: *mut cmd_parse_scope =
+                                    ::core::ptr::null_mut::<cmd_parse_scope>();
                                 if !(*ps_3).scope.is_null() {
                                     flag = (*(*ps_3).scope).flag;
                                     scope = (*ps_3).stack.tqh_first;
                                     while !scope.is_null() {
-                                        flag = (flag != 0 && (*scope).flag != 0)
-                                            as ::core::ffi::c_int;
+                                        flag =
+                                            (flag != 0 && (*scope).flag != 0) as ::core::ffi::c_int;
                                         scope = (*scope).entry.tqe_next;
                                     }
                                 }
                                 if strlen((*yyvsp.offset(0isize)).token)
                                     > CMD_PARSE_MAX_ENVIRON_LEN as size_t
                                 {
-                                    yyerror(
-                                        b"environment variable is too long\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                    );
+                                    yyerror(b"environment variable is too long\0".as_ptr()
+                                        as *const ::core::ffi::c_char);
                                     break '_yyabortlab;
                                 } else {
                                     if !flags_0 & CMD_PARSE_PARSEONLY != 0 && flag != 0 {
@@ -2942,20 +2805,15 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                             false,
                                         );
                                     }
-                                    free(
-                                        (*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void,
-                                    );
+                                    free((*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void);
                                 }
                             }
                             16 => {
                                 let mut ps_4: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut flags_1: ::core::ffi::c_int = (*(*ps_4).input)
-                                    .flags;
-                                let mut flag_0: ::core::ffi::c_int = 1
-                                    as ::core::ffi::c_int;
-                                let mut scope_0: *mut cmd_parse_scope = ::core::ptr::null_mut::<
-                                    cmd_parse_scope,
-                                >();
+                                let mut flags_1: ::core::ffi::c_int = (*(*ps_4).input).flags;
+                                let mut flag_0: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
+                                let mut scope_0: *mut cmd_parse_scope =
+                                    ::core::ptr::null_mut::<cmd_parse_scope>();
                                 if !(*ps_4).scope.is_null() {
                                     flag_0 = (*(*ps_4).scope).flag;
                                     scope_0 = (*ps_4).stack.tqh_first;
@@ -2968,10 +2826,8 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if strlen((*yyvsp.offset(0isize)).token)
                                     > CMD_PARSE_MAX_ENVIRON_LEN as size_t
                                 {
-                                    yyerror(
-                                        b"environment variable is too long\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                    );
+                                    yyerror(b"environment variable is too long\0".as_ptr()
+                                        as *const ::core::ffi::c_char);
                                     break '_yyabortlab;
                                 } else {
                                     if !flags_1 & CMD_PARSE_PARSEONLY != 0 && flag_0 != 0 {
@@ -2981,70 +2837,53 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                             true,
                                         );
                                     }
-                                    free(
-                                        (*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void,
-                                    );
+                                    free((*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void);
                                 }
                             }
                             17 => {
                                 let mut ps_5: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut scope_1: *mut cmd_parse_scope = ::core::ptr::null_mut::<
-                                    cmd_parse_scope,
-                                >();
+                                let mut scope_1: *mut cmd_parse_scope =
+                                    ::core::ptr::null_mut::<cmd_parse_scope>();
                                 scope_1 = xmalloc(::core::mem::size_of::<cmd_parse_scope>())
                                     as *mut cmd_parse_scope;
-                                (*scope_1).flag = format_true(
-                                    (*yyvsp.offset(0isize)).token,
-                                );
+                                (*scope_1).flag = format_true((*yyvsp.offset(0isize)).token);
                                 yyval.flag = (*scope_1).flag;
-                                free(
-                                    (*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void);
                                 if !(*ps_5).scope.is_null() {
                                     (*(*ps_5).scope).entry.tqe_next = (*ps_5).stack.tqh_first;
                                     if !(*(*ps_5).scope).entry.tqe_next.is_null() {
-                                        (*(*ps_5).stack.tqh_first).entry.tqe_prev = &raw mut (*(*ps_5)
-                                            .scope)
-                                            .entry
-                                            .tqe_next;
+                                        (*(*ps_5).stack.tqh_first).entry.tqe_prev =
+                                            &raw mut (*(*ps_5).scope).entry.tqe_next;
                                     } else {
-                                        (*ps_5).stack.tqh_last = &raw mut (*(*ps_5).scope)
-                                            .entry
-                                            .tqe_next;
+                                        (*ps_5).stack.tqh_last =
+                                            &raw mut (*(*ps_5).scope).entry.tqe_next;
                                     }
                                     (*ps_5).stack.tqh_first = (*ps_5).scope;
-                                    (*(*ps_5).scope).entry.tqe_prev = &raw mut (*ps_5)
-                                        .stack
-                                        .tqh_first;
+                                    (*(*ps_5).scope).entry.tqe_prev =
+                                        &raw mut (*ps_5).stack.tqh_first;
                                 }
                                 (*ps_5).scope = scope_1;
                             }
                             18 => {
                                 let mut ps_6: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut scope_2: *mut cmd_parse_scope = ::core::ptr::null_mut::<
-                                    cmd_parse_scope,
-                                >();
+                                let mut scope_2: *mut cmd_parse_scope =
+                                    ::core::ptr::null_mut::<cmd_parse_scope>();
                                 scope_2 = xmalloc(::core::mem::size_of::<cmd_parse_scope>())
                                     as *mut cmd_parse_scope;
-                                (*scope_2).flag = ((*(*ps_6).scope).flag == 0)
-                                    as ::core::ffi::c_int;
+                                (*scope_2).flag =
+                                    ((*(*ps_6).scope).flag == 0) as ::core::ffi::c_int;
                                 free((*ps_6).scope as *mut ::core::ffi::c_void);
                                 (*ps_6).scope = scope_2;
                             }
                             19 => {
                                 let mut ps_7: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut scope_3: *mut cmd_parse_scope = ::core::ptr::null_mut::<
-                                    cmd_parse_scope,
-                                >();
+                                let mut scope_3: *mut cmd_parse_scope =
+                                    ::core::ptr::null_mut::<cmd_parse_scope>();
                                 scope_3 = xmalloc(::core::mem::size_of::<cmd_parse_scope>())
                                     as *mut cmd_parse_scope;
-                                (*scope_3).flag = format_true(
-                                    (*yyvsp.offset(0isize)).token,
-                                );
+                                (*scope_3).flag = format_true((*yyvsp.offset(0isize)).token);
                                 yyval.flag = (*scope_3).flag;
-                                free(
-                                    (*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(0isize)).token as *mut ::core::ffi::c_void);
                                 free((*ps_7).scope as *mut ::core::ffi::c_void);
                                 (*ps_7).scope = scope_3;
                             }
@@ -3054,16 +2893,13 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 (*ps_8).scope = (*ps_8).stack.tqh_first;
                                 if !(*ps_8).scope.is_null() {
                                     if !(*(*ps_8).scope).entry.tqe_next.is_null() {
-                                        (*(*(*ps_8).scope).entry.tqe_next).entry.tqe_prev = (*(*ps_8)
-                                            .scope)
-                                            .entry
-                                            .tqe_prev;
+                                        (*(*(*ps_8).scope).entry.tqe_next).entry.tqe_prev =
+                                            (*(*ps_8).scope).entry.tqe_prev;
                                     } else {
                                         (*ps_8).stack.tqh_last = (*(*ps_8).scope).entry.tqe_prev;
                                     }
-                                    *(*(*ps_8).scope).entry.tqe_prev = (*(*ps_8).scope)
-                                        .entry
-                                        .tqe_next;
+                                    *(*(*ps_8).scope).entry.tqe_prev =
+                                        (*(*ps_8).scope).entry.tqe_next;
                                 }
                             }
                             21 => {
@@ -3086,26 +2922,20 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             23 => {
                                 if (*yyvsp.offset(-4isize)).flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-1isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-1isize)).elif.commands);
                                 } else if (*yyvsp.offset(-1isize)).elif.flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-1isize)).elif.commands;
                                     cmd_parse_free_commands((*yyvsp.offset(-2isize)).commands);
                                 } else {
                                     yyval.commands = cmd_parse_new_commands();
                                     cmd_parse_free_commands((*yyvsp.offset(-2isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-1isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-1isize)).elif.commands);
                                 }
                             }
                             24 => {
                                 if (*yyvsp.offset(-7isize)).flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-5isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-4isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-4isize)).elif.commands);
                                     cmd_parse_free_commands((*yyvsp.offset(-1isize)).commands);
                                 } else if (*yyvsp.offset(-4isize)).elif.flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-4isize)).elif.commands;
@@ -3114,9 +2944,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 } else {
                                     yyval.commands = (*yyvsp.offset(-1isize)).commands;
                                     cmd_parse_free_commands((*yyvsp.offset(-5isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-4isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-4isize)).elif.commands);
                                 }
                             }
                             25 => {
@@ -3133,9 +2961,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if (*yyvsp.offset(-3isize)).flag != 0 {
                                     yyval.elif.flag = 1 as ::core::ffi::c_int;
                                     yyval.elif.commands = (*yyvsp.offset(-1isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(0isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(0isize)).elif.commands);
                                 } else if (*yyvsp.offset(0isize)).elif.flag != 0 {
                                     yyval.elif.flag = 1 as ::core::ffi::c_int;
                                     yyval.elif.commands = (*yyvsp.offset(0isize)).elif.commands;
@@ -3144,9 +2970,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     yyval.elif.flag = 0 as ::core::ffi::c_int;
                                     yyval.elif.commands = cmd_parse_new_commands();
                                     cmd_parse_free_commands((*yyvsp.offset(-1isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(0isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(0isize)).elif.commands);
                                 }
                             }
                             27 => {
@@ -3158,19 +2982,13 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     .is_null()
                                     && ((*ps_9).scope.is_null() || (*(*ps_9).scope).flag != 0)
                                 {
-                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_next = ::core::ptr::null_mut::<
-                                        cmd_parse_command,
-                                    >();
-                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_prev = (*yyval
-                                        .commands)
-                                        .tqh_last;
-                                    *(*yyval.commands).tqh_last = (*yyvsp.offset(0isize))
-                                        .command;
-                                    (*yyval.commands).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .command)
-                                        .entry
-                                        .tqe_next;
+                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_next =
+                                        ::core::ptr::null_mut::<cmd_parse_command>();
+                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_prev =
+                                        (*yyval.commands).tqh_last;
+                                    *(*yyval.commands).tqh_last = (*yyvsp.offset(0isize)).command;
+                                    (*yyval.commands).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(0isize)).command).entry.tqe_next;
                                 } else {
                                     cmd_parse_free_command((*yyvsp.offset(0isize)).command);
                                 }
@@ -3180,28 +2998,20 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             }
                             29 => {
                                 yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                if !(*(*yyvsp.offset(0isize)).commands).tqh_first.is_null()
-                                {
-                                    *(*yyval.commands).tqh_last = (*(*yyvsp.offset(0isize))
-                                        .commands)
-                                        .tqh_first;
+                                if !(*(*yyvsp.offset(0isize)).commands).tqh_first.is_null() {
+                                    *(*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(0isize)).commands).tqh_first;
                                     (*(*(*yyvsp.offset(0isize)).commands).tqh_first)
                                         .entry
                                         .tqe_prev = (*yyval.commands).tqh_last;
-                                    (*yyval.commands).tqh_last = (*(*yyvsp.offset(0isize))
-                                        .commands)
-                                        .tqh_last;
-                                    (*(*yyvsp.offset(0isize)).commands).tqh_first = ::core::ptr::null_mut::<
-                                        cmd_parse_command,
-                                    >();
-                                    (*(*yyvsp.offset(0isize)).commands).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .commands)
-                                        .tqh_first;
+                                    (*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(0isize)).commands).tqh_last;
+                                    (*(*yyvsp.offset(0isize)).commands).tqh_first =
+                                        ::core::ptr::null_mut::<cmd_parse_command>();
+                                    (*(*yyvsp.offset(0isize)).commands).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(0isize)).commands).tqh_first;
                                 }
-                                free(
-                                    (*yyvsp.offset(0isize)).commands as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(0isize)).commands as *mut ::core::ffi::c_void);
                             }
                             30 => {
                                 let mut ps_10: *mut cmd_parse_state = &raw mut parse_state;
@@ -3212,19 +3022,13 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     && ((*ps_10).scope.is_null() || (*(*ps_10).scope).flag != 0)
                                 {
                                     yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_next = ::core::ptr::null_mut::<
-                                        cmd_parse_command,
-                                    >();
-                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_prev = (*yyval
-                                        .commands)
-                                        .tqh_last;
-                                    *(*yyval.commands).tqh_last = (*yyvsp.offset(0isize))
-                                        .command;
-                                    (*yyval.commands).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .command)
-                                        .entry
-                                        .tqe_next;
+                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_next =
+                                        ::core::ptr::null_mut::<cmd_parse_command>();
+                                    (*(*yyvsp.offset(0isize)).command).entry.tqe_prev =
+                                        (*yyval.commands).tqh_last;
+                                    *(*yyval.commands).tqh_last = (*yyvsp.offset(0isize)).command;
+                                    (*yyval.commands).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(0isize)).command).entry.tqe_next;
                                 } else {
                                     yyval.commands = cmd_parse_new_commands();
                                     cmd_parse_free_commands((*yyvsp.offset(-2isize)).commands);
@@ -3239,120 +3043,92 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 yyval.command = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_command>(),
-                                ) as *mut cmd_parse_command;
+                                )
+                                    as *mut cmd_parse_command;
                                 (*yyval.command).line = (*(*ps_11).input).line;
-                                (*yyval.command).arguments.tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
-                                (*yyval.command).arguments.tqh_last = &raw mut (*yyval
-                                    .command)
-                                    .arguments
-                                    .tqh_first;
+                                (*yyval.command).arguments.tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
+                                (*yyval.command).arguments.tqh_last =
+                                    &raw mut (*yyval.command).arguments.tqh_first;
                             }
                             33 => {
                                 let mut ps_12: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut arg: *mut cmd_parse_argument = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
+                                let mut arg: *mut cmd_parse_argument =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
                                 yyval.command = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_command>(),
-                                ) as *mut cmd_parse_command;
+                                )
+                                    as *mut cmd_parse_command;
                                 (*yyval.command).line = (*(*ps_12).input).line;
-                                (*yyval.command).arguments.tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
-                                (*yyval.command).arguments.tqh_last = &raw mut (*yyval
-                                    .command)
-                                    .arguments
-                                    .tqh_first;
+                                (*yyval.command).arguments.tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
+                                (*yyval.command).arguments.tqh_last =
+                                    &raw mut (*yyval.command).arguments.tqh_first;
                                 arg = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_argument>(),
                                 ) as *mut cmd_parse_argument;
                                 (*arg).r#type = cmd_parse_argument_type::CMD_PARSE_STRING;
                                 (*arg).string = (*yyvsp.offset(0isize)).token;
-                                (*arg).entry.tqe_next = (*yyval.command)
-                                    .arguments
-                                    .tqh_first;
+                                (*arg).entry.tqe_next = (*yyval.command).arguments.tqh_first;
                                 if !(*arg).entry.tqe_next.is_null() {
-                                    (*(*yyval.command).arguments.tqh_first).entry.tqe_prev = &raw mut (*arg)
-                                        .entry
-                                        .tqe_next;
+                                    (*(*yyval.command).arguments.tqh_first).entry.tqe_prev =
+                                        &raw mut (*arg).entry.tqe_next;
                                 } else {
-                                    (*yyval.command).arguments.tqh_last = &raw mut (*arg)
-                                        .entry
-                                        .tqe_next;
+                                    (*yyval.command).arguments.tqh_last =
+                                        &raw mut (*arg).entry.tqe_next;
                                 }
                                 (*yyval.command).arguments.tqh_first = arg;
-                                (*arg).entry.tqe_prev = &raw mut (*yyval.command)
-                                    .arguments
-                                    .tqh_first;
+                                (*arg).entry.tqe_prev =
+                                    &raw mut (*yyval.command).arguments.tqh_first;
                             }
                             34 => {
                                 let mut ps_13: *mut cmd_parse_state = &raw mut parse_state;
-                                let mut arg_0: *mut cmd_parse_argument = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
+                                let mut arg_0: *mut cmd_parse_argument =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
                                 yyval.command = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_command>(),
-                                ) as *mut cmd_parse_command;
+                                )
+                                    as *mut cmd_parse_command;
                                 (*yyval.command).line = (*(*ps_13).input).line;
-                                (*yyval.command).arguments.tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
-                                (*yyval.command).arguments.tqh_last = &raw mut (*yyval
-                                    .command)
-                                    .arguments
-                                    .tqh_first;
-                                if !(*(*yyvsp.offset(0isize)).arguments).tqh_first.is_null()
-                                {
-                                    *(*yyval.command).arguments.tqh_last = (*(*yyvsp
-                                        .offset(0isize))
-                                        .arguments)
-                                        .tqh_first;
+                                (*yyval.command).arguments.tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
+                                (*yyval.command).arguments.tqh_last =
+                                    &raw mut (*yyval.command).arguments.tqh_first;
+                                if !(*(*yyvsp.offset(0isize)).arguments).tqh_first.is_null() {
+                                    *(*yyval.command).arguments.tqh_last =
+                                        (*(*yyvsp.offset(0isize)).arguments).tqh_first;
                                     (*(*(*yyvsp.offset(0isize)).arguments).tqh_first)
                                         .entry
                                         .tqe_prev = (*yyval.command).arguments.tqh_last;
-                                    (*yyval.command).arguments.tqh_last = (*(*yyvsp
-                                        .offset(0isize))
-                                        .arguments)
-                                        .tqh_last;
-                                    (*(*yyvsp.offset(0isize)).arguments).tqh_first = ::core::ptr::null_mut::<
-                                        cmd_parse_argument,
-                                    >();
-                                    (*(*yyvsp.offset(0isize)).arguments).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .arguments)
-                                        .tqh_first;
+                                    (*yyval.command).arguments.tqh_last =
+                                        (*(*yyvsp.offset(0isize)).arguments).tqh_last;
+                                    (*(*yyvsp.offset(0isize)).arguments).tqh_first =
+                                        ::core::ptr::null_mut::<cmd_parse_argument>();
+                                    (*(*yyvsp.offset(0isize)).arguments).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(0isize)).arguments).tqh_first;
                                 }
-                                free(
-                                    (*yyvsp.offset(0isize)).arguments
-                                        as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(0isize)).arguments as *mut ::core::ffi::c_void);
                                 arg_0 = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_argument>(),
-                                ) as *mut cmd_parse_argument;
+                                )
+                                    as *mut cmd_parse_argument;
                                 (*arg_0).r#type = cmd_parse_argument_type::CMD_PARSE_STRING;
                                 (*arg_0).string = (*yyvsp.offset(-1isize)).token;
-                                (*arg_0).entry.tqe_next = (*yyval.command)
-                                    .arguments
-                                    .tqh_first;
+                                (*arg_0).entry.tqe_next = (*yyval.command).arguments.tqh_first;
                                 if !(*arg_0).entry.tqe_next.is_null() {
-                                    (*(*yyval.command).arguments.tqh_first).entry.tqe_prev = &raw mut (*arg_0)
-                                        .entry
-                                        .tqe_next;
+                                    (*(*yyval.command).arguments.tqh_first).entry.tqe_prev =
+                                        &raw mut (*arg_0).entry.tqe_next;
                                 } else {
-                                    (*yyval.command).arguments.tqh_last = &raw mut (*arg_0)
-                                        .entry
-                                        .tqe_next;
+                                    (*yyval.command).arguments.tqh_last =
+                                        &raw mut (*arg_0).entry.tqe_next;
                                 }
                                 (*yyval.command).arguments.tqh_first = arg_0;
-                                (*arg_0).entry.tqe_prev = &raw mut (*yyval.command)
-                                    .arguments
-                                    .tqh_first;
+                                (*arg_0).entry.tqe_prev =
+                                    &raw mut (*yyval.command).arguments.tqh_first;
                             }
                             35 => {
                                 if (*yyvsp.offset(-2isize)).flag != 0 {
@@ -3374,26 +3150,20 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                             37 => {
                                 if (*yyvsp.offset(-3isize)).flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-1isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-1isize)).elif.commands);
                                 } else if (*yyvsp.offset(-1isize)).elif.flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-1isize)).elif.commands;
                                     cmd_parse_free_commands((*yyvsp.offset(-2isize)).commands);
                                 } else {
                                     yyval.commands = cmd_parse_new_commands();
                                     cmd_parse_free_commands((*yyvsp.offset(-2isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-1isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-1isize)).elif.commands);
                                 }
                             }
                             38 => {
                                 if (*yyvsp.offset(-5isize)).flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-4isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-3isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-3isize)).elif.commands);
                                     cmd_parse_free_commands((*yyvsp.offset(-1isize)).commands);
                                 } else if (*yyvsp.offset(-3isize)).elif.flag != 0 {
                                     yyval.commands = (*yyvsp.offset(-3isize)).elif.commands;
@@ -3402,9 +3172,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 } else {
                                     yyval.commands = (*yyvsp.offset(-1isize)).commands;
                                     cmd_parse_free_commands((*yyvsp.offset(-4isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(-3isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(-3isize)).elif.commands);
                                 }
                             }
                             39 => {
@@ -3421,9 +3189,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if (*yyvsp.offset(-2isize)).flag != 0 {
                                     yyval.elif.flag = 1 as ::core::ffi::c_int;
                                     yyval.elif.commands = (*yyvsp.offset(-1isize)).commands;
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(0isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(0isize)).elif.commands);
                                 } else if (*yyvsp.offset(0isize)).elif.flag != 0 {
                                     yyval.elif.flag = 1 as ::core::ffi::c_int;
                                     yyval.elif.commands = (*yyvsp.offset(0isize)).elif.commands;
@@ -3432,52 +3198,34 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     yyval.elif.flag = 0 as ::core::ffi::c_int;
                                     yyval.elif.commands = cmd_parse_new_commands();
                                     cmd_parse_free_commands((*yyvsp.offset(-1isize)).commands);
-                                    cmd_parse_free_commands(
-                                        (*yyvsp.offset(0isize)).elif.commands,
-                                    );
+                                    cmd_parse_free_commands((*yyvsp.offset(0isize)).elif.commands);
                                 }
                             }
                             41 => {
                                 yyval.arguments = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_arguments>(),
-                                ) as *mut cmd_parse_arguments;
-                                (*yyval.arguments).tqh_first = ::core::ptr::null_mut::<
-                                    cmd_parse_argument,
-                                >();
-                                (*yyval.arguments).tqh_last = &raw mut (*yyval.arguments)
-                                    .tqh_first;
-                                (*(*yyvsp.offset(0isize)).argument).entry.tqe_next = (*yyval
-                                    .arguments)
-                                    .tqh_first;
-                                if !(*(*yyvsp.offset(0isize)).argument)
-                                    .entry
-                                    .tqe_next
-                                    .is_null()
-                                {
-                                    (*(*yyval.arguments).tqh_first).entry.tqe_prev = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .argument)
-                                        .entry
-                                        .tqe_next;
+                                )
+                                    as *mut cmd_parse_arguments;
+                                (*yyval.arguments).tqh_first =
+                                    ::core::ptr::null_mut::<cmd_parse_argument>();
+                                (*yyval.arguments).tqh_last = &raw mut (*yyval.arguments).tqh_first;
+                                (*(*yyvsp.offset(0isize)).argument).entry.tqe_next =
+                                    (*yyval.arguments).tqh_first;
+                                if !(*(*yyvsp.offset(0isize)).argument).entry.tqe_next.is_null() {
+                                    (*(*yyval.arguments).tqh_first).entry.tqe_prev =
+                                        &raw mut (*(*yyvsp.offset(0isize)).argument).entry.tqe_next;
                                 } else {
-                                    (*yyval.arguments).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(0isize))
-                                        .argument)
-                                        .entry
-                                        .tqe_next;
+                                    (*yyval.arguments).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(0isize)).argument).entry.tqe_next;
                                 }
-                                (*yyval.arguments).tqh_first = (*yyvsp.offset(0isize))
-                                    .argument;
-                                (*(*yyvsp.offset(0isize)).argument).entry.tqe_prev = &raw mut (*yyval
-                                    .arguments)
-                                    .tqh_first;
+                                (*yyval.arguments).tqh_first = (*yyvsp.offset(0isize)).argument;
+                                (*(*yyvsp.offset(0isize)).argument).entry.tqe_prev =
+                                    &raw mut (*yyval.arguments).tqh_first;
                             }
                             42 => {
-                                (*(*yyvsp.offset(-1isize)).argument).entry.tqe_next = (*(*yyvsp
-                                    .offset(0isize))
-                                    .arguments)
-                                    .tqh_first;
+                                (*(*yyvsp.offset(-1isize)).argument).entry.tqe_next =
+                                    (*(*yyvsp.offset(0isize)).arguments).tqh_first;
                                 if !(*(*yyvsp.offset(-1isize)).argument)
                                     .entry
                                     .tqe_next
@@ -3489,74 +3237,67 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                         .entry
                                         .tqe_next;
                                 } else {
-                                    (*(*yyvsp.offset(0isize)).arguments).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(-1isize))
-                                        .argument)
-                                        .entry
-                                        .tqe_next;
+                                    (*(*yyvsp.offset(0isize)).arguments).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(-1isize)).argument)
+                                            .entry
+                                            .tqe_next;
                                 }
-                                (*(*yyvsp.offset(0isize)).arguments).tqh_first = (*yyvsp
-                                    .offset(-1isize))
-                                    .argument;
-                                (*(*yyvsp.offset(-1isize)).argument).entry.tqe_prev = &raw mut (*(*yyvsp
-                                    .offset(0isize))
-                                    .arguments)
-                                    .tqh_first;
+                                (*(*yyvsp.offset(0isize)).arguments).tqh_first =
+                                    (*yyvsp.offset(-1isize)).argument;
+                                (*(*yyvsp.offset(-1isize)).argument).entry.tqe_prev =
+                                    &raw mut (*(*yyvsp.offset(0isize)).arguments).tqh_first;
                                 yyval.arguments = (*yyvsp.offset(0isize)).arguments;
                             }
                             43 => {
                                 yyval.argument = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_argument>(),
-                                ) as *mut cmd_parse_argument;
-                                (*yyval.argument).r#type = cmd_parse_argument_type::CMD_PARSE_STRING;
+                                )
+                                    as *mut cmd_parse_argument;
+                                (*yyval.argument).r#type =
+                                    cmd_parse_argument_type::CMD_PARSE_STRING;
                                 (*yyval.argument).string = (*yyvsp.offset(0isize)).token;
                             }
                             44 => {
                                 yyval.argument = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_argument>(),
-                                ) as *mut cmd_parse_argument;
-                                (*yyval.argument).r#type = cmd_parse_argument_type::CMD_PARSE_STRING;
+                                )
+                                    as *mut cmd_parse_argument;
+                                (*yyval.argument).r#type =
+                                    cmd_parse_argument_type::CMD_PARSE_STRING;
                                 (*yyval.argument).string = (*yyvsp.offset(0isize)).token;
                             }
                             45 => {
                                 yyval.argument = xcalloc(
                                     1 as size_t,
                                     ::core::mem::size_of::<cmd_parse_argument>(),
-                                ) as *mut cmd_parse_argument;
-                                (*yyval.argument).r#type = cmd_parse_argument_type::CMD_PARSE_COMMANDS;
-                                (*yyval.argument).commands = (*yyvsp.offset(0isize))
-                                    .commands as *mut cmd_parse_commands;
+                                )
+                                    as *mut cmd_parse_argument;
+                                (*yyval.argument).r#type =
+                                    cmd_parse_argument_type::CMD_PARSE_COMMANDS;
+                                (*yyval.argument).commands =
+                                    (*yyvsp.offset(0isize)).commands as *mut cmd_parse_commands;
                             }
                             46 => {
                                 yyval.commands = (*yyvsp.offset(-1isize)).commands;
                             }
                             47 => {
                                 yyval.commands = (*yyvsp.offset(-2isize)).commands;
-                                if !(*(*yyvsp.offset(-1isize)).commands).tqh_first.is_null()
-                                {
-                                    *(*yyval.commands).tqh_last = (*(*yyvsp.offset(-1isize))
-                                        .commands)
-                                        .tqh_first;
+                                if !(*(*yyvsp.offset(-1isize)).commands).tqh_first.is_null() {
+                                    *(*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(-1isize)).commands).tqh_first;
                                     (*(*(*yyvsp.offset(-1isize)).commands).tqh_first)
                                         .entry
                                         .tqe_prev = (*yyval.commands).tqh_last;
-                                    (*yyval.commands).tqh_last = (*(*yyvsp.offset(-1isize))
-                                        .commands)
-                                        .tqh_last;
-                                    (*(*yyvsp.offset(-1isize)).commands).tqh_first = ::core::ptr::null_mut::<
-                                        cmd_parse_command,
-                                    >();
-                                    (*(*yyvsp.offset(-1isize)).commands).tqh_last = &raw mut (*(*yyvsp
-                                        .offset(-1isize))
-                                        .commands)
-                                        .tqh_first;
+                                    (*yyval.commands).tqh_last =
+                                        (*(*yyvsp.offset(-1isize)).commands).tqh_last;
+                                    (*(*yyvsp.offset(-1isize)).commands).tqh_first =
+                                        ::core::ptr::null_mut::<cmd_parse_command>();
+                                    (*(*yyvsp.offset(-1isize)).commands).tqh_last =
+                                        &raw mut (*(*yyvsp.offset(-1isize)).commands).tqh_first;
                                 }
-                                free(
-                                    (*yyvsp.offset(-1isize)).commands
-                                        as *mut ::core::ffi::c_void,
-                                );
+                                free((*yyvsp.offset(-1isize)).commands as *mut ::core::ffi::c_void);
                             }
                             _ => {}
                         }
@@ -3565,11 +3306,12 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                         yylen = 0 as ::core::ffi::c_int;
                         yyvsp = yyvsp.offset(1);
                         *yyvsp = yyval;
-                        let yylhs: ::core::ffi::c_int = yyr1[yyn as usize]
-                            as ::core::ffi::c_int - YYNTOKENS;
-                        let yyi: ::core::ffi::c_int = yypgoto[yylhs as usize]
-                            as ::core::ffi::c_int + *yyssp as ::core::ffi::c_int;
-                        yystate = (if 0 as ::core::ffi::c_int <= yyi && yyi <= YYLAST
+                        let yylhs: ::core::ffi::c_int =
+                            yyr1[yyn as usize] as ::core::ffi::c_int - YYNTOKENS;
+                        let yyi: ::core::ffi::c_int = yypgoto[yylhs as usize] as ::core::ffi::c_int
+                            + *yyssp as ::core::ffi::c_int;
+                        yystate = (if 0 as ::core::ffi::c_int <= yyi
+                            && yyi <= YYLAST
                             && yycheck[yyi as usize] as ::core::ffi::c_int
                                 == *yyssp as ::core::ffi::c_int
                         {
@@ -3606,9 +3348,7 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
     while yyssp != yyss {
         yydestruct(
             b"Cleanup: popping\0".as_ptr() as *const ::core::ffi::c_char,
-            yysymbol_kind_t(
-                yystos[*yyssp as ::core::ffi::c_int as usize] as ::core::ffi::c_int,
-            ),
+            yysymbol_kind_t(yystos[*yyssp as ::core::ffi::c_int as usize] as ::core::ffi::c_int),
             yyvsp,
         );
         yyvsp = yyvsp.offset(-(1 as ::core::ffi::c_int as isize));
@@ -3646,15 +3386,11 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
             idx: 0,
         },
     };
-    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<
-        cmd_parse_commands,
-    >();
+    let mut cmds: *mut cmd_parse_commands = ::core::ptr::null_mut::<cmd_parse_commands>();
     let mut cmd: *mut cmd_parse_command = ::core::ptr::null_mut::<cmd_parse_command>();
     let mut arg: *mut cmd_parse_argument = ::core::ptr::null_mut::<cmd_parse_argument>();
     let mut i: u_int = 0;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     let mut end: ::core::ffi::c_int = 0;
     if pi.is_null() {
@@ -3671,8 +3407,8 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
         ::core::mem::size_of::<cmd_parse_result>(),
     );
     cmds = cmd_parse_new_commands();
-    cmd = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_parse_command>())
-        as *mut cmd_parse_command;
+    cmd =
+        xcalloc(1 as size_t, ::core::mem::size_of::<cmd_parse_command>()) as *mut cmd_parse_command;
     (*cmd).line = (*pi).line;
     (*cmd).arguments.tqh_first = ::core::ptr::null_mut::<cmd_parse_argument>();
     (*cmd).arguments.tqh_last = &raw mut (*cmd).arguments.tqh_first;
@@ -3683,17 +3419,17 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
             copy = xstrdup((*values.offset(i as isize)).c2rust_unnamed.string);
             size = strlen(copy);
             if size != 0 as size_t
-                && *copy.offset(size.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int == ';' as ::core::ffi::c_int
+                && *copy.offset(size.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    == ';' as ::core::ffi::c_int
             {
                 size = size.wrapping_sub(1);
                 *copy.offset(size as isize) = '\0' as ::core::ffi::c_char;
                 if size > 0 as size_t
-                    && *copy.offset(size.wrapping_sub(1 as size_t) as isize)
-                        as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
+                    && *copy.offset(size.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                        == '\\' as ::core::ffi::c_int
                 {
-                    *copy.offset(size.wrapping_sub(1 as size_t) as isize) = ';'
-                        as ::core::ffi::c_char;
+                    *copy.offset(size.wrapping_sub(1 as size_t) as isize) =
+                        ';' as ::core::ffi::c_char;
                 } else {
                     end = 1 as ::core::ffi::c_int;
                 }
@@ -3714,8 +3450,7 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
             arg = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_parse_argument>())
                 as *mut cmd_parse_argument;
             (*arg).r#type = cmd_parse_argument_type::CMD_PARSE_PARSED_COMMANDS;
-            (*arg).cmdlist = (*values.offset(i as isize)).c2rust_unnamed.cmdlist
-                as *mut cmd_list;
+            (*arg).cmdlist = (*values.offset(i as isize)).c2rust_unnamed.cmdlist as *mut cmd_list;
             (*(*arg).cmdlist).references += 1;
             (*arg).entry.tqe_next = ::core::ptr::null_mut::<cmd_parse_argument>();
             (*arg).entry.tqe_prev = (*cmd).arguments.tqh_last;
@@ -3753,9 +3488,7 @@ unsafe extern "C" fn yyerror(mut fmt: *const ::core::ffi::c_char, mut c2rust_arg
     let mut ps: *mut cmd_parse_state = &raw mut parse_state;
     let mut pi: *mut cmd_parse_input = (*ps).input;
     let mut ap: ::core::ffi::VaList;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !(*ps).error.is_null() {
         return;
     }
@@ -3775,14 +3508,16 @@ unsafe extern "C" fn yylex_is_var(
         && *(*__ctype_b_loc()).offset(ch as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int != 0
+                as ::core::ffi::c_int
+            != 0
     {
         return 0 as ::core::ffi::c_int;
     }
     return (*(*__ctype_b_loc()).offset(ch as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
         || ch as ::core::ffi::c_int == '_' as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn yylex_append(
@@ -3792,7 +3527,10 @@ unsafe extern "C" fn yylex_append(
     mut addlen: size_t,
 ) {
     if addlen > (SIZE_MAX as size_t).wrapping_sub(1 as size_t)
-        || *len > (SIZE_MAX as size_t).wrapping_sub(1 as size_t).wrapping_sub(addlen)
+        || *len
+            > (SIZE_MAX as size_t)
+                .wrapping_sub(1 as size_t)
+                .wrapping_sub(addlen)
     {
         fatalx(b"buffer is too big\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -3860,14 +3598,10 @@ unsafe extern "C" fn yylex_getc() -> ::core::ffi::c_int {
             }
             return ch;
         }
-    };
+    }
 }
-unsafe extern "C" fn yylex_get_word(
-    mut ch: ::core::ffi::c_int,
-) -> *mut ::core::ffi::c_char {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+unsafe extern "C" fn yylex_get_word(mut ch: ::core::ffi::c_int) -> *mut ::core::ffi::c_char {
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     len = 0 as size_t;
     buf = xmalloc(1 as size_t) as *mut ::core::ffi::c_char;
@@ -3893,12 +3627,8 @@ unsafe extern "C" fn yylex_get_word(
 }
 unsafe extern "C" fn yylex() -> ::core::ffi::c_int {
     let mut ps: *mut cmd_parse_state = &raw mut parse_state;
-    let mut token: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut token: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ch: ::core::ffi::c_int = 0;
     let mut next: ::core::ffi::c_int = 0;
     let mut condition: ::core::ffi::c_int = 0;
@@ -3931,7 +3661,8 @@ unsafe extern "C" fn yylex() -> ::core::ffi::c_int {
                 (*ps).eol = 1 as ::core::ffi::c_int;
                 return '\n' as ::core::ffi::c_int;
             }
-            if ch == ';' as ::core::ffi::c_int || ch == '{' as ::core::ffi::c_int
+            if ch == ';' as ::core::ffi::c_int
+                || ch == '{' as ::core::ffi::c_int
                 || ch == '}' as ::core::ffi::c_int
             {
                 return ch;
@@ -3962,7 +3693,9 @@ unsafe extern "C" fn yylex() -> ::core::ffi::c_int {
                                 .offset(*cp as u_char as ::core::ffi::c_int as isize)
                                 as ::core::ffi::c_int
                                 & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int
-                                    as ::core::ffi::c_ushort as ::core::ffi::c_int == 0
+                                    as ::core::ffi::c_ushort
+                                    as ::core::ffi::c_int
+                                == 0
                         {
                             break;
                         }
@@ -4041,9 +3774,7 @@ unsafe extern "C" fn yylex() -> ::core::ffi::c_int {
     return 0 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn yylex_format() -> *mut ::core::ffi::c_char {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut ch: ::core::ffi::c_int = 0;
     let mut brackets: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -4071,12 +3802,10 @@ unsafe extern "C" fn yylex_format() -> *mut ::core::ffi::c_char {
                 }
                 yylex_append1(&raw mut buf, &raw mut len, '#' as ::core::ffi::c_char);
             } else if ch == '}' as ::core::ffi::c_int {
-                if brackets != 0 as ::core::ffi::c_int
-                    && {
-                        brackets -= 1;
-                        brackets == 0 as ::core::ffi::c_int
-                    }
-                {
+                if brackets != 0 as ::core::ffi::c_int && {
+                    brackets -= 1;
+                    brackets == 0 as ::core::ffi::c_int
+                } {
                     yylex_append1(&raw mut buf, &raw mut len, ch as ::core::ffi::c_char);
                     break;
                 }
@@ -4184,7 +3913,8 @@ unsafe extern "C" fn yylex_token_escape(
         if *(*__ctype_b_loc()).offset(ch as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISxdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int == 0
+                as ::core::ffi::c_int
+            == 0
         {
             yyerror(
                 b"invalid \\%c argument\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4217,8 +3947,7 @@ unsafe extern "C" fn yylex_token_escape(
     }
     mlen = wctomb(&raw mut m as *mut ::core::ffi::c_char, tmp as wchar_t);
     if mlen <= 0 as ::core::ffi::c_int
-        || mlen
-            > ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int
+        || mlen > ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int
     {
         yyerror(
             b"invalid \\%c argument\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4226,7 +3955,12 @@ unsafe extern "C" fn yylex_token_escape(
         );
         return 0 as ::core::ffi::c_int;
     }
-    yylex_append(buf, len, &raw mut m as *mut ::core::ffi::c_char, mlen as size_t);
+    yylex_append(
+        buf,
+        len,
+        &raw mut m as *mut ::core::ffi::c_char,
+        mlen as size_t,
+    );
     return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn yylex_token_variable(
@@ -4237,9 +3971,7 @@ unsafe extern "C" fn yylex_token_variable(
     let mut brackets: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut name: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut namelen: size_t = 0 as size_t;
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     ch = yylex_getc();
     if ch == EOF {
         return 0 as ::core::ffi::c_int;
@@ -4261,27 +3993,19 @@ unsafe extern "C" fn yylex_token_variable(
         if brackets != 0 && ch == '}' as ::core::ffi::c_int {
             break;
         }
-        if ch == EOF
-            || yylex_is_var(ch as ::core::ffi::c_char, 0 as ::core::ffi::c_int) == 0
-        {
+        if ch == EOF || yylex_is_var(ch as ::core::ffi::c_char, 0 as ::core::ffi::c_int) == 0 {
             if brackets == 0 {
                 yylex_ungetc(ch);
                 break;
             } else {
-                yyerror(
-                    b"invalid environment variable\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                );
+                yyerror(b"invalid environment variable\0".as_ptr() as *const ::core::ffi::c_char);
                 return 0 as ::core::ffi::c_int;
             }
         } else {
-            if namelen
-                == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>()
-                    .wrapping_sub(2usize)
+            if namelen == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>().wrapping_sub(2usize)
             {
                 yyerror(
-                    b"environment variable is too long\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"environment variable is too long\0".as_ptr() as *const ::core::ffi::c_char
                 );
                 return 0 as ::core::ffi::c_int;
             }
@@ -4291,10 +4015,9 @@ unsafe extern "C" fn yylex_token_variable(
         }
     }
     name[namelen] = '\0' as ::core::ffi::c_char;
-    if let Some(envent) = environment::find_entry(
-        global_environ,
-        &raw mut name as *mut ::core::ffi::c_char,
-    ) {
+    if let Some(envent) =
+        environment::find_entry(global_environ, &raw mut name as *mut ::core::ffi::c_char)
+    {
         if let EnvironmentValue::Value(found) = envent.value() {
             value = found;
             log_debug(
@@ -4316,9 +4039,7 @@ unsafe extern "C" fn yylex_token_tilde(
     let mut name: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut namelen: size_t = 0 as size_t;
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     loop {
         ch = yylex_getc();
         if ch == EOF
@@ -4329,13 +4050,9 @@ unsafe extern "C" fn yylex_token_tilde(
             yylex_ungetc(ch);
             break;
         } else {
-            if namelen
-                == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>()
-                    .wrapping_sub(2usize)
+            if namelen == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>().wrapping_sub(2usize)
             {
-                yyerror(
-                    b"user name is too long\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                yyerror(b"user name is too long\0".as_ptr() as *const ::core::ffi::c_char);
                 return 0 as ::core::ffi::c_int;
             }
             let c2rust_fresh3 = namelen;
@@ -4381,13 +4098,9 @@ unsafe extern "C" fn yylex_token_tilde(
     yylex_append(buf, len, home, strlen(home));
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn yylex_token(
-    mut ch: ::core::ffi::c_int,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn yylex_token(mut ch: ::core::ffi::c_int) -> *mut ::core::ffi::c_char {
     let mut ps: *mut cmd_parse_state = &raw mut parse_state;
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut state: C2Rust_Unnamed_44 = C2Rust_Unnamed_44::NONE;
     let mut last: C2Rust_Unnamed_44 = C2Rust_Unnamed_44::START;
@@ -4402,9 +4115,7 @@ unsafe extern "C" fn yylex_token(
                 );
                 break;
             } else {
-                if state.0 == C2Rust_Unnamed_44::NONE.0
-                    && ch == '\r' as ::core::ffi::c_int
-                {
+                if state.0 == C2Rust_Unnamed_44::NONE.0 && ch == '\r' as ::core::ffi::c_int {
                     ch = yylex_getc();
                     if ch != '\n' as ::core::ffi::c_int {
                         yylex_ungetc(ch);
@@ -4423,8 +4134,7 @@ unsafe extern "C" fn yylex_token(
                     }
                 }
                 if state.0 == C2Rust_Unnamed_44::NONE.0
-                    && (ch == ' ' as ::core::ffi::c_int
-                        || ch == '\t' as ::core::ffi::c_int)
+                    && (ch == ' ' as ::core::ffi::c_int || ch == '\t' as ::core::ffi::c_int)
                 {
                     log_debug(
                         b"%s: end at WS\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4432,8 +4142,7 @@ unsafe extern "C" fn yylex_token(
                     );
                     break;
                 } else if state.0 == C2Rust_Unnamed_44::NONE.0
-                    && (ch == ';' as ::core::ffi::c_int
-                        || ch == '}' as ::core::ffi::c_int)
+                    && (ch == ';' as ::core::ffi::c_int || ch == '}' as ::core::ffi::c_int)
                 {
                     log_debug(
                         b"%s: end at %c\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4441,19 +4150,11 @@ unsafe extern "C" fn yylex_token(
                         ch,
                     );
                     break;
-                } else if ch == '\n' as ::core::ffi::c_int
-                    && state.0 != C2Rust_Unnamed_44::NONE.0
-                {
-                    yylex_append1(
-                        &raw mut buf,
-                        &raw mut len,
-                        '\n' as ::core::ffi::c_char,
-                    );
+                } else if ch == '\n' as ::core::ffi::c_int && state.0 != C2Rust_Unnamed_44::NONE.0 {
+                    yylex_append1(&raw mut buf, &raw mut len, '\n' as ::core::ffi::c_char);
                     loop {
                         ch = yylex_getc();
-                        if !(ch == ' ' as ::core::ffi::c_int
-                            || ch == '\t' as ::core::ffi::c_int)
-                        {
+                        if !(ch == ' ' as ::core::ffi::c_int || ch == '\t' as ::core::ffi::c_int) {
                             break;
                         }
                     }
@@ -4483,7 +4184,8 @@ unsafe extern "C" fn yylex_token(
                             if yylex_token_escape(&raw mut buf, &raw mut len) == 0 {
                                 break '_error;
                             }
-                        } else if ch == '~' as ::core::ffi::c_int && last.0 != state.0
+                        } else if ch == '~' as ::core::ffi::c_int
+                            && last.0 != state.0
                             && state.0 != C2Rust_Unnamed_44::SINGLE_QUOTES.0
                         {
                             if yylex_token_tilde(&raw mut buf, &raw mut len) == 0 {
@@ -4519,11 +4221,7 @@ unsafe extern "C" fn yylex_token(
                                     break '_next;
                                 }
                             }
-                            yylex_append1(
-                                &raw mut buf,
-                                &raw mut len,
-                                ch as ::core::ffi::c_char,
-                            );
+                            yylex_append1(&raw mut buf, &raw mut len, ch as ::core::ffi::c_char);
                         }
                         last = state;
                     }

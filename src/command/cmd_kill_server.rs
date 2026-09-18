@@ -1,15 +1,15 @@
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
 }
-use crate::platform::libc_bindings::{getpid, kill};
 pub use crate::platform::libc_bindings::SIGTERM;
+use crate::platform::libc_bindings::{getpid, kill};
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {
@@ -34,8 +34,7 @@ pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_kill_server_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_server_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -61,8 +60,7 @@ pub static mut cmd_start_server_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_STARTSERVER,
     exec: Some(
-        cmd_kill_server_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_server_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_kill_server_exec(

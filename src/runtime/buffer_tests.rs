@@ -5,7 +5,7 @@ use core::ffi::{c_int, c_longlong, c_uint};
 unsafe extern "C" fn append_printf(
     buffer: *mut Buffer,
     format: *const c_char,
-    mut arguments: ...,
+    mut arguments: ...
 ) -> c_int {
     unsafe {
         (*buffer)
@@ -69,17 +69,9 @@ fn append_and_clamped_drain_preserve_binary_bytes() {
 fn fixed_native_readln_stimuli_match_all_five_styles() {
     let mut any = Buffer::new();
     any.append(b"a\r").expect("ANY fragment 1 failed");
-    assert_line(
-        &mut any,
-        evbuffer_eol_style::EVBUFFER_EOL_ANY,
-        Some(b"a"),
-    );
+    assert_line(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b"a"));
     any.append(b"\nb").expect("ANY fragment 2 failed");
-    assert_line(
-        &mut any,
-        evbuffer_eol_style::EVBUFFER_EOL_ANY,
-        Some(b""),
-    );
+    assert_line(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b""));
     assert_line(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, None);
     assert_eq!(logical_bytes(&any), b"b");
 
@@ -87,23 +79,13 @@ fn fixed_native_readln_stimuli_match_all_five_styles() {
     crlf.append(b"a\r").expect("CRLF fragment 1 failed");
     assert_line(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
     crlf.append(b"\nb\nrest").expect("CRLF fragment 2 failed");
-    assert_line(
-        &mut crlf,
-        evbuffer_eol_style::EVBUFFER_EOL_CRLF,
-        Some(b"a"),
-    );
-    assert_line(
-        &mut crlf,
-        evbuffer_eol_style::EVBUFFER_EOL_CRLF,
-        Some(b"b"),
-    );
+    assert_line(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, Some(b"a"));
+    assert_line(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, Some(b"b"));
     assert_line(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
     assert_eq!(logical_bytes(&crlf), b"rest");
 
     let mut strict = Buffer::new();
-    strict
-        .append(b"a\r")
-        .expect("STRICT fragment 1 failed");
+    strict.append(b"a\r").expect("STRICT fragment 1 failed");
     assert_line(
         &mut strict,
         evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT,
@@ -133,16 +115,8 @@ fn fixed_native_readln_stimuli_match_all_five_styles() {
     lf.append(b"a\r").expect("LF fragment 1 failed");
     assert_line(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, None);
     lf.append(b"\nb\nrest").expect("LF fragment 2 failed");
-    assert_line(
-        &mut lf,
-        evbuffer_eol_style::EVBUFFER_EOL_LF,
-        Some(b"a\r"),
-    );
-    assert_line(
-        &mut lf,
-        evbuffer_eol_style::EVBUFFER_EOL_LF,
-        Some(b"b"),
-    );
+    assert_line(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"a\r"));
+    assert_line(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"b"));
     assert_line(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, None);
     assert_eq!(logical_bytes(&lf), b"rest");
 
@@ -151,16 +125,8 @@ fn fixed_native_readln_stimuli_match_all_five_styles() {
     assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, None);
     nul.append(&[0, b'b', 0, b'z'])
         .expect("NUL fragment 2 failed");
-    assert_line(
-        &mut nul,
-        evbuffer_eol_style::EVBUFFER_EOL_NUL,
-        Some(b"a"),
-    );
-    assert_line(
-        &mut nul,
-        evbuffer_eol_style::EVBUFFER_EOL_NUL,
-        Some(b"b"),
-    );
+    assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"a"));
+    assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"b"));
     assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, None);
     assert_eq!(logical_bytes(&nul), b"z");
 }
@@ -168,9 +134,7 @@ fn fixed_native_readln_stimuli_match_all_five_styles() {
 #[test]
 fn any_style_consumes_the_current_complete_cr_lf_run() {
     let mut buffer = Buffer::new();
-    buffer
-        .append(b"line\r\n\n\rrest\n")
-        .expect("append failed");
+    buffer.append(b"line\r\n\n\rrest\n").expect("append failed");
     assert_line(
         &mut buffer,
         evbuffer_eol_style::EVBUFFER_EOL_ANY,
@@ -224,7 +188,10 @@ fn raw_line_ownership_can_be_released_with_c_free() {
     let (pointer, length) = line.into_raw();
     assert!(!pointer.is_null());
     assert_eq!(length, 3);
-    assert_eq!(unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) }, &[0xff, 0, 0x80]);
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) },
+        &[0xff, 0, 0x80]
+    );
     assert_eq!(unsafe { *pointer.add(length) }, 0);
     unsafe { crate::platform::libc_bindings::free(pointer.cast()) };
 }
@@ -269,9 +236,7 @@ fn line_allocation_failure_preserves_complete_line_and_terminator() {
 #[test]
 fn append_compacts_when_reclaimed_prefix_covers_live_suffix() {
     let mut buffer = Buffer::new();
-    buffer
-        .append(&[b'a'; 64])
-        .expect("initial append failed");
+    buffer.append(&[b'a'; 64]).expect("initial append failed");
     let capacity = buffer.storage.capacity();
     buffer
         .append(&vec![b'b'; capacity - buffer.storage.len()])
@@ -326,9 +291,11 @@ fn one_byte_churn_does_not_repeatedly_move_the_large_live_suffix() {
     );
     assert!(buffer.storage.capacity() > initial_capacity);
     assert_eq!(buffer.len(), initial_len);
-    assert!(logical_bytes(&buffer)[..initial_len - CHURN_OPERATIONS]
-        .iter()
-        .all(|byte| *byte == b'a'));
+    assert!(
+        logical_bytes(&buffer)[..initial_len - CHURN_OPERATIONS]
+            .iter()
+            .all(|byte| *byte == b'a')
+    );
     assert_eq!(
         &logical_bytes(&buffer)[initial_len - CHURN_OPERATIONS..],
         appended
@@ -357,7 +324,9 @@ fn full_drain_releases_storage_while_already_empty_drain_is_noop() {
 #[test]
 fn append_buffer_handles_empty_and_consumed_sources() {
     let mut destination = Buffer::new();
-    destination.append(b"DST").expect("destination append failed");
+    destination
+        .append(b"DST")
+        .expect("destination append failed");
     let mut empty = Buffer::new();
     destination
         .append_buffer(&mut empty)
@@ -382,7 +351,9 @@ fn reserved_read_commit_keeps_storage_and_consumed_prefix() {
     let mut buffer = Buffer::new();
     buffer.append(b"old-live").expect("initial append failed");
     buffer.drain(4);
-    buffer.try_reserve_append(16).expect("read reservation failed");
+    buffer
+        .try_reserve_append(16)
+        .expect("read reservation failed");
     let pointer = buffer.storage.as_ptr();
     let capacity = buffer.storage.capacity();
     buffer.fail_next_growth_for_test();
@@ -430,7 +401,9 @@ fn append_buffer_transfers_storage_to_empty_destination() {
 #[test]
 fn append_buffer_growth_failure_preserves_both_logical_buffers() {
     let mut destination = Buffer::new();
-    destination.append(b"DST").expect("destination append failed");
+    destination
+        .append(b"DST")
+        .expect("destination append failed");
     destination.storage.shrink_to_fit();
     assert_eq!(destination.storage.capacity(), destination.storage.len());
 
@@ -486,7 +459,9 @@ fn variadic_append_preserves_c_binary_and_typed_formatting() {
     assert_eq!(mixed_result, 10);
     assert_eq!(
         logical_bytes(&buffer),
-        &[b'A', 0, b'B', 0xff, b't', b'x', b't', b':', b'-', b'2', b':', b'3', b':', b'4']
+        &[
+            b'A', 0, b'B', 0xff, b't', b'x', b't', b':', b'-', b'2', b':', b'3', b':', b'4'
+        ]
     );
 }
 
@@ -563,15 +538,13 @@ fn variadic_conversion_error_preserves_existing_bytes_and_libc_errno() {
     buffer.append(b"seed").expect("seed append failed");
     unsafe { *crate::platform::libc_bindings::__errno_location() = 0 };
 
-    let result = unsafe {
-        append_printf(
-            &raw mut buffer,
-            b"%lc\0".as_ptr().cast(),
-            0xd800 as c_uint,
-        )
-    };
+    let result =
+        unsafe { append_printf(&raw mut buffer, b"%lc\0".as_ptr().cast(), 0xd800 as c_uint) };
 
     assert_eq!(result, -1);
-    assert_eq!(unsafe { *crate::platform::libc_bindings::__errno_location() }, LINUX_EILSEQ);
+    assert_eq!(
+        unsafe { *crate::platform::libc_bindings::__errno_location() },
+        LINUX_EILSEQ
+    );
     assert_eq!(logical_bytes(&buffer), b"seed");
 }

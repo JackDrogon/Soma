@@ -34,7 +34,13 @@ fn matches_all_fixed_ncurses_fixtures() {
 
     assert_eq!(count, 46);
     assert_eq!(count, EXPECTED.lines().count());
-    assert_eq!(count, FIXTURES.lines().filter(|line| !line.is_empty() && !line.starts_with('#')).count());
+    assert_eq!(
+        count,
+        FIXTURES
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .count()
+    );
 }
 
 #[test]
@@ -43,11 +49,7 @@ fn applies_native_width_precision_and_flags() {
     assert_expansion(b"%p1%.5d", &[Param::Number(42)], b"00042");
     assert_expansion(b"%p1%:-8.3d", &[Param::Number(42)], b"042     ");
     assert_expansion(b"%p1%#x", &[Param::Number(42)], b"0x2a");
-    assert_expansion(
-        b"%p1%:6.3s",
-        &[Param::String(b"abcdef")],
-        b"   abc",
-    );
+    assert_expansion(b"%p1%:6.3s", &[Param::String(b"abcdef")], b"   abc");
 
     // parse_format discards a field larger than the fixed native limit.
     assert_expansion(b"%p1%10001d", &[Param::Number(7)], b"7");
@@ -75,11 +77,7 @@ fn emits_native_byte_characters() {
 
 #[test]
 fn uses_i32_wrapping_and_zero_divisors() {
-    assert_expansion(
-        b"%p1%{1}%+%d",
-        &[Param::Number(i32::MAX)],
-        b"-2147483648",
-    );
+    assert_expansion(b"%p1%{1}%+%d", &[Param::Number(i32::MAX)], b"-2147483648");
     assert_expansion(
         b"%p1%p2%/%d",
         &[Param::Number(i32::MIN), Param::Number(-1)],
@@ -106,11 +104,7 @@ fn enforces_exact_analysis_count_and_type_mask() {
     assert!(expand(b"%d,%d", &[Param::Number(7)]).is_none());
     assert!(expand(b"%p1%s", &[Param::Number(7)]).is_none());
     assert!(expand(b"%p1%d", &[Param::String(b"7")]).is_none());
-    assert_expansion(
-        b"%d,%d",
-        &[Param::Number(3), Param::Number(7)],
-        b"3,7",
-    );
+    assert_expansion(b"%d,%d", &[Param::Number(3), Param::Number(7)], b"3,7");
 }
 
 #[test]

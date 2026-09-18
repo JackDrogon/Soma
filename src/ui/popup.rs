@@ -1,23 +1,23 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen_write::screen_write_ctx;
-pub use crate::terminal::tty::{tty, tty_ctx};
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
+pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::input::input_ctx;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{colour_palette, winlink, window_pane};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{colour_palette, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::input::input_ctx;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen::screen_sel;
-pub use crate::mux::session::session;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::{tty, tty_ctx};
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::environment::environ;
 
@@ -31,10 +31,7 @@ unsafe extern "C" {
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
     #[link_name = "soma_bufferevent_write"]
@@ -130,11 +127,7 @@ unsafe extern "C" {
         _: *const u_char,
         _: size_t,
     );
-    unsafe fn input_key(
-        _: *mut screen,
-        _: *mut bufferevent,
-        _: key_code,
-    ) -> ::core::ffi::c_int;
+    unsafe fn input_key(_: *mut screen, _: *mut bufferevent, _: key_code) -> ::core::ffi::c_int;
     unsafe fn input_key_get_mouse(
         _: *mut screen,
         _: *mut mouse_event,
@@ -191,13 +184,12 @@ unsafe extern "C" {
     unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
     unsafe fn hyperlinks_free(_: *mut hyperlinks);
 }
+pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::platform::libc_bindings::{
-    size_t, ssize_t, timeval, u_char, u_int, u_short,
-    uint64_t,
+    size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -286,12 +278,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -300,9 +290,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -445,38 +434,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -501,20 +458,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -577,8 +520,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -625,9 +566,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -638,9 +578,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -728,8 +666,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -821,9 +757,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -853,9 +788,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -2950,9 +2884,8 @@ impl box_lines {
 pub type job_update_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
 pub type job_complete_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
 pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-pub type popup_close_cb = Option<
-    unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> (),
->;
+pub type popup_close_cb =
+    Option<unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct popup_data {
@@ -3007,21 +2940,18 @@ impl C2Rust_Unnamed_40 {
     pub const TOP: Self = Self(3);
     pub const BOTTOM: Self = Self(4);
 }
-pub use crate::platform::libc_bindings::SIGHUP;
 pub use crate::platform::libc_bindings::NULL;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub use crate::platform::libc_bindings::SIGHUP;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_SHIFT: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
 pub const MOUSE_MASK_META: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const MOUSE_MASK_CTRL: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const MOUSE_MASK_MODIFIERS: ::core::ffi::c_int = MOUSE_MASK_SHIFT | MOUSE_MASK_META
-    | MOUSE_MASK_CTRL;
+pub const MOUSE_MASK_MODIFIERS: ::core::ffi::c_int =
+    MOUSE_MASK_SHIFT | MOUSE_MASK_META | MOUSE_MASK_CTRL;
 pub const MOUSE_BUTTON_1: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const MOUSE_BUTTON_3: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const TTY_CTX_WINDOW_BIGGER: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -3128,8 +3058,11 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
     );
     if !(*pd).border_style.is_null() {
         style_set(&raw mut sytmp, &raw const grid_default_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).border_cell, (*pd).border_style)
-            == 0 as ::core::ffi::c_int
+        if style_parse(
+            &raw mut sytmp,
+            &raw mut (*pd).border_cell,
+            (*pd).border_style,
+        ) == 0 as ::core::ffi::c_int
         {
             (*pd).border_cell.fg = sytmp.gc.fg;
             (*pd).border_cell.bg = sytmp.gc.bg;
@@ -3170,10 +3103,7 @@ unsafe extern "C" fn popup_set_client_cb(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn popup_init_ctx_cb(
-    mut ctx: *mut screen_write_ctx,
-    mut ttyctx: *mut tty_ctx,
-) {
+unsafe extern "C" fn popup_init_ctx_cb(mut ctx: *mut screen_write_ctx, mut ttyctx: *mut tty_ctx) {
     let mut pd: *mut popup_data = (*ctx).arg as *mut popup_data;
     memcpy(
         &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
@@ -3183,9 +3113,8 @@ unsafe extern "C" fn popup_init_ctx_cb(
     (*ttyctx).flags &= !TTY_CTX_WINDOW_BIGGER;
     (*ttyctx).style_ctx.defaults = &raw mut (*ttyctx).defaults;
     (*ttyctx).style_ctx.palette = &raw mut (*pd).palette;
-    (*ttyctx).redraw_cb = Some(
-        popup_redraw_cb as unsafe extern "C" fn(*const tty_ctx) -> (),
-    ) as tty_ctx_redraw_cb;
+    (*ttyctx).redraw_cb =
+        Some(popup_redraw_cb as unsafe extern "C" fn(*const tty_ctx) -> ()) as tty_ctx_redraw_cb;
     (*ttyctx).set_client_cb = Some(
         popup_set_client_cb
             as unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
@@ -3220,10 +3149,7 @@ unsafe extern "C" fn popup_check_cb(
     server_client_overlay_range((*pd).px, (*pd).py, (*pd).sx, (*pd).sy, px, py, nx, r);
     return r as *mut crate::mux::window::visible_ranges;
 }
-unsafe extern "C" fn popup_draw_cb(
-    mut c: *mut client,
-    mut data: *mut ::core::ffi::c_void,
-) {
+unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ffi::c_void) {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut tty: *mut tty = &raw mut (*c).tty;
     let mut s: screen = screen {
@@ -3394,28 +3320,21 @@ unsafe extern "C" fn popup_draw_cb(
     );
     (*c).overlay_data = pd as *mut ::core::ffi::c_void;
 }
-unsafe extern "C" fn popup_free_cb(
-    _c: *mut client,
-    mut data: *mut ::core::ffi::c_void,
-) {
+unsafe extern "C" fn popup_free_cb(_c: *mut client, mut data: *mut ::core::ffi::c_void) {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut item: *mut cmdq_item = (*pd).item;
     if (*pd).cb.is_some() {
         (*pd).cb.expect("non-null function pointer")((*pd).status, (*pd).arg);
     }
     if !item.is_null() {
-        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null()
-        {
+        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null() {
             (*cmdq_get_client(item)).retval = (*pd).status;
         }
         cmdq_continue(item);
     }
     popup_free(pd);
 }
-unsafe extern "C" fn popup_resize_cb(
-    mut c: *mut client,
-    mut data: *mut ::core::ffi::c_void,
-) {
+unsafe extern "C" fn popup_resize_cb(mut c: *mut client, mut data: *mut ::core::ffi::c_void) {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut tty: *mut tty = &raw mut (*c).tty;
     if pd.is_null() {
@@ -3442,7 +3361,12 @@ unsafe extern "C" fn popup_resize_cb(
         (*pd).px = (*pd).ppx;
     }
     if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-        screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, 0 as ::core::ffi::c_int);
+        screen_resize(
+            &raw mut (*pd).s,
+            (*pd).sx,
+            (*pd).sy,
+            0 as ::core::ffi::c_int,
+        );
         if !(*pd).job.is_null() {
             job_resize((*pd).job, (*pd).sx, (*pd).sy);
         }
@@ -3514,7 +3438,12 @@ unsafe extern "C" fn popup_handle_drag(
         (*pd).psx = (*pd).sx;
         (*pd).psy = (*pd).sy;
         if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-            screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, 0 as ::core::ffi::c_int);
+            screen_resize(
+                &raw mut (*pd).s,
+                (*pd).sx,
+                (*pd).sy,
+                0 as ::core::ffi::c_int,
+            );
             if !(*pd).job.is_null() {
                 job_resize((*pd).job, (*pd).sx, (*pd).sy);
             }
@@ -3553,10 +3482,12 @@ unsafe extern "C" fn popup_key_cb(
             == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || (*event).key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && (*event).key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
         {
             if (*pd).dragging.0 != C2Rust_Unnamed_39::OFF.0 {
                 popup_handle_drag(c, pd, m);
@@ -3571,15 +3502,11 @@ unsafe extern "C" fn popup_key_cb(
                 if (*pd).border_lines.0 != box_lines::BOX_LINES_NONE.0 {
                     if (*m).x == (*pd).px {
                         border = C2Rust_Unnamed_40::LEFT;
-                    } else if (*m).x
-                        == (*pd).px.wrapping_add((*pd).sx).wrapping_sub(1 as u_int)
-                    {
+                    } else if (*m).x == (*pd).px.wrapping_add((*pd).sx).wrapping_sub(1 as u_int) {
                         border = C2Rust_Unnamed_40::RIGHT;
                     } else if (*m).y == (*pd).py {
                         border = C2Rust_Unnamed_40::TOP;
-                    } else if (*m).y
-                        == (*pd).py.wrapping_add((*pd).sy).wrapping_sub(1 as u_int)
-                    {
+                    } else if (*m).y == (*pd).py.wrapping_add((*pd).sy).wrapping_sub(1 as u_int) {
                         border = C2Rust_Unnamed_40::BOTTOM;
                     }
                 }
@@ -3593,9 +3520,7 @@ unsafe extern "C" fn popup_key_cb(
                             && (*m).lb & MOUSE_MASK_DRAG as u_int == 0
                     {
                         if (*m).b & MOUSE_MASK_DRAG as u_int != 0 {
-                            if (*m).lb & MOUSE_MASK_BUTTONS as u_int
-                                == MOUSE_BUTTON_1 as u_int
-                            {
+                            if (*m).lb & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int {
                                 (*pd).dragging = C2Rust_Unnamed_39::MOVE;
                             } else if (*m).lb & MOUSE_MASK_BUTTONS as u_int
                                 == MOUSE_BUTTON_3 as u_int
@@ -3623,18 +3548,22 @@ unsafe extern "C" fn popup_key_cb(
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*pd).job.is_null() && (*pd).flags & POPUP_CLOSEANYKEY != 0
+    if (*pd).job.is_null()
+        && (*pd).flags & POPUP_CLOSEANYKEY != 0
         && !((*event).key & KEYC_MASK_KEY
             == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || (*event).key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && (*event).key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int)
         && !((*event).key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && ((*event).key & KEYC_MASK_KEY
                 == C2Rust_Unnamed_38::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
                 || (*event).key & KEYC_MASK_KEY
@@ -3647,10 +3576,12 @@ unsafe extern "C" fn popup_key_cb(
             == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || (*event).key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && (*event).key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
         {
             if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
                 px = (*m).x.wrapping_sub((*pd).px);
@@ -3659,15 +3590,7 @@ unsafe extern "C" fn popup_key_cb(
                 px = (*m).x.wrapping_sub((*pd).px).wrapping_sub(1 as u_int);
                 py = (*m).y.wrapping_sub((*pd).py).wrapping_sub(1 as u_int);
             }
-            if input_key_get_mouse(
-                &raw mut (*pd).s,
-                m,
-                px,
-                py,
-                &raw mut buf,
-                &raw mut len,
-            ) == 0
-            {
+            if input_key_get_mouse(&raw mut (*pd).s, m, px, py, &raw mut buf, &raw mut len) == 0 {
                 return 0 as ::core::ffi::c_int;
             }
             bufferevent_write(
@@ -3686,8 +3609,8 @@ unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
     let mut evb: *mut evbuffer = bufferevent_get_input(job_get_event(job));
     let mut c: *mut client = (*pd).c;
     let mut s: *mut screen = &raw mut (*pd).s;
-    let mut data: *mut ::core::ffi::c_void = evbuffer_pullup(evb, -1 as ssize_t)
-        as *mut ::core::ffi::c_void;
+    let mut data: *mut ::core::ffi::c_void =
+        evbuffer_pullup(evb, -1 as ssize_t) as *mut ::core::ffi::c_void;
     let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
     if size == 0 as size_t {
         return;
@@ -3697,10 +3620,7 @@ unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
     input_parse_screen(
         (*pd).ictx,
         s,
-        Some(
-            popup_init_ctx_cb
-                as unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
-        ),
+        Some(popup_init_ctx_cb as unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()),
         pd as *mut ::core::ffi::c_void,
         data as *const u_char,
         size,
@@ -3723,10 +3643,10 @@ unsafe extern "C" fn popup_job_complete_cb(mut job: *mut job) {
     let mut status: ::core::ffi::c_int = 0;
     status = job_get_status((*pd).job);
     if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
-        (*pd).status = (status & 0xff00 as ::core::ffi::c_int)
-            >> 8 as ::core::ffi::c_int;
+        (*pd).status = (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int;
     } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-        as ::core::ffi::c_schar as ::core::ffi::c_int >> 1 as ::core::ffi::c_int
+        as ::core::ffi::c_schar as ::core::ffi::c_int
+        >> 1 as ::core::ffi::c_int
         > 0 as ::core::ffi::c_int
     {
         (*pd).status = status & 0x7f as ::core::ffi::c_int;
@@ -3735,8 +3655,7 @@ unsafe extern "C" fn popup_job_complete_cb(mut job: *mut job) {
     }
     (*pd).job = ::core::ptr::null_mut::<job>();
     if (*pd).flags & POPUP_CLOSEEXIT != 0
-        || (*pd).flags & POPUP_CLOSEEXITZERO != 0
-            && (*pd).status == 0 as ::core::ffi::c_int
+        || (*pd).flags & POPUP_CLOSEEXITZERO != 0 && (*pd).status == 0 as ::core::ffi::c_int
     {
         server_client_clear_overlay((*pd).c);
     }
@@ -3746,8 +3665,7 @@ pub unsafe extern "C" fn popup_present(mut c: *mut client) -> ::core::ffi::c_int
     return ((*c).overlay_draw.is_some_and(|draw| {
         std::ptr::fn_addr_eq(
             draw,
-            popup_draw_cb
-                as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
+            popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
         )
     })) as ::core::ffi::c_int;
 }
@@ -3811,16 +3729,19 @@ pub unsafe extern "C" fn popup_modify(
         free((*pd).style as *mut ::core::ffi::c_void);
         (*pd).style = xstrdup(style);
         style_set(&raw mut sytmp, &raw mut (*pd).defaults);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style)
-            == 0 as ::core::ffi::c_int
-        {
+        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style) == 0 as ::core::ffi::c_int {
             (*pd).defaults.fg = sytmp.gc.fg;
             (*pd).defaults.bg = sytmp.gc.bg;
         }
     }
     if lines.0 != box_lines::BOX_LINES_DEFAULT.0 {
         if lines.0 == box_lines::BOX_LINES_NONE.0 && (*pd).border_lines.0 != lines.0 {
-            screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, 1 as ::core::ffi::c_int);
+            screen_resize(
+                &raw mut (*pd).s,
+                (*pd).sx,
+                (*pd).sy,
+                1 as ::core::ffi::c_int,
+            );
             job_resize((*pd).job, (*pd).sx, (*pd).sy);
         } else if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0
             && (*pd).border_lines.0 != lines.0
@@ -3907,12 +3828,10 @@ pub unsafe extern "C" fn popup_display(
         o = (*(*(*(*c).session).curw).window).options;
     }
     if lines.0 == box_lines::BOX_LINES_DEFAULT.0 {
-        lines = box_lines(
-            options_get_number(
-                o,
-                b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-            ) as ::core::ffi::c_int,
-        );
+        lines = box_lines(options_get_number(
+            o,
+            b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
+        ) as ::core::ffi::c_int);
     }
     if lines.0 == box_lines::BOX_LINES_NONE.0 {
         if sx < 1 as u_int || sy < 1 as u_int {
@@ -3986,9 +3905,7 @@ pub unsafe extern "C" fn popup_display(
     );
     if !style.is_null() {
         style_set(&raw mut sytmp, &raw const grid_default_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style)
-            == 0 as ::core::ffi::c_int
-        {
+        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style) == 0 as ::core::ffi::c_int {
             (*pd).defaults.fg = sytmp.gc.fg;
             (*pd).defaults.bg = sytmp.gc.bg;
         }
@@ -4049,10 +3966,7 @@ pub unsafe extern "C" fn popup_display(
                     *mut u_int,
                 ) -> *mut screen,
         ),
-        Some(
-            popup_draw_cb
-                as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
-        ),
+        Some(popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()),
         Some(
             popup_key_cb
                 as unsafe extern "C" fn(
@@ -4061,14 +3975,8 @@ pub unsafe extern "C" fn popup_display(
                     *mut key_event,
                 ) -> ::core::ffi::c_int,
         ),
-        Some(
-            popup_free_cb
-                as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
-        ),
-        Some(
-            popup_resize_cb
-                as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
-        ),
+        Some(popup_free_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()),
+        Some(popup_resize_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()),
         pd as *mut ::core::ffi::c_void,
     );
     return 0 as ::core::ffi::c_int;

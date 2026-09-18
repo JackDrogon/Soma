@@ -9,12 +9,7 @@ fn verify_runner_uses_immutable_binary_snapshot() {
     std::fs::create_dir_all(root.join("_ref/tmp")).expect("failed to create _ref/tmp");
 
     let output = Command::new("/usr/bin/timeout")
-        .args([
-            "--foreground",
-            "--kill-after=2s",
-            "50s",
-            "/usr/bin/python3",
-        ])
+        .args(["--foreground", "--kill-after=2s", "50s", "/usr/bin/python3"])
         .arg(root.join("tests/verify_snapshot.py"))
         .current_dir(root)
         .env("PYTHONDONTWRITEBYTECODE", "1")

@@ -1,25 +1,22 @@
-use crate::platform::libc_bindings::strtonum;
-use crate::runtime::backend::soma_event_release as event_release;
+pub use crate::app::server_client::tmuxpeer;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
+pub use crate::config::options::options;
 use crate::environment::{environ, environ_free};
+pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
+use crate::mux::window::{
+    window_update_activity, window_update_focus, winlink_add, winlink_clear_flags,
+    winlink_find_by_index, winlink_find_by_window, winlink_find_by_window_id, winlink_next,
+    winlink_previous, winlink_remove, winlink_set_window, winlink_stack_push, winlink_stack_remove,
+    winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
+};
+use crate::platform::libc_bindings::strtonum;
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::grid::grid;
 use crate::terminal::grid::grid_collect_history;
-pub use crate::app::server_client::tmuxpeer;
-use crate::ui::status::status_update_cache;
 use crate::terminal::tty::tty_update_window_offset;
-use crate::mux::window::{
-    winlink_add, winlink_clear_flags, winlink_find_by_index, winlink_find_by_window,
-    winlink_find_by_window_id, winlink_next, winlink_previous, winlink_remove,
-    winlink_set_window, winlink_stack_push, winlink_stack_remove, winlinks_empty, winlinks_move,
-    winlinks_RB_MINMAX, winlinks_RB_NEXT, window_update_activity, window_update_focus,
-};
-pub use crate::mux::window::{
-    winlink, winlink_stack, winlinks, window,
-    window_pane,
-};
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
+use crate::ui::status::status_update_cache;
 
 pub use crate::events::payload::event_payload;
 
@@ -67,10 +64,7 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    unsafe fn sort_get_sessions(
-        _: *mut u_int,
-        _: *mut sort_criteria,
-    ) -> *mut *mut session;
+    unsafe fn sort_get_sessions(_: *mut u_int, _: *mut sort_criteria) -> *mut *mut session;
     unsafe fn event_payload_create() -> *mut event_payload;
     unsafe fn event_payload_set_target(_: *mut event_payload, _: *mut cmd_find_state);
     unsafe fn event_payload_set_string(
@@ -115,14 +109,14 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::ops::Bound;
 pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, termios, timeval, u_int,
 };
+use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
 pub use crate::runtime::event;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -310,8 +304,8 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub use crate::platform::libc_bindings::UINT_MAX;
 pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UINT_MAX;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -321,8 +315,8 @@ pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY
-    | WINLINK_SILENCE;
+pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
+    WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const WINLINK_VISITED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut sessions: sessions = sessions {
@@ -455,9 +449,7 @@ pub unsafe extern "C" fn session_group_cmp(
     return strcmp((*s1).name, (*s2).name);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_NEXT(
-    mut elm: *mut session_group,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_RB_NEXT(mut elm: *mut session_group) -> *mut session_group {
     return (*(&raw mut SESSION_GROUPS))
         .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
         .next()
@@ -521,9 +513,7 @@ pub unsafe extern "C" fn session_groups_RB_FIND(
         .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_PREV(
-    mut elm: *mut session_group,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_RB_PREV(mut elm: *mut session_group) -> *mut session_group {
     return (*(&raw mut SESSION_GROUPS))
         .range(..CStrKey((*elm).name))
         .next_back()
@@ -543,17 +533,27 @@ pub unsafe extern "C" fn session_alive(mut s: *mut session) -> ::core::ffi::c_in
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_find(
-    mut name: *const ::core::ffi::c_char,
-) -> *mut session {
+pub unsafe extern "C" fn session_find(mut name: *const ::core::ffi::c_char) -> *mut session {
     let mut s: session = session {
         id: 0,
         name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         cwd: ::core::ptr::null::<::core::ffi::c_char>(),
-        creation_time: timeval { tv_sec: 0, tv_usec: 0 },
-        last_attached_time: timeval { tv_sec: 0, tv_usec: 0 },
-        activity_time: timeval { tv_sec: 0, tv_usec: 0 },
-        last_activity_time: timeval { tv_sec: 0, tv_usec: 0 },
+        creation_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        last_attached_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        last_activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         lock_timer: event::ZERO,
         curw: ::core::ptr::null_mut::<winlink>(),
         lastw: winlink_stack {
@@ -586,12 +586,8 @@ pub unsafe extern "C" fn session_find(
     return sessions_RB_FIND(&raw mut sessions, &raw mut s);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_find_by_id_str(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut session {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn session_find_by_id_str(mut s: *const ::core::ffi::c_char) -> *mut session {
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut id: u_int = 0;
     if *s as ::core::ffi::c_int != '$' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<session>();
@@ -792,7 +788,10 @@ pub unsafe extern "C" fn session_destroy(
         winlink_remove(&raw mut (*s).windows, wl);
     }
     free((*s).cwd as *mut ::core::ffi::c_void);
-    session_remove_ref(s, b"session_destroy\0".as_ptr() as *const ::core::ffi::c_char);
+    session_remove_ref(
+        s,
+        b"session_destroy\0".as_ptr() as *const ::core::ffi::c_char,
+    );
 }
 unsafe extern "C" fn session_lock_timer(
     _fd: ::core::ffi::c_int,
@@ -804,8 +803,7 @@ unsafe extern "C" fn session_lock_timer(
         return;
     }
     log_debug(
-        b"session %s locked, activity time %lld\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"session %s locked, activity time %lld\0".as_ptr() as *const ::core::ffi::c_char,
         (*s).name,
         (*s).activity_time.tv_sec as ::core::ffi::c_longlong,
     );
@@ -813,11 +811,11 @@ unsafe extern "C" fn session_lock_timer(
     recalculate_sizes();
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_update_activity(
-    mut s: *mut session,
-    mut from: *mut timeval,
-) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+pub unsafe extern "C" fn session_update_activity(mut s: *mut session, mut from: *mut timeval) {
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     if from.is_null() {
         gettimeofday(&raw mut (*s).activity_time, NULL);
     } else {
@@ -885,8 +883,7 @@ pub unsafe extern "C" fn session_next_session(
     }
     if i == n {
         fatalx(
-            b"session %s not found in sorted list\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"session %s not found in sorted list\0".as_ptr() as *const ::core::ffi::c_char,
             (*s).name,
         );
     }
@@ -917,8 +914,7 @@ pub unsafe extern "C" fn session_previous_session(
     }
     if i == n {
         fatalx(
-            b"session %s not found in sorted list\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"session %s not found in sorted list\0".as_ptr() as *const ::core::ffi::c_char,
             (*s).name,
         );
     }
@@ -947,7 +943,10 @@ pub unsafe extern "C" fn session_attach(
     }
     (*wl).session = s as *mut session;
     winlink_set_window(wl, w);
-    events_fire_winlink(b"window-linked\0".as_ptr() as *const ::core::ffi::c_char, wl);
+    events_fire_winlink(
+        b"window-linked\0".as_ptr() as *const ::core::ffi::c_char,
+        wl,
+    );
     session_group_synchronize_from(s);
     return wl;
 }
@@ -956,13 +955,17 @@ pub unsafe extern "C" fn session_detach(
     mut s: *mut session,
     mut wl: *mut winlink,
 ) -> ::core::ffi::c_int {
-    if (*s).curw == wl && session_last(s) != 0 as ::core::ffi::c_int
+    if (*s).curw == wl
+        && session_last(s) != 0 as ::core::ffi::c_int
         && session_previous(s, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
         session_next(s, 0 as ::core::ffi::c_int);
     }
     (*wl).flags &= !WINLINK_ALERTFLAGS;
-    events_fire_winlink(b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char, wl);
+    events_fire_winlink(
+        b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char,
+        wl,
+    );
     winlink_stack_remove(&raw mut (*s).lastw, wl);
     winlink_remove(&raw mut (*s).windows, wl);
     session_group_synchronize_from(s);
@@ -1022,12 +1025,10 @@ pub unsafe extern "C" fn session_next(
     }
     if wl.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
-        if alert != 0
-            && {
-                wl = session_next_alert(wl);
-                wl.is_null()
-            }
-        {
+        if alert != 0 && {
+            wl = session_next_alert(wl);
+            wl.is_null()
+        } {
             return -1 as ::core::ffi::c_int;
         }
     }
@@ -1057,12 +1058,10 @@ pub unsafe extern "C" fn session_previous(
     }
     if wl.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_INF);
-        if alert != 0
-            && {
-                wl = session_previous_alert(wl);
-                wl.is_null()
-            }
-        {
+        if alert != 0 && {
+            wl = session_previous_alert(wl);
+            wl.is_null()
+        } {
             return -1 as ::core::ffi::c_int;
         }
     }
@@ -1107,11 +1106,7 @@ unsafe extern "C" fn session_fire_window_changed(
     ep = event_payload_create();
     cmd_find_from_winlink(&raw mut fs, wl, 0 as ::core::ffi::c_int);
     event_payload_set_target(ep, &raw mut fs);
-    event_payload_set_session(
-        ep,
-        b"session\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
-    );
+    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
     event_payload_set_window(
         ep,
         b"window\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1144,7 +1139,10 @@ unsafe extern "C" fn session_fire_window_changed(
             (*old).idx,
         );
     }
-    events_fire(b"session-window-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"session-window-changed\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_set_current(
@@ -1178,9 +1176,7 @@ pub unsafe extern "C" fn session_set_current(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_group_contains(
-    mut target: *mut session,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_group_contains(mut target: *mut session) -> *mut session_group {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     sg = session_groups_RB_MINMAX(&raw mut session_groups, RB_NEGINF);
@@ -1225,8 +1221,7 @@ pub unsafe extern "C" fn session_group_new(
     if !sg.is_null() {
         return sg;
     }
-    sg = xcalloc(1 as size_t, ::core::mem::size_of::<session_group>())
-        as *mut session_group;
+    sg = xcalloc(1 as size_t, ::core::mem::size_of::<session_group>()) as *mut session_group;
     (*sg).name = xstrdup(name);
     (*sg).sessions.tqh_first = ::core::ptr::null_mut::<session>();
     (*sg).sessions.tqh_last = &raw mut (*sg).sessions.tqh_first;
@@ -1253,11 +1248,7 @@ unsafe extern "C" fn session_group_fire(
         cmd_find_from_session(&raw mut fs, s, 0 as ::core::ffi::c_int);
         event_payload_set_target(ep, &raw mut fs);
     }
-    event_payload_set_session(
-        ep,
-        b"session\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
-    );
+    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
     event_payload_set_string(
         ep,
         b"group\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1272,10 +1263,7 @@ unsafe extern "C" fn session_group_fire(
     events_fire(name, ep);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_group_add(
-    mut sg: *mut session_group,
-    mut s: *mut session,
-) {
+pub unsafe extern "C" fn session_group_add(mut sg: *mut session_group, mut s: *mut session) {
     if session_group_contains(s).is_null() {
         (*s).gentry.tqe_next = ::core::ptr::null_mut::<session>();
         (*s).gentry.tqe_prev = (*sg).sessions.tqh_last as *mut *mut session;
@@ -1324,9 +1312,7 @@ pub unsafe extern "C" fn session_group_count(mut sg: *mut session_group) -> u_in
     return n;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_group_attached_count(
-    mut sg: *mut session_group,
-) -> u_int {
+pub unsafe extern "C" fn session_group_attached_count(mut sg: *mut session_group) -> u_int {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0;
     n = 0 as u_int;
@@ -1373,10 +1359,7 @@ pub unsafe extern "C" fn session_group_synchronize_from(mut target: *mut session
         s = (*s).gentry.tqe_next;
     }
 }
-unsafe extern "C" fn session_group_synchronize1(
-    mut target: *mut session,
-    mut s: *mut session,
-) {
+unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s: *mut session) {
     let mut old_windows: winlinks = winlinks {
         rbh_root: ::core::ptr::null_mut::<winlink>(),
     };
@@ -1391,7 +1374,8 @@ unsafe extern "C" fn session_group_synchronize1(
     if winlinks_empty(ww) != 0 {
         return;
     }
-    if !(*s).curw.is_null() && winlink_find_by_index(ww, (*(*s).curw).idx).is_null()
+    if !(*s).curw.is_null()
+        && winlink_find_by_index(ww, (*(*s).curw).idx).is_null()
         && session_last(s) != 0 as ::core::ffi::c_int
         && session_previous(s, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
@@ -1513,12 +1497,10 @@ pub unsafe extern "C" fn session_renumber_windows(mut s: *mut session) {
     }
     (*s).curw = winlink_find_by_index(&raw mut (*s).windows, new_curw_idx);
     wl = winlinks_RB_MINMAX(&raw mut old_wins, RB_NEGINF);
-    while !wl.is_null()
-        && {
-            wl1 = winlinks_RB_NEXT(wl);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !wl.is_null() && {
+        wl1 = winlinks_RB_NEXT(wl);
+        1 as ::core::ffi::c_int != 0
+    } {
         winlink_remove(&raw mut old_wins, wl);
         wl = wl1;
     }

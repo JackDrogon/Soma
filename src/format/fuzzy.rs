@@ -1,4 +1,6 @@
-use crate::platform::libc_bindings::{calloc, free, memcmp, memcpy, memset, strchr, strlen, tolower};
+use crate::platform::libc_bindings::{
+    calloc, free, memcmp, memcpy, memset, strchr, strlen, tolower,
+};
 use crate::terminal::style::{
     grid_cell, style, style_align, style_default_type, style_list, style_parse, style_range_type,
     style_set, utf8_data,
@@ -11,10 +13,7 @@ unsafe extern "C" {
         _: size_t,
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn format_skip(
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -24,8 +23,8 @@ unsafe extern "C" {
     unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
 }
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
 pub use crate::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct utf8_state(pub ::core::ffi::c_uint);
@@ -63,8 +62,8 @@ pub const FUZZY_PENALTY_LEADING: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const FUZZY_PENALTY_LEADING_MAX: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
 pub const FUZZY_PENALTY_GAP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 unsafe extern "C" fn fuzzy_is_boundary(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    static mut boundary: *const ::core::ffi::c_char = b" -_/.:\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    static mut boundary: *const ::core::ffi::c_char =
+        b" -_/.:\0".as_ptr() as *const ::core::ffi::c_char;
     if (*ud).size as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -77,13 +76,15 @@ unsafe extern "C" fn fuzzy_char_equal(
     mut b: *const utf8_data,
     mut fold: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    if fold != 0 && (*a).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+    if fold != 0
+        && (*a).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
         && (*b).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
         && ((*a).data[0usize] as ::core::ffi::c_int) < 0x80 as ::core::ffi::c_int
         && ((*b).data[0usize] as ::core::ffi::c_int) < 0x80 as ::core::ffi::c_int
     {
         return (tolower((*a).data[0usize] as ::core::ffi::c_int)
-            == tolower((*b).data[0usize] as ::core::ffi::c_int)) as ::core::ffi::c_int;
+            == tolower((*b).data[0usize] as ::core::ffi::c_int))
+            as ::core::ffi::c_int;
     }
     return ((*a).size as ::core::ffi::c_int == (*b).size as ::core::ffi::c_int
         && memcmp(
@@ -130,8 +131,8 @@ unsafe extern "C" fn fuzzy_add(
     );
     (*fc).width = (*ud).width as u_int;
     (*fc).offset = *widths.offset(a.0 as isize);
-    *widths.offset(a.0 as isize) = (*widths.offset(a.0 as isize))
-        .wrapping_add((*ud).width as u_int);
+    *widths.offset(a.0 as isize) =
+        (*widths.offset(a.0 as isize)).wrapping_add((*ud).width as u_int);
 }
 unsafe extern "C" fn fuzzy_decode_one(
     mut cp: *const ::core::ffi::c_char,
@@ -218,18 +219,15 @@ unsafe extern "C" fn fuzzy_scan(
         size: 0,
         width: 0,
     };
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     *ncs = 0 as u_int;
     memset(
         widths as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<u_int>()
-            .wrapping_mul(
-                (style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                    + 1 as ::core::ffi::c_int) as size_t,
-            ),
+        ::core::mem::size_of::<u_int>().wrapping_mul(
+            (style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
+                + 1 as ::core::ffi::c_int) as size_t,
+        ),
     );
     style_set(&raw mut sy, &raw const grid_default_cell);
     utf8_set(&raw mut hash, '#' as u_char);
@@ -237,13 +235,10 @@ unsafe extern "C" fn fuzzy_scan(
     while *cp as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         if *cp as ::core::ffi::c_int == '#' as ::core::ffi::c_int {
             n = 0 as u_int;
-            while *cp.offset(n as isize) as ::core::ffi::c_int
-                == '#' as ::core::ffi::c_int
-            {
+            while *cp.offset(n as isize) as ::core::ffi::c_int == '#' as ::core::ffi::c_int {
                 n = n.wrapping_add(1);
             }
-            if *cp.offset(n as isize) as ::core::ffi::c_int != '[' as ::core::ffi::c_int
-            {
+            if *cp.offset(n as isize) as ::core::ffi::c_int != '[' as ::core::ffi::c_int {
                 leading = if n.wrapping_rem(2 as u_int) == 0 as u_int {
                     n.wrapping_div(2 as u_int)
                 } else {
@@ -287,20 +282,20 @@ unsafe extern "C" fn fuzzy_scan(
                     cp = cp.offset(n.wrapping_add(1 as u_int) as isize);
                 } else {
                     end = format_skip(
-                        cp.offset(n as isize).offset(1 as ::core::ffi::c_int as isize),
+                        cp.offset(n as isize)
+                            .offset(1 as ::core::ffi::c_int as isize),
                         b"]\0".as_ptr() as *const ::core::ffi::c_char,
                     );
                     if end.is_null() {
                         break;
                     }
                     tmp = xstrndup(
-                        cp.offset(n as isize).offset(1 as ::core::ffi::c_int as isize),
-                        end
-                            .offset_from(
-                                cp
-                                    .offset(n as isize)
-                                    .offset(1 as ::core::ffi::c_int as isize),
-                            ) as size_t,
+                        cp.offset(n as isize)
+                            .offset(1 as ::core::ffi::c_int as isize),
+                        end.offset_from(
+                            cp.offset(n as isize)
+                                .offset(1 as ::core::ffi::c_int as isize),
+                        ) as size_t,
                     );
                     if style_parse(&raw mut sy, &raw const grid_default_cell, tmp)
                         == 0 as ::core::ffi::c_int
@@ -315,12 +310,18 @@ unsafe extern "C" fn fuzzy_scan(
             cp = fuzzy_decode_one(cp, textend, &raw mut ud);
             if ud.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
                 && (ud.data[0usize] as ::core::ffi::c_int <= 0x1f as ::core::ffi::c_int
-                    || ud.data[0usize] as ::core::ffi::c_int
-                        >= 0x7f as ::core::ffi::c_int)
+                    || ud.data[0usize] as ::core::ffi::c_int >= 0x7f as ::core::ffi::c_int)
             {
                 continue;
             }
-            fuzzy_add(&raw mut cs, ncs, &raw mut alloc, current, &raw mut ud, widths);
+            fuzzy_add(
+                &raw mut cs,
+                ncs,
+                &raw mut alloc,
+                current,
+                &raw mut ud,
+                widths,
+            );
         }
     }
     return cs;
@@ -334,8 +335,7 @@ unsafe extern "C" fn fuzzy_column(
 ) -> ::core::ffi::c_int {
     let mut a: style_align = (*fc).align;
     if (*fc).offset < *src.offset(a.0 as isize)
-        || (*fc).offset
-            >= (*src.offset(a.0 as isize)).wrapping_add(*vis.offset(a.0 as isize))
+        || (*fc).offset >= (*src.offset(a.0 as isize)).wrapping_add(*vis.offset(a.0 as isize))
     {
         return -1 as ::core::ffi::c_int;
     }
@@ -374,18 +374,15 @@ unsafe extern "C" fn fuzzy_score_positions(
         score += FUZZY_BONUS_START;
     } else {
         if fuzzy_is_boundary(
-            &raw const (*cs
-                .offset((*pos.offset(0isize)).wrapping_sub(1 as u_int) as isize))
-                .ud,
+            &raw const (*cs.offset((*pos.offset(0isize)).wrapping_sub(1 as u_int) as isize)).ud,
         ) != 0
         {
             score += FUZZY_BONUS_BOUNDARY;
         }
         if *pos.offset(0isize) < FUZZY_PENALTY_LEADING_MAX as u_int {
             score = (score as u_int)
-                .wrapping_sub(
-                    (*pos.offset(0isize)).wrapping_mul(FUZZY_PENALTY_LEADING as u_int),
-                ) as ::core::ffi::c_int;
+                .wrapping_sub((*pos.offset(0isize)).wrapping_mul(FUZZY_PENALTY_LEADING as u_int))
+                as ::core::ffi::c_int;
         } else {
             score -= FUZZY_PENALTY_LEADING_MAX * FUZZY_PENALTY_LEADING;
         }
@@ -393,14 +390,11 @@ unsafe extern "C" fn fuzzy_score_positions(
     i = 1 as u_int;
     while i < npos {
         if *pos.offset(i as isize)
-            == (*pos.offset(i.wrapping_sub(1 as u_int) as isize))
-                .wrapping_add(1 as u_int)
+            == (*pos.offset(i.wrapping_sub(1 as u_int) as isize)).wrapping_add(1 as u_int)
         {
             score += FUZZY_BONUS_CONSECUTIVE;
         } else if fuzzy_is_boundary(
-            &raw const (*cs
-                .offset((*pos.offset(i as isize)).wrapping_sub(1 as u_int) as isize))
-                .ud,
+            &raw const (*cs.offset((*pos.offset(i as isize)).wrapping_sub(1 as u_int) as isize)).ud,
         ) != 0
         {
             score += FUZZY_BONUS_BOUNDARY;
@@ -514,22 +508,19 @@ unsafe extern "C" fn fuzzy_score_exact(
     }
     if start == 0 as u_int {
         score += FUZZY_BONUS_START;
-    } else if fuzzy_is_boundary(
-        &raw const (*cs.offset(start.wrapping_sub(1 as u_int) as isize)).ud,
-    ) != 0
+    } else if fuzzy_is_boundary(&raw const (*cs.offset(start.wrapping_sub(1 as u_int) as isize)).ud)
+        != 0
     {
         score += FUZZY_BONUS_BOUNDARY;
     }
     if start < FUZZY_PENALTY_LEADING_MAX as u_int {
-        score = (score as u_int)
-            .wrapping_sub(start.wrapping_mul(FUZZY_PENALTY_LEADING as u_int))
+        score = (score as u_int).wrapping_sub(start.wrapping_mul(FUZZY_PENALTY_LEADING as u_int))
             as ::core::ffi::c_int;
     } else {
         score -= FUZZY_PENALTY_LEADING_MAX * FUZZY_PENALTY_LEADING;
     }
     if prefix == 0 && suffix == 0 {
-        score = (score as u_int)
-            .wrapping_sub(ncs.wrapping_sub(start.wrapping_add(toklen)))
+        score = (score as u_int).wrapping_sub(ncs.wrapping_sub(start.wrapping_add(toklen)))
             as ::core::ffi::c_int;
     }
     return score;
@@ -763,15 +754,9 @@ pub unsafe extern "C" fn fuzzy_match(
     mut score: *mut u_int,
 ) -> *mut bitstr_t {
     let mut cs: *mut fuzzy_char = ::core::ptr::null_mut::<fuzzy_char>();
-    let mut matched: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut best: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut groupmatched: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut matched: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut best: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut groupmatched: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tok: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
     let mut mask: *mut bitstr_t = ::core::ptr::null_mut::<bitstr_t>();
     let mut ncs: u_int = 0;
@@ -890,8 +875,7 @@ pub unsafe extern "C" fn fuzzy_match(
     wl = widths[style_align::STYLE_ALIGN_LEFT.0 as ::core::ffi::c_int as usize];
     wc = widths[style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize];
     wr = widths[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize];
-    wa = widths[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-        as usize];
+    wa = widths[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize];
     while wl.wrapping_add(wc).wrapping_add(wr) > width {
         if wc > 0 as u_int {
             wc = wc.wrapping_sub(1);
@@ -907,25 +891,26 @@ pub unsafe extern "C" fn fuzzy_match(
     start[style_align::STYLE_ALIGN_LEFT.0 as ::core::ffi::c_int as usize] = 0 as u_int;
     src[style_align::STYLE_ALIGN_LEFT.0 as ::core::ffi::c_int as usize] = 0 as u_int;
     vis[style_align::STYLE_ALIGN_LEFT.0 as ::core::ffi::c_int as usize] = wl;
-    start[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize] = width
-        .wrapping_sub(wr);
-    src[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize] = widths[style_align::STYLE_ALIGN_RIGHT
-            .0 as ::core::ffi::c_int as usize]
-        .wrapping_sub(wr);
+    start[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize] = width.wrapping_sub(wr);
+    src[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize] =
+        widths[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize].wrapping_sub(wr);
     vis[style_align::STYLE_ALIGN_RIGHT.0 as ::core::ffi::c_int as usize] = wr;
     start[style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize] = wl
-        .wrapping_add(width.wrapping_sub(wr).wrapping_sub(wl).wrapping_div(2 as u_int))
+        .wrapping_add(
+            width
+                .wrapping_sub(wr)
+                .wrapping_sub(wl)
+                .wrapping_div(2 as u_int),
+        )
         .wrapping_sub(wc.wrapping_div(2 as u_int));
-    src[style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize] = widths[style_align::STYLE_ALIGN_CENTRE
-            .0 as ::core::ffi::c_int as usize]
+    src[style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize] = widths
+        [style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize]
         .wrapping_div(2 as u_int)
         .wrapping_sub(wc.wrapping_div(2 as u_int));
     vis[style_align::STYLE_ALIGN_CENTRE.0 as ::core::ffi::c_int as usize] = wc;
-    start[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize] = width
-        .wrapping_sub(wa)
-        .wrapping_div(2 as u_int);
-    src[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize] = 0
-        as u_int;
+    start[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize] =
+        width.wrapping_sub(wa).wrapping_div(2 as u_int);
+    src[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize] = 0 as u_int;
     vis[style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as usize] = wa;
     mask = calloc(
         (width.wrapping_add(7 as u_int) >> 3 as ::core::ffi::c_int) as size_t,
@@ -943,18 +928,12 @@ pub unsafe extern "C" fn fuzzy_match(
             ) == 0 as ::core::ffi::c_int
             {
                 j = 0 as u_int;
-                while j < (*cs.offset(i as isize)).width
-                    && column.wrapping_add(j) < width
-                {
-                    *mask
-                        .offset(
-                            (column.wrapping_add(j) >> 3 as ::core::ffi::c_int) as isize,
-                        ) = (*mask
-                        .offset(
-                            (column.wrapping_add(j) >> 3 as ::core::ffi::c_int) as isize,
-                        ) as ::core::ffi::c_int
-                        | (1 as ::core::ffi::c_int)
-                            << (column.wrapping_add(j) & 0x7 as u_int)) as bitstr_t;
+                while j < (*cs.offset(i as isize)).width && column.wrapping_add(j) < width {
+                    *mask.offset((column.wrapping_add(j) >> 3 as ::core::ffi::c_int) as isize) =
+                        (*mask.offset((column.wrapping_add(j) >> 3 as ::core::ffi::c_int) as isize)
+                            as ::core::ffi::c_int
+                            | (1 as ::core::ffi::c_int) << (column.wrapping_add(j) & 0x7 as u_int))
+                            as bitstr_t;
                     j = j.wrapping_add(1);
                 }
             }

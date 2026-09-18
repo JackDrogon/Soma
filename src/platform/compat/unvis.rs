@@ -1,7 +1,7 @@
-pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char};
 pub use crate::platform::libc_bindings::{
     UNVIS_END, UNVIS_NOCHAR, UNVIS_SYNBAD, UNVIS_VALID, UNVIS_VALIDPUSH,
 };
+pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char};
 pub const S_GROUND: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const S_START: ::core::ffi::c_int = 1;
 pub const S_META: ::core::ffi::c_int = 2;
@@ -21,7 +21,11 @@ pub unsafe extern "C" fn unvis(
             *astate = S_GROUND;
             return UNVIS_VALID;
         }
-        return if *astate == S_GROUND { UNVIS_NOCHAR } else { UNVIS_SYNBAD };
+        return if *astate == S_GROUND {
+            UNVIS_NOCHAR
+        } else {
+            UNVIS_SYNBAD
+        };
     }
     match *astate {
         S_GROUND => {
@@ -126,8 +130,7 @@ pub unsafe extern "C" fn unvis(
         }
         S_META1 => {
             *astate = S_GROUND;
-            *cp = (*cp as ::core::ffi::c_int | c as ::core::ffi::c_int)
-                as ::core::ffi::c_char;
+            *cp = (*cp as ::core::ffi::c_int | c as ::core::ffi::c_int) as ::core::ffi::c_char;
             return UNVIS_VALID;
         }
         S_CTRL => {

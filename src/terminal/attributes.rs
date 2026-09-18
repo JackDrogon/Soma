@@ -128,10 +128,8 @@ pub unsafe extern "C" fn attributes_tostring(
 pub unsafe extern "C" fn attributes_fromstring(
     mut str: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let delimiters: [::core::ffi::c_char; 4] = ::core::mem::transmute::<
-        [u8; 4],
-        [::core::ffi::c_char; 4],
-    >(*b" ,|\0");
+    let delimiters: [::core::ffi::c_char; 4] =
+        ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b" ,|\0");
     let mut attr: ::core::ffi::c_int = 0;
     let mut end: size_t = 0;
     let mut i: u_int = 0;
@@ -219,17 +217,14 @@ pub unsafe extern "C" fn attributes_fromstring(
     }
     attr = 0 as ::core::ffi::c_int;
     loop {
-        end = strcspn(str, &raw const delimiters as *const ::core::ffi::c_char)
-            as size_t;
+        end = strcspn(str, &raw const delimiters as *const ::core::ffi::c_char) as size_t;
         i = 0 as u_int;
         while (i as usize)
             < ::core::mem::size_of::<[C2Rust_Unnamed; 15]>()
                 .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed>())
         {
             if end == strlen(table[i as usize].name) {
-                if strncasecmp(str, table[i as usize].name, end)
-                    == 0 as ::core::ffi::c_int
-                {
+                if strncasecmp(str, table[i as usize].name, end) == 0 as ::core::ffi::c_int {
                     attr |= table[i as usize].attr;
                     break;
                 }
@@ -242,16 +237,10 @@ pub unsafe extern "C" fn attributes_fromstring(
         {
             return -1 as ::core::ffi::c_int;
         }
-        str = str
-            .offset(
-                end
-                    .wrapping_add(
-                        strspn(
-                            str.offset(end as isize),
-                            &raw const delimiters as *const ::core::ffi::c_char,
-                        ),
-                    ) as isize,
-            );
+        str = str.offset(end.wrapping_add(strspn(
+            str.offset(end as isize),
+            &raw const delimiters as *const ::core::ffi::c_char,
+        )) as isize);
         if *str as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
             break;
         }

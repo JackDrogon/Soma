@@ -1,27 +1,26 @@
-pub use crate::command::arguments::args;
-pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 
 pub use crate::command::cmd_queue::cmdq_state;
 
 pub use crate::command::arguments::args_command_state;
 
+pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::{args_parse, args_parse_type};
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -116,9 +115,7 @@ unsafe extern "C" {
     );
 }
 use crate::platform::libc_bindings::{free, strsep};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -208,12 +205,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -222,9 +217,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -367,38 +361,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -423,20 +385,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -499,8 +447,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -547,9 +493,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -560,9 +505,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -657,8 +600,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -804,8 +745,9 @@ pub static mut cmd_command_prompt_entry: cmd_entry = cmd_entry {
                 ) -> args_parse_type,
         ),
     },
-    usage: b"[-1CbeFiklNP] [-I inputs] [-p prompts] [-t target-client] [-T prompt-type] [template]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
+    usage:
+        b"[-1CbeFiklNP] [-I inputs] [-p prompts] [-t target-client] [-T prompt-type] [template]\0"
+            .as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 0,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -818,8 +760,7 @@ pub static mut cmd_command_prompt_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_CLIENT_TFLAG,
     exec: Some(
-        cmd_command_prompt_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_command_prompt_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_command_prompt_args_parse(
@@ -836,38 +777,20 @@ unsafe extern "C" fn cmd_command_prompt_exec(
     let mut args: *mut args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut r#type: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut r#type: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut input: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut cdata: *mut cmd_command_prompt_cdata = ::core::ptr::null_mut::<
-        cmd_command_prompt_cdata,
-    >();
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut prompts: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next_prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut inputs: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next_input: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut input: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut cdata: *mut cmd_command_prompt_cdata =
+        ::core::ptr::null_mut::<cmd_command_prompt_cdata>();
+    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut prompts: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next_prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut inputs: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next_input: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut wp: *mut window_pane = (*target).wp;
     let mut count: u_int = args_count(args);
-    let mut wait: ::core::ffi::c_int = (args_has(args, 'b' as u_char) == 0)
-        as ::core::ffi::c_int;
+    let mut wait: ::core::ffi::c_int = (args_has(args, 'b' as u_char) == 0) as ::core::ffi::c_int;
     let mut space: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
     let mut pane: ::core::ffi::c_int = args_has(args, 'P' as u_char);
     if pane != 0 {
@@ -875,13 +798,15 @@ unsafe extern "C" fn cmd_command_prompt_exec(
             return cmd_retval::CMD_RETURN_NORMAL;
         }
     } else if !(*tc).prompt.is_null() {
-        return cmd_retval::CMD_RETURN_NORMAL
+        return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'i' as u_char) != 0 {
         wait = 0 as ::core::ffi::c_int;
     }
-    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_command_prompt_cdata>())
-        as *mut cmd_command_prompt_cdata;
+    cdata = xcalloc(
+        1 as size_t,
+        ::core::mem::size_of::<cmd_command_prompt_cdata>(),
+    ) as *mut cmd_command_prompt_cdata;
     if wait != 0 {
         (*cdata).item = item;
     }
@@ -1017,10 +942,7 @@ unsafe extern "C" fn cmd_command_prompt_exec(
                         prompt_key_result,
                     ) -> prompt_result,
             ),
-            Some(
-                cmd_command_prompt_free
-                    as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-            ),
+            Some(cmd_command_prompt_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             cdata as *mut ::core::ffi::c_void,
             (*cdata).flags,
             (*cdata).prompt_type,
@@ -1040,10 +962,7 @@ unsafe extern "C" fn cmd_command_prompt_exec(
                         prompt_key_result,
                     ) -> prompt_result,
             ),
-            Some(
-                cmd_command_prompt_free
-                    as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-            ),
+            Some(cmd_command_prompt_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             cdata as *mut ::core::ffi::c_void,
             (*cdata).flags,
             (*cdata).prompt_type,
@@ -1061,19 +980,15 @@ unsafe extern "C" fn cmd_command_prompt_callback(
     mut key: prompt_key_result,
 ) -> prompt_result {
     let mut cdata: *mut cmd_command_prompt_cdata = data as *mut cmd_command_prompt_cdata;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut item: *mut cmdq_item = (*cdata).item;
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
     let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    let mut prompt: *mut cmd_command_prompt_prompt = ::core::ptr::null_mut::<
-        cmd_command_prompt_prompt,
-    >();
+    let mut prompt: *mut cmd_command_prompt_prompt =
+        ::core::ptr::null_mut::<cmd_command_prompt_prompt>();
     let mut argc: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
+    let mut argv: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     '_out: {
         if !(s.is_null() || key.0 == prompt_key_result::PROMPT_KEY_MOVE.0) {
             if key.0 == prompt_key_result::PROMPT_KEY_CLOSE.0 {
@@ -1111,10 +1026,7 @@ unsafe extern "C" fn cmd_command_prompt_callback(
                 cmdq_append(c, cmdq_get_error(error));
                 free(error as *mut ::core::ffi::c_void);
             } else if item.is_null() {
-                new_item = cmdq_get_command(
-                    cmdlist,
-                    ::core::ptr::null_mut::<cmdq_state>(),
-                );
+                new_item = cmdq_get_command(cmdlist, ::core::ptr::null_mut::<cmdq_state>());
                 cmdq_append(c, new_item);
                 cmd_list_free(cmdlist);
             } else {

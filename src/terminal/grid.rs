@@ -1,4 +1,6 @@
-use crate::platform::libc_bindings::{free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen};
+use crate::platform::libc_bindings::{
+    free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen,
+};
 pub use crate::terminal::screen::{hyperlinks, screen};
 
 unsafe extern "C" {
@@ -49,8 +51,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    __time_t, size_t, time_t, timeval, u_char,
-    u_int, u_short,
+    __time_t, size_t, time_t, timeval, u_char, u_int, u_short,
 };
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -152,8 +153,8 @@ pub struct C2Rust_Unnamed_1 {
     pub mask: u_int,
     pub code: u_int,
 }
-pub use crate::platform::libc_bindings::UINT_MAX;
 pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UINT_MAX;
 pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_RGB: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
@@ -417,8 +418,7 @@ unsafe extern "C" fn grid_extended_cell(
     mut gc: *const grid_cell,
 ) -> *mut grid_extd_entry {
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
-    let mut flags: ::core::ffi::c_int = (*gc).flags as ::core::ffi::c_int
-        & !GRID_FLAG_CLEARED;
+    let mut flags: ::core::ffi::c_int = (*gc).flags as ::core::ffi::c_int & !GRID_FLAG_CLEARED;
     let mut uc: utf8_char = 0;
     if !((*gce).flags as ::core::ffi::c_int) & GRID_FLAG_EXTENDED != 0 {
         grid_get_extended_cell(gl, gce, flags);
@@ -427,8 +427,7 @@ unsafe extern "C" fn grid_extended_cell(
     }
     (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_EXTENDED) as u_short;
     if (*gc).link != 0 as u_int {
-        (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_HYPERLINK)
-            as u_short;
+        (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_HYPERLINK) as u_short;
     }
     if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
         uc = (*gc).data.width as utf8_char;
@@ -447,9 +446,7 @@ unsafe extern "C" fn grid_extended_cell(
 }
 unsafe extern "C" fn grid_compact_line(mut gl: *mut grid_line) {
     let mut new_extdsize: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut new_extddata: *mut grid_extd_entry = ::core::ptr::null_mut::<
-        grid_extd_entry,
-    >();
+    let mut new_extddata: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     let mut px: u_int = 0;
@@ -498,10 +495,7 @@ unsafe extern "C" fn grid_compact_line(mut gl: *mut grid_line) {
     (*gl).extdsize = new_extdsize as u_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_get_line(
-    mut gd: *mut grid,
-    mut line: u_int,
-) -> *mut grid_line {
+pub unsafe extern "C" fn grid_get_line(mut gd: *mut grid, mut line: u_int) -> *mut grid_line {
     return (*gd).linedata.offset(line as isize);
 }
 #[unsafe(no_mangle)]
@@ -537,16 +531,14 @@ unsafe extern "C" fn grid_clear_cell(
     let mut gce: *mut grid_cell_entry = (*gl).celldata.offset(px as isize);
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     let mut old_offset: u_int = (*gce).c2rust_unnamed.offset;
-    let mut had_extd: ::core::ffi::c_int = (*gce).flags as ::core::ffi::c_int
-        & GRID_FLAG_EXTENDED;
+    let mut had_extd: ::core::ffi::c_int = (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED;
     memcpy(
         gce as *mut ::core::ffi::c_void,
         &raw const grid_cleared_entry as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell_entry>(),
     );
     if moved == 0 && had_extd != 0 && old_offset < (*gl).extdsize {
-        (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_EXTENDED)
-            as u_char;
+        (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_EXTENDED) as u_char;
         (*gce).c2rust_unnamed.offset = old_offset;
         gee = grid_extended_cell(gl, gce, &raw const grid_cleared_cell);
         if bg != 8 as u_int {
@@ -559,8 +551,7 @@ unsafe extern "C" fn grid_clear_cell(
             (*gee).bg = bg as ::core::ffi::c_int;
         } else {
             if bg & COLOUR_FLAG_256 as u_int != 0 {
-                (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_BG256)
-                    as u_char;
+                (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_BG256) as u_char;
             }
             (*gce).c2rust_unnamed.data.bg = bg as u_char;
         }
@@ -610,8 +601,7 @@ pub unsafe extern "C" fn grid_cells_equal(
     if grid_cells_look_equal(gc1, gc2) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc1).data.width as ::core::ffi::c_int != (*gc2).data.width as ::core::ffi::c_int
-    {
+    if (*gc1).data.width as ::core::ffi::c_int != (*gc2).data.width as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
     if (*gc1).data.size as ::core::ffi::c_int != (*gc2).data.size as ::core::ffi::c_int {
@@ -652,11 +642,7 @@ unsafe extern "C" fn grid_free_line(mut gd: *mut grid, mut py: u_int) {
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_free_lines(
-    mut gd: *mut grid,
-    mut py: u_int,
-    mut ny: u_int,
-) {
+pub unsafe extern "C" fn grid_free_lines(mut gd: *mut grid, mut py: u_int, mut ny: u_int) {
     let mut yy: u_int = 0;
     yy = py;
     while yy < py.wrapping_add(ny) {
@@ -665,11 +651,7 @@ pub unsafe extern "C" fn grid_free_lines(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_create(
-    mut sx: u_int,
-    mut sy: u_int,
-    mut hlimit: u_int,
-) -> *mut grid {
+pub unsafe extern "C" fn grid_create(mut sx: u_int, mut sy: u_int, mut hlimit: u_int) -> *mut grid {
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     gd = xcalloc(1 as size_t, ::core::mem::size_of::<grid>()) as *mut grid;
     (*gd).sx = sx;
@@ -679,8 +661,8 @@ pub unsafe extern "C" fn grid_create(
     }
     (*gd).hlimit = hlimit;
     if (*gd).sy != 0 as u_int {
-        (*gd).linedata = xcalloc((*gd).sy as size_t, ::core::mem::size_of::<grid_line>())
-            as *mut grid_line;
+        (*gd).linedata =
+            xcalloc((*gd).sy as size_t, ::core::mem::size_of::<grid_line>()) as *mut grid_line;
     }
     grid_check_is_clear(gd);
     return gd;
@@ -692,10 +674,7 @@ pub unsafe extern "C" fn grid_destroy(mut gd: *mut grid) {
     free(gd as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_compare(
-    mut ga: *mut grid,
-    mut gb: *mut grid,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn grid_compare(mut ga: *mut grid, mut gb: *mut grid) -> ::core::ffi::c_int {
     let mut gla: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut glb: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gca: grid_cell = grid_cell {
@@ -735,8 +714,7 @@ pub unsafe extern "C" fn grid_compare(
     while yy < (*ga).sy {
         gla = (*ga).linedata.offset(yy as isize);
         glb = (*gb).linedata.offset(yy as isize);
-        if (*gla).cellsize as ::core::ffi::c_int != (*glb).cellsize as ::core::ffi::c_int
-        {
+        if (*gla).cellsize as ::core::ffi::c_int != (*glb).cellsize as ::core::ffi::c_int {
             return 1 as ::core::ffi::c_int;
         }
         xx = 0 as u_int;
@@ -768,10 +746,7 @@ unsafe extern "C" fn grid_trim_history(mut gd: *mut grid, mut ny: u_int) {
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_collect_history(
-    mut gd: *mut grid,
-    mut all: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn grid_collect_history(mut gd: *mut grid, mut all: ::core::ffi::c_int) {
     let mut ny: u_int = 0;
     if (*gd).hsize == 0 as u_int || (*gd).hsize < (*gd).hlimit {
         return;
@@ -876,8 +851,7 @@ pub unsafe extern "C" fn grid_scroll_history_region(
     memmove(
         gl_upper as *mut ::core::ffi::c_void,
         gl_upper.offset(1 as ::core::ffi::c_int as isize) as *const ::core::ffi::c_void,
-        (lower.wrapping_sub(upper) as size_t)
-            .wrapping_mul(::core::mem::size_of::<grid_line>()),
+        (lower.wrapping_sub(upper) as size_t).wrapping_mul(::core::mem::size_of::<grid_line>()),
     );
     grid_empty_line(gd, lower, bg);
     (*gd).hscrolled = (*gd).hscrolled.wrapping_add(1);
@@ -910,7 +884,9 @@ unsafe extern "C" fn grid_expand_line(
     ) as *mut grid_cell_entry;
     if ((*gl).cellsize as u_int) < sx {
         memset(
-            (*gl).celldata.offset((*gl).cellsize as ::core::ffi::c_int as isize)
+            (*gl)
+                .celldata
+                .offset((*gl).cellsize as ::core::ffi::c_int as isize)
                 as *mut ::core::ffi::c_void,
             0 as ::core::ffi::c_int,
             (sx.wrapping_sub((*gl).cellsize as u_int) as size_t)
@@ -925,11 +901,7 @@ unsafe extern "C" fn grid_expand_line(
     (*gl).cellsize = sx as u_short;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_empty_line(
-    mut gd: *mut grid,
-    mut py: u_int,
-    mut bg: u_int,
-) {
+pub unsafe extern "C" fn grid_empty_line(mut gd: *mut grid, mut py: u_int, mut bg: u_int) {
     memset(
         (*gd).linedata.offset(py as isize) as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
@@ -940,22 +912,18 @@ pub unsafe extern "C" fn grid_empty_line(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_peek_line(
-    mut gd: *mut grid,
-    mut py: u_int,
-) -> *const grid_line {
-    if grid_check_y(gd, b"grid_peek_line\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+pub unsafe extern "C" fn grid_peek_line(mut gd: *mut grid, mut py: u_int) -> *const grid_line {
+    if grid_check_y(
+        gd,
+        b"grid_peek_line\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return ::core::ptr::null::<grid_line>();
     }
     return (*gd).linedata.offset(py as isize);
 }
-unsafe extern "C" fn grid_get_cell1(
-    mut gl: *mut grid_line,
-    mut px: u_int,
-    mut gc: *mut grid_cell,
-) {
+unsafe extern "C" fn grid_get_cell1(mut gl: *mut grid_line, mut px: u_int, mut gc: *mut grid_cell) {
     let mut gce: *mut grid_cell_entry = (*gl).celldata.offset(px as isize);
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
@@ -981,8 +949,8 @@ unsafe extern "C" fn grid_get_cell1(
         }
         return;
     }
-    (*gc).flags = ((*gce).flags as ::core::ffi::c_int
-        & !(GRID_FLAG_FG256 | GRID_FLAG_BG256)) as u_char;
+    (*gc).flags =
+        ((*gce).flags as ::core::ffi::c_int & !(GRID_FLAG_FG256 | GRID_FLAG_BG256)) as u_char;
     (*gc).attr = (*gce).c2rust_unnamed.data.attr as u_short;
     (*gc).fg = (*gce).c2rust_unnamed.data.fg as ::core::ffi::c_int;
     if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_FG256 != 0 {
@@ -1003,8 +971,11 @@ pub unsafe extern "C" fn grid_get_cell(
     mut py: u_int,
     mut gc: *mut grid_cell,
 ) {
-    if grid_check_y(gd, b"grid_get_cell\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_get_cell\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
         || px >= (*(*gd).linedata.offset(py as isize)).cellsize as u_int
     {
         memcpy(
@@ -1025,8 +996,11 @@ pub unsafe extern "C" fn grid_set_cell(
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
-    if grid_check_y(gd, b"grid_set_cell\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_set_cell\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1084,12 +1058,20 @@ pub unsafe extern "C" fn grid_set_cells(
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     let mut i: u_int = 0;
-    if grid_check_y(gd, b"grid_set_cells\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_set_cells\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
-    grid_expand_line(gd, py, (px as size_t).wrapping_add(slen) as u_int, 8 as u_int);
+    grid_expand_line(
+        gd,
+        py,
+        (px as size_t).wrapping_add(slen) as u_int,
+        8 as u_int,
+    );
     gl = (*gd).linedata.offset(py as isize);
     if (px as size_t).wrapping_add(slen) > (*gl).cellused as size_t {
         (*gl).cellused = (px as size_t).wrapping_add(slen) as u_short;
@@ -1127,8 +1109,11 @@ pub unsafe extern "C" fn grid_clear(
         grid_clear_lines(gd, py, ny, bg);
         return;
     }
-    if grid_check_y(gd, b"grid_clear\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_clear\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1177,8 +1162,11 @@ pub unsafe extern "C" fn grid_clear_lines(
     if ny == 0 as u_int {
         return;
     }
-    if grid_check_y(gd, b"grid_clear_lines\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_clear_lines\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1197,10 +1185,10 @@ pub unsafe extern "C" fn grid_clear_lines(
         yy = yy.wrapping_add(1);
     }
     if py != 0 as u_int {
-        (*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags = ((*(*gd)
-            .linedata
-            .offset(py.wrapping_sub(1 as u_int) as isize))
-            .flags as ::core::ffi::c_int & !GRID_LINE_WRAPPED) as u_short;
+        (*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags =
+            ((*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags
+                as ::core::ffi::c_int
+                & !GRID_LINE_WRAPPED) as u_short;
     }
 }
 #[unsafe(no_mangle)]
@@ -1215,8 +1203,11 @@ pub unsafe extern "C" fn grid_move_lines(
     if ny == 0 as u_int || py == dy {
         return;
     }
-    if grid_check_y(gd, b"grid_move_lines\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_move_lines\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1228,8 +1219,11 @@ pub unsafe extern "C" fn grid_move_lines(
     {
         return;
     }
-    if grid_check_y(gd, b"grid_move_lines\0".as_ptr() as *const ::core::ffi::c_char, dy)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_move_lines\0".as_ptr() as *const ::core::ffi::c_char,
+        dy,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1249,10 +1243,10 @@ pub unsafe extern "C" fn grid_move_lines(
         yy = yy.wrapping_add(1);
     }
     if dy != 0 as u_int {
-        (*(*gd).linedata.offset(dy.wrapping_sub(1 as u_int) as isize)).flags = ((*(*gd)
-            .linedata
-            .offset(dy.wrapping_sub(1 as u_int) as isize))
-            .flags as ::core::ffi::c_int & !GRID_LINE_WRAPPED) as u_short;
+        (*(*gd).linedata.offset(dy.wrapping_sub(1 as u_int) as isize)).flags =
+            ((*(*gd).linedata.offset(dy.wrapping_sub(1 as u_int) as isize)).flags
+                as ::core::ffi::c_int
+                & !GRID_LINE_WRAPPED) as u_short;
     }
     memmove(
         (*gd).linedata.offset(dy as isize) as *mut ::core::ffi::c_void,
@@ -1267,10 +1261,10 @@ pub unsafe extern "C" fn grid_move_lines(
         yy = yy.wrapping_add(1);
     }
     if py != 0 as u_int && (py < dy || py >= dy.wrapping_add(ny)) {
-        (*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags = ((*(*gd)
-            .linedata
-            .offset(py.wrapping_sub(1 as u_int) as isize))
-            .flags as ::core::ffi::c_int & !GRID_LINE_WRAPPED) as u_short;
+        (*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags =
+            ((*(*gd).linedata.offset(py.wrapping_sub(1 as u_int) as isize)).flags
+                as ::core::ffi::c_int
+                & !GRID_LINE_WRAPPED) as u_short;
     }
 }
 #[unsafe(no_mangle)]
@@ -1287,8 +1281,11 @@ pub unsafe extern "C" fn grid_move_cells(
     if nx == 0 as u_int || px == dx {
         return;
     }
-    if grid_check_y(gd, b"grid_move_cells\0".as_ptr() as *const ::core::ffi::c_char, py)
-        != 0 as ::core::ffi::c_int
+    if grid_check_y(
+        gd,
+        b"grid_move_cells\0".as_ptr() as *const ::core::ffi::c_char,
+        py,
+    ) != 0 as ::core::ffi::c_int
     {
         return;
     }
@@ -1322,9 +1319,7 @@ unsafe extern "C" fn grid_string_cells_fg(
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
     if (*gc).fg & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(
-            ((*gc).fg & 0xff as ::core::ffi::c_int) as u_int,
-        );
+        c = colour_theme_terminal_colour(((*gc).fg & 0xff as ::core::ffi::c_int) as u_int);
         if c == 8 as ::core::ffi::c_int {
             let c2rust_fresh28 = n;
             n = n.wrapping_add(1);
@@ -1366,8 +1361,7 @@ unsafe extern "C" fn grid_string_cells_fg(
             0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
                 let c2rust_fresh38 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh38 as isize) = (*gc).fg
-                    + 30 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh38 as isize) = (*gc).fg + 30 as ::core::ffi::c_int;
             }
             8 => {
                 let c2rust_fresh39 = n;
@@ -1395,9 +1389,7 @@ unsafe extern "C" fn grid_string_cells_bg(
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
     if (*gc).bg & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(
-            ((*gc).bg & 0xff as ::core::ffi::c_int) as u_int,
-        );
+        c = colour_theme_terminal_colour(((*gc).bg & 0xff as ::core::ffi::c_int) as u_int);
         if c == 8 as ::core::ffi::c_int {
             let c2rust_fresh15 = n;
             n = n.wrapping_add(1);
@@ -1439,8 +1431,7 @@ unsafe extern "C" fn grid_string_cells_bg(
             0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
                 let c2rust_fresh25 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh25 as isize) = (*gc).bg
-                    + 40 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh25 as isize) = (*gc).bg + 40 as ::core::ffi::c_int;
             }
             8 => {
                 let c2rust_fresh26 = n;
@@ -1450,8 +1441,7 @@ unsafe extern "C" fn grid_string_cells_bg(
             90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 => {
                 let c2rust_fresh27 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh27 as isize) = (*gc).bg
-                    + 10 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh27 as isize) = (*gc).bg + 10 as ::core::ffi::c_int;
             }
             _ => {}
         }
@@ -1469,9 +1459,7 @@ unsafe extern "C" fn grid_string_cells_us(
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
     if (*gc).us & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(
-            ((*gc).us & 0xff as ::core::ffi::c_int) as u_int,
-        );
+        c = colour_theme_terminal_colour(((*gc).us & 0xff as ::core::ffi::c_int) as u_int);
         if c == 8 as ::core::ffi::c_int {
             let c2rust_fresh3 = n;
             n = n.wrapping_add(1);
@@ -1530,12 +1518,13 @@ unsafe extern "C" fn grid_string_cells_add_code(
 ) {
     let mut i: u_int = 0;
     let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
-    let mut reset: ::core::ffi::c_int = (n != 0 as u_int
-        && *s.offset(0isize) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+    let mut reset: ::core::ffi::c_int =
+        (n != 0 as u_int && *s.offset(0isize) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
     if nnewc == 0 as size_t {
         return;
     }
-    if reset == 0 && nnewc == noldc
+    if reset == 0
+        && nnewc == noldc
         && memcmp(
             newc as *const ::core::ffi::c_void,
             oldc as *const ::core::ffi::c_void,
@@ -1584,19 +1573,33 @@ unsafe extern "C" fn grid_string_cells_add_hyperlink(
     mut uri: *const ::core::ffi::c_char,
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if strlen(uri).wrapping_add(strlen(id)).wrapping_add(17 as size_t) >= len {
+    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if strlen(uri)
+        .wrapping_add(strlen(id))
+        .wrapping_add(17 as size_t)
+        >= len
+    {
         return 0 as ::core::ffi::c_int;
     }
     if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
-        strlcat(buf, b"\\033]8;\0".as_ptr() as *const ::core::ffi::c_char, len);
+        strlcat(
+            buf,
+            b"\\033]8;\0".as_ptr() as *const ::core::ffi::c_char,
+            len,
+        );
     } else {
-        strlcat(buf, b"\x1B]8;\0".as_ptr() as *const ::core::ffi::c_char, len);
+        strlcat(
+            buf,
+            b"\x1B]8;\0".as_ptr() as *const ::core::ffi::c_char,
+            len,
+        );
     }
     if *id as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        xasprintf(&raw mut tmp, b"id=%s;\0".as_ptr() as *const ::core::ffi::c_char, id);
+        xasprintf(
+            &raw mut tmp,
+            b"id=%s;\0".as_ptr() as *const ::core::ffi::c_char,
+            id,
+        );
         strlcat(buf, tmp, len);
         free(tmp as *mut ::core::ffi::c_void);
     } else {
@@ -1604,7 +1607,11 @@ unsafe extern "C" fn grid_string_cells_add_hyperlink(
     }
     strlcat(buf, uri, len);
     if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
-        strlcat(buf, b"\\033\\\\\0".as_ptr() as *const ::core::ffi::c_char, len);
+        strlcat(
+            buf,
+            b"\\033\\\\\0".as_ptr() as *const ::core::ffi::c_char,
+            len,
+        );
     } else {
         strlcat(buf, b"\x1B\\\0".as_ptr() as *const ::core::ffi::c_char, len);
     }
@@ -1687,13 +1694,11 @@ unsafe extern "C" fn grid_string_cells_code(
     ];
     n = 0 as size_t;
     i = 0 as size_t;
-    while i
-        < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
-            .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
+    while i < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
+        .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
     {
         if !attr & attrs[i].mask != 0 && lastattr & attrs[i].mask != 0
-            || (*lastgc).us != 8 as ::core::ffi::c_int
-                && (*gc).us == 8 as ::core::ffi::c_int
+            || (*lastgc).us != 8 as ::core::ffi::c_int && (*gc).us == 8 as ::core::ffi::c_int
         {
             let c2rust_fresh1 = n;
             n = n.wrapping_add(1);
@@ -1705,9 +1710,8 @@ unsafe extern "C" fn grid_string_cells_code(
         }
     }
     i = 0 as size_t;
-    while i
-        < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
-            .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
+    while i < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
+        .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
     {
         if attr & attrs[i].mask != 0 && lastattr & attrs[i].mask == 0 {
             let c2rust_fresh2 = n;
@@ -1788,18 +1792,14 @@ unsafe extern "C" fn grid_string_cells_code(
         noldc,
         flags,
     );
-    if attr & GRID_ATTR_CHARSET as u_int != 0
-        && lastattr & GRID_ATTR_CHARSET as u_int == 0
-    {
+    if attr & GRID_ATTR_CHARSET as u_int != 0 && lastattr & GRID_ATTR_CHARSET as u_int == 0 {
         if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
             strlcat(buf, b"\\016\0".as_ptr() as *const ::core::ffi::c_char, len);
         } else {
             strlcat(buf, b"\x0E\0".as_ptr() as *const ::core::ffi::c_char, len);
         }
     }
-    if attr & GRID_ATTR_CHARSET as u_int == 0
-        && lastattr & GRID_ATTR_CHARSET as u_int != 0
-    {
+    if attr & GRID_ATTR_CHARSET as u_int == 0 && lastattr & GRID_ATTR_CHARSET as u_int != 0 {
         if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
             strlcat(buf, b"\\017\0".as_ptr() as *const ::core::ffi::c_char, len);
         } else {
@@ -1866,12 +1866,8 @@ pub unsafe extern "C" fn grid_string_cells(
         us: 0,
         link: 0,
     };
-    let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut code: [::core::ffi::c_char; 8192] = [0; 8192];
     let mut len: size_t = 0;
     let mut off: size_t = 0;
@@ -1932,10 +1928,10 @@ pub unsafe extern "C" fn grid_string_cells(
                 data = b"\t\0".as_ptr() as *const ::core::ffi::c_char;
                 size = 1 as size_t;
             } else {
-                data = &raw mut gc.data.data as *mut u_char
-                    as *const ::core::ffi::c_char;
+                data = &raw mut gc.data.data as *mut u_char as *const ::core::ffi::c_char;
                 size = gc.data.size as size_t;
-                if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 && size == 1 as size_t
+                if flags & GRID_STRING_ESCAPE_SEQUENCES != 0
+                    && size == 1 as size_t
                     && *data as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
                 {
                     data = b"\\\\\0".as_ptr() as *const ::core::ffi::c_char;
@@ -1943,7 +1939,10 @@ pub unsafe extern "C" fn grid_string_cells(
                 }
             }
             while len
-                < off.wrapping_add(size).wrapping_add(codelen).wrapping_add(1 as size_t)
+                < off
+                    .wrapping_add(size)
+                    .wrapping_add(codelen)
+                    .wrapping_add(1 as size_t)
             {
                 buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
                     as *mut ::core::ffi::c_char;
@@ -1952,8 +1951,7 @@ pub unsafe extern "C" fn grid_string_cells(
             if codelen != 0 as size_t {
                 memcpy(
                     buf.offset(off as isize) as *mut ::core::ffi::c_void,
-                    &raw mut code as *mut ::core::ffi::c_char
-                        as *const ::core::ffi::c_void,
+                    &raw mut code as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
                     codelen,
                 );
                 off = off.wrapping_add(codelen);
@@ -1977,7 +1975,10 @@ pub unsafe extern "C" fn grid_string_cells(
         );
         codelen = strlen(&raw mut code as *mut ::core::ffi::c_char);
         while len
-            < off.wrapping_add(size).wrapping_add(codelen).wrapping_add(1 as size_t)
+            < off
+                .wrapping_add(size)
+                .wrapping_add(codelen)
+                .wrapping_add(1 as size_t)
         {
             buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
                 as *mut ::core::ffi::c_char;
@@ -2144,12 +2145,11 @@ unsafe extern "C" fn grid_reflow_join(
     }
     at = (*gl).cellused as u_int;
     lines = 0 as u_int;
-    while yy.wrapping_add(1 as u_int).wrapping_add(lines)
-        != (*gd).hsize.wrapping_add((*gd).sy)
-    {
+    while yy.wrapping_add(1 as u_int).wrapping_add(lines) != (*gd).hsize.wrapping_add((*gd).sy) {
         line = yy.wrapping_add(1 as u_int).wrapping_add(lines);
         if !((*(*gd).linedata.offset(line as isize)).flags as ::core::ffi::c_int)
-            & GRID_LINE_WRAPPED != 0
+            & GRID_LINE_WRAPPED
+            != 0
         {
             wrapped = 0 as ::core::ffi::c_int;
         }
@@ -2195,13 +2195,19 @@ unsafe extern "C" fn grid_reflow_join(
     }
     left = ((*from).cellused as u_int).wrapping_sub(want);
     if left != 0 as u_int {
-        grid_move_cells(gd, 0 as u_int, want, yy.wrapping_add(lines), left, 8 as u_int);
+        grid_move_cells(
+            gd,
+            0 as u_int,
+            want,
+            yy.wrapping_add(lines),
+            left,
+            8 as u_int,
+        );
         (*from).cellused = left as u_short;
         (*from).cellsize = (*from).cellused;
         lines = lines.wrapping_sub(1);
     } else if wrapped == 0 {
-        (*gl).flags = ((*gl).flags as ::core::ffi::c_int & !GRID_LINE_WRAPPED)
-            as u_short;
+        (*gl).flags = ((*gl).flags as ::core::ffi::c_int & !GRID_LINE_WRAPPED) as u_short;
     }
     i = yy.wrapping_add(1 as u_int);
     while i < yy.wrapping_add(1 as u_int).wrapping_add(lines) {
@@ -2247,12 +2253,10 @@ unsafe extern "C" fn grid_reflow_split(
     let mut used: u_int = (*gl).cellused as u_int;
     let mut flags: ::core::ffi::c_int = (*gl).flags as ::core::ffi::c_int;
     if !((*gl).flags as ::core::ffi::c_int) & GRID_LINE_EXTENDED != 0 {
-        lines = (1 as u_int)
-            .wrapping_add(
-                (((*gl).cellused as ::core::ffi::c_int - 1 as ::core::ffi::c_int)
-                    as u_int)
-                    .wrapping_div(sx),
-            );
+        lines = (1 as u_int).wrapping_add(
+            (((*gl).cellused as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int)
+                .wrapping_div(sx),
+        );
     } else {
         lines = 2 as u_int;
         width = 0 as u_int;
@@ -2275,10 +2279,9 @@ unsafe extern "C" fn grid_reflow_split(
     while i < used {
         grid_get_cell1(gl, i, &raw mut gc);
         if width.wrapping_add(gc.data.width as u_int) > sx {
-            (*(*target).linedata.offset(line as isize)).flags = ((*(*target)
-                .linedata
-                .offset(line as isize))
-                .flags as ::core::ffi::c_int | GRID_LINE_WRAPPED) as u_short;
+            (*(*target).linedata.offset(line as isize)).flags =
+                ((*(*target).linedata.offset(line as isize)).flags as ::core::ffi::c_int
+                    | GRID_LINE_WRAPPED) as u_short;
             line = line.wrapping_add(1);
             width = 0 as u_int;
             xx = 0 as u_int;
@@ -2289,10 +2292,9 @@ unsafe extern "C" fn grid_reflow_split(
         i = i.wrapping_add(1);
     }
     if flags & GRID_LINE_WRAPPED != 0 {
-        (*(*target).linedata.offset(line as isize)).flags = ((*(*target)
-            .linedata
-            .offset(line as isize))
-            .flags as ::core::ffi::c_int | GRID_LINE_WRAPPED) as u_short;
+        (*(*target).linedata.offset(line as isize)).flags =
+            ((*(*target).linedata.offset(line as isize)).flags as ::core::ffi::c_int
+                | GRID_LINE_WRAPPED) as u_short;
     }
     (*gl).cellused = at as u_short;
     (*gl).cellsize = (*gl).cellused;
@@ -2350,9 +2352,7 @@ pub unsafe extern "C" fn grid_reflow(mut gd: *mut grid, mut sx: u_int) {
                 i = 0 as u_int;
                 while i < (*gl).cellused as u_int {
                     grid_get_cell1(gl, i, &raw mut gc);
-                    if at == 0 as u_int
-                        && width.wrapping_add(gc.data.width as u_int) > sx
-                    {
+                    if at == 0 as u_int && width.wrapping_add(gc.data.width as u_int) > sx {
                         at = i;
                     }
                     width = width.wrapping_add(gc.data.width as u_int);
@@ -2396,11 +2396,10 @@ pub unsafe extern "C" fn grid_wrap_position(
     let mut yy: u_int = 0;
     yy = 0 as u_int;
     while yy < py {
-        if (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int
-            & GRID_LINE_WRAPPED != 0
+        if (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED
+            != 0
         {
-            ax = ax
-                .wrapping_add((*(*gd).linedata.offset(yy as isize)).cellused as u_int);
+            ax = ax.wrapping_add((*(*gd).linedata.offset(yy as isize)).cellused as u_int);
         } else {
             ax = 0 as u_int;
             ay = ay.wrapping_add(1);
@@ -2431,8 +2430,8 @@ pub unsafe extern "C" fn grid_unwrap_position(
         if ay == wy {
             break;
         }
-        if !((*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int)
-            & GRID_LINE_WRAPPED != 0
+        if !((*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int) & GRID_LINE_WRAPPED
+            != 0
         {
             ay = ay.wrapping_add(1);
         }
@@ -2440,21 +2439,20 @@ pub unsafe extern "C" fn grid_unwrap_position(
     }
     if wx == UINT_MAX {
         while yy < ey
-            && (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int
-                & GRID_LINE_WRAPPED != 0
+            && (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED
+                != 0
         {
             yy = yy.wrapping_add(1);
         }
         wx = (*(*gd).linedata.offset(yy as isize)).cellused as u_int;
     } else {
-        while (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int
-            & GRID_LINE_WRAPPED != 0
+        while (*(*gd).linedata.offset(yy as isize)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED
+            != 0
         {
             if wx < (*(*gd).linedata.offset(yy as isize)).cellused as u_int {
                 break;
             }
-            wx = wx
-                .wrapping_sub((*(*gd).linedata.offset(yy as isize)).cellused as u_int);
+            wx = wx.wrapping_sub((*(*gd).linedata.offset(yy as isize)).cellused as u_int);
             yy = yy.wrapping_add(1);
         }
     }
@@ -2564,10 +2562,10 @@ pub unsafe extern "C" fn grid_in_set(
     let mut pxx: u_int = 0;
     let mut has_tab: ::core::ffi::c_int = 0;
     let mut has_space: ::core::ffi::c_int = 0;
-    has_tab = !(strchr(set, '\t' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-        .is_null() as ::core::ffi::c_int;
-    has_space = !(strchr(set, ' ' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-        .is_null() as ::core::ffi::c_int;
+    has_tab = !(strchr(set, '\t' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null()
+        as ::core::ffi::c_int;
+    has_space = !(strchr(set, ' ' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null()
+        as ::core::ffi::c_int;
     grid_get_cell(gd, px, py, &raw mut gc);
     if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
         if has_tab == 0 && has_space == 0 {
@@ -2577,9 +2575,7 @@ pub unsafe extern "C" fn grid_in_set(
         loop {
             pxx = pxx.wrapping_sub(1);
             grid_get_cell(gd, pxx, py, &raw mut tmp_gc);
-            if !(pxx > 0 as u_int
-                && tmp_gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0)
-            {
+            if !(pxx > 0 as u_int && tmp_gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0) {
                 break;
             }
         }
@@ -2592,9 +2588,7 @@ pub unsafe extern "C" fn grid_in_set(
         }
         return 0 as ::core::ffi::c_int;
     }
-    if (has_tab != 0 || has_space != 0)
-        && gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0
-    {
+    if (has_tab != 0 || has_space != 0) && gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
         return gc.data.width as ::core::ffi::c_int;
     }
     if has_space != 0 && utf8_has_whitespace(&raw mut gc.data) != 0 {
@@ -2675,13 +2669,12 @@ pub unsafe extern "C" fn grid_line_flags_string(
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        == '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         return b"NONE\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] = '\0'
-        as ::core::ffi::c_char;
+    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+        '\0' as ::core::ffi::c_char;
     return &raw mut s as *mut ::core::ffi::c_char;
 }
 #[unsafe(no_mangle)]
@@ -2746,13 +2739,12 @@ pub unsafe extern "C" fn grid_cell_flags_string(
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        == '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         return b"NONE\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] = '\0'
-        as ::core::ffi::c_char;
+    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+        '\0' as ::core::ffi::c_char;
     return &raw mut s as *mut ::core::ffi::c_char;
 }
 #[unsafe(no_mangle)]
@@ -2859,12 +2851,11 @@ pub unsafe extern "C" fn grid_cell_attr_string(
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        == '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         return b"NONE\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] = '\0'
-        as ::core::ffi::c_char;
+    s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+        '\0' as ::core::ffi::c_char;
     return &raw mut s as *mut ::core::ffi::c_char;
 }

@@ -1,38 +1,27 @@
-use crate::platform::libc_bindings::__b64_ntop;
-use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::grid::{
-    grid_cell,
-    utf8_data,
-};
-use crate::terminal::grid::{grid_cells_equal, grid_default_cell};
-pub use crate::terminal::screen::{
-    hyperlinks, progress_bar, screen, screen_cursor_style,
-};
-use crate::terminal::screen::screen_mode_to_string;
-pub use crate::app::server_client::{
-    client, client_theme, clients, mouse_event,
-};
+pub use crate::app::server_client::{client, client_theme, clients, mouse_event};
 use crate::app::server_client::{
     server_client_ensure_ranges, server_client_lost, server_client_ranges_is_empty,
 };
+pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::mux::session::{options, session};
-use crate::ui::status::status_line_size;
-pub use crate::terminal::style::{
-    format_tree, style,
-};
-use crate::terminal::style::style_add;
 pub use crate::mux::window::{
-    colour_palette, visible_range,
-    visible_ranges, winlink, window, window_pane,
+    colour_palette, visible_range, visible_ranges, window, window_pane, winlink,
 };
+use crate::platform::libc_bindings::__b64_ntop;
+use crate::runtime::backend::soma_event_release as event_release;
+pub use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::grid::{grid_cells_equal, grid_default_cell};
+use crate::terminal::screen::screen_mode_to_string;
+pub use crate::terminal::screen::{hyperlinks, progress_bar, screen, screen_cursor_style};
+use crate::terminal::style::style_add;
+pub use crate::terminal::style::{format_tree, style};
+use crate::ui::status::status_line_size;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::terminal::tty_keys::tty_key;
 pub use crate::terminal::tty_term::tty_code;
-
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -139,10 +128,7 @@ unsafe extern "C" {
     ) -> *mut tty_term;
     unsafe fn tty_term_free(_: *mut tty_term);
     unsafe fn tty_term_has(_: *mut tty_term, _: tty_code_code) -> ::core::ffi::c_int;
-    unsafe fn tty_term_string(
-        _: *mut tty_term,
-        _: tty_code_code,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn tty_term_string(_: *mut tty_term, _: tty_code_code) -> *const ::core::ffi::c_char;
     unsafe fn tty_term_string_i(
         _: *mut tty_term,
         _: tty_code_code,
@@ -218,13 +204,12 @@ use crate::platform::libc_bindings::{
     strerror, strlen, strncmp, tcflush, tcgetattr, tcsetattr, time, usleep, write,
 };
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, __useconds_t, cc_t,
-    EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, EINTR, FD_CLOEXEC, F_SETFD, ICANON,
-    ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP, IXOFF, IXON, OCRNL,
-    ONLCR, ONLRET, OPOST, O_CREAT, O_TRUNC, O_WRONLY, TCOFLUSH, TCSANOW, TIOCGWINSZ,
-    UINT_MAX, VMIN, VTIME, size_t, ssize_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_2, termios_output_speed as C2Rust_Unnamed_1,
-    time_t, timeval, u_char, u_int, u_short, uint64_t, winsize,
+    __suseconds_t, __time_t, __useconds_t, EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT,
+    EINTR, F_SETFD, FD_CLOEXEC, ICANON, ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP,
+    IXOFF, IXON, O_CREAT, O_TRUNC, O_WRONLY, OCRNL, ONLCR, ONLRET, OPOST, TCOFLUSH, TCSANOW,
+    TIOCGWINSZ, UINT_MAX, VMIN, VTIME, cc_t, size_t, ssize_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_2, termios_output_speed as C2Rust_Unnamed_1, time_t,
+    timeval, u_char, u_int, u_short, uint64_t, winsize,
 };
 pub use crate::runtime::{evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,9 +312,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -340,9 +324,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -441,12 +423,8 @@ pub struct tty {
     pub mouse_scrolling_flag: ::core::ffi::c_int,
     pub mouse_slider_mpos: ::core::ffi::c_int,
     pub mouse_last_pane: ::core::ffi::c_int,
-    pub mouse_drag_update: Option<
-        unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    >,
-    pub mouse_drag_release: Option<
-        unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    >,
+    pub mouse_drag_update: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
+    pub mouse_drag_release: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
     pub key_timer: event,
     pub key_tree: *mut tty_key,
 }
@@ -523,9 +501,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -778,10 +755,10 @@ pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const MODE_CURSOR_VERY_VISIBLE: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
 pub const MODE_CURSOR_BLINKING_SET: ::core::ffi::c_int = 0x20000 as ::core::ffi::c_int;
 pub const ALL_MODES: ::core::ffi::c_int = 0xffffff as ::core::ffi::c_int;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON
-    | MODE_MOUSE_ALL;
-pub const CURSOR_MODES: ::core::ffi::c_int = MODE_CURSOR | MODE_CURSOR_BLINKING
-    | MODE_CURSOR_VERY_VISIBLE;
+pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
+    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
+pub const CURSOR_MODES: ::core::ffi::c_int =
+    MODE_CURSOR | MODE_CURSOR_BLINKING | MODE_CURSOR_VERY_VISIBLE;
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_RGB: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
@@ -802,7 +779,9 @@ pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_i
 pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const GRID_ATTR_ALL_UNDERSCORE: ::core::ffi::c_int = GRID_ATTR_UNDERSCORE
-    | GRID_ATTR_UNDERSCORE_2 | GRID_ATTR_UNDERSCORE_3 | GRID_ATTR_UNDERSCORE_4
+    | GRID_ATTR_UNDERSCORE_2
+    | GRID_ATTR_UNDERSCORE_3
+    | GRID_ATTR_UNDERSCORE_4
     | GRID_ATTR_UNDERSCORE_5;
 pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
@@ -830,8 +809,8 @@ pub const TTY_WINSIZEQUERY: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const TTY_WAITFG: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const TTY_WAITBG: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
 pub const TTY_HAVESYNC: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const TTY_ALL_REQUEST_FLAGS: ::core::ffi::c_int = TTY_HAVEDA | TTY_HAVEDA2
-    | TTY_HAVEXDA | TTY_HAVESYNC;
+pub const TTY_ALL_REQUEST_FLAGS: ::core::ffi::c_int =
+    TTY_HAVEDA | TTY_HAVEDA2 | TTY_HAVEXDA | TTY_HAVESYNC;
 pub const TTY_CTX_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const TTY_CTX_INVISIBLE_PANES: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const TTY_CTX_WINDOW_BIGGER: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -845,13 +824,15 @@ pub const CLIENT_REDRAWSTATUS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWBORDERS: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const CLIENT_UTF8: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000
-    as ::core::ffi::c_int;
+pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWMENU: ::core::ffi::c_int = 0x20000000 as ::core::ffi::c_int;
 pub const CLIENT_ALLREDRAWFLAGS: ::core::ffi::c_int = CLIENT_REDRAWWINDOW
-    | CLIENT_REDRAWSTATUS | CLIENT_REDRAWSTATUSALWAYS | CLIENT_REDRAWBORDERS
-    | CLIENT_REDRAWOVERLAY | CLIENT_REDRAWMENU;
+    | CLIENT_REDRAWSTATUS
+    | CLIENT_REDRAWSTATUSALWAYS
+    | CLIENT_REDRAWBORDERS
+    | CLIENT_REDRAWOVERLAY
+    | CLIENT_REDRAWMENU;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 static mut tty_log_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -885,10 +866,7 @@ pub unsafe extern "C" fn tty_create_log() {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_init(
-    mut tty: *mut tty,
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn tty_init(mut tty: *mut tty, mut c: *mut client) -> ::core::ffi::c_int {
     if isatty((*c).fd) == 0 {
         return -1 as ::core::ffi::c_int;
     }
@@ -921,9 +899,7 @@ pub unsafe extern "C" fn tty_resize(mut tty: *mut tty) {
     let mut sy: u_int = 0;
     let mut xpixel: u_int = 0;
     let mut ypixel: u_int = 0;
-    if ioctl((*c).fd, TIOCGWINSZ as ::core::ffi::c_ulong, &raw mut ws)
-        != -1 as ::core::ffi::c_int
-    {
+    if ioctl((*c).fd, TIOCGWINSZ as ::core::ffi::c_ulong, &raw mut ws) != -1 as ::core::ffi::c_int {
         sx = ws.ws_col as u_int;
         if sx == 0 as u_int {
             sx = 80 as u_int;
@@ -938,11 +914,15 @@ pub unsafe extern "C" fn tty_resize(mut tty: *mut tty) {
         } else {
             ypixel = (ws.ws_ypixel as u_int).wrapping_div(sy);
         }
-        if (xpixel == 0 as u_int || ypixel == 0 as u_int) && !(*tty).out.is_null()
+        if (xpixel == 0 as u_int || ypixel == 0 as u_int)
+            && !(*tty).out.is_null()
             && (*tty).flags & TTY_WINSIZEQUERY == 0
             && (*(*tty).term).flags & TERM_VT100LIKE != 0
         {
-            tty_puts(tty, b"\x1B[18t\x1B[14t\0".as_ptr() as *const ::core::ffi::c_char);
+            tty_puts(
+                tty,
+                b"\x1B[18t\x1B[14t\0".as_ptr() as *const ::core::ffi::c_char,
+            );
             (*tty).flags |= TTY_WINSIZEQUERY;
         }
     } else {
@@ -999,7 +979,10 @@ unsafe extern "C" fn tty_read_callback(
     }
     if nread == 0 as ::core::ffi::c_int || nread == -1 as ::core::ffi::c_int {
         if nread == 0 as ::core::ffi::c_int {
-            log_debug(b"%s: read closed\0".as_ptr() as *const ::core::ffi::c_char, name);
+            log_debug(
+                b"%s: read closed\0".as_ptr() as *const ::core::ffi::c_char,
+                name,
+            );
         } else {
             log_debug(
                 b"%s: read error: %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1038,8 +1021,7 @@ unsafe extern "C" fn tty_timer_callback(
     (*c).flags |= CLIENT_ALLREDRAWFLAGS as uint64_t;
     (*c).discarded = (*c).discarded.wrapping_add((*tty).discarded);
     if (*tty).discarded
-        < (1 as u_int)
-            .wrapping_add((*tty).sx.wrapping_mul((*tty).sy).wrapping_div(8 as u_int))
+        < (1 as u_int).wrapping_add((*tty).sx.wrapping_mul((*tty).sy).wrapping_div(8 as u_int))
             as size_t
     {
         (*tty).flags &= !TTY_BLOCK;
@@ -1059,11 +1041,10 @@ unsafe extern "C" fn tty_block_maybe(mut tty: *mut tty) -> ::core::ffi::c_int {
     if size == 0 as size_t {
         (*tty).flags &= !TTY_NOBLOCK;
     } else if (*tty).flags & TTY_NOBLOCK != 0 {
-        return 0 as ::core::ffi::c_int
+        return 0 as ::core::ffi::c_int;
     }
     if size
-        < (1 as u_int)
-            .wrapping_add((*tty).sx.wrapping_mul((*tty).sy).wrapping_mul(8 as u_int))
+        < (1 as u_int).wrapping_add((*tty).sx.wrapping_mul((*tty).sy).wrapping_mul(8 as u_int))
             as size_t
     {
         return 0 as ::core::ffi::c_int;
@@ -1092,11 +1073,7 @@ unsafe extern "C" fn tty_write_callback(
     let mut c: *mut client = (*tty).client;
     let mut size: size_t = evbuffer_get_length((*tty).out as *const evbuffer);
     let mut nwrite: ::core::ffi::c_int = 0;
-    nwrite = evbuffer_write_event(
-        (*tty).out,
-        &raw const (*tty).event_out,
-        (*c).fd,
-    );
+    nwrite = evbuffer_write_event((*tty).out, &raw const (*tty).event_out, (*c).fd);
     if nwrite == -1 as ::core::ffi::c_int
         && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
     {
@@ -1119,13 +1096,12 @@ unsafe extern "C" fn tty_write_callback(
             (*c).redraw = (*c).redraw.wrapping_sub(nwrite as size_t);
         }
         log_debug(
-            b"%s: waiting for redraw, %zu bytes left\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"%s: waiting for redraw, %zu bytes left\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
             (*c).redraw,
         );
     } else if tty_block_maybe(tty) != 0 {
-        return
+        return;
     }
     if evbuffer_get_length((*tty).out as *const evbuffer) != 0 as size_t {
         event_add(&raw mut (*tty).event_out, ::core::ptr::null::<timeval>());
@@ -1137,13 +1113,7 @@ pub unsafe extern "C" fn tty_open(
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
-    (*tty).term = tty_term_create(
-        tty,
-        (*c).term_name,
-        (*c).term_caps,
-        (*c).term_ncaps,
-        cause,
-    );
+    (*tty).term = tty_term_create(tty, (*c).term_name, (*c).term_caps, (*c).term_ncaps, cause);
     if (*tty).term.is_null() {
         tty_close(tty);
         return -1 as ::core::ffi::c_int;
@@ -1243,8 +1213,7 @@ unsafe extern "C" fn tty_start_timer_callback(
         b"%s: start timer fired\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
     );
-    if (*tty).flags & (TTY_HAVEDA | TTY_HAVEDA2 | TTY_HAVEXDA) == 0 as ::core::ffi::c_int
-    {
+    if (*tty).flags & (TTY_HAVEDA | TTY_HAVEDA2 | TTY_HAVEXDA) == 0 as ::core::ffi::c_int {
         tty_update_features(tty);
     }
     (*tty).flags |= TTY_ALL_REQUEST_FLAGS;
@@ -1284,18 +1253,14 @@ pub unsafe extern "C" fn tty_start_tty(mut tty: *mut tty) {
         &raw mut (*tty).tio as *const ::core::ffi::c_void,
         ::core::mem::size_of::<termios>(),
     );
-    tio.c_iflag
-        &= !(IXON | IXOFF | ICRNL | INLCR | IGNCR | IMAXBEL | ISTRIP) as tcflag_t;
+    tio.c_iflag &= !(IXON | IXOFF | ICRNL | INLCR | IGNCR | IMAXBEL | ISTRIP) as tcflag_t;
     tio.c_iflag |= IGNBRK as tcflag_t;
     tio.c_oflag &= !(OPOST | ONLCR | OCRNL | ONLRET) as tcflag_t;
-    tio.c_lflag
-        &= !(IEXTEN | ICANON | ECHO | ECHOE | ECHONL | ECHOCTL | ECHOPRT | ECHOKE | ISIG)
-            as tcflag_t;
+    tio.c_lflag &=
+        !(IEXTEN | ICANON | ECHO | ECHOE | ECHONL | ECHOCTL | ECHOPRT | ECHOKE | ISIG) as tcflag_t;
     tio.c_cc[VMIN as usize] = 1 as cc_t;
     tio.c_cc[VTIME as usize] = 0 as cc_t;
-    if tcsetattr((*c).fd, TCSANOW, &raw mut tio as *const termios)
-        == 0 as ::core::ffi::c_int
-    {
+    if tcsetattr((*c).fd, TCSANOW, &raw mut tio as *const termios) == 0 as ::core::ffi::c_int {
         tcflush((*c).fd, TCOFLUSH);
     }
     if options_get_number(
@@ -1362,7 +1327,10 @@ pub unsafe extern "C" fn tty_start_tty(mut tty: *mut tty) {
         tty_putcode(tty, tty_code_code::TTYC_ENBP);
     }
     if (*(*tty).term).flags & TERM_VT100LIKE != 0 {
-        tty_puts(tty, b"\x1B[?2031h\x1B[?996n\0".as_ptr() as *const ::core::ffi::c_char);
+        tty_puts(
+            tty,
+            b"\x1B[?2031h\x1B[?996n\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
     tty_start_start_timer(tty);
     (*tty).flags |= TTY_STARTED;
@@ -1390,7 +1358,10 @@ pub unsafe extern "C" fn tty_send_requests(mut tty: *mut tty) {
             tty_puts(tty, b"\x1B[>q\0".as_ptr() as *const ::core::ffi::c_char);
         }
         if !(*tty).flags & TTY_HAVESYNC != 0 {
-            tty_puts(tty, b"\x1B[?2026$p\0".as_ptr() as *const ::core::ffi::c_char);
+            tty_puts(
+                tty,
+                b"\x1B[?2026$p\0".as_ptr() as *const ::core::ffi::c_char,
+            );
         }
         tty_puts(
             tty,
@@ -1403,10 +1374,7 @@ pub unsafe extern "C" fn tty_send_requests(mut tty: *mut tty) {
     (*tty).last_requests = time(::core::ptr::null_mut::<time_t>());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_repeat_requests(
-    mut tty: *mut tty,
-    mut force: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn tty_repeat_requests(mut tty: *mut tty, mut force: ::core::ffi::c_int) {
     let mut c: *mut client = (*tty).client;
     let mut t: time_t = time(::core::ptr::null_mut::<time_t>());
     let mut n: u_int = (t - (*tty).last_requests) as u_int;
@@ -1415,16 +1383,14 @@ pub unsafe extern "C" fn tty_repeat_requests(
     }
     if force == 0 && n <= TTY_REQUEST_LIMIT as u_int {
         log_debug(
-            b"%s: not repeating requests (%u seconds)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"%s: not repeating requests (%u seconds)\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
             n,
         );
         return;
     }
     log_debug(
-        b"%s: %srepeating requests (%u seconds)\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"%s: %srepeating requests (%u seconds)\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
         if force != 0 {
             b"(force) \0".as_ptr() as *const ::core::ffi::c_char
@@ -1462,9 +1428,7 @@ pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
     (*tty).flags &= !TTY_BLOCK;
     event_del(&raw mut (*tty).event_in);
     event_del(&raw mut (*tty).event_out);
-    if ioctl((*c).fd, TIOCGWINSZ as ::core::ffi::c_ulong, &raw mut ws)
-        == -1 as ::core::ffi::c_int
-    {
+    if ioctl((*c).fd, TIOCGWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1 as ::core::ffi::c_int {
         return;
     }
     if tcsetattr((*c).fd, TCSANOW, &raw mut (*tty).tio as *const termios)
@@ -1499,11 +1463,7 @@ pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
         } else if tty_term_has((*tty).term, tty_code_code::TTYC_SS) != 0 {
             tty_raw(
                 tty,
-                tty_term_string_i(
-                    (*tty).term,
-                    tty_code_code::TTYC_SS,
-                    0 as ::core::ffi::c_int,
-                ),
+                tty_term_string_i((*tty).term, tty_code_code::TTYC_SS, 0 as ::core::ffi::c_int),
             );
         }
     }
@@ -1516,7 +1476,10 @@ pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
             tty,
             b"\x1B[?1000l\x1B[?1002l\x1B[?1003l\0".as_ptr() as *const ::core::ffi::c_char,
         );
-        tty_raw(tty, b"\x1B[?1006l\x1B[?1005l\0".as_ptr() as *const ::core::ffi::c_char);
+        tty_raw(
+            tty,
+            b"\x1B[?1006l\x1B[?1005l\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
     if tty_term_has((*tty).term, tty_code_code::TTYC_DSBP) != 0 {
         tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_DSBP));
@@ -1654,9 +1617,7 @@ pub unsafe extern "C" fn tty_putcode_iii(
     mut b: ::core::ffi::c_int,
     mut c: ::core::ffi::c_int,
 ) {
-    if a < 0 as ::core::ffi::c_int || b < 0 as ::core::ffi::c_int
-        || c < 0 as ::core::ffi::c_int
-    {
+    if a < 0 as ::core::ffi::c_int || b < 0 as ::core::ffi::c_int || c < 0 as ::core::ffi::c_int {
         return;
     }
     tty_puts(tty, tty_term_string_iii((*tty).term, code, a, b, c));
@@ -1794,8 +1755,7 @@ unsafe extern "C" fn tty_set_italics(mut tty: *mut tty) {
             global_options,
             b"default-terminal\0".as_ptr() as *const ::core::ffi::c_char,
         );
-        if strcmp(s, b"screen\0".as_ptr() as *const ::core::ffi::c_char)
-            != 0 as ::core::ffi::c_int
+        if strcmp(s, b"screen\0".as_ptr() as *const ::core::ffi::c_char) != 0 as ::core::ffi::c_int
             && strncmp(
                 s,
                 b"screen-\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1809,10 +1769,7 @@ unsafe extern "C" fn tty_set_italics(mut tty: *mut tty) {
     tty_putcode(tty, tty_code_code::TTYC_SMSO);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_set_title(
-    mut tty: *mut tty,
-    mut title: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn tty_set_title(mut tty: *mut tty, mut title: *const ::core::ffi::c_char) {
     if tty_term_has((*tty).term, tty_code_code::TTYC_TSL) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_FSL) == 0
     {
@@ -1823,10 +1780,7 @@ pub unsafe extern "C" fn tty_set_title(
     tty_putcode(tty, tty_code_code::TTYC_FSL);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_set_path(
-    mut tty: *mut tty,
-    mut title: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn tty_set_path(mut tty: *mut tty, mut title: *const ::core::ffi::c_char) {
     if tty_term_has((*tty).term, tty_code_code::TTYC_SWD) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_FSL) == 0
     {
@@ -1836,10 +1790,7 @@ pub unsafe extern "C" fn tty_set_path(
     tty_puts(tty, title);
     tty_putcode(tty, tty_code_code::TTYC_FSL);
 }
-unsafe extern "C" fn tty_force_cursor_colour(
-    mut tty: *mut tty,
-    mut c: ::core::ffi::c_int,
-) {
+unsafe extern "C" fn tty_force_cursor_colour(mut tty: *mut tty, mut c: ::core::ffi::c_int) {
     let mut r: u_char = 0;
     let mut g: u_char = 0;
     let mut b: u_char = 0;
@@ -1994,9 +1945,7 @@ pub unsafe extern "C" fn tty_update_mode(
             screen_mode_to_string(mode),
         );
     }
-    if changed & ALL_MOUSE_MODES != 0
-        && tty_term_has(term, tty_code_code::TTYC_KMOUS) != 0
-    {
+    if changed & ALL_MOUSE_MODES != 0 && tty_term_has(term, tty_code_code::TTYC_KMOUS) != 0 {
         tty_puts(
             tty,
             b"\x1B[?1006l\x1B[?1000l\x1B[?1002l\x1B[?1003l\0".as_ptr()
@@ -2008,8 +1957,7 @@ pub unsafe extern "C" fn tty_update_mode(
         if mode & MODE_MOUSE_ALL != 0 {
             tty_puts(
                 tty,
-                b"\x1B[?1000h\x1B[?1002h\x1B[?1003h\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"\x1B[?1000h\x1B[?1002h\x1B[?1003h\0".as_ptr() as *const ::core::ffi::c_char,
             );
         } else if mode & MODE_MOUSE_BUTTON != 0 {
             tty_puts(
@@ -2044,8 +1992,7 @@ unsafe extern "C" fn tty_emulate_repeat(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_repeat_space(mut tty: *mut tty, mut n: u_int) {
     static mut s: [::core::ffi::c_char; 500] = [0; 500];
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        != ' ' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int != ' ' as ::core::ffi::c_int
     {
         memset(
             &raw mut s as *mut ::core::ffi::c_char as *mut ::core::ffi::c_void,
@@ -2060,8 +2007,7 @@ pub unsafe extern "C" fn tty_repeat_space(mut tty: *mut tty, mut n: u_int) {
             ::core::mem::size_of::<[::core::ffi::c_char; 500]>(),
             ::core::mem::size_of::<[::core::ffi::c_char; 500]>() as u_int,
         );
-        n = (n as usize)
-            .wrapping_sub(::core::mem::size_of::<[::core::ffi::c_char; 500]>() as usize)
+        n = (n as usize).wrapping_sub(::core::mem::size_of::<[::core::ffi::c_char; 500]>() as usize)
             as u_int;
     }
     if n != 0 as u_int {
@@ -2162,7 +2108,8 @@ pub unsafe extern "C" fn tty_update_window_offset(mut w: *mut window) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     c = clients.tqh_first;
     while !c.is_null() {
-        if !(*c).session.is_null() && !(*(*c).session).curw.is_null()
+        if !(*c).session.is_null()
+            && !(*(*c).session).curw.is_null()
             && (*(*(*c).session).curw).window == w
         {
             tty_update_client_offset(c);
@@ -2186,9 +2133,7 @@ pub unsafe extern "C" fn tty_update_client_offset(mut c: *mut client) {
         &raw mut sx,
         &raw mut sy,
     );
-    if ox == (*c).tty.oox && oy == (*c).tty.ooy && sx == (*c).tty.osx
-        && sy == (*c).tty.osy
-    {
+    if ox == (*c).tty.oox && oy == (*c).tty.ooy && sx == (*c).tty.osx && sy == (*c).tty.osy {
         return;
     }
     log_debug(
@@ -2215,8 +2160,8 @@ unsafe extern "C" fn tty_large_region(
     _tty: *mut tty,
     mut ctx: *const tty_ctx,
 ) -> ::core::ffi::c_int {
-    return ((*ctx).orlower.wrapping_sub((*ctx).orupper)
-        >= (*ctx).sy.wrapping_div(2 as u_int)) as ::core::ffi::c_int;
+    return ((*ctx).orlower.wrapping_sub((*ctx).orupper) >= (*ctx).sy.wrapping_div(2 as u_int))
+        as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_fake_bce(
@@ -2272,7 +2217,8 @@ unsafe extern "C" fn tty_is_visible(
     if !(*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    if xoff.wrapping_add(nx) <= (*ctx).wox || xoff >= (*ctx).wox.wrapping_add((*ctx).wsx)
+    if xoff.wrapping_add(nx) <= (*ctx).wox
+        || xoff >= (*ctx).wox.wrapping_add((*ctx).wsx)
         || yoff.wrapping_add(ny) <= (*ctx).woy
         || yoff >= (*ctx).woy.wrapping_add((*ctx).wsy)
     {
@@ -2291,17 +2237,21 @@ unsafe extern "C" fn tty_clamp_line(
     mut rx: *mut u_int,
     mut ry: *mut u_int,
 ) -> ::core::ffi::c_int {
-    let mut xoff: ::core::ffi::c_int = ((*ctx).rxoff as u_int).wrapping_add(px)
-        as ::core::ffi::c_int;
+    let mut xoff: ::core::ffi::c_int =
+        ((*ctx).rxoff as u_int).wrapping_add(px) as ::core::ffi::c_int;
     if tty_is_visible(tty, ctx, px, py, nx, 1 as u_int) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    *ry = ((*ctx).yoff as u_int).wrapping_add(py).wrapping_sub((*ctx).woy);
+    *ry = ((*ctx).yoff as u_int)
+        .wrapping_add(py)
+        .wrapping_sub((*ctx).woy);
     if xoff >= (*ctx).wox as ::core::ffi::c_int
         && (xoff as u_int).wrapping_add(nx) <= (*ctx).wox.wrapping_add((*ctx).wsx)
     {
         *i = 0 as u_int;
-        *x = ((*ctx).xoff as u_int).wrapping_add(px).wrapping_sub((*ctx).wox);
+        *x = ((*ctx).xoff as u_int)
+            .wrapping_add(px)
+            .wrapping_sub((*ctx).wox);
         *rx = nx;
     } else if xoff < (*ctx).wox as ::core::ffi::c_int
         && (xoff as u_int).wrapping_add(nx) > (*ctx).wox.wrapping_add((*ctx).wsx)
@@ -2310,12 +2260,16 @@ unsafe extern "C" fn tty_clamp_line(
         *x = 0 as u_int;
         *rx = (*ctx).wsx;
     } else if xoff < (*ctx).wox as ::core::ffi::c_int {
-        *i = (*ctx).wox.wrapping_sub(((*ctx).xoff as u_int).wrapping_add(px));
+        *i = (*ctx)
+            .wox
+            .wrapping_sub(((*ctx).xoff as u_int).wrapping_add(px));
         *x = 0 as u_int;
         *rx = nx.wrapping_sub(*i);
     } else {
         *i = 0 as u_int;
-        *x = ((*ctx).xoff as u_int).wrapping_add(px).wrapping_sub((*ctx).wox);
+        *x = ((*ctx).xoff as u_int)
+            .wrapping_add(px)
+            .wrapping_sub((*ctx).wox);
         *rx = (*ctx).wsx.wrapping_sub(*x);
     }
     if *rx > nx {
@@ -2422,14 +2376,7 @@ unsafe extern "C" fn tty_clear_pane_line(
         while i < (*r).used {
             ri = (*r).ranges.offset(i as isize);
             if (*ri).nx != 0 as u_int {
-                tty_clear_line(
-                    tty,
-                    &raw const (*ctx).defaults,
-                    ry,
-                    (*ri).px,
-                    (*ri).nx,
-                    bg,
-                );
+                tty_clear_line(tty, &raw const (*ctx).defaults, ry, (*ri).px, (*ri).nx, bg);
             }
             i = i.wrapping_add(1);
         }
@@ -2454,24 +2401,27 @@ unsafe extern "C" fn tty_clamp_area(
     if tty_is_visible(tty, ctx, px, py, nx, ny) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if xoff >= (*ctx).wox && xoff.wrapping_add(nx) <= (*ctx).wox.wrapping_add((*ctx).wsx)
-    {
+    if xoff >= (*ctx).wox && xoff.wrapping_add(nx) <= (*ctx).wox.wrapping_add((*ctx).wsx) {
         *i = 0 as u_int;
-        *x = ((*ctx).xoff as u_int).wrapping_add(px).wrapping_sub((*ctx).wox);
+        *x = ((*ctx).xoff as u_int)
+            .wrapping_add(px)
+            .wrapping_sub((*ctx).wox);
         *rx = nx;
-    } else if xoff < (*ctx).wox
-        && xoff.wrapping_add(nx) > (*ctx).wox.wrapping_add((*ctx).wsx)
-    {
+    } else if xoff < (*ctx).wox && xoff.wrapping_add(nx) > (*ctx).wox.wrapping_add((*ctx).wsx) {
         *i = (*ctx).wox;
         *x = 0 as u_int;
         *rx = (*ctx).wsx;
     } else if xoff < (*ctx).wox {
-        *i = (*ctx).wox.wrapping_sub(((*ctx).xoff as u_int).wrapping_add(px));
+        *i = (*ctx)
+            .wox
+            .wrapping_sub(((*ctx).xoff as u_int).wrapping_add(px));
         *x = 0 as u_int;
         *rx = nx.wrapping_sub(*i);
     } else {
         *i = 0 as u_int;
-        *x = ((*ctx).xoff as u_int).wrapping_add(px).wrapping_sub((*ctx).wox);
+        *x = ((*ctx).xoff as u_int)
+            .wrapping_add(px)
+            .wrapping_sub((*ctx).wox);
         *rx = (*ctx).wsx.wrapping_sub(*x);
     }
     if *rx > nx {
@@ -2482,24 +2432,27 @@ unsafe extern "C" fn tty_clamp_area(
             nx,
         );
     }
-    if yoff >= (*ctx).woy && yoff.wrapping_add(ny) <= (*ctx).woy.wrapping_add((*ctx).wsy)
-    {
+    if yoff >= (*ctx).woy && yoff.wrapping_add(ny) <= (*ctx).woy.wrapping_add((*ctx).wsy) {
         *j = 0 as u_int;
-        *y = ((*ctx).yoff as u_int).wrapping_add(py).wrapping_sub((*ctx).woy);
+        *y = ((*ctx).yoff as u_int)
+            .wrapping_add(py)
+            .wrapping_sub((*ctx).woy);
         *ry = ny;
-    } else if yoff < (*ctx).woy
-        && yoff.wrapping_add(ny) > (*ctx).woy.wrapping_add((*ctx).wsy)
-    {
+    } else if yoff < (*ctx).woy && yoff.wrapping_add(ny) > (*ctx).woy.wrapping_add((*ctx).wsy) {
         *j = (*ctx).woy;
         *y = 0 as u_int;
         *ry = (*ctx).wsy;
     } else if yoff < (*ctx).woy {
-        *j = (*ctx).woy.wrapping_sub(((*ctx).yoff as u_int).wrapping_add(py));
+        *j = (*ctx)
+            .woy
+            .wrapping_sub(((*ctx).yoff as u_int).wrapping_add(py));
         *y = 0 as u_int;
         *ry = ny.wrapping_sub(*j);
     } else {
         *j = 0 as u_int;
-        *y = ((*ctx).yoff as u_int).wrapping_add(py).wrapping_sub((*ctx).woy);
+        *y = ((*ctx).yoff as u_int)
+            .wrapping_add(py)
+            .wrapping_sub((*ctx).woy);
         *ry = (*ctx).wsy.wrapping_sub(*y);
     }
     if *ry > ny {
@@ -2538,7 +2491,8 @@ unsafe extern "C" fn tty_clear_area(
         return;
     }
     if (*c).overlay_check.is_none() && tty_fake_bce(tty, defaults, bg) == 0 {
-        if px == 0 as u_int && px.wrapping_add(nx) >= (*tty).sx
+        if px == 0 as u_int
+            && px.wrapping_add(nx) >= (*tty).sx
             && py.wrapping_add(ny) >= (*tty).sy
             && tty_term_has((*tty).term, tty_code_code::TTYC_ED) != 0
         {
@@ -2546,9 +2500,7 @@ unsafe extern "C" fn tty_clear_area(
             tty_putcode(tty, tty_code_code::TTYC_ED);
             return;
         }
-        if (*(*tty).term).flags & TERM_DECFRA != 0
-            && !(bg == 8 as u_int || bg == 9 as u_int)
-        {
+        if (*(*tty).term).flags & TERM_DECFRA != 0 && !(bg == 8 as u_int || bg == 9 as u_int) {
             xsnprintf(
                 &raw mut tmp as *mut ::core::ffi::c_char,
                 ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
@@ -2561,7 +2513,9 @@ unsafe extern "C" fn tty_clear_area(
             tty_puts(tty, &raw mut tmp as *mut ::core::ffi::c_char);
             return;
         }
-        if px == 0 as u_int && px.wrapping_add(nx) >= (*tty).sx && ny > 2 as u_int
+        if px == 0 as u_int
+            && px.wrapping_add(nx) >= (*tty).sx
+            && ny > 2 as u_int
             && tty_term_has((*tty).term, tty_code_code::TTYC_CSR) != 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_INDN) != 0
         {
@@ -2570,7 +2524,8 @@ unsafe extern "C" fn tty_clear_area(
             tty_putcode_i(tty, tty_code_code::TTYC_INDN, ny as ::core::ffi::c_int);
             return;
         }
-        if nx > 2 as u_int && ny > 2 as u_int
+        if nx > 2 as u_int
+            && ny > 2 as u_int
             && tty_term_has((*tty).term, tty_code_code::TTYC_CSR) != 0
             && (*(*tty).term).flags & TERM_DECSLRM != 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_INDN) != 0
@@ -2620,11 +2575,7 @@ unsafe extern "C" fn tty_clear_pane_area(
         tty_clear_area(tty, ctx, y, ry, x, rx, bg);
     }
 }
-unsafe extern "C" fn tty_draw_pane(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-    mut py: u_int,
-) {
+unsafe extern "C" fn tty_draw_pane(mut tty: *mut tty, mut ctx: *const tty_ctx, mut py: u_int) {
     let mut s: *mut screen = (*ctx).s;
     let mut nx: u_int = (*ctx).sx;
     let mut i: u_int = 0;
@@ -2727,7 +2678,11 @@ pub unsafe extern "C" fn tty_cmd_redrawline(mut tty: *mut tty, mut ctx: *const t
                 tty_draw_line(
                     tty,
                     (*ctx).s,
-                    (*ctx).ocx.wrapping_add(i).wrapping_add((*rr).px).wrapping_sub(x),
+                    (*ctx)
+                        .ocx
+                        .wrapping_add(i)
+                        .wrapping_add((*rr).px)
+                        .wrapping_sub(x),
                     (*ctx).ocy,
                     (*rr).nx,
                     (*rr).px,
@@ -2821,9 +2776,13 @@ pub unsafe extern "C" fn tty_check_overlay_range(
         (*tty).r.used = 1 as u_int;
         return &raw mut (*tty).r;
     }
-    return (*c)
-        .overlay_check
-        .expect("non-null function pointer")(c, (*c).overlay_data, px, py, nx);
+    return (*c).overlay_check.expect("non-null function pointer")(
+        c,
+        (*c).overlay_data,
+        px,
+        py,
+        nx,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_sync_start(mut tty: *mut tty) {
@@ -2905,10 +2864,7 @@ pub unsafe extern "C" fn tty_write(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_insertcharacter(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_insertcharacter(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut c: *mut client = (*tty).client;
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
@@ -2930,10 +2886,7 @@ pub unsafe extern "C" fn tty_cmd_insertcharacter(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_deletecharacter(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_deletecharacter(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut c: *mut client = (*tty).client;
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
@@ -2955,10 +2908,7 @@ pub unsafe extern "C" fn tty_cmd_deletecharacter(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearcharacter(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearcharacter(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     tty_default_attributes(tty, (*ctx).bg, &raw const (*ctx).style_ctx);
     tty_clear_pane_line(
         tty,
@@ -2977,7 +2927,8 @@ pub unsafe extern "C" fn tty_cmd_insertline(mut tty: *mut tty, mut ctx: *const t
         || tty_fake_bce(tty, &raw const (*ctx).defaults, (*ctx).bg) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_IL1) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3004,7 +2955,8 @@ pub unsafe extern "C" fn tty_cmd_deleteline(mut tty: *mut tty, mut ctx: *const t
         || tty_fake_bce(tty, &raw const (*ctx).defaults, (*ctx).bg) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_DL1) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3029,19 +2981,13 @@ pub unsafe extern "C" fn tty_cmd_clearline(mut tty: *mut tty, mut ctx: *const tt
     tty_clear_pane_line(tty, ctx, (*ctx).ocy, 0 as u_int, (*ctx).sx, (*ctx).bg);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearendofline(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearendofline(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut nx: u_int = (*ctx).sx.wrapping_sub((*ctx).ocx);
     tty_default_attributes(tty, (*ctx).bg, &raw const (*ctx).style_ctx);
     tty_clear_pane_line(tty, ctx, (*ctx).ocy, (*ctx).ocx, nx, (*ctx).bg);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearstartofline(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearstartofline(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     tty_default_attributes(tty, (*ctx).bg, &raw const (*ctx).style_ctx);
     tty_clear_pane_line(
         tty,
@@ -3053,10 +2999,7 @@ pub unsafe extern "C" fn tty_cmd_clearstartofline(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_reverseindex(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_reverseindex(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut c: *mut client = (*tty).client;
     if (*ctx).ocy != (*ctx).orupper {
         return;
@@ -3068,7 +3011,8 @@ pub unsafe extern "C" fn tty_cmd_reverseindex(
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_RI) == 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_RIN) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3095,7 +3039,8 @@ pub unsafe extern "C" fn tty_cmd_linefeed(mut tty: *mut tty, mut ctx: *const tty
             && (*(*tty).term).flags & TERM_DECSLRM == 0
         || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3106,7 +3051,11 @@ pub unsafe extern "C" fn tty_cmd_linefeed(mut tty: *mut tty, mut ctx: *const tty
     tty_margin_pane(tty, ctx);
     if ((*ctx).xoff as u_int).wrapping_add((*ctx).ocx) > (*tty).rright {
         if (*(*tty).term).flags & TERM_DECSLRM == 0 {
-            tty_cursor(tty, 0 as u_int, ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy));
+            tty_cursor(
+                tty,
+                0 as u_int,
+                ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy),
+            );
         } else {
             tty_cursor(
                 tty,
@@ -3128,7 +3077,8 @@ pub unsafe extern "C" fn tty_cmd_scrollup(mut tty: *mut tty, mut ctx: *const tty
             && (*(*tty).term).flags & TERM_DECSLRM == 0
         || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3174,7 +3124,8 @@ pub unsafe extern "C" fn tty_cmd_scrolldown(mut tty: *mut tty, mut ctx: *const t
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_RI) == 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_RIN) == 0
-        || (*ctx).sx == 1 as u_int || (*ctx).sy == 1 as u_int
+        || (*ctx).sx == 1 as u_int
+        || (*ctx).sy == 1 as u_int
         || (*c).overlay_check.is_some()
     {
         tty_redraw_region(tty, ctx);
@@ -3199,10 +3150,7 @@ pub unsafe extern "C" fn tty_cmd_scrolldown(mut tty: *mut tty, mut ctx: *const t
     };
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearendofscreen(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearendofscreen(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut nx: u_int = 0;
@@ -3221,10 +3169,7 @@ pub unsafe extern "C" fn tty_cmd_clearendofscreen(
     tty_clear_pane_line(tty, ctx, py, px, nx, (*ctx).bg);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearstartofscreen(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearstartofscreen(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut nx: u_int = 0;
@@ -3243,10 +3188,7 @@ pub unsafe extern "C" fn tty_cmd_clearstartofscreen(
     tty_clear_pane_line(tty, ctx, py, px, nx, (*ctx).bg);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_clearscreen(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_clearscreen(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut nx: u_int = 0;
@@ -3261,10 +3203,7 @@ pub unsafe extern "C" fn tty_cmd_clearscreen(
     tty_clear_pane_area(tty, ctx, py, ny, px, nx, (*ctx).bg);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_alignmenttest(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_alignmenttest(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     let mut c: *mut client = (*tty).client;
     let mut i: u_int = 0;
     let mut j: u_int = 0;
@@ -3272,7 +3211,11 @@ pub unsafe extern "C" fn tty_cmd_alignmenttest(
         (*ctx).redraw_cb.expect("non-null function pointer")(ctx);
         return;
     }
-    tty_attributes(tty, &raw const grid_default_cell, &raw const (*ctx).style_ctx);
+    tty_attributes(
+        tty,
+        &raw const grid_default_cell,
+        &raw const (*ctx).style_ctx,
+    );
     tty_region_pane(tty, ctx, 0 as u_int, (*ctx).sy.wrapping_sub(1 as u_int));
     tty_margin_off(tty);
     j = 0 as u_int;
@@ -3295,8 +3238,12 @@ pub unsafe extern "C" fn tty_cmd_cell(mut tty: *mut tty, mut ctx: *const tty_ctx
     let mut py: u_int = 0;
     let mut i: u_int = 0;
     let mut vis: u_int = 0 as u_int;
-    px = ((*ctx).xoff as u_int).wrapping_add((*ctx).ocx).wrapping_sub((*ctx).wox);
-    py = ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy).wrapping_sub((*ctx).woy);
+    px = ((*ctx).xoff as u_int)
+        .wrapping_add((*ctx).ocx)
+        .wrapping_sub((*ctx).wox);
+    py = ((*ctx).yoff as u_int)
+        .wrapping_add((*ctx).ocy)
+        .wrapping_sub((*ctx).woy);
     if tty_is_visible(tty, ctx, (*ctx).ocx, (*ctx).ocy, 1 as u_int, 1 as u_int) == 0 {
         return;
     }
@@ -3326,8 +3273,11 @@ pub unsafe extern "C" fn tty_cmd_cell(mut tty: *mut tty, mut ctx: *const tty_ctx
             return;
         }
     }
-    if ((*ctx).xoff as u_int).wrapping_add((*ctx).ocx).wrapping_sub((*ctx).wox)
-        > (*tty).sx.wrapping_sub(1 as u_int) && (*ctx).ocy == (*ctx).orlower
+    if ((*ctx).xoff as u_int)
+        .wrapping_add((*ctx).ocx)
+        .wrapping_sub((*ctx).wox)
+        > (*tty).sx.wrapping_sub(1 as u_int)
+        && (*ctx).ocy == (*ctx).orlower
         && ((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
     {
         tty_region_pane(tty, ctx, (*ctx).orupper, (*ctx).orlower);
@@ -3357,15 +3307,15 @@ pub unsafe extern "C" fn tty_cmd_cells(mut tty: *mut tty, mut ctx: *const tty_ct
     }
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         && (((*ctx).xoff as u_int).wrapping_add((*ctx).ocx) < (*ctx).wox
-            || (((*ctx).xoff as u_int).wrapping_add((*ctx).ocx) as size_t)
-                .wrapping_add(n) > (*ctx).wox.wrapping_add((*ctx).wsx) as size_t)
+            || (((*ctx).xoff as u_int).wrapping_add((*ctx).ocx) as size_t).wrapping_add(n)
+                > (*ctx).wox.wrapping_add((*ctx).wsx) as size_t)
     {
         if !(*ctx).flags & TTY_CTX_WRAPPED != 0
             || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
             || (*(*tty).term).flags & TERM_NOAM != 0
             || ((*ctx).xoff as u_int).wrapping_add((*ctx).ocx) != 0 as u_int
-            || ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy)
-                != (*tty).cy.wrapping_add(1 as u_int) || (*tty).cx < (*tty).sx
+            || ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy) != (*tty).cy.wrapping_add(1 as u_int)
+            || (*tty).cx < (*tty).sx
             || (*tty).cy == (*tty).rlower
         {
             tty_draw_pane(tty, ctx, (*ctx).ocy);
@@ -3377,19 +3327,25 @@ pub unsafe extern "C" fn tty_cmd_cells(mut tty: *mut tty, mut ctx: *const tty_ct
     tty_margin_off(tty);
     tty_cursor_pane_unless_wrap(tty, ctx, (*ctx).ocx, (*ctx).ocy);
     tty_attributes(tty, (*ctx).cell, &raw const (*ctx).style_ctx);
-    px = ((*ctx).xoff as u_int).wrapping_add((*ctx).ocx).wrapping_sub((*ctx).wox);
-    py = ((*ctx).yoff as u_int).wrapping_add((*ctx).ocy).wrapping_sub((*ctx).woy);
+    px = ((*ctx).xoff as u_int)
+        .wrapping_add((*ctx).ocx)
+        .wrapping_sub((*ctx).wox);
+    py = ((*ctx).yoff as u_int)
+        .wrapping_add((*ctx).ocy)
+        .wrapping_sub((*ctx).woy);
     r = tty_check_overlay_range(tty, px, py, n as u_int);
     i = 0 as u_int;
     while i < (*r).used {
         ri = (*r).ranges.offset(i as isize);
         if (*ri).nx != 0 as u_int {
-            cx = (*ri).px.wrapping_sub((*ctx).xoff as u_int).wrapping_add((*ctx).wox);
+            cx = (*ri)
+                .px
+                .wrapping_sub((*ctx).xoff as u_int)
+                .wrapping_add((*ctx).wox);
             tty_cursor_pane_unless_wrap(tty, ctx, cx, (*ctx).ocy);
             tty_putn(
                 tty,
-                cp.offset((*ri).px as isize).offset(-(px as isize))
-                    as *const ::core::ffi::c_void,
+                cp.offset((*ri).px as isize).offset(-(px as isize)) as *const ::core::ffi::c_void,
                 (*ri).nx as size_t,
                 (*ri).nx,
             );
@@ -3398,10 +3354,7 @@ pub unsafe extern "C" fn tty_cmd_cells(mut tty: *mut tty, mut ctx: *const tty_ct
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_cmd_setselection(
-    mut tty: *mut tty,
-    mut ctx: *const tty_ctx,
-) {
+pub unsafe extern "C" fn tty_cmd_setselection(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     tty_set_selection(
         tty,
         (*ctx).c2rust_unnamed.sel.clip,
@@ -3416,9 +3369,7 @@ pub unsafe extern "C" fn tty_set_selection(
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
 ) {
-    let mut encoded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut encoded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     if !(*tty).flags & TTY_STARTED != 0 {
         return;
@@ -3438,7 +3389,11 @@ pub unsafe extern "C" fn tty_set_selection(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_cmd_rawstring(mut tty: *mut tty, mut ctx: *const tty_ctx) {
     (*tty).flags |= TTY_NOBLOCK;
-    tty_add(tty, (*ctx).c2rust_unnamed.data.data, (*ctx).c2rust_unnamed.data.size);
+    tty_add(
+        tty,
+        (*ctx).c2rust_unnamed.data.data,
+        (*ctx).c2rust_unnamed.data.size,
+    );
     tty_invalidate(tty);
 }
 #[unsafe(no_mangle)]
@@ -3503,9 +3458,7 @@ pub unsafe extern "C" fn tty_reset(mut tty: *mut tty) {
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
-        if (*gc).attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0
-            && tty_acs_needed(tty) != 0
-        {
+        if (*gc).attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0 && tty_acs_needed(tty) != 0 {
             tty_putcode(tty, tty_code_code::TTYC_RMACS);
         }
         tty_putcode(tty, tty_code_code::TTYC_SGR0);
@@ -3565,15 +3518,15 @@ unsafe extern "C" fn tty_region_pane(
 ) {
     tty_region(
         tty,
-        ((*ctx).yoff as u_int).wrapping_add(rupper).wrapping_sub((*ctx).woy),
-        ((*ctx).yoff as u_int).wrapping_add(rlower).wrapping_sub((*ctx).woy),
+        ((*ctx).yoff as u_int)
+            .wrapping_add(rupper)
+            .wrapping_sub((*ctx).woy),
+        ((*ctx).yoff as u_int)
+            .wrapping_add(rlower)
+            .wrapping_sub((*ctx).woy),
     );
 }
-unsafe extern "C" fn tty_region(
-    mut tty: *mut tty,
-    mut rupper: u_int,
-    mut rlower: u_int,
-) {
+unsafe extern "C" fn tty_region(mut tty: *mut tty, mut rupper: u_int, mut rlower: u_int) {
     if (*tty).rlower == rlower && (*tty).rupper == rupper {
         return;
     }
@@ -3663,7 +3616,8 @@ unsafe extern "C" fn tty_cursor_pane_unless_wrap(
         || (*(*tty).term).flags & TERM_NOAM != 0
         || ((*ctx).xoff as u_int).wrapping_add(cx) != 0 as u_int
         || ((*ctx).yoff as u_int).wrapping_add(cy) != (*tty).cy.wrapping_add(1 as u_int)
-        || (*tty).cx < (*tty).sx || (*tty).cy == (*tty).rlower
+        || (*tty).cx < (*tty).sx
+        || (*tty).cy == (*tty).rlower
     {
         tty_cursor_pane(tty, ctx, cx, cy);
     } else {
@@ -3683,8 +3637,12 @@ unsafe extern "C" fn tty_cursor_pane(
 ) {
     tty_cursor(
         tty,
-        ((*ctx).xoff as u_int).wrapping_add(cx).wrapping_sub((*ctx).wox),
-        ((*ctx).yoff as u_int).wrapping_add(cy).wrapping_sub((*ctx).woy),
+        ((*ctx).xoff as u_int)
+            .wrapping_add(cx)
+            .wrapping_sub((*ctx).wox),
+        ((*ctx).yoff as u_int)
+            .wrapping_add(cy)
+            .wrapping_sub((*ctx).woy),
     );
 }
 #[unsafe(no_mangle)]
@@ -3715,23 +3673,23 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
     }
     '_out: {
         if thisx <= (*tty).sx.wrapping_sub(1 as u_int) {
-            if cx == 0 as u_int && cy == 0 as u_int
+            if cx == 0 as u_int
+                && cy == 0 as u_int
                 && tty_term_has(term, tty_code_code::TTYC_HOME) != 0
             {
                 tty_putcode(tty, tty_code_code::TTYC_HOME);
                 break '_out;
-            } else if cx == 0 as u_int && cy == thisy.wrapping_add(1 as u_int)
+            } else if cx == 0 as u_int
+                && cy == thisy.wrapping_add(1 as u_int)
                 && thisy != (*tty).rlower
-                && ((*(*tty).term).flags & TERM_DECSLRM == 0
-                    || (*tty).rleft == 0 as u_int)
+                && ((*(*tty).term).flags & TERM_DECSLRM == 0 || (*tty).rleft == 0 as u_int)
             {
                 tty_putc(tty, '\r' as u_char);
                 tty_putc(tty, '\n' as u_char);
                 break '_out;
             } else if cy == thisy {
                 if cx == 0 as u_int
-                    && ((*(*tty).term).flags & TERM_DECSLRM == 0
-                        || (*tty).rleft == 0 as u_int)
+                    && ((*(*tty).term).flags & TERM_DECSLRM == 0 || (*tty).rleft == 0 as u_int)
                 {
                     tty_putc(tty, '\r' as u_char);
                     break '_out;
@@ -3747,14 +3705,9 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
                     break '_out;
                 } else {
                     change = thisx.wrapping_sub(cx) as ::core::ffi::c_int;
-                    if abs(change) as u_int > cx
-                        && tty_term_has(term, tty_code_code::TTYC_HPA) != 0
+                    if abs(change) as u_int > cx && tty_term_has(term, tty_code_code::TTYC_HPA) != 0
                     {
-                        tty_putcode_i(
-                            tty,
-                            tty_code_code::TTYC_HPA,
-                            cx as ::core::ffi::c_int,
-                        );
+                        tty_putcode_i(tty, tty_code_code::TTYC_HPA, cx as ::core::ffi::c_int);
                         break '_out;
                     } else if change > 0 as ::core::ffi::c_int
                         && tty_term_has(term, tty_code_code::TTYC_CUB) != 0
@@ -3779,12 +3732,14 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
                     }
                 }
             } else if cx == thisx {
-                if thisy != (*tty).rupper && cy == thisy.wrapping_sub(1 as u_int)
+                if thisy != (*tty).rupper
+                    && cy == thisy.wrapping_sub(1 as u_int)
                     && tty_term_has(term, tty_code_code::TTYC_CUU1) != 0
                 {
                     tty_putcode(tty, tty_code_code::TTYC_CUU1);
                     break '_out;
-                } else if thisy != (*tty).rlower && cy == thisy.wrapping_add(1 as u_int)
+                } else if thisy != (*tty).rlower
+                    && cy == thisy.wrapping_add(1 as u_int)
                     && tty_term_has(term, tty_code_code::TTYC_CUD1) != 0
                 {
                     tty_putcode(tty, tty_code_code::TTYC_CUD1);
@@ -3798,11 +3753,7 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
                             && cy.wrapping_sub(change as u_int) < (*tty).rupper
                     {
                         if tty_term_has(term, tty_code_code::TTYC_VPA) != 0 {
-                            tty_putcode_i(
-                                tty,
-                                tty_code_code::TTYC_VPA,
-                                cy as ::core::ffi::c_int,
-                            );
+                            tty_putcode_i(tty, tty_code_code::TTYC_VPA, cy as ::core::ffi::c_int);
                             break '_out;
                         }
                     } else if change > 0 as ::core::ffi::c_int
@@ -3960,19 +3911,19 @@ pub unsafe extern "C" fn tty_attributes(
         }
     }
     if gc2.attr as ::core::ffi::c_int == (*tty).last_cell.attr as ::core::ffi::c_int
-        && gc2.fg == (*tty).last_cell.fg && gc2.bg == (*tty).last_cell.bg
-        && gc2.us == (*tty).last_cell.us && gc2.link == (*tty).last_cell.link
+        && gc2.fg == (*tty).last_cell.fg
+        && gc2.bg == (*tty).last_cell.bg
+        && gc2.us == (*tty).last_cell.us
+        && gc2.link == (*tty).last_cell.link
     {
         return;
     }
     if tty_term_has((*tty).term, tty_code_code::TTYC_SETAB) == 0 {
         if gc2.attr as ::core::ffi::c_int & GRID_ATTR_REVERSE != 0 {
             if gc2.fg != 7 as ::core::ffi::c_int
-                && !(gc2.fg == 8 as ::core::ffi::c_int
-                    || gc2.fg == 9 as ::core::ffi::c_int)
+                && !(gc2.fg == 8 as ::core::ffi::c_int || gc2.fg == 9 as ::core::ffi::c_int)
             {
-                gc2.attr = (gc2.attr as ::core::ffi::c_int & !GRID_ATTR_REVERSE)
-                    as u_short;
+                gc2.attr = (gc2.attr as ::core::ffi::c_int & !GRID_ATTR_REVERSE) as u_short;
             }
         } else if gc2.bg != 0 as ::core::ffi::c_int
             && !(gc2.bg == 8 as ::core::ffi::c_int || gc2.bg == 9 as ::core::ffi::c_int)
@@ -4047,24 +3998,21 @@ unsafe extern "C" fn tty_colours(mut tty: *mut tty, mut gc: *const grid_cell) {
     if (*gc).fg == (*tc).fg && (*gc).bg == (*tc).bg && (*gc).us == (*tc).us {
         return;
     }
-    if (*gc).fg == 8 as ::core::ffi::c_int || (*gc).fg == 9 as ::core::ffi::c_int
+    if (*gc).fg == 8 as ::core::ffi::c_int
+        || (*gc).fg == 9 as ::core::ffi::c_int
         || ((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
     {
         if tty_term_flag((*tty).term, tty_code_code::TTYC_AX) == 0 {
             tty_reset(tty);
         } else {
-            if ((*gc).fg == 8 as ::core::ffi::c_int
-                || (*gc).fg == 9 as ::core::ffi::c_int)
-                && !((*tc).fg == 8 as ::core::ffi::c_int
-                    || (*tc).fg == 9 as ::core::ffi::c_int)
+            if ((*gc).fg == 8 as ::core::ffi::c_int || (*gc).fg == 9 as ::core::ffi::c_int)
+                && !((*tc).fg == 8 as ::core::ffi::c_int || (*tc).fg == 9 as ::core::ffi::c_int)
             {
                 tty_puts(tty, b"\x1B[39m\0".as_ptr() as *const ::core::ffi::c_char);
                 (*tc).fg = (*gc).fg;
             }
-            if ((*gc).bg == 8 as ::core::ffi::c_int
-                || (*gc).bg == 9 as ::core::ffi::c_int)
-                && !((*tc).bg == 8 as ::core::ffi::c_int
-                    || (*tc).bg == 9 as ::core::ffi::c_int)
+            if ((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
+                && !((*tc).bg == 8 as ::core::ffi::c_int || (*tc).bg == 9 as ::core::ffi::c_int)
             {
                 tty_puts(tty, b"\x1B[49m\0".as_ptr() as *const ::core::ffi::c_char);
                 (*tc).bg = (*gc).bg;
@@ -4099,12 +4047,10 @@ unsafe extern "C" fn tty_map_theme_colour(
     if n >= COLOUR_THEME_COUNT as u_int {
         return 8 as ::core::ffi::c_int;
     }
-    if tty.is_null()
-        || {
-            c = (*tty).client as *mut client;
-            c.is_null()
-        }
-    {
+    if tty.is_null() || {
+        c = (*tty).client as *mut client;
+        c.is_null()
+    } {
         return 8 as ::core::ffi::c_int;
     }
     m = (*c).theme_colours[n as usize];
@@ -4160,18 +4106,15 @@ unsafe extern "C" fn tty_check_fg(
         (*gc).fg &= 7 as ::core::ffi::c_int;
         if colours >= 16 as u_int {
             (*gc).fg += 90 as ::core::ffi::c_int;
-        } else if (*gc).fg == 0 as ::core::ffi::c_int
-            && (*gc).bg == 0 as ::core::ffi::c_int
-        {
+        } else if (*gc).fg == 0 as ::core::ffi::c_int && (*gc).bg == 0 as ::core::ffi::c_int {
             (*gc).fg = 7 as ::core::ffi::c_int;
-        } else if (*gc).fg == 7 as ::core::ffi::c_int
-            && (*gc).bg == 7 as ::core::ffi::c_int
-        {
+        } else if (*gc).fg == 7 as ::core::ffi::c_int && (*gc).bg == 7 as ::core::ffi::c_int {
             (*gc).fg = 0 as ::core::ffi::c_int;
         }
         return;
     }
-    if (*gc).fg >= 90 as ::core::ffi::c_int && (*gc).fg <= 97 as ::core::ffi::c_int
+    if (*gc).fg >= 90 as ::core::ffi::c_int
+        && (*gc).fg <= 97 as ::core::ffi::c_int
         && colours < 16 as u_int
     {
         (*gc).fg -= 90 as ::core::ffi::c_int;
@@ -4221,7 +4164,8 @@ unsafe extern "C" fn tty_check_bg(
         }
         return;
     }
-    if (*gc).bg >= 90 as ::core::ffi::c_int && (*gc).bg <= 97 as ::core::ffi::c_int
+    if (*gc).bg >= 90 as ::core::ffi::c_int
+        && (*gc).bg <= 97 as ::core::ffi::c_int
         && colours < 16 as u_int
     {
         (*gc).bg -= 90 as ::core::ffi::c_int;
@@ -4259,14 +4203,15 @@ unsafe extern "C" fn tty_colours_fg(mut tty: *mut tty, mut gc: *const grid_cell)
         tty_reset(tty);
     }
     if (*gc).fg & COLOUR_FLAG_RGB != 0 || (*gc).fg & COLOUR_FLAG_256 != 0 {
-        if tty_try_colour(tty, (*gc).fg, b"38\0".as_ptr() as *const ::core::ffi::c_char)
-            != 0 as ::core::ffi::c_int
+        if tty_try_colour(
+            tty,
+            (*gc).fg,
+            b"38\0".as_ptr() as *const ::core::ffi::c_char,
+        ) != 0 as ::core::ffi::c_int
         {
             return;
         }
-    } else if (*gc).fg >= 90 as ::core::ffi::c_int
-        && (*gc).fg <= 97 as ::core::ffi::c_int
-    {
+    } else if (*gc).fg >= 90 as ::core::ffi::c_int && (*gc).fg <= 97 as ::core::ffi::c_int {
         if (*(*tty).term).flags & TERM_256COLOURS != 0 {
             xsnprintf(
                 &raw mut s as *mut ::core::ffi::c_char,
@@ -4291,14 +4236,15 @@ unsafe extern "C" fn tty_colours_bg(mut tty: *mut tty, mut gc: *const grid_cell)
     let mut tc: *mut grid_cell = &raw mut (*tty).cell;
     let mut s: [::core::ffi::c_char; 32] = [0; 32];
     if (*gc).bg & COLOUR_FLAG_RGB != 0 || (*gc).bg & COLOUR_FLAG_256 != 0 {
-        if tty_try_colour(tty, (*gc).bg, b"48\0".as_ptr() as *const ::core::ffi::c_char)
-            != 0 as ::core::ffi::c_int
+        if tty_try_colour(
+            tty,
+            (*gc).bg,
+            b"48\0".as_ptr() as *const ::core::ffi::c_char,
+        ) != 0 as ::core::ffi::c_int
         {
             return;
         }
-    } else if (*gc).bg >= 90 as ::core::ffi::c_int
-        && (*gc).bg <= 97 as ::core::ffi::c_int
-    {
+    } else if (*gc).bg >= 90 as ::core::ffi::c_int && (*gc).bg <= 97 as ::core::ffi::c_int {
         if (*(*tty).term).flags & TERM_256COLOURS != 0 {
             xsnprintf(
                 &raw mut s as *mut ::core::ffi::c_char,
@@ -4330,9 +4276,7 @@ unsafe extern "C" fn tty_colours_us(mut tty: *mut tty, mut gc: *const grid_cell)
     } else {
         if !(*gc).us & COLOUR_FLAG_RGB != 0 {
             c = (*gc).us as u_int;
-            if !c & COLOUR_FLAG_256 as u_int != 0
-                && (c >= 90 as u_int && c <= 97 as u_int)
-            {
+            if !c & COLOUR_FLAG_256 as u_int != 0 && (c >= 90 as u_int && c <= 97 as u_int) {
                 c = c.wrapping_sub(82 as u_int);
             }
             tty_putcode_i(
@@ -4412,10 +4356,7 @@ unsafe extern "C" fn tty_try_colour(
     }
     return -1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn tty_window_default_style(
-    mut gc: *mut grid_cell,
-    mut wp: *mut window_pane,
-) {
+unsafe extern "C" fn tty_window_default_style(mut gc: *mut grid_cell, mut wp: *mut window_pane) {
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
@@ -4428,7 +4369,10 @@ unsafe extern "C" fn tty_style_changed(mut wp: *mut window_pane) {
     let mut oo: *mut options = (*wp).options;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut sy: *mut style = ::core::ptr::null_mut::<style>();
-    log_debug(b"%%%u: style changed\0".as_ptr() as *const ::core::ffi::c_char, (*wp).id);
+    log_debug(
+        b"%%%u: style changed\0".as_ptr() as *const ::core::ffi::c_char,
+        (*wp).id,
+    );
     (*wp).flags &= !PANE_STYLECHANGED;
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
@@ -4475,16 +4419,12 @@ pub unsafe extern "C" fn tty_default_colours(
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell>(),
     );
-    if wp == (*(*wp).window).active
-        && (*wp).cached_active_gc.fg != 8 as ::core::ffi::c_int
-    {
+    if wp == (*(*wp).window).active && (*wp).cached_active_gc.fg != 8 as ::core::ffi::c_int {
         (*gc).fg = (*wp).cached_active_gc.fg;
     } else {
         (*gc).fg = (*wp).cached_gc.fg;
     }
-    if wp == (*(*wp).window).active
-        && (*wp).cached_active_gc.bg != 8 as ::core::ffi::c_int
-    {
+    if wp == (*(*wp).window).active && (*wp).cached_active_gc.bg != 8 as ::core::ffi::c_int {
         (*gc).bg = (*wp).cached_active_gc.bg;
     } else {
         (*gc).bg = (*wp).cached_gc.bg;
@@ -4551,10 +4491,7 @@ pub unsafe extern "C" fn tty_clipboard_query(mut tty: *mut tty) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_set_progress_bar(
-    mut tty: *mut tty,
-    mut pb: *mut progress_bar,
-) {
+pub unsafe extern "C" fn tty_set_progress_bar(mut tty: *mut tty, mut pb: *mut progress_bar) {
     if tty_term_has((*tty).term, tty_code_code::TTYC_SPB) != 0 {
         tty_putcode_ii(
             tty,

@@ -1,15 +1,10 @@
-use crate::platform::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
 pub use crate::platform::libc_bindings::PR_SET_NAME;
+use crate::platform::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn setproctitle(
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
+pub unsafe extern "C" fn setproctitle(mut fmt: *const ::core::ffi::c_char, mut c2rust_args: ...) {
     let mut title: [::core::ffi::c_char; 16] = [0; 16];
     let mut name: [::core::ffi::c_char; 16] = [0; 16];
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ap: ::core::ffi::VaList;
     let mut used: ::core::ffi::c_int = 0;
     ap = c2rust_args.clone();
@@ -26,8 +21,7 @@ pub unsafe extern "C" fn setproctitle(
         getprogname(),
         &raw mut title as *mut ::core::ffi::c_char,
     );
-    if used >= ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int
-    {
+    if used >= ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int {
         cp = strrchr(
             &raw mut name as *mut ::core::ffi::c_char,
             ' ' as ::core::ffi::c_int,

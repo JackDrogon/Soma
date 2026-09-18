@@ -6,36 +6,34 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
-use std::sync::{Arc, Barrier};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use core::ffi::c_int;
 
-use crate::platform::libc_bindings::{
-    __errno_location, __sighandler_t, __sigset_t, _exit, fcntl, fork, getpid, intptr_t, kill,
-    libc_sigaction, sigaction, sigaction_handler, sigfillset, sigprocmask, sigset_t, waitpid,
-    ECHILD, FD_CLOEXEC, F_SETFD, SA_RESTART, SIGHUP, SIG_BLOCK, SIGCHLD, SIGCONT, SIG_DFL,
-    SIGINT, SIGPIPE, SIGQUIT, SIG_SETMASK, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1,
-    SIGUSR2, SIGWINCH, WNOHANG, WUNTRACED,
-};
-use crate::process::{
-    ChildEnvp, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, PwdMode,
-    clear_preparation_allocation_failure, fail_preparation_allocation_at,
-    pipe_pane_child_exec,
-};
 use crate::environment::{
     ENVIRON_HIDDEN, environ as TmuxEnvironment, environ_clear, environ_create, environ_free,
     environ_set,
+};
+use crate::platform::libc_bindings::{
+    __errno_location, __sighandler_t, __sigset_t, _exit, ECHILD, F_SETFD, FD_CLOEXEC, SA_RESTART,
+    SIG_BLOCK, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM,
+    SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, WNOHANG, WUNTRACED, fcntl, fork, getpid,
+    intptr_t, kill, libc_sigaction, sigaction, sigaction_handler, sigfillset, sigprocmask,
+    sigset_t, waitpid,
 };
 use crate::process::job::{
     JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_get_event, job_get_status,
     job_run, job_transfer,
 };
+use crate::process::{
+    ChildEnvp, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, PwdMode,
+    clear_preparation_allocation_failure, fail_preparation_allocation_at, pipe_pane_child_exec,
+};
 use crate::runtime::backend::{
     soma_bufferevent_get_input as test_bufferevent_get_input,
-    soma_evbuffer_get_length as test_evbuffer_get_length,
-    soma_event_loop as test_event_loop,
+    soma_evbuffer_get_length as test_evbuffer_get_length, soma_event_loop as test_event_loop,
 };
 
 const CHILD_TEST: &str = "process::tests::process_spawn_contract_child";
@@ -145,7 +143,10 @@ impl OwnedChild {
             0 => {}
             result if result == self.pid => {
                 self.reaped = true;
-                panic!("child {} exited before parent release: {status:#x}", self.pid);
+                panic!(
+                    "child {} exited before parent release: {status:#x}",
+                    self.pid
+                );
             }
             result => panic!(
                 "waitpid({}, WNOHANG) failed with {result}, errno {}",
@@ -350,7 +351,11 @@ impl SignalMaskGuard {
     pub(crate) fn block_all() -> Self {
         let mut all_signals = sigset_t { __val: [0; 16] };
         let mut previous = sigset_t { __val: [0; 16] };
-        assert_eq!(unsafe { sigfillset(&raw mut all_signals) }, 0, "sigfillset failed");
+        assert_eq!(
+            unsafe { sigfillset(&raw mut all_signals) },
+            0,
+            "sigfillset failed"
+        );
         assert_eq!(
             unsafe { sigprocmask(SIG_BLOCK, &all_signals, &raw mut previous) },
             0,
@@ -401,7 +406,10 @@ pub(crate) fn last_errno() -> c_int {
 fn private_child(case: &str) -> std::process::ExitStatus {
     let executable = std::env::current_exe().expect("missing current unit-test executable");
     let working_directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
-    assert!(working_directory.is_dir(), "missing private child working directory");
+    assert!(
+        working_directory.is_dir(),
+        "missing private child working directory"
+    );
 
     eprintln!("[wp3 pipe] case={case} phase=launch");
     let status = Command::new("/usr/bin/prlimit")
@@ -446,7 +454,10 @@ fn pipe_pane_spawn_contracts_run_in_private_processes() {
 #[test]
 fn fork_allocator_detector_controls_run_in_private_processes() {
     let allowed = private_child("allocator-allowed");
-    assert!(allowed.success(), "allowed allocator control failed: {allowed}");
+    assert!(
+        allowed.success(),
+        "allowed allocator control failed: {allowed}"
+    );
 
     let alloc_forbidden = private_child("allocator-alloc-forbidden");
     assert_eq!(
@@ -626,7 +637,10 @@ fn direction_case(
 ) {
     let mut child = spawn_shell(command, pipe_to_stdin, pipe_from_stdout);
     if !input.is_empty() {
-        child.pipe.write_all(input).expect("failed to write child input");
+        child
+            .pipe
+            .write_all(input)
+            .expect("failed to write child input");
         child
             .pipe
             .shutdown(std::net::Shutdown::Write)
@@ -635,7 +649,10 @@ fn direction_case(
 
     let mut output = Vec::new();
     if pipe_from_stdout {
-        child.pipe.read_to_end(&mut output).expect("failed to read child output");
+        child
+            .pipe
+            .read_to_end(&mut output)
+            .expect("failed to read child output");
     }
     let status = child.child.wait_exited();
     assert_eq!(exit_code(status), Some(0), "child status {status:#x}");
@@ -681,7 +698,10 @@ fn descriptor_closure_case() {
         .args(["-c", &command])
         .output()
         .expect("failed to run inheritable FD negative control");
-    assert!(plain_exec.status.success(), "plain exec control failed: {plain_exec:?}");
+    assert!(
+        plain_exec.status.success(),
+        "plain exec control failed: {plain_exec:?}"
+    );
     assert_eq!(plain_exec.stdout, b"fd-open");
 
     let mut child = spawn_shell(command.as_bytes(), false, true);
@@ -694,7 +714,13 @@ fn descriptor_closure_case() {
 
     assert_eq!(exit_code(status), Some(0));
     assert_eq!(output, b"fd-closed");
-    assert_eq!(inherited.metadata().expect("parent lost inherited FD").len(), 0);
+    assert_eq!(
+        inherited
+            .metadata()
+            .expect("parent lost inherited FD")
+            .len(),
+        0
+    );
 }
 
 fn setup_failure_exits_one() {
@@ -755,14 +781,19 @@ fn owned_child_kills_and_reaps_on_unwind() {
     let mut status = 0;
     let result = unsafe { waitpid(pid, &raw mut status, WNOHANG) };
     let errno = last_errno();
-    assert_eq!(result, -1, "OwnedChild left child {pid} waitable: {status:#x}");
+    assert_eq!(
+        result, -1,
+        "OwnedChild left child {pid} waitable: {status:#x}"
+    );
     assert_eq!(errno, ECHILD, "waitpid({pid}) failed with errno {errno}");
 }
 
 fn signal_dispositions_and_mask_are_preserved() {
     let ignored = unsafe { std::mem::transmute::<intptr_t, __sighandler_t>(1) };
     let ignore_action = sigaction {
-        __sigaction_handler: sigaction_handler { sa_handler: ignored },
+        __sigaction_handler: sigaction_handler {
+            sa_handler: ignored,
+        },
         sa_mask: __sigset_t { __val: [0; 16] },
         sa_flags: SA_RESTART,
         sa_restorer: None,
@@ -798,13 +829,7 @@ fn signal_dispositions_and_mask_are_preserved() {
         "signal-mask fixture did not distinguish inherited and restored states"
     );
 
-    let spawn = PipePaneSpawnData::prepare(
-        c"exit".as_ptr(),
-        expected_mask,
-        [-1, -1],
-        false,
-        false,
-    );
+    let spawn = PipePaneSpawnData::prepare(c"exit".as_ptr(), expected_mask, [-1, -1], false, false);
     let pid = unsafe { fork() };
     if pid == 0 {
         FORBID_CHILD_ALLOCATIONS.store(true, Ordering::Relaxed);
@@ -823,7 +848,9 @@ fn signal_dispositions_and_mask_are_preserved() {
     let mut child = OwnedChild::new(pid);
 
     let default_action = sigaction {
-        __sigaction_handler: sigaction_handler { sa_handler: SIG_DFL },
+        __sigaction_handler: sigaction_handler {
+            sa_handler: SIG_DFL,
+        },
         sa_mask: __sigset_t { __val: [0; 16] },
         sa_flags: SA_RESTART,
         sa_restorer: None,
@@ -839,7 +866,11 @@ fn signal_dispositions_and_mask_are_preserved() {
     let status = child.wait_exited();
 
     parent_mask.restore();
-    assert_eq!(exit_code(status), Some(0), "signal state status {status:#x}");
+    assert_eq!(
+        exit_code(status),
+        Some(0),
+        "signal state status {status:#x}"
+    );
 }
 
 unsafe fn inspect_exec_signal_state(expected_mask: &sigset_t, ignored: __sighandler_t) -> c_int {
@@ -847,7 +878,9 @@ unsafe fn inspect_exec_signal_state(expected_mask: &sigset_t, ignored: __sighand
     while signal_index < EXPECTED_RESET_SIGNALS.len() {
         let failure_base = 10 + signal_index as c_int * 5;
         let mut action = sigaction {
-            __sigaction_handler: sigaction_handler { sa_handler: ignored },
+            __sigaction_handler: sigaction_handler {
+                sa_handler: ignored,
+            },
             sa_mask: __sigset_t { __val: [0; 16] },
             sa_flags: 0,
             sa_restorer: None,
@@ -874,7 +907,9 @@ unsafe fn inspect_exec_signal_state(expected_mask: &sigset_t, ignored: __sighand
 
     for (signal, failure) in [(SIGTTIN, 70), (SIGTTOU, 71)] {
         let mut action = sigaction {
-            __sigaction_handler: sigaction_handler { sa_handler: SIG_DFL },
+            __sigaction_handler: sigaction_handler {
+                sa_handler: SIG_DFL,
+            },
             sa_mask: __sigset_t { __val: [0; 16] },
             sa_flags: 0,
             sa_restorer: None,
@@ -902,7 +937,10 @@ fn spawn_with_another_active_thread() {
 
     let mut child = spawn_shell(b"printf threaded-parent-ok", false, true);
     let mut output = Vec::new();
-    child.pipe.read_to_end(&mut output).expect("failed to read threaded result");
+    child
+        .pipe
+        .read_to_end(&mut output)
+        .expect("failed to read threaded result");
     let status = child.child.wait_exited();
     worker.finish();
 
@@ -949,7 +987,13 @@ pub(crate) unsafe fn set_environment_entry(
     match value {
         Some(value) => {
             let value = CString::new(value).expect("test environment value contains NUL");
-            environ_set(environment, name.as_ptr(), flags, c"%s".as_ptr(), value.as_ptr());
+            environ_set(
+                environment,
+                name.as_ptr(),
+                flags,
+                c"%s".as_ptr(),
+                value.as_ptr(),
+            );
         }
         None => environ_clear(environment, name.as_ptr()),
     }
@@ -983,7 +1027,8 @@ fn job_preparation_contracts() {
             );
             clear_preparation_allocation_failure();
         }
-        let prepared = PreparedEnvironment::prepare(environment).expect("base environment prep failed");
+        let prepared =
+            PreparedEnvironment::prepare(environment).expect("base environment prep failed");
         assert_eq!(
             environment_entries(prepared.child_view()),
             [
@@ -1063,24 +1108,40 @@ fn job_preparation_contracts() {
         let prepared_argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
         let child_argv = prepared_argv.child_view();
         assert!(!child_argv.prep_failed());
-        assert_eq!(CStr::from_ptr(*child_argv.pointers()).to_bytes(), b"raw-\xff");
-        assert_eq!(CStr::from_ptr(*child_argv.pointers().add(1)).to_bytes(), b"second");
+        assert_eq!(
+            CStr::from_ptr(*child_argv.pointers()).to_bytes(),
+            b"raw-\xff"
+        );
+        assert_eq!(
+            CStr::from_ptr(*child_argv.pointers().add(1)).to_bytes(),
+            b"second"
+        );
         assert!((*child_argv.pointers().add(2)).is_null());
 
         fail_preparation_allocation_at(0);
         assert!(prepared.variant(PwdMode::Set(c"/unused".as_ptr())).is_err());
-        let selected = prepared.variant(PwdMode::Set(c"/selected".as_ptr())).unwrap();
-        assert!(environment_entries(selected.child_view())
-            .iter()
-            .any(|entry| entry == b"PWD=/selected"));
+        let selected = prepared
+            .variant(PwdMode::Set(c"/selected".as_ptr()))
+            .unwrap();
+        assert!(
+            environment_entries(selected.child_view())
+                .iter()
+                .any(|entry| entry == b"PWD=/selected")
+        );
         clear_preparation_allocation_failure();
 
         let unselected = prepared.variant(PwdMode::Set(c"/unused".as_ptr())).unwrap();
         fail_preparation_allocation_at(0);
-        assert!(prepared.variant(PwdMode::Set(c"/selected".as_ptr())).is_err());
-        assert!(environment_entries(unselected.child_view())
-            .iter()
-            .any(|entry| entry == b"PWD=/unused"));
+        assert!(
+            prepared
+                .variant(PwdMode::Set(c"/selected".as_ptr()))
+                .is_err()
+        );
+        assert!(
+            environment_entries(unselected.child_view())
+                .iter()
+                .any(|entry| entry == b"PWD=/unused")
+        );
         clear_preparation_allocation_failure();
 
         let after_pointer = crate::platform::libc_bindings::environ;
@@ -1203,9 +1264,21 @@ fn job_raw_exec_contracts() {
         std::fs::create_dir(&root).unwrap();
         let bin = root.join("relative-bin");
         std::fs::create_dir(&bin).unwrap();
-        make_executable(&root.join("empty-path-probe"), b"#!/bin/sh\nprintf empty-path", 0o755);
-        make_executable(&bin.join("relative-probe"), b"#!/bin/sh\nprintf relative-path", 0o755);
-        make_executable(&bin.join("enoexec-probe"), b"printf enoexec-fallback", 0o755);
+        make_executable(
+            &root.join("empty-path-probe"),
+            b"#!/bin/sh\nprintf empty-path",
+            0o755,
+        );
+        make_executable(
+            &bin.join("relative-probe"),
+            b"#!/bin/sh\nprintf relative-path",
+            0o755,
+        );
+        make_executable(
+            &bin.join("enoexec-probe"),
+            b"printf enoexec-fallback",
+            0o755,
+        );
         make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
         let cwd = CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
 
@@ -1226,7 +1299,11 @@ fn job_raw_exec_contracts() {
         ] {
             let args = [CString::new(program).unwrap()];
             let (output, status) = run_raw_job(&args, relative_path, cwd.as_ptr());
-            assert_eq!(exit_code(status), Some(expected_status), "program {program}");
+            assert_eq!(
+                exit_code(status),
+                Some(expected_status),
+                "program {program}"
+            );
             assert_eq!(output, expected, "program {program}");
         }
         environ_free(relative_path);
@@ -1259,7 +1336,10 @@ unsafe fn start_preparation_failure_job(cwd: &CStr) -> *mut TmuxJob {
 
 fn job_unselected_environment_oom_is_ignored() {
     unsafe {
-        assert_eq!(crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
+        assert_eq!(
+            crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1),
+            0
+        );
         let global = initialize_job_globals();
         let job = start_preparation_failure_job(c"/definitely-missing-wp3-job-cwd");
         assert!(!job.is_null(), "parent reported an unselected prep failure");
@@ -1279,7 +1359,10 @@ unsafe extern "C" fn record_job_completion(job: *mut TmuxJob) {
 
 fn job_selected_environment_oom_is_asynchronous() {
     unsafe {
-        assert_eq!(crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
+        assert_eq!(
+            crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1),
+            0
+        );
         let global = initialize_job_globals();
         JOB_COMPLETED.store(false, Ordering::SeqCst);
         JOB_COMPLETION_STATUS.store(0, Ordering::SeqCst);
@@ -1304,7 +1387,10 @@ fn job_selected_environment_oom_is_asynchronous() {
             24,
         );
         clear_preparation_allocation_failure();
-        assert!(!job.is_null(), "selected prep OOM became a synchronous startup error");
+        assert!(
+            !job.is_null(),
+            "selected prep OOM became a synchronous startup error"
+        );
 
         let pid = (*job).pid;
         let mut child = OwnedChild::new(pid);
@@ -1318,8 +1404,14 @@ fn job_selected_environment_oom_is_asynchronous() {
             assert_ne!(test_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK), -1);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(JOB_COMPLETED.load(Ordering::SeqCst), "job EOF completion did not run");
-        assert_eq!(exit_code(JOB_COMPLETION_STATUS.load(Ordering::SeqCst) as c_int), Some(1));
+        assert!(
+            JOB_COMPLETED.load(Ordering::SeqCst),
+            "job EOF completion did not run"
+        );
+        assert_eq!(
+            exit_code(JOB_COMPLETION_STATUS.load(Ordering::SeqCst) as c_int),
+            Some(1)
+        );
         assert_eq!(JOB_COMPLETION_OUTPUT_LENGTH.load(Ordering::SeqCst), 0);
         assert_parent_environment_unchanged(parent_environment);
         release_job_globals(global);
@@ -1365,10 +1457,18 @@ fn job_pty_contract() {
         let fd = job_transfer(job, &raw mut pid, tty.as_mut_ptr(), tty.len());
         let mut child = OwnedChild::new(pid);
         let mut file = File::from_raw_fd(fd);
-        assert!(CStr::from_ptr(tty.as_ptr()).to_bytes().starts_with(b"/dev/pts/"));
+        assert!(
+            CStr::from_ptr(tty.as_ptr())
+                .to_bytes()
+                .starts_with(b"/dev/pts/")
+        );
         let mut output = Vec::new();
         let deadline = Instant::now() + CHILD_DEADLINE;
-        while Instant::now() < deadline && !output.windows(b"pty-output".len()).any(|w| w == b"pty-output") {
+        while Instant::now() < deadline
+            && !output
+                .windows(b"pty-output".len())
+                .any(|w| w == b"pty-output")
+        {
             let mut bytes = [0; 128];
             match file.read(&mut bytes) {
                 Ok(0) => break,
@@ -1381,7 +1481,11 @@ fn job_pty_contract() {
             }
         }
         assert_eq!(exit_code(child.wait_exited()), Some(0));
-        assert!(output.windows(b"pty-output".len()).any(|w| w == b"pty-output"));
+        assert!(
+            output
+                .windows(b"pty-output".len())
+                .any(|w| w == b"pty-output")
+        );
         release_job_globals(global);
     }
 }

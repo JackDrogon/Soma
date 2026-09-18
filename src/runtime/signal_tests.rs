@@ -9,8 +9,8 @@ use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::platform::libc_bindings::{
-    SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIG_BLOCK, SIG_SETMASK, getpid,
-    kill, sigemptyset, sigfillset, sigprocmask, sigset_t,
+    SIG_BLOCK, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGTERM, SIGUSR1, SIGUSR2, getpid, kill,
+    sigemptyset, sigfillset, sigprocmask, sigset_t,
 };
 use crate::runtime::build_current_thread;
 
@@ -56,9 +56,7 @@ impl SignalMaskGuard {
 impl Drop for SignalMaskGuard {
     fn drop(&mut self) {
         if self.active {
-            let _result = unsafe {
-                sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut())
-            };
+            let _result = unsafe { sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut()) };
         }
     }
 }
@@ -86,7 +84,8 @@ fn private_child(case: &str) -> (ExitStatus, PathBuf) {
     let executable = std::env::current_exe().expect("missing current unit-test executable");
     let run_root = new_run_root(case);
     let mut command = Command::new("/usr/bin/prlimit");
-    command.args([
+    command
+        .args([
             "--core=0",
             "--",
             "/usr/bin/timeout",
@@ -204,7 +203,10 @@ fn deliver_counted(
     expected_count: usize,
 ) -> io::Result<()> {
     raise_self(signum);
-    let state = receiver.state.as_ref().expect("counted signal has no state");
+    let state = receiver
+        .state
+        .as_ref()
+        .expect("counted signal has no state");
     let deadline = Instant::now() + CHILD_TIMEOUT;
     // kill targets the process and can return before another harness thread has
     // run the handler. Observe each delivery without consuming Tokio's wake.
@@ -221,9 +223,12 @@ fn deliver_counted(
 }
 
 async fn wait_ready(receiver: &mut SignalReceiver) -> io::Result<()> {
-    tokio::time::timeout(CHILD_TIMEOUT, poll_fn(|context| receiver.poll_ready(context)))
-        .await
-        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
+    tokio::time::timeout(
+        CHILD_TIMEOUT,
+        poll_fn(|context| receiver.poll_ready(context)),
+    )
+    .await
+    .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
 }
 
 fn unblocked_three_deliveries_are_counted() -> io::Result<()> {
@@ -235,8 +240,18 @@ fn unblocked_three_deliveries_are_counted() -> io::Result<()> {
         }
         wait_ready(&mut receiver).await?;
         let delivered = receiver.take_deliveries();
-        assert_eq!(delivered, DeliveryCount { count: 3, overflowed: false });
-        assert_eq!(delivered.count % 2, 1, "three SIGUSR2 toggles lost odd parity");
+        assert_eq!(
+            delivered,
+            DeliveryCount {
+                count: 3,
+                overflowed: false
+            }
+        );
+        assert_eq!(
+            delivered.count % 2,
+            1,
+            "three SIGUSR2 toggles lost odd parity"
+        );
         Ok(())
     })
 }
@@ -250,7 +265,11 @@ fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
             raise_self(SIGUSR2);
         }
         let mut empty = sigset_t { __val: [0; 16] };
-        assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
+        assert_eq!(
+            unsafe { sigemptyset(&raw mut empty) },
+            0,
+            "sigemptyset failed"
+        );
         assert_eq!(
             unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
             0,
@@ -260,7 +279,10 @@ fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
         wait_ready(&mut receiver).await?;
         assert_eq!(
             receiver.take_deliveries(),
-            DeliveryCount { count: 1, overflowed: false },
+            DeliveryCount {
+                count: 1,
+                overflowed: false
+            },
             "POSIX pending-set coalescing did not reduce three blocked raises to one delivery"
         );
         Ok(())
@@ -300,7 +322,10 @@ fn simultaneous_wakes_and_residual_zero_are_accounted() -> io::Result<()> {
         }
         assert_eq!(
             usr2.take_deliveries(),
-            DeliveryCount { count: 3, overflowed: false },
+            DeliveryCount {
+                count: 3,
+                overflowed: false
+            },
             "completed deliveries were lost before the Tokio wake was consumed"
         );
         wait_ready(&mut usr2).await?;
@@ -333,7 +358,10 @@ fn overflow_is_saturated_and_observable() -> io::Result<()> {
         wait_ready(&mut receiver).await?;
         assert_eq!(
             receiver.take_deliveries(),
-            DeliveryCount { count: usize::MAX, overflowed: true }
+            DeliveryCount {
+                count: usize::MAX,
+                overflowed: true
+            }
         );
         assert_eq!(receiver.take_deliveries(), DeliveryCount::default());
         Ok(())
@@ -348,10 +376,15 @@ fn lifecycle_is_process_scoped_and_idempotent() -> io::Result<()> {
         assert!(receiver.close(), "owned registry action was not removed");
         assert!(receiver.close(), "second close was not idempotent");
         drop(receiver);
-        assert!(state.upgrade().is_none(), "counter state leaked after unregister");
+        assert!(
+            state.upgrade().is_none(),
+            "counter state leaked after unregister"
+        );
 
         let error = match SignalReceiver::new(SIGCONT) {
-            Ok(_) => panic!("reconstruction reordered the counter after Tokio's persistent handler"),
+            Ok(_) => {
+                panic!("reconstruction reordered the counter after Tokio's persistent handler")
+            }
             Err(error) => error,
         };
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -373,7 +406,11 @@ fn inflight_unregister_keeps_state_alive() -> io::Result<()> {
 
     let sender = std::thread::spawn(|| {
         let mut empty = sigset_t { __val: [0; 16] };
-        assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
+        assert_eq!(
+            unsafe { sigemptyset(&raw mut empty) },
+            0,
+            "sigemptyset failed"
+        );
         assert_eq!(
             unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
             0,
@@ -386,7 +423,9 @@ fn inflight_unregister_keeps_state_alive() -> io::Result<()> {
     let (finished_tx, finished_rx) = mpsc::channel();
     let unregister = std::thread::spawn(move || {
         drop(receiver);
-        finished_tx.send(()).expect("failed to report unregister completion");
+        finished_tx
+            .send(())
+            .expect("failed to report unregister completion");
     });
     assert_eq!(
         finished_rx.recv_timeout(Duration::from_millis(25)),
@@ -403,7 +442,10 @@ fn inflight_unregister_keeps_state_alive() -> io::Result<()> {
         .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
     unregister.join().expect("unregister thread panicked");
     controller_mask.restore();
-    assert!(state.upgrade().is_none(), "counter state outlived successful unregister");
+    assert!(
+        state.upgrade().is_none(),
+        "counter state outlived successful unregister"
+    );
     Ok(())
 }
 

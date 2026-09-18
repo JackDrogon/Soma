@@ -1,34 +1,30 @@
-use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen_sel;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn format_skip(
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -36,11 +32,7 @@ unsafe extern "C" {
     static grid_default_cell: grid_cell;
     unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
     unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_char,
-    );
+    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
     unsafe fn screen_write_fast_copy(
         _: *mut screen_write_ctx,
         _: *mut screen,
@@ -78,11 +70,9 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> u_int;
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
-pub use crate::runtime::{bufferevent, evbuffer, event};
 pub use crate::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
+pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -171,12 +161,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -185,9 +173,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -330,38 +317,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -386,20 +341,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -462,8 +403,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -510,9 +449,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -523,9 +461,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -621,8 +557,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -713,9 +647,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_ctx {
@@ -772,9 +705,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -849,10 +781,7 @@ unsafe extern "C" fn format_is_type(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn format_free_range(
-    mut frs: *mut format_ranges,
-    mut fr: *mut format_range,
-) {
+unsafe extern "C" fn format_free_range(mut frs: *mut format_ranges, mut fr: *mut format_range) {
     if !(*fr).entry.tqe_next.is_null() {
         (*(*fr).entry.tqe_next).entry.tqe_prev = (*fr).entry.tqe_prev;
     } else {
@@ -874,12 +803,10 @@ unsafe extern "C" fn format_update_ranges(
         return;
     }
     fr = (*frs).tqh_first;
-    while !fr.is_null()
-        && {
-            fr1 = (*fr).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !fr.is_null() && {
+        fr1 = (*fr).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*fr).s == s {
             if (*fr).end <= start || (*fr).start >= start.wrapping_add(width) {
                 format_free_range(frs, fr);
@@ -941,8 +868,7 @@ unsafe extern "C" fn format_draw_put_list(
         format_draw_put(octx, ocx, ocy, list, frs, offset, 0 as u_int, width);
         return;
     }
-    focus_centre = (focus_start + (focus_end - focus_start) / 2 as ::core::ffi::c_int)
-        as u_int;
+    focus_centre = (focus_start + (focus_end - focus_start) / 2 as ::core::ffi::c_int) as u_int;
     if focus_centre < width.wrapping_div(2 as u_int) {
         start = 0 as u_int;
     } else {
@@ -973,8 +899,9 @@ unsafe extern "C" fn format_draw_put_list(
     if start.wrapping_add(width) < (*list).cx && width > (*list_right).cx {
         screen_write_cursormove(
             octx,
-            ocx.wrapping_add(offset).wrapping_add(width).wrapping_sub((*list_right).cx)
-                as ::core::ffi::c_int,
+            ocx.wrapping_add(offset)
+                .wrapping_add(width)
+                .wrapping_sub((*list_right).cx) as ::core::ffi::c_int,
             ocy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
@@ -1009,7 +936,11 @@ unsafe extern "C" fn format_draw_none(
     width_centre = (*centre).cx;
     width_right = (*right).cx;
     width_abs_centre = (*abs_centre).cx;
-    while width_left.wrapping_add(width_centre).wrapping_add(width_right) > available {
+    while width_left
+        .wrapping_add(width_centre)
+        .wrapping_add(width_right)
+        > available
+    {
         if width_centre > 0 as u_int {
             width_centre = width_centre.wrapping_sub(1);
         } else if width_right > 0 as u_int {
@@ -1018,7 +949,9 @@ unsafe extern "C" fn format_draw_none(
             width_left = width_left.wrapping_sub(1);
         }
     }
-    format_draw_put(octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left);
+    format_draw_put(
+        octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left,
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1058,7 +991,9 @@ unsafe extern "C" fn format_draw_none(
         ocy,
         abs_centre,
         frs,
-        available.wrapping_sub(width_abs_centre).wrapping_div(2 as u_int),
+        available
+            .wrapping_sub(width_abs_centre)
+            .wrapping_div(2 as u_int),
         0 as u_int,
         width_abs_centre,
     );
@@ -1106,7 +1041,8 @@ unsafe extern "C" fn format_draw_left(
         .wrapping_add(width_centre)
         .wrapping_add(width_right)
         .wrapping_add(width_list)
-        .wrapping_add(width_after) > available
+        .wrapping_add(width_after)
+        > available
     {
         if width_centre > 0 as u_int {
             width_centre = width_centre.wrapping_sub(1);
@@ -1132,19 +1068,13 @@ unsafe extern "C" fn format_draw_left(
         );
         screen_write_stop(&raw mut ctx);
         format_draw_none(
-            octx,
-            available,
-            ocx,
-            ocy,
-            left,
-            centre,
-            right,
-            abs_centre,
-            frs,
+            octx, available, ocx, ocy, left, centre, right, abs_centre, frs,
         );
         return;
     }
-    format_draw_put(octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left);
+    format_draw_put(
+        octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left,
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1178,7 +1108,9 @@ unsafe extern "C" fn format_draw_left(
                 available
                     .wrapping_sub(width_right)
                     .wrapping_sub(
-                        width_left.wrapping_add(width_list).wrapping_add(width_after),
+                        width_left
+                            .wrapping_add(width_list)
+                            .wrapping_add(width_after),
                     )
                     .wrapping_div(2 as u_int),
             )
@@ -1215,7 +1147,9 @@ unsafe extern "C" fn format_draw_left(
         ocy,
         abs_centre,
         frs,
-        available.wrapping_sub(width_abs_centre).wrapping_div(2 as u_int),
+        available
+            .wrapping_sub(width_abs_centre)
+            .wrapping_div(2 as u_int),
         0 as u_int,
         width_abs_centre,
     );
@@ -1264,7 +1198,8 @@ unsafe extern "C" fn format_draw_centre(
         .wrapping_add(width_centre)
         .wrapping_add(width_right)
         .wrapping_add(width_list)
-        .wrapping_add(width_after) > available
+        .wrapping_add(width_after)
+        > available
     {
         if width_list > 0 as u_int {
             width_list = width_list.wrapping_sub(1);
@@ -1290,19 +1225,13 @@ unsafe extern "C" fn format_draw_centre(
         );
         screen_write_stop(&raw mut ctx);
         format_draw_none(
-            octx,
-            available,
-            ocx,
-            ocy,
-            left,
-            centre,
-            right,
-            abs_centre,
-            frs,
+            octx, available, ocx, ocy, left, centre, right, abs_centre, frs,
         );
         return;
     }
-    format_draw_put(octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left);
+    format_draw_put(
+        octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left,
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1313,13 +1242,12 @@ unsafe extern "C" fn format_draw_centre(
         (*right).cx.wrapping_sub(width_right),
         width_right,
     );
-    middle = width_left
-        .wrapping_add(
-            available
-                .wrapping_sub(width_right)
-                .wrapping_sub(width_left)
-                .wrapping_div(2 as u_int),
-        );
+    middle = width_left.wrapping_add(
+        available
+            .wrapping_sub(width_right)
+            .wrapping_sub(width_left)
+            .wrapping_div(2 as u_int),
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1370,7 +1298,9 @@ unsafe extern "C" fn format_draw_centre(
         ocy,
         abs_centre,
         frs,
-        available.wrapping_sub(width_abs_centre).wrapping_div(2 as u_int),
+        available
+            .wrapping_sub(width_abs_centre)
+            .wrapping_div(2 as u_int),
         0 as u_int,
         width_abs_centre,
     );
@@ -1418,7 +1348,8 @@ unsafe extern "C" fn format_draw_right(
         .wrapping_add(width_centre)
         .wrapping_add(width_right)
         .wrapping_add(width_list)
-        .wrapping_add(width_after) > available
+        .wrapping_add(width_after)
+        > available
     {
         if width_centre > 0 as u_int {
             width_centre = width_centre.wrapping_sub(1);
@@ -1444,19 +1375,13 @@ unsafe extern "C" fn format_draw_right(
         );
         screen_write_stop(&raw mut ctx);
         format_draw_none(
-            octx,
-            available,
-            ocx,
-            ocy,
-            left,
-            centre,
-            right,
-            abs_centre,
-            frs,
+            octx, available, ocx, ocy, left, centre, right, abs_centre, frs,
         );
         return;
     }
-    format_draw_put(octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left);
+    format_draw_put(
+        octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left,
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1528,7 +1453,9 @@ unsafe extern "C" fn format_draw_right(
         ocy,
         abs_centre,
         frs,
-        available.wrapping_sub(width_abs_centre).wrapping_div(2 as u_int),
+        available
+            .wrapping_sub(width_abs_centre)
+            .wrapping_div(2 as u_int),
         0 as u_int,
         width_abs_centre,
     );
@@ -1564,7 +1491,11 @@ unsafe extern "C" fn format_draw_absolute_centre(
     width_abs_centre = (*abs_centre).cx;
     width_list = (*list).cx;
     width_after = (*after).cx;
-    while width_left.wrapping_add(width_centre).wrapping_add(width_right) > available {
+    while width_left
+        .wrapping_add(width_centre)
+        .wrapping_add(width_right)
+        > available
+    {
         if width_centre > 0 as u_int {
             width_centre = width_centre.wrapping_sub(1);
         } else if width_right > 0 as u_int {
@@ -1573,7 +1504,10 @@ unsafe extern "C" fn format_draw_absolute_centre(
             width_left = width_left.wrapping_sub(1);
         }
     }
-    while width_list.wrapping_add(width_after).wrapping_add(width_abs_centre) > available
+    while width_list
+        .wrapping_add(width_after)
+        .wrapping_add(width_abs_centre)
+        > available
     {
         if width_list > 0 as u_int {
             width_list = width_list.wrapping_sub(1);
@@ -1583,7 +1517,9 @@ unsafe extern "C" fn format_draw_absolute_centre(
             width_abs_centre = width_abs_centre.wrapping_sub(1);
         }
     }
-    format_draw_put(octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left);
+    format_draw_put(
+        octx, ocx, ocy, left, frs, 0 as u_int, 0 as u_int, width_left,
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1594,13 +1530,12 @@ unsafe extern "C" fn format_draw_absolute_centre(
         (*right).cx.wrapping_sub(width_right),
         width_right,
     );
-    middle = width_left
-        .wrapping_add(
-            available
-                .wrapping_sub(width_right)
-                .wrapping_sub(width_left)
-                .wrapping_div(2 as u_int),
-        );
+    middle = width_left.wrapping_add(
+        available
+            .wrapping_sub(width_right)
+            .wrapping_sub(width_left)
+            .wrapping_div(2 as u_int),
+    );
     format_draw_put(
         octx,
         ocx,
@@ -1680,7 +1615,9 @@ unsafe extern "C" fn format_leading_hashes(
     if (*n).wrapping_rem(2 as u_int) == 0 as u_int {
         return cp.offset(*n as isize);
     }
-    return cp.offset(*n as isize).offset(-(1 as ::core::ffi::c_int as isize));
+    return cp
+        .offset(*n as isize)
+        .offset(-(1 as ::core::ffi::c_int as isize));
 }
 unsafe extern "C" fn format_draw_many(
     mut ctx: *mut screen_write_ctx,
@@ -1894,13 +1831,9 @@ pub unsafe extern "C" fn format_draw(
     let mut ud: *mut utf8_data = &raw mut sy.gc.data;
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut link_uri: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut link_uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut more: utf8_state = utf8_state::UTF8_MORE;
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fr: *mut format_range = ::core::ptr::null_mut::<format_range>();
     let mut fr1: *mut format_range = ::core::ptr::null_mut::<format_range>();
     let mut frs: format_ranges = format_ranges {
@@ -1954,26 +1887,20 @@ pub unsafe extern "C" fn format_draw(
                 && *cp.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
             {
                 n = 1 as u_int;
-                while *cp.offset(n as isize) as ::core::ffi::c_int
-                    == '#' as ::core::ffi::c_int
-                {
+                while *cp.offset(n as isize) as ::core::ffi::c_int == '#' as ::core::ffi::c_int {
                     n = n.wrapping_add(1);
                 }
                 even = (n.wrapping_rem(2 as u_int) == 0 as u_int) as ::core::ffi::c_int;
-                if *cp.offset(n as isize) as ::core::ffi::c_int
-                    != '[' as ::core::ffi::c_int
-                {
+                if *cp.offset(n as isize) as ::core::ffi::c_int != '[' as ::core::ffi::c_int {
                     cp = cp.offset(n as isize);
                     if even != 0 {
                         n = n.wrapping_div(2 as u_int);
                     } else {
                         n = n.wrapping_div(2 as u_int).wrapping_add(1 as u_int);
                     }
-                    width[current.0 as usize] = width[current.0 as usize]
-                        .wrapping_add(n);
+                    width[current.0 as usize] = width[current.0 as usize].wrapping_add(n);
                     format_draw_many(
-                        (&raw mut ctx as *mut screen_write_ctx)
-                            .offset(current.0 as isize),
+                        (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
                         &raw mut sy,
                         '#' as ::core::ffi::c_char,
                         n,
@@ -1988,27 +1915,23 @@ pub unsafe extern "C" fn format_draw(
                         continue;
                     }
                     format_draw_many(
-                        (&raw mut ctx as *mut screen_write_ctx)
-                            .offset(current.0 as isize),
+                        (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
                         &raw mut sy,
                         '#' as ::core::ffi::c_char,
                         n.wrapping_div(2 as u_int),
                     );
-                    width[current.0 as usize] = width[current.0 as usize]
-                        .wrapping_add(n.wrapping_div(2 as u_int));
+                    width[current.0 as usize] =
+                        width[current.0 as usize].wrapping_add(n.wrapping_div(2 as u_int));
                     if even != 0 {
                         utf8_set(ud, '[' as u_char);
                         screen_write_cell(
-                            (&raw mut ctx as *mut screen_write_ctx)
-                                .offset(current.0 as isize),
+                            (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
                             &raw mut sy.gc,
                         );
-                        width[current.0 as usize] = width[current.0 as usize]
-                            .wrapping_add(1);
+                        width[current.0 as usize] = width[current.0 as usize].wrapping_add(1);
                     }
                 }
-            } else if *cp.offset(0isize) as ::core::ffi::c_int
-                != '#' as ::core::ffi::c_int
+            } else if *cp.offset(0isize) as ::core::ffi::c_int != '#' as ::core::ffi::c_int
                 || *cp.offset(1isize) as ::core::ffi::c_int != '[' as ::core::ffi::c_int
                 || sy.ignore != 0
             {
@@ -2042,8 +1965,8 @@ pub unsafe extern "C" fn format_draw(
                     (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
                     &raw mut sy.gc,
                 );
-                width[current.0 as usize] = width[current.0 as usize]
-                    .wrapping_add((*ud).width as u_int);
+                width[current.0 as usize] =
+                    width[current.0 as usize].wrapping_add((*ud).width as u_int);
             } else {
                 end = format_skip(
                     cp.offset(2 as ::core::ffi::c_int as isize),
@@ -2051,18 +1974,15 @@ pub unsafe extern "C" fn format_draw(
                 );
                 if end.is_null() {
                     log_debug(
-                        b"%s: no terminating ] at '%s'\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: no terminating ] at '%s'\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         cp.offset(2 as ::core::ffi::c_int as isize),
                     );
                     fr = frs.tqh_first;
-                    while !fr.is_null()
-                        && {
-                            fr1 = (*fr).entry.tqe_next;
-                            1 as ::core::ffi::c_int != 0
-                        }
-                    {
+                    while !fr.is_null() && {
+                        fr1 = (*fr).entry.tqe_next;
+                        1 as ::core::ffi::c_int != 0
+                    } {
                         format_free_range(&raw mut frs, fr);
                         fr = fr1;
                     }
@@ -2070,16 +1990,14 @@ pub unsafe extern "C" fn format_draw(
                 } else {
                     tmp = xstrndup(
                         cp.offset(2 as ::core::ffi::c_int as isize),
-                        end.offset_from(cp.offset(2 as ::core::ffi::c_int as isize))
-                            as size_t,
+                        end.offset_from(cp.offset(2 as ::core::ffi::c_int as isize)) as size_t,
                     );
                     style_copy(&raw mut saved_sy, &raw mut sy);
                     if style_parse(&raw mut sy, &raw mut current_default, tmp)
                         != 0 as ::core::ffi::c_int
                     {
                         log_debug(
-                            b"%s: invalid style '%s'\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"%s: invalid style '%s'\0".as_ptr() as *const ::core::ffi::c_char,
                             b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                             tmp,
                         );
@@ -2087,8 +2005,7 @@ pub unsafe extern "C" fn format_draw(
                         cp = end.offset(1 as ::core::ffi::c_int as isize);
                     } else {
                         log_debug(
-                            b"%s: style '%s' -> '%s'\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"%s: style '%s' -> '%s'\0".as_ptr() as *const ::core::ffi::c_char,
                             b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                             tmp,
                             style_tostring(&raw mut sy),
@@ -2107,26 +2024,21 @@ pub unsafe extern "C" fn format_draw(
                         if sy.fill != 8 as ::core::ffi::c_int {
                             fill = sy.fill;
                         }
-                        if sy.default_type.0 == style_default_type::STYLE_DEFAULT_PUSH.0
-                        {
+                        if sy.default_type.0 == style_default_type::STYLE_DEFAULT_PUSH.0 {
                             memcpy(
                                 &raw mut current_default as *mut ::core::ffi::c_void,
                                 &raw mut saved_sy.gc as *const ::core::ffi::c_void,
                                 ::core::mem::size_of::<grid_cell>(),
                             );
                             sy.default_type = style_default_type::STYLE_DEFAULT_BASE;
-                        } else if sy.default_type.0
-                            == style_default_type::STYLE_DEFAULT_POP.0
-                        {
+                        } else if sy.default_type.0 == style_default_type::STYLE_DEFAULT_POP.0 {
                             memcpy(
                                 &raw mut current_default as *mut ::core::ffi::c_void,
                                 base as *const ::core::ffi::c_void,
                                 ::core::mem::size_of::<grid_cell>(),
                             );
                             sy.default_type = style_default_type::STYLE_DEFAULT_BASE;
-                        } else if sy.default_type.0
-                            == style_default_type::STYLE_DEFAULT_SET.0
-                        {
+                        } else if sy.default_type.0 == style_default_type::STYLE_DEFAULT_SET.0 {
                             memcpy(
                                 &raw mut base_default as *mut ::core::ffi::c_void,
                                 &raw mut saved_sy.gc as *const ::core::ffi::c_void,
@@ -2152,9 +2064,10 @@ pub unsafe extern "C" fn format_draw(
                                 if focus_start != -1 as ::core::ffi::c_int
                                     && focus_end == -1 as ::core::ffi::c_int
                                 {
-                                    focus_end = s[C2Rust_Unnamed_39::LIST.0
-                                            as ::core::ffi::c_int as usize]
-                                        .cx as ::core::ffi::c_int;
+                                    focus_end = s
+                                        [C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as usize]
+                                        .cx
+                                        as ::core::ffi::c_int;
                                 }
                                 current = C2Rust_Unnamed_39::LIST;
                             }
@@ -2162,8 +2075,10 @@ pub unsafe extern "C" fn format_draw(
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if focus_start == -1 as ::core::ffi::c_int {
                                         focus_start = s[C2Rust_Unnamed_39::LIST.0
-                                                as ::core::ffi::c_int as usize]
-                                            .cx as ::core::ffi::c_int;
+                                            as ::core::ffi::c_int
+                                            as usize]
+                                            .cx
+                                            as ::core::ffi::c_int;
                                     }
                                 }
                             }
@@ -2177,14 +2092,17 @@ pub unsafe extern "C" fn format_draw(
                                         && focus_end == -1 as ::core::ffi::c_int
                                     {
                                         focus_end = s[C2Rust_Unnamed_39::LIST.0
-                                                as ::core::ffi::c_int as usize]
-                                            .cx as ::core::ffi::c_int;
+                                            as ::core::ffi::c_int
+                                            as usize]
+                                            .cx
+                                            as ::core::ffi::c_int;
                                     }
-                                    map[list_align.0 as usize] = C2Rust_Unnamed_39::AFTER.0
-                                        as ::core::ffi::c_int as u_int;
+                                    map[list_align.0 as usize] =
+                                        C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as u_int;
                                     if list_align.0 == style_align::STYLE_ALIGN_LEFT.0 {
                                         map[style_align::STYLE_ALIGN_DEFAULT.0 as ::core::ffi::c_int
-                                            as usize] = C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int
+                                            as usize] = C2Rust_Unnamed_39::AFTER.0
+                                            as ::core::ffi::c_int
                                             as u_int;
                                     }
                                     list_state = 1 as ::core::ffi::c_int;
@@ -2194,8 +2112,9 @@ pub unsafe extern "C" fn format_draw(
                             style_list::STYLE_LIST_LEFT_MARKER => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if s[C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int
-                                            as usize]
-                                        .cx == 0 as u_int
+                                        as usize]
+                                        .cx
+                                        == 0 as u_int
                                     {
                                         if !fr.is_null() {
                                             free(fr as *mut ::core::ffi::c_void);
@@ -2214,8 +2133,9 @@ pub unsafe extern "C" fn format_draw(
                             style_list::STYLE_LIST_RIGHT_MARKER => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if s[C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
-                                            as usize]
-                                        .cx == 0 as u_int
+                                        as usize]
+                                        .cx
+                                        == 0 as u_int
                                     {
                                         if !fr.is_null() {
                                             free(fr as *mut ::core::ffi::c_void);
@@ -2235,8 +2155,7 @@ pub unsafe extern "C" fn format_draw(
                         }
                         if current.0 != last.0 {
                             log_debug(
-                                b"%s: change %s -> %s\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
+                                b"%s: change %s -> %s\0".as_ptr() as *const ::core::ffi::c_char,
                                 b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                                 names[last.0 as usize],
                                 names[current.0 as usize],
@@ -2247,9 +2166,7 @@ pub unsafe extern "C" fn format_draw(
                             if !fr.is_null() && format_is_type(fr, &raw mut sy) == 0 {
                                 if s[current.0 as usize].cx != (*fr).start {
                                     (*fr).end = s[current.0 as usize].cx;
-                                    (*fr).entry.tqe_next = ::core::ptr::null_mut::<
-                                        format_range,
-                                    >();
+                                    (*fr).entry.tqe_next = ::core::ptr::null_mut::<format_range>();
                                     (*fr).entry.tqe_prev = frs.tqh_last;
                                     *frs.tqh_last = fr;
                                     frs.tqh_last = &raw mut (*fr).entry.tqe_next;
@@ -2261,13 +2178,10 @@ pub unsafe extern "C" fn format_draw(
                             if fr.is_null()
                                 && sy.range_type.0 != style_range_type::STYLE_RANGE_NONE.0
                             {
-                                fr = xcalloc(
-                                    1 as size_t,
-                                    ::core::mem::size_of::<format_range>(),
-                                ) as *mut format_range;
+                                fr = xcalloc(1 as size_t, ::core::mem::size_of::<format_range>())
+                                    as *mut format_range;
                                 (*fr).index = current.0;
-                                (*fr).s = (&raw mut s as *mut screen)
-                                    .offset(current.0 as isize);
+                                (*fr).s = (&raw mut s as *mut screen).offset(current.0 as isize);
                                 (*fr).start = s[current.0 as usize].cx;
                                 (*fr).r#type = sy.range_type;
                                 (*fr).argument = sy.range_argument;
@@ -2286,9 +2200,7 @@ pub unsafe extern "C" fn format_draw(
         free(fr as *mut ::core::ffi::c_void);
         i = 0 as u_int;
         while i < C2Rust_Unnamed_39::TOTAL.0 as ::core::ffi::c_int as u_int {
-            screen_write_stop(
-                (&raw mut ctx as *mut screen_write_ctx).offset(i as isize),
-            );
+            screen_write_stop((&raw mut ctx as *mut screen_write_ctx).offset(i as isize));
             log_debug(
                 b"%s: width %s is %u\0".as_ptr() as *const ::core::ffi::c_char,
                 b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2297,9 +2209,7 @@ pub unsafe extern "C" fn format_draw(
             );
             i = i.wrapping_add(1);
         }
-        if focus_start != -1 as ::core::ffi::c_int
-            && focus_end != -1 as ::core::ffi::c_int
-        {
+        if focus_start != -1 as ::core::ffi::c_int && focus_end != -1 as ::core::ffi::c_int {
             log_debug(
                 b"%s: focus %d-%d\0".as_ptr() as *const ::core::ffi::c_char,
                 b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2341,22 +2251,14 @@ pub unsafe extern "C" fn format_draw(
                     ocx,
                     ocy,
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize,
-                        ),
-                    (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize),
+                    (&raw mut s as *mut screen).offset(
+                        C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as isize,
+                    ),
                     &raw mut frs,
                 );
             }
@@ -2367,39 +2269,22 @@ pub unsafe extern "C" fn format_draw(
                     ocx,
                     ocy,
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize),
+                    (&raw mut s as *mut screen).offset(
+                        C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as isize,
+                    ),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
-                    (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize),
                     focus_start,
                     focus_end,
                     &raw mut frs,
@@ -2412,39 +2297,22 @@ pub unsafe extern "C" fn format_draw(
                     ocx,
                     ocy,
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize),
+                    (&raw mut s as *mut screen).offset(
+                        C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as isize,
+                    ),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
-                    (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize),
                     focus_start,
                     focus_end,
                     &raw mut frs,
@@ -2457,39 +2325,22 @@ pub unsafe extern "C" fn format_draw(
                     ocx,
                     ocy,
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize),
+                    (&raw mut s as *mut screen).offset(
+                        C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as isize,
+                    ),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
-                    (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize),
                     focus_start,
                     focus_end,
                     &raw mut frs,
@@ -2502,39 +2353,22 @@ pub unsafe extern "C" fn format_draw(
                     ocx,
                     ocy,
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::CENTRE.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::RIGHT.0 as ::core::ffi::c_int as isize),
+                    (&raw mut s as *mut screen).offset(
+                        C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int as isize,
+                    ),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::ABSOLUTE_CENTRE.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int as isize),
                     (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
-                                as isize,
-                        ),
-                    (&raw mut s as *mut screen)
-                        .offset(
-                            C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize,
-                        ),
+                        .offset(C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as isize),
                     focus_start,
                     focus_end,
                     &raw mut frs,
@@ -2543,14 +2377,11 @@ pub unsafe extern "C" fn format_draw(
             _ => {}
         }
         fr = frs.tqh_first;
-        while !fr.is_null()
-            && {
-                fr1 = (*fr).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
-            sr = xcalloc(1 as size_t, ::core::mem::size_of::<style_range>())
-                as *mut style_range;
+        while !fr.is_null() && {
+            fr1 = (*fr).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
+            sr = xcalloc(1 as size_t, ::core::mem::size_of::<style_range>()) as *mut style_range;
             (*sr).r#type = (*fr).r#type;
             (*sr).argument = (*fr).argument;
             strlcpy(
@@ -2567,8 +2398,7 @@ pub unsafe extern "C" fn format_draw(
             match (*sr).r#type {
                 style_range_type::STYLE_RANGE_LEFT => {
                     log_debug(
-                        b"%s: range left at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range left at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).start,
                         (*sr).end,
@@ -2576,8 +2406,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_RIGHT => {
                     log_debug(
-                        b"%s: range right at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range right at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).start,
                         (*sr).end,
@@ -2585,8 +2414,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_PANE => {
                     log_debug(
-                        b"%s: range pane|%%%u at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range pane|%%%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).argument,
                         (*sr).start,
@@ -2595,8 +2423,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_WINDOW => {
                     log_debug(
-                        b"%s: range window|%u at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range window|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).argument,
                         (*sr).start,
@@ -2605,8 +2432,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_SESSION => {
                     log_debug(
-                        b"%s: range session|$%u at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range session|$%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).argument,
                         (*sr).start,
@@ -2615,8 +2441,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_USER => {
                     log_debug(
-                        b"%s: range user|%u at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range user|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).argument,
                         (*sr).start,
@@ -2625,8 +2450,7 @@ pub unsafe extern "C" fn format_draw(
                 }
                 style_range_type::STYLE_RANGE_CONTROL => {
                     log_debug(
-                        b"%s: range control|%u at %u-%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"%s: range control|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
                         (*sr).argument,
                         (*sr).start,
@@ -2652,9 +2476,7 @@ pub unsafe extern "C" fn format_draw(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_width(
-    mut expanded: *const ::core::ffi::c_char,
-) -> u_int {
+pub unsafe extern "C" fn format_width(mut expanded: *const ::core::ffi::c_char) -> u_int {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut n: u_int = 0;
@@ -2715,12 +2537,8 @@ pub unsafe extern "C" fn format_trim_left(
     mut expanded: *const ::core::ffi::c_char,
     mut limit: u_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cp: *const ::core::ffi::c_char = expanded;
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut n: u_int = 0;
@@ -2776,10 +2594,7 @@ pub unsafe extern "C" fn format_trim_left(
                 cp as *const ::core::ffi::c_void,
                 end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as size_t,
             );
-            out = out
-                .offset(
-                    end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as isize,
-                );
+            out = out.offset(end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as isize);
             cp = end.offset(1 as ::core::ffi::c_int as isize);
         } else {
             more = utf8_open(&raw mut ud, *cp as u_char);
@@ -2797,8 +2612,7 @@ pub unsafe extern "C" fn format_trim_left(
                     if width.wrapping_add(ud.width as u_int) <= limit {
                         memcpy(
                             out as *mut ::core::ffi::c_void,
-                            &raw mut ud.data as *mut u_char
-                                as *const ::core::ffi::c_void,
+                            &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
                             ud.size as size_t,
                         );
                         out = out.offset(ud.size as ::core::ffi::c_int as isize);
@@ -2831,12 +2645,8 @@ pub unsafe extern "C" fn format_trim_right(
     mut expanded: *const ::core::ffi::c_char,
     mut limit: u_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cp: *const ::core::ffi::c_char = expanded;
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut width: u_int = 0 as u_int;
@@ -2902,10 +2712,7 @@ pub unsafe extern "C" fn format_trim_right(
                 cp as *const ::core::ffi::c_void,
                 end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as size_t,
             );
-            out = out
-                .offset(
-                    end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as isize,
-                );
+            out = out.offset(end.offset(1 as ::core::ffi::c_int as isize).offset_from(cp) as isize);
             cp = end.offset(1 as ::core::ffi::c_int as isize);
         } else {
             more = utf8_open(&raw mut ud, *cp as u_char);
@@ -2923,8 +2730,7 @@ pub unsafe extern "C" fn format_trim_right(
                     if width >= skip {
                         memcpy(
                             out as *mut ::core::ffi::c_void,
-                            &raw mut ud.data as *mut u_char
-                                as *const ::core::ffi::c_void,
+                            &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
                             ud.size as size_t,
                         );
                         out = out.offset(ud.size as ::core::ffi::c_int as isize);

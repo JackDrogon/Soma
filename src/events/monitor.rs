@@ -1,19 +1,18 @@
-use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -65,30 +64,24 @@ unsafe extern "C" {
     );
     static mut current_time: time_t;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_find_by_id(_: u_int) -> *mut window;
     unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     static mut sessions: sessions;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut sessions,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn session_find_by_id(_: u_int) -> *mut session;
     unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::ops::Bound;
 pub use crate::platform::libc_bindings::{
     __time_t, size_t, time_t, timeval, u_char, u_int, u_short,
 };
+use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
 pub use crate::runtime::{bufferevent, evbuffer, event};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -177,12 +170,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -191,9 +182,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -336,38 +326,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -392,20 +350,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -468,8 +412,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -516,9 +458,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -529,9 +470,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -626,8 +565,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -745,9 +682,8 @@ pub struct monitor_change {
     pub wl: *mut winlink,
     pub wp: *mut window_pane,
 }
-pub type monitor_cb = Option<
-    unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> (),
->;
+pub type monitor_cb =
+    Option<unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct monitor_set {
@@ -953,10 +889,11 @@ unsafe extern "C" fn monitor_items_RB_MINMAX(
     };
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn monitor_items_RB_NEXT(
-    mut elm: *mut monitor_item,
-) -> *mut monitor_item {
-    let Some(head) = (*(&raw mut MONITOR_ITEM_OWNER)).get(&(elm as usize)).copied() else {
+unsafe extern "C" fn monitor_items_RB_NEXT(mut elm: *mut monitor_item) -> *mut monitor_item {
+    let Some(head) = (*(&raw mut MONITOR_ITEM_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut MONITOR_ITEM_TREES)).get(&head) else {
@@ -1043,10 +980,11 @@ unsafe extern "C" fn monitor_panes_RB_MINMAX(
     };
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn monitor_panes_RB_NEXT(
-    mut elm: *mut monitor_pane,
-) -> *mut monitor_pane {
-    let Some(head) = (*(&raw mut MONITOR_PANE_OWNER)).get(&(elm as usize)).copied() else {
+unsafe extern "C" fn monitor_panes_RB_NEXT(mut elm: *mut monitor_pane) -> *mut monitor_pane {
+    let Some(head) = (*(&raw mut MONITOR_PANE_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut MONITOR_PANE_TREES)).get(&head) else {
@@ -1075,10 +1013,11 @@ unsafe extern "C" fn monitor_panes_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn monitor_windows_RB_NEXT(
-    mut elm: *mut monitor_window,
-) -> *mut monitor_window {
-    let Some(head) = (*(&raw mut MONITOR_WINDOW_OWNER)).get(&(elm as usize)).copied() else {
+unsafe extern "C" fn monitor_windows_RB_NEXT(mut elm: *mut monitor_window) -> *mut monitor_window {
+    let Some(head) = (*(&raw mut MONITOR_WINDOW_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut MONITOR_WINDOW_TREES)).get(&head) else {
@@ -1148,33 +1087,26 @@ unsafe extern "C" fn monitor_windows_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn monitor_free_item(
-    mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
-) {
+unsafe extern "C" fn monitor_free_item(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
     let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     let mut mp1: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     let mut mw1: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     mp = monitor_panes_RB_MINMAX(&raw mut (*me).panes, RB_NEGINF);
-    while !mp.is_null()
-        && {
-            mp1 = monitor_panes_RB_NEXT(mp);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !mp.is_null() && {
+        mp1 = monitor_panes_RB_NEXT(mp);
+        1 as ::core::ffi::c_int != 0
+    } {
         monitor_panes_RB_REMOVE(&raw mut (*me).panes, mp);
         free((*mp).last as *mut ::core::ffi::c_void);
         free(mp as *mut ::core::ffi::c_void);
         mp = mp1;
     }
     mw = monitor_windows_RB_MINMAX(&raw mut (*me).windows, RB_NEGINF);
-    while !mw.is_null()
-        && {
-            mw1 = monitor_windows_RB_NEXT(mw);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !mw.is_null() && {
+        mw1 = monitor_windows_RB_NEXT(mw);
+        1 as ::core::ffi::c_int != 0
+    } {
         monitor_windows_RB_REMOVE(&raw mut (*me).windows, mw);
         free((*mw).last as *mut ::core::ffi::c_void);
         free(mw as *mut ::core::ffi::c_void);
@@ -1263,9 +1195,7 @@ unsafe extern "C" fn monitor_check_session(
     mut ft: *mut format_tree,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     value = format_expand(ft, (*me).format);
     monitor_check_value(
         ms,
@@ -1277,19 +1207,14 @@ unsafe extern "C" fn monitor_check_session(
         &raw mut (*me).last,
     );
 }
-unsafe extern "C" fn monitor_check_pane(
-    mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
-) {
+unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     let mut find: monitor_pane = monitor_pane {
         pane: 0,
@@ -1337,9 +1262,7 @@ unsafe extern "C" fn monitor_check_all_panes_one(
     mut wp: *mut window_pane,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     let mut find: monitor_pane = monitor_pane {
         pane: 0,
@@ -1358,8 +1281,7 @@ unsafe extern "C" fn monitor_check_all_panes_one(
     find.idx = (*wl).idx as u_int;
     mp = monitor_panes_RB_FIND(&raw mut (*me).panes, &raw mut find);
     if mp.is_null() {
-        mp = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_pane>())
-            as *mut monitor_pane;
+        mp = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_pane>()) as *mut monitor_pane;
         (*mp).pane = (*wp).id;
         (*mp).idx = (*wl).idx as u_int;
         monitor_panes_RB_INSERT(&raw mut (*me).panes, mp);
@@ -1367,19 +1289,14 @@ unsafe extern "C" fn monitor_check_all_panes_one(
     (*mp).generation = (*ms).generation;
     monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
 }
-unsafe extern "C" fn monitor_sweep_all_panes(
-    mut me: *mut monitor_item,
-    mut generation: u_int,
-) {
+unsafe extern "C" fn monitor_sweep_all_panes(mut me: *mut monitor_item, mut generation: u_int) {
     let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     let mut mp1: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
     mp = monitor_panes_RB_MINMAX(&raw mut (*me).panes, RB_NEGINF);
-    while !mp.is_null()
-        && {
-            mp1 = monitor_panes_RB_NEXT(mp);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !mp.is_null() && {
+        mp1 = monitor_panes_RB_NEXT(mp);
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*mp).generation != generation {
             monitor_panes_RB_REMOVE(&raw mut (*me).panes, mp);
             free((*mp).last as *mut ::core::ffi::c_void);
@@ -1388,18 +1305,13 @@ unsafe extern "C" fn monitor_sweep_all_panes(
         mp = mp1;
     }
 }
-unsafe extern "C" fn monitor_check_window(
-    mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
-) {
+unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     let mut find: monitor_window = monitor_window {
         window: 0,
@@ -1420,12 +1332,7 @@ unsafe extern "C" fn monitor_check_window(
     wl = (*w).winlinks.tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*wl).session == s {
-            ft = monitor_create_formats(
-                c,
-                s,
-                wl,
-                ::core::ptr::null_mut::<window_pane>(),
-            );
+            ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
             value = format_expand(ft, (*me).format);
             format_free(ft);
             find.window = (*w).id;
@@ -1459,9 +1366,7 @@ unsafe extern "C" fn monitor_check_all_windows_one(
 ) {
     let mut s: *mut session = monitor_get_session(ms);
     let mut w: *mut window = (*wl).window;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     let mut find: monitor_window = monitor_window {
         window: 0,
@@ -1480,8 +1385,7 @@ unsafe extern "C" fn monitor_check_all_windows_one(
     find.idx = (*wl).idx as u_int;
     mw = monitor_windows_RB_FIND(&raw mut (*me).windows, &raw mut find);
     if mw.is_null() {
-        mw = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_window>())
-            as *mut monitor_window;
+        mw = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_window>()) as *mut monitor_window;
         (*mw).window = (*w).id;
         (*mw).idx = (*wl).idx as u_int;
         monitor_windows_RB_INSERT(&raw mut (*me).windows, mw);
@@ -1497,19 +1401,14 @@ unsafe extern "C" fn monitor_check_all_windows_one(
         &raw mut (*mw).last,
     );
 }
-unsafe extern "C" fn monitor_sweep_all_windows(
-    mut me: *mut monitor_item,
-    mut generation: u_int,
-) {
+unsafe extern "C" fn monitor_sweep_all_windows(mut me: *mut monitor_item, mut generation: u_int) {
     let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     let mut mw1: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
     mw = monitor_windows_RB_MINMAX(&raw mut (*me).windows, RB_NEGINF);
-    while !mw.is_null()
-        && {
-            mw1 = monitor_windows_RB_NEXT(mw);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !mw.is_null() && {
+        mw1 = monitor_windows_RB_NEXT(mw);
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*mw).generation != generation {
             monitor_windows_RB_REMOVE(&raw mut (*me).windows, mw);
             free((*mw).last as *mut ::core::ffi::c_void);
@@ -1531,12 +1430,10 @@ unsafe extern "C" fn monitor_check_sessions(mut ms: *mut monitor_set) {
         ::core::ptr::null_mut::<window_pane>(),
     );
     me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null()
-        && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !me.is_null() && {
+        me1 = monitor_items_RB_NEXT(me);
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*me).r#type.0 == monitor_type::MONITOR_SESSION.0 {
             monitor_check_session(ms, me, ft);
         }
@@ -1548,12 +1445,10 @@ unsafe extern "C" fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
     let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
     let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
     me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null()
-        && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !me.is_null() && {
+        me1 = monitor_items_RB_NEXT(me);
+        1 as ::core::ffi::c_int != 0
+    } {
         match (*me).r#type {
             monitor_type::MONITOR_PANE => {
                 monitor_check_pane(ms, me);
@@ -1587,12 +1482,10 @@ unsafe extern "C" fn monitor_check_all_panes(mut ms: *mut monitor_set) {
         while !wp.is_null() {
             ft = monitor_create_formats(c, s, wl, wp);
             me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-            while !me.is_null()
-                && {
-                    me1 = monitor_items_RB_NEXT(me);
-                    1 as ::core::ffi::c_int != 0
-                }
-            {
+            while !me.is_null() && {
+                me1 = monitor_items_RB_NEXT(me);
+                1 as ::core::ffi::c_int != 0
+            } {
                 if (*me).r#type.0 == monitor_type::MONITOR_ALL_PANES.0 {
                     monitor_check_all_panes_one(ms, me, ft, wl, wp);
                 }
@@ -1604,12 +1497,10 @@ unsafe extern "C" fn monitor_check_all_panes(mut ms: *mut monitor_set) {
         wl = winlinks_RB_NEXT(wl);
     }
     me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null()
-        && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !me.is_null() && {
+        me1 = monitor_items_RB_NEXT(me);
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*me).r#type.0 == monitor_type::MONITOR_ALL_PANES.0 {
             monitor_sweep_all_panes(me, (*ms).generation);
         }
@@ -1631,12 +1522,10 @@ unsafe extern "C" fn monitor_check_all_windows(mut ms: *mut monitor_set) {
     while !wl.is_null() {
         ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
         me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-        while !me.is_null()
-            && {
-                me1 = monitor_items_RB_NEXT(me);
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !me.is_null() && {
+            me1 = monitor_items_RB_NEXT(me);
+            1 as ::core::ffi::c_int != 0
+        } {
             if (*me).r#type.0 == monitor_type::MONITOR_ALL_WINDOWS.0 {
                 monitor_check_all_windows_one(ms, me, ft, wl);
             }
@@ -1646,12 +1535,10 @@ unsafe extern "C" fn monitor_check_all_windows(mut ms: *mut monitor_set) {
         wl = winlinks_RB_NEXT(wl);
     }
     me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null()
-        && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !me.is_null() && {
+        me1 = monitor_items_RB_NEXT(me);
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*me).r#type.0 == monitor_type::MONITOR_ALL_WINDOWS.0 {
             monitor_sweep_all_windows(me, (*ms).generation);
         }
@@ -1755,12 +1642,10 @@ pub unsafe extern "C" fn monitor_destroy(mut ms: *mut monitor_set) {
             event_release(&raw mut (*ms).timer);
         }
         me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-        while !me.is_null()
-            && {
-                me1 = monitor_items_RB_NEXT(me);
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !me.is_null() && {
+            me1 = monitor_items_RB_NEXT(me);
+            1 as ::core::ffi::c_int != 0
+        } {
             monitor_free_item(ms, me);
             me = me1;
         }
@@ -1781,15 +1666,9 @@ pub unsafe extern "C" fn monitor_parse(
     mut id: *mut ::core::ffi::c_int,
     mut format: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut what: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut what: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     copy = xstrdup(value);
     *id = -1 as ::core::ffi::c_int;
     what = strchr(copy, ':' as ::core::ffi::c_int);
@@ -1807,22 +1686,18 @@ pub unsafe extern "C" fn monitor_parse(
                     == 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_ALL_PANES;
-                } else if sscanf(
-                    what,
-                    b"%%%d\0".as_ptr() as *const ::core::ffi::c_char,
-                    id,
-                ) == 1 as ::core::ffi::c_int && *id >= 0 as ::core::ffi::c_int
+                } else if sscanf(what, b"%%%d\0".as_ptr() as *const ::core::ffi::c_char, id)
+                    == 1 as ::core::ffi::c_int
+                    && *id >= 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_PANE;
                 } else if strcmp(what, b"@*\0".as_ptr() as *const ::core::ffi::c_char)
                     == 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_ALL_WINDOWS;
-                } else if sscanf(
-                    what,
-                    b"@%d\0".as_ptr() as *const ::core::ffi::c_char,
-                    id,
-                ) == 1 as ::core::ffi::c_int && *id >= 0 as ::core::ffi::c_int
+                } else if sscanf(what, b"@%d\0".as_ptr() as *const ::core::ffi::c_char, id)
+                    == 1 as ::core::ffi::c_int
+                    && *id >= 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_WINDOW;
                 } else if *what as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
@@ -1880,8 +1755,7 @@ pub unsafe extern "C" fn monitor_add(
     if !me.is_null() {
         monitor_free_item(ms, me);
     }
-    me = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_item>())
-        as *mut monitor_item;
+    me = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_item>()) as *mut monitor_item;
     (*me).name = xstrdup(name);
     (*me).format = xstrdup(format);
     (*me).r#type = r#type;

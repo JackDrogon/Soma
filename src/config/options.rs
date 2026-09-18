@@ -1,34 +1,28 @@
-use crate::platform::libc_bindings::strtonum;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::strtonum;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::colour_palette;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
 pub use crate::terminal::style::{
     style, style_align, style_default_type, style_list, style_range_type,
 };
-pub use crate::mux::window::colour_palette;
-pub use crate::terminal::grid::{
-    grid_cell, utf8_data,
-};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -61,10 +55,8 @@ unsafe extern "C" {
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_print(
-        _: *const cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
+    -> *mut ::core::ffi::c_char;
     unsafe fn cmd_parse_from_string(
         _: *const ::core::ffi::c_char,
         _: *mut cmd_parse_input,
@@ -103,10 +95,7 @@ unsafe extern "C" {
     unsafe fn window_set_fill_cells(_: *mut window);
     unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
     static mut sessions: sessions;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut sessions,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
     unsafe fn session_update_history(_: *mut session);
     unsafe fn utf8_update_width_cache();
@@ -125,18 +114,15 @@ unsafe extern "C" {
     unsafe fn style_set(_: *mut style, _: *const grid_cell);
     unsafe fn style_set_scrollbar_style_from_option(_: *mut style, _: *mut options);
 }
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, fnmatch, free, strcasecmp, strchr, strcmp, strlen, strncmp, strsep, strstr,
 };
+pub use crate::platform::libc_bindings::{size_t, time_t, timeval, u_char, u_int};
+pub use crate::runtime::{bufferevent, evbuffer, event};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-pub use crate::platform::libc_bindings::{
-    size_t,
-    time_t, timeval, u_char, u_int,
-};
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -225,12 +211,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -239,9 +223,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -267,21 +250,7 @@ impl progress_bar_state {
     pub const PROGRESS_BAR_PAUSED: Self = Self(4);
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
 pub type utf8_char = u_int;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -329,11 +298,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct options {
@@ -367,21 +331,6 @@ pub struct C2Rust_Unnamed_17 {
     pub rbe_parent: *mut options_entry,
     pub rbe_color: ::core::ffi::c_int,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -451,32 +400,6 @@ impl options_table_type {
     pub const OPTIONS_TABLE_COMMAND: Self = Self(6);
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -501,23 +424,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -565,9 +471,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -578,9 +483,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -625,8 +528,6 @@ impl client_theme {
     pub const THEME_DARK: Self = Self(2);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_pane_resizes {
@@ -670,8 +571,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2885,9 +2784,7 @@ unsafe extern "C" fn options_array_key_to_number(
     mut key: *const ::core::ffi::c_char,
     mut idx: *mut u_int,
 ) -> ::core::ffi::c_int {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut n: ::core::ffi::c_longlong = 0;
     if *key as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
@@ -2897,7 +2794,8 @@ unsafe extern "C" fn options_array_key_to_number(
         if *(*__ctype_b_loc()).offset(*cp as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int == 0
+                as ::core::ffi::c_int
+            == 0
         {
             return 0 as ::core::ffi::c_int;
         }
@@ -2922,15 +2820,17 @@ unsafe extern "C" fn options_array_correct_key(
 ) -> *mut ::core::ffi::c_char {
     let mut idx: u_int = 0;
     let mut numeric: ::core::ffi::c_int = 0;
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     numeric = options_array_key_to_number(key, &raw mut idx);
     if numeric == -1 as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
     if numeric == 1 as ::core::ffi::c_int {
-        xasprintf(&raw mut out, b"%u\0".as_ptr() as *const ::core::ffi::c_char, idx);
+        xasprintf(
+            &raw mut out,
+            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
+            idx,
+        );
         return out;
     }
     return xstrdup(key);
@@ -2989,8 +2889,10 @@ impl PartialOrd for OptionsArrayKey {
     }
 }
 
-static mut OPTIONS_ARRAY_TREES: BTreeMap<usize, BTreeMap<OptionsArrayKey, *mut options_array_item>> =
-    BTreeMap::new();
+static mut OPTIONS_ARRAY_TREES: BTreeMap<
+    usize,
+    BTreeMap<OptionsArrayKey, *mut options_array_item>,
+> = BTreeMap::new();
 static mut OPTIONS_ARRAY_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 static mut OPTIONS_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut options_entry>> = BTreeMap::new();
 static mut OPTIONS_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
@@ -2998,14 +2900,20 @@ static mut OPTIONS_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 unsafe extern "C" fn options_array_RB_NEXT(
     mut elm: *mut options_array_item,
 ) -> *mut options_array_item {
-    let Some(head) = (*(&raw mut OPTIONS_ARRAY_OWNER)).get(&(elm as usize)).copied() else {
+    let Some(head) = (*(&raw mut OPTIONS_ARRAY_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut OPTIONS_ARRAY_TREES)).get(&head) else {
         return ::core::ptr::null_mut();
     };
     return tree
-        .range((Bound::Excluded(OptionsArrayKey((*elm).key)), Bound::Unbounded))
+        .range((
+            Bound::Excluded(OptionsArrayKey((*elm).key)),
+            Bound::Unbounded,
+        ))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
@@ -3078,9 +2986,7 @@ unsafe extern "C" fn options_tree_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_tree_RB_NEXT(
-    mut elm: *mut options_entry,
-) -> *mut options_entry {
+unsafe extern "C" fn options_tree_RB_NEXT(mut elm: *mut options_entry) -> *mut options_entry {
     let Some(head) = (*(&raw mut OPTIONS_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -3160,18 +3066,21 @@ unsafe extern "C" fn options_parent_table_entry(
 ) -> *const options_table_entry {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     if (*oo).parent.is_null() {
-        fatalx(b"no parent options for %s\0".as_ptr() as *const ::core::ffi::c_char, s);
+        fatalx(
+            b"no parent options for %s\0".as_ptr() as *const ::core::ffi::c_char,
+            s,
+        );
     }
     o = options_get((*oo).parent, s) as *mut options_entry;
     if o.is_null() {
-        fatalx(b"%s not in parent options\0".as_ptr() as *const ::core::ffi::c_char, s);
+        fatalx(
+            b"%s not in parent options\0".as_ptr() as *const ::core::ffi::c_char,
+            s,
+        );
     }
     return (*o).tableentry;
 }
-unsafe extern "C" fn options_value_free(
-    mut o: *mut options_entry,
-    mut ov: *mut options_value,
-) {
+unsafe extern "C" fn options_value_free(mut o: *mut options_entry, mut ov: *mut options_value) {
     if (*o).tableentry.is_null()
         || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0
     {
@@ -3211,12 +3120,10 @@ unsafe extern "C" fn options_value_to_string(
                 );
             }
             options_table_type::OPTIONS_TABLE_KEY => {
-                s = xstrdup(
-                    key_string_lookup_key(
-                        (*ov).number as key_code,
-                        0 as ::core::ffi::c_int,
-                    ),
-                );
+                s = xstrdup(key_string_lookup_key(
+                    (*ov).number as key_code,
+                    0 as ::core::ffi::c_int,
+                ));
             }
             options_table_type::OPTIONS_TABLE_COLOUR => {
                 s = xstrdup(colour_tostring((*ov).number as ::core::ffi::c_int));
@@ -3229,22 +3136,18 @@ unsafe extern "C" fn options_value_to_string(
                         (*ov).number,
                     );
                 } else {
-                    s = xstrdup(
-                        if (*ov).number != 0 {
-                            b"on\0".as_ptr() as *const ::core::ffi::c_char
-                        } else {
-                            b"off\0".as_ptr() as *const ::core::ffi::c_char
-                        },
-                    );
+                    s = xstrdup(if (*ov).number != 0 {
+                        b"on\0".as_ptr() as *const ::core::ffi::c_char
+                    } else {
+                        b"off\0".as_ptr() as *const ::core::ffi::c_char
+                    });
                 }
             }
             options_table_type::OPTIONS_TABLE_CHOICE => {
                 s = xstrdup(*(*(*o).tableentry).choices.offset((*ov).number as isize));
             }
             _ => {
-                fatalx(
-                    b"not a number option type\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                fatalx(b"not a number option type\0".as_ptr() as *const ::core::ffi::c_char);
             }
         }
         return s;
@@ -3269,12 +3172,10 @@ pub unsafe extern "C" fn options_free(mut oo: *mut options) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut tmp: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     o = options_tree_RB_MINMAX(&raw mut (*oo).tree, RB_NEGINF);
-    while !o.is_null()
-        && {
-            tmp = options_tree_RB_NEXT(o);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !o.is_null() && {
+        tmp = options_tree_RB_NEXT(o);
+        1 as ::core::ffi::c_int != 0
+    } {
         options_remove(o);
         o = tmp;
     }
@@ -3285,10 +3186,7 @@ pub unsafe extern "C" fn options_get_parent(mut oo: *mut options) -> *mut option
     return (*oo).parent;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_set_parent(
-    mut oo: *mut options,
-    mut parent: *mut options,
-) {
+pub unsafe extern "C" fn options_set_parent(mut oo: *mut options, mut parent: *mut options) {
     (*oo).parent = parent;
 }
 #[unsafe(no_mangle)]
@@ -3459,8 +3357,7 @@ pub unsafe extern "C" fn options_default_to_string(
 ) -> *mut ::core::ffi::c_char {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     match (*oe).r#type {
-        options_table_type::OPTIONS_TABLE_STRING
-        | options_table_type::OPTIONS_TABLE_COMMAND => {
+        options_table_type::OPTIONS_TABLE_STRING | options_table_type::OPTIONS_TABLE_COMMAND => {
             s = xstrdup((*oe).default_str);
         }
         options_table_type::OPTIONS_TABLE_NUMBER => {
@@ -3471,24 +3368,20 @@ pub unsafe extern "C" fn options_default_to_string(
             );
         }
         options_table_type::OPTIONS_TABLE_KEY => {
-            s = xstrdup(
-                key_string_lookup_key(
-                    (*oe).default_num as key_code,
-                    0 as ::core::ffi::c_int,
-                ),
-            );
+            s = xstrdup(key_string_lookup_key(
+                (*oe).default_num as key_code,
+                0 as ::core::ffi::c_int,
+            ));
         }
         options_table_type::OPTIONS_TABLE_COLOUR => {
             s = xstrdup(colour_tostring((*oe).default_num as ::core::ffi::c_int));
         }
         options_table_type::OPTIONS_TABLE_FLAG => {
-            s = xstrdup(
-                if (*oe).default_num != 0 {
-                    b"on\0".as_ptr() as *const ::core::ffi::c_char
-                } else {
-                    b"off\0".as_ptr() as *const ::core::ffi::c_char
-                },
-            );
+            s = xstrdup(if (*oe).default_num != 0 {
+                b"on\0".as_ptr() as *const ::core::ffi::c_char
+            } else {
+                b"off\0".as_ptr() as *const ::core::ffi::c_char
+            });
         }
         options_table_type::OPTIONS_TABLE_CHOICE => {
             s = xstrdup(*(*oe).choices.offset((*oe).default_num as isize));
@@ -3508,8 +3401,7 @@ unsafe extern "C" fn options_add(
     if !o.is_null() {
         options_remove(o);
     }
-    o = xcalloc(1 as size_t, ::core::mem::size_of::<options_entry>())
-        as *mut options_entry;
+    o = xcalloc(1 as size_t, ::core::mem::size_of::<options_entry>()) as *mut options_entry;
     (*o).owner = oo as *mut options;
     (*o).name = xstrdup(name);
     options_tree_RB_INSERT(&raw mut (*oo).tree, o);
@@ -3517,9 +3409,7 @@ unsafe extern "C" fn options_add(
 }
 unsafe extern "C" fn options_remove(mut o: *mut options_entry) {
     let mut oo: *mut options = (*o).owner;
-    if !(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0
-    {
+    if !(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
         options_array_clear(o);
     } else {
         options_value_free(o, &raw mut (*o).value);
@@ -3532,9 +3422,7 @@ unsafe extern "C" fn options_remove(mut o: *mut options_entry) {
     free(o as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_name(
-    mut o: *mut options_entry,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn options_name(mut o: *mut options_entry) -> *const ::core::ffi::c_char {
     return (*o).name;
 }
 #[unsafe(no_mangle)]
@@ -3603,10 +3491,7 @@ unsafe extern "C" fn options_array_new(
     options_array_RB_INSERT(&raw mut (*o).value.array, a);
     return a;
 }
-unsafe extern "C" fn options_array_free(
-    mut o: *mut options_entry,
-    mut a: *mut options_array_item,
-) {
+unsafe extern "C" fn options_array_free(mut o: *mut options_entry, mut a: *mut options_array_item) {
     options_value_free(o, &raw mut (*a).value);
     options_array_RB_REMOVE(&raw mut (*o).value.array, a);
     free((*a).key as *mut ::core::ffi::c_void);
@@ -3616,18 +3501,14 @@ unsafe extern "C" fn options_array_free(
 pub unsafe extern "C" fn options_array_clear(mut o: *mut options_entry) {
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut a1: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    if !(!(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0)
-    {
+    if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         return;
     }
     a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
-    while !a.is_null()
-        && {
-            a1 = options_array_RB_NEXT(a);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !a.is_null() && {
+        a1 = options_array_RB_NEXT(a);
+        1 as ::core::ffi::c_int != 0
+    } {
         options_array_free(o, a);
         a = a1;
     }
@@ -3638,12 +3519,8 @@ pub unsafe extern "C" fn options_array_get(
     mut key: *const ::core::ffi::c_char,
 ) -> *mut options_value {
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if !(!(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0)
-    {
+    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         return ::core::ptr::null_mut::<options_value>();
     }
     new_key = options_array_correct_key(key);
@@ -3665,9 +3542,7 @@ pub unsafe extern "C" fn options_array_getv(
 ) -> *mut options_value {
     let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut ap: ::core::ffi::VaList;
-    let mut key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     xvasprintf(&raw mut key, fmt, ap.clone());
     ov = options_array_get(o, key);
@@ -3683,17 +3558,11 @@ pub unsafe extern "C" fn options_array_set(
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut new: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut new: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     let mut number: ::core::ffi::c_longlong = 0;
-    if !(!(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0)
-    {
+    if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         if !cause.is_null() {
             *cause = xstrdup(b"not an array\0".as_ptr() as *const ::core::ffi::c_char);
         }
@@ -3800,18 +3669,10 @@ pub unsafe extern "C" fn options_array_assign(
     mut s: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut separator: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut string: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut separator: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut string: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: [::core::ffi::c_char; 32] = [0; 32];
     let mut i: u_int = 0;
     separator = (*(*o).tableentry).separator;
@@ -3824,9 +3685,7 @@ pub unsafe extern "C" fn options_array_assign(
         }
         i = 0 as u_int;
         while i < UINT_MAX {
-            if options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i)
-                .is_null()
-            {
+            if options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i).is_null() {
                 break;
             }
             i = i.wrapping_add(1);
@@ -3860,9 +3719,7 @@ pub unsafe extern "C" fn options_array_assign(
         }
         i = 0 as u_int;
         while i < UINT_MAX {
-            if options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i)
-                .is_null()
-            {
+            if options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i).is_null() {
                 break;
             }
             i = i.wrapping_add(1);
@@ -3892,12 +3749,8 @@ pub unsafe extern "C" fn options_array_assign(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_array_first(
-    mut o: *mut options_entry,
-) -> *mut options_array_item {
-    if !(!(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0)
-    {
+pub unsafe extern "C" fn options_array_first(mut o: *mut options_entry) -> *mut options_array_item {
+    if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         return ::core::ptr::null_mut::<options_array_item>();
     }
     return options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
@@ -3921,16 +3774,12 @@ pub unsafe extern "C" fn options_array_item_value(
     return &raw mut (*a).value;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_is_array(
-    mut o: *mut options_entry,
-) -> ::core::ffi::c_int {
-    return (!(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) as ::core::ffi::c_int;
+pub unsafe extern "C" fn options_is_array(mut o: *mut options_entry) -> ::core::ffi::c_int {
+    return (!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0)
+        as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_is_string(
-    mut o: *mut options_entry,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn options_is_string(mut o: *mut options_entry) -> ::core::ffi::c_int {
     return ((*o).tableentry.is_null()
         || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0)
         as ::core::ffi::c_int;
@@ -3942,21 +3791,11 @@ pub unsafe extern "C" fn options_to_string(
     mut numeric: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut last: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if !(*o).tableentry.is_null()
-        && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0
-    {
+    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut last: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if !(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
         if key.is_null() {
             a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
             while !a.is_null() {
@@ -3999,21 +3838,11 @@ pub unsafe extern "C" fn options_parse(
     mut name: *const ::core::ffi::c_char,
     mut key: *mut *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut end: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut raw: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut end: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut raw: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if *name as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -4023,7 +3852,10 @@ pub unsafe extern "C" fn options_parse(
     if cp.is_null() {
         return copy;
     }
-    end = strchr(cp.offset(1 as ::core::ffi::c_int as isize), ']' as ::core::ffi::c_int);
+    end = strchr(
+        cp.offset(1 as ::core::ffi::c_int as isize),
+        ']' as ::core::ffi::c_int,
+    );
     if end.is_null()
         || *end.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
         || end == cp.offset(1 as ::core::ffi::c_int as isize)
@@ -4053,9 +3885,7 @@ pub unsafe extern "C" fn options_parse_get(
     mut only: ::core::ffi::c_int,
 ) -> *mut options_entry {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     name = options_parse(s, key);
     if name.is_null() {
         return ::core::ptr::null_mut::<options_entry>();
@@ -4093,15 +3923,9 @@ pub unsafe extern "C" fn options_match(
     mut ambiguous: *mut ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut found: *const options_table_entry = ::core::ptr::null::<
-        options_table_entry,
-    >();
-    let mut parsed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut found: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
+    let mut parsed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut namelen: size_t = 0;
     parsed = options_parse(s, key);
     if parsed.is_null() {
@@ -4150,9 +3974,7 @@ pub unsafe extern "C" fn options_match_get(
     mut only: ::core::ffi::c_int,
     mut ambiguous: *mut ::core::ffi::c_int,
 ) -> *mut options_entry {
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     name = options_match(s, key, ambiguous);
     if name.is_null() {
@@ -4179,7 +4001,10 @@ pub unsafe extern "C" fn options_get_string(
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     o = options_get(oo, name) as *mut options_entry;
     if o.is_null() {
-        fatalx(b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char, name);
+        fatalx(
+            b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char,
+            name,
+        );
     }
     if !((*o).tableentry.is_null()
         || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0)
@@ -4199,15 +4024,17 @@ pub unsafe extern "C" fn options_get_number(
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     o = options_get(oo, name) as *mut options_entry;
     if o.is_null() {
-        fatalx(b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char, name);
+        fatalx(
+            b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char,
+            name,
+        );
     }
     if !(!(*o).tableentry.is_null()
         && ((*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_NUMBER.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_KEY.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_COLOUR.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_FLAG.0
-            || (*(*o).tableentry).r#type.0
-                == options_table_type::OPTIONS_TABLE_CHOICE.0))
+            || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0))
     {
         fatalx(
             b"option %s is not a number\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4224,7 +4051,10 @@ pub unsafe extern "C" fn options_get_command(
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     o = options_get(oo, name) as *mut options_entry;
     if o.is_null() {
-        fatalx(b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char, name);
+        fatalx(
+            b"missing option %s\0".as_ptr() as *const ::core::ffi::c_char,
+            name,
+        );
     }
     if !(!(*o).tableentry.is_null()
         && (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_COMMAND.0)
@@ -4246,16 +4076,14 @@ pub unsafe extern "C" fn options_set_string(
 ) -> *mut options_entry {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut ap: ::core::ffi::VaList;
-    let mut separator: *const ::core::ffi::c_char = b"\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    let mut separator: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     xvasprintf(&raw mut s, fmt, ap.clone());
     o = options_get_only(oo, name) as *mut options_entry;
-    if !o.is_null() && append != 0
+    if !o.is_null()
+        && append != 0
         && ((*o).tableentry.is_null()
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0)
     {
@@ -4279,8 +4107,7 @@ pub unsafe extern "C" fn options_set_string(
     if o.is_null() && *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
         o = options_add(oo, name);
     } else if o.is_null() {
-        o = options_default(oo, options_parent_table_entry(oo, name))
-            as *mut options_entry;
+        o = options_default(oo, options_parent_table_entry(oo, name)) as *mut options_entry;
         if o.is_null() {
             return ::core::ptr::null_mut::<options_entry>();
         }
@@ -4313,8 +4140,7 @@ pub unsafe extern "C" fn options_set_number(
     }
     o = options_get_only(oo, name) as *mut options_entry;
     if o.is_null() {
-        o = options_default(oo, options_parent_table_entry(oo, name))
-            as *mut options_entry;
+        o = options_default(oo, options_parent_table_entry(oo, name)) as *mut options_entry;
         if o.is_null() {
             return ::core::ptr::null_mut::<options_entry>();
         }
@@ -4324,8 +4150,7 @@ pub unsafe extern "C" fn options_set_number(
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_KEY.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_COLOUR.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_FLAG.0
-            || (*(*o).tableentry).r#type.0
-                == options_table_type::OPTIONS_TABLE_CHOICE.0))
+            || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0))
     {
         fatalx(
             b"option %s is not a number\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4350,8 +4175,7 @@ pub unsafe extern "C" fn options_set_command(
     }
     o = options_get_only(oo, name) as *mut options_entry;
     if o.is_null() {
-        o = options_default(oo, options_parent_table_entry(oo, name))
-            as *mut options_entry;
+        o = options_default(oo, options_parent_table_entry(oo, name)) as *mut options_entry;
         if o.is_null() {
             return ::core::ptr::null_mut::<options_entry>();
         }
@@ -4567,9 +4391,7 @@ pub unsafe extern "C" fn options_string_to_style(
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     let mut dgc: *const grid_cell = &raw const grid_default_cell;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut failed: ::core::ffi::c_int = 0;
     o = options_get(oo, name) as *mut options_entry;
     if o.is_null()
@@ -4653,8 +4475,11 @@ unsafe extern "C" fn options_from_string_check(
     if oe.is_null() {
         return 0 as ::core::ffi::c_int;
     }
-    if strcmp((*oe).name, b"default-shell\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int && checkshell(value) == 0
+    if strcmp(
+        (*oe).name,
+        b"default-shell\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        && checkshell(value) == 0
     {
         xasprintf(
             cause,
@@ -4664,8 +4489,7 @@ unsafe extern "C" fn options_from_string_check(
         return -1 as ::core::ffi::c_int;
     }
     if !(*oe).pattern.is_null()
-        && fnmatch((*oe).pattern, value, 0 as ::core::ffi::c_int)
-            != 0 as ::core::ffi::c_int
+        && fnmatch((*oe).pattern, value, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
         xasprintf(
             cause,
@@ -4678,8 +4502,7 @@ unsafe extern "C" fn options_from_string_check(
         && (strstr(value, b"#{\0".as_ptr() as *const ::core::ffi::c_char)
             as *const ::core::ffi::c_char)
             .is_null()
-        && style_parse(&raw mut sy, &raw const grid_default_cell, value)
-            != 0 as ::core::ffi::c_int
+        && style_parse(&raw mut sy, &raw const grid_default_cell, value) != 0 as ::core::ffi::c_int
     {
         xasprintf(
             cause,
@@ -4746,9 +4569,8 @@ pub unsafe extern "C" fn options_find_choice(
     mut value: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut cp: *mut *const ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *const ::core::ffi::c_char,
-    >();
+    let mut cp: *mut *const ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
     let mut n: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut choice: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     cp = (*oe).choices;
@@ -4802,20 +4624,20 @@ pub unsafe extern "C" fn options_from_string(
 ) -> ::core::ffi::c_int {
     let mut r#type: options_table_type = options_table_type::OPTIONS_TABLE_STRING;
     let mut number: ::core::ffi::c_longlong = 0;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut new: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut old: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut old: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: key_code = 0;
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     if !oe.is_null() {
-        if value.is_null() && (*oe).r#type.0 != options_table_type::OPTIONS_TABLE_FLAG.0
+        if value.is_null()
+            && (*oe).r#type.0 != options_table_type::OPTIONS_TABLE_FLAG.0
             && (*oe).r#type.0 != options_table_type::OPTIONS_TABLE_CHOICE.0
         {
-            xasprintf(cause, b"empty value\0".as_ptr() as *const ::core::ffi::c_char);
+            xasprintf(
+                cause,
+                b"empty value\0".as_ptr() as *const ::core::ffi::c_char,
+            );
             return -1 as ::core::ffi::c_int;
         }
         r#type = (*oe).r#type;
@@ -4906,10 +4728,7 @@ pub unsafe extern "C" fn options_from_string(
             return options_from_string_choice(oe, oo, name, value, cause);
         }
         options_table_type::OPTIONS_TABLE_COMMAND => {
-            pr = cmd_parse_from_string(
-                value,
-                ::core::ptr::null_mut::<cmd_parse_input>(),
-            );
+            pr = cmd_parse_from_string(value, ::core::ptr::null_mut::<cmd_parse_input>());
             match (*pr).status {
                 cmd_parse_status::CMD_PARSE_ERROR => {
                     *cause = (*pr).error;
@@ -4937,8 +4756,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"options_push_changes\0".as_ptr() as *const ::core::ffi::c_char,
         name,
     );
-    if strcmp(name, b"theme\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(name, b"theme\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
         || strncmp(
             name,
             b"dark-theme-\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4960,8 +4778,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             r#loop = (*r#loop).entry.tqe_next;
         }
     }
-    if strcmp(name, b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
         while !w.is_null() {
@@ -4973,8 +4793,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             w = windows_RB_NEXT(w);
         }
     }
-    if strcmp(name, b"cursor-colour\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"cursor-colour\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
@@ -4982,8 +4804,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             wp = window_pane_tree_RB_NEXT(wp);
         }
     }
-    if strcmp(name, b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
@@ -4991,8 +4815,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             wp = window_pane_tree_RB_NEXT(wp);
         }
     }
-    if strcmp(name, b"fill-character\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"fill-character\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
         while !w.is_null() {
@@ -5005,10 +4831,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
     {
         r#loop = clients.tqh_first;
         while !r#loop.is_null() {
-            server_client_set_key_table(
-                r#loop,
-                ::core::ptr::null::<::core::ffi::c_char>(),
-            );
+            server_client_set_key_table(r#loop, ::core::ptr::null::<::core::ffi::c_char>());
             r#loop = (*r#loop).entry.tqe_next;
         }
     }
@@ -5023,27 +4846,35 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             r#loop = (*r#loop).entry.tqe_next;
         }
     }
-    if strcmp(name, b"status\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(name, b"status-interval\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcmp(name, b"status\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"status-interval\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         status_timer_start_all();
     }
-    if strcmp(name, b"status\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(name, b"status-position\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcmp(name, b"status\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"status-position\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
         || strcmp(
             name,
             b"pane-border-indicators\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
-        || strcmp(name, b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-        || strcmp(name, b"pane-border-status\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-        || strcmp(name, b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"pane-border-status\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
         || strcmp(
             name,
             b"pane-scrollbars-timeout\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5059,15 +4890,21 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
     {
         redraw_invalidate_all_scenes();
     }
-    if strcmp(name, b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         alerts_reset_all();
     }
-    if strcmp(name, b"window-style\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(name, b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
@@ -5082,8 +4919,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             wp = window_pane_tree_RB_NEXT(wp);
         }
     }
-    if strcmp(name, b"pane-colours\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"pane-colours\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
@@ -5091,10 +4930,14 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             wp = window_pane_tree_RB_NEXT(wp);
         }
     }
-    if strcmp(name, b"pane-border-status\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcmp(name, b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"pane-border-status\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
+        || strcmp(
+            name,
+            b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
         || strcmp(
             name,
             b"pane-scrollbars-position\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5114,8 +4957,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             w = windows_RB_NEXT(w);
         }
     }
-    if strcmp(name, b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
@@ -5123,15 +4968,14 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             wp = window_pane_tree_RB_NEXT(wp);
         }
     }
-    if strcmp(name, b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
         while !wp.is_null() {
-            style_set_scrollbar_style_from_option(
-                &raw mut (*wp).scrollbar_style,
-                (*wp).options,
-            );
+            style_set_scrollbar_style_from_option(&raw mut (*wp).scrollbar_style, (*wp).options);
             wp = window_pane_tree_RB_NEXT(wp);
         }
         w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
@@ -5140,18 +4984,24 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             w = windows_RB_NEXT(w);
         }
     }
-    if strcmp(name, b"codepoint-widths\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"codepoint-widths\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         utf8_update_width_cache();
     }
-    if strcmp(name, b"input-buffer-size\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"input-buffer-size\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         input_set_buffer_size(options_get_number(global_options, name) as size_t);
     }
-    if strcmp(name, b"history-limit\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        name,
+        b"history-limit\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
         while !s.is_null() {
@@ -5196,7 +5046,7 @@ pub unsafe extern "C" fn options_remove_or_default(
         cause,
     ) != 0 as ::core::ffi::c_int
     {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
 }

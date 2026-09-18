@@ -1,23 +1,22 @@
-use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::session::session;
+pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_geometry;
 pub use crate::mux::window::layout_type;
-pub use crate::terminal::style::style;
-pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::style::style;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -63,7 +62,7 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, INT_MAX, UINT_MAX,
+    INT_MAX, UINT_MAX, size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,12 +153,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -168,9 +165,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -313,61 +309,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -411,8 +358,6 @@ impl style_align {
     pub const STYLE_ALIGN_RIGHT: Self = Self(3);
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -460,9 +405,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -473,9 +417,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -554,8 +496,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -681,9 +621,7 @@ unsafe extern "C" fn layout_geometry_init(mut lg: *mut layout_geometry) {
     (*lg).yoff = INT_MAX;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_create_cell(
-    mut lcparent: *mut layout_cell,
-) -> *mut layout_cell {
+pub unsafe extern "C" fn layout_create_cell(mut lcparent: *mut layout_cell) -> *mut layout_cell {
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     lc = xcalloc(1 as size_t, ::core::mem::size_of::<layout_cell>()) as *mut layout_cell;
     (*lc).r#type = layout_type::LAYOUT_WINDOWPANE;
@@ -701,9 +639,7 @@ pub unsafe extern "C" fn layout_free_cell(
 ) {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcnext: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    if lc.is_null()
-        || only_nodes != 0 && (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0
-    {
+    if lc.is_null() || only_nodes != 0 && (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
         return;
     }
     match (*lc).r#type {
@@ -711,16 +647,11 @@ pub unsafe extern "C" fn layout_free_cell(
             lcchild = (*lc).cells.tqh_first as *mut layout_cell;
             while !lcchild.is_null() {
                 lcnext = (*lcchild).entry.tqe_next;
-                if only_nodes == 0
-                    || (*lcchild).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0
-                {
+                if only_nodes == 0 || (*lcchild).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0 {
                     if !(*lcchild).entry.tqe_next.is_null() {
-                        (*(*lcchild).entry.tqe_next).entry.tqe_prev = (*lcchild)
-                            .entry
-                            .tqe_prev;
+                        (*(*lcchild).entry.tqe_next).entry.tqe_prev = (*lcchild).entry.tqe_prev;
                     } else {
-                        (*lc).cells.tqh_last = (*lcchild).entry.tqe_prev
-                            as *mut *mut layout_cell;
+                        (*lc).cells.tqh_last = (*lcchild).entry.tqe_prev as *mut *mut layout_cell;
                     }
                     *(*lcchild).entry.tqe_prev = (*lcchild).entry.tqe_next;
                     layout_free_cell(lcchild, only_nodes);
@@ -730,9 +661,7 @@ pub unsafe extern "C" fn layout_free_cell(
         }
         layout_type::LAYOUT_WINDOWPANE => {
             if !(*lc).wp.is_null() && !(*(*lc).wp).layout_cell.is_null() {
-                (*(*(*lc).wp).layout_cell).parent = ::core::ptr::null_mut::<
-                    layout_cell,
-                >();
+                (*(*(*lc).wp).layout_cell).parent = ::core::ptr::null_mut::<layout_cell>();
                 (*(*lc).wp).layout_cell = ::core::ptr::null_mut::<layout_cell>();
             }
         }
@@ -747,9 +676,7 @@ pub unsafe extern "C" fn layout_print_cell(
     mut n: u_int,
 ) {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut r#type: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut r#type: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if lc.is_null() {
         return;
     }
@@ -804,11 +731,9 @@ pub unsafe extern "C" fn layout_search_by_border(
     lcchild = (*lc).cells.tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
         if x as ::core::ffi::c_int >= (*lcchild).g.xoff
-            && (x as ::core::ffi::c_int)
-                < (*lcchild).g.xoff + (*lcchild).g.sx as ::core::ffi::c_int
+            && (x as ::core::ffi::c_int) < (*lcchild).g.xoff + (*lcchild).g.sx as ::core::ffi::c_int
             && y as ::core::ffi::c_int >= (*lcchild).g.yoff
-            && (y as ::core::ffi::c_int)
-                < (*lcchild).g.yoff + (*lcchild).g.sy as ::core::ffi::c_int
+            && (y as ::core::ffi::c_int) < (*lcchild).g.yoff + (*lcchild).g.sy as ::core::ffi::c_int
         {
             return layout_search_by_border(lcchild, x, y);
         }
@@ -854,10 +779,7 @@ pub unsafe extern "C" fn layout_set_size(
     (*lc).g.yoff = yoff;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_make_leaf(
-    mut lc: *mut layout_cell,
-    mut wp: *mut window_pane,
-) {
+pub unsafe extern "C" fn layout_make_leaf(mut lc: *mut layout_cell, mut wp: *mut window_pane) {
     (*lc).r#type = layout_type::LAYOUT_WINDOWPANE;
     (*lc).cells.tqh_first = ::core::ptr::null_mut::<layout_cell>();
     (*lc).cells.tqh_last = &raw mut (*lc).cells.tqh_first;
@@ -865,10 +787,7 @@ pub unsafe extern "C" fn layout_make_leaf(
     (*lc).wp = wp;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_make_node(
-    mut lc: *mut layout_cell,
-    mut r#type: layout_type,
-) {
+pub unsafe extern "C" fn layout_make_node(mut lc: *mut layout_cell, mut r#type: layout_type) {
     if r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
         fatalx(b"bad layout type\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -881,11 +800,9 @@ pub unsafe extern "C" fn layout_make_node(
     (*lc).wp = ::core::ptr::null_mut::<window_pane>();
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_cell_is_tiled(
-    mut lc: *mut layout_cell,
-) -> ::core::ffi::c_int {
-    let mut is_leaf: ::core::ffi::c_int = ((*lc).r#type.0
-        == layout_type::LAYOUT_WINDOWPANE.0) as ::core::ffi::c_int;
+pub unsafe extern "C" fn layout_cell_is_tiled(mut lc: *mut layout_cell) -> ::core::ffi::c_int {
+    let mut is_leaf: ::core::ffi::c_int =
+        ((*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0) as ::core::ffi::c_int;
     let mut is_floating: ::core::ffi::c_int = (*lc).flags & LAYOUT_CELL_FLOATING;
     return (is_leaf != 0 && is_floating == 0) as ::core::ffi::c_int;
 }
@@ -899,18 +816,14 @@ pub unsafe extern "C" fn layout_cell_has_tiled_child(
     }
     lcchild = (*lc).cells.tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
-        if layout_cell_is_tiled(lcchild) != 0
-            || layout_cell_has_tiled_child(lcchild) != 0
-        {
+        if layout_cell_is_tiled(lcchild) != 0 || layout_cell_has_tiled_child(lcchild) != 0 {
             return 1 as ::core::ffi::c_int;
         }
         lcchild = (*lcchild).entry.tqe_next;
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_cell_is_first_tiled(
-    mut lc: *mut layout_cell,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn layout_cell_is_first_tiled(mut lc: *mut layout_cell) -> ::core::ffi::c_int {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcparent: *mut layout_cell = (*lc).parent;
     if lcparent.is_null() {
@@ -918,18 +831,14 @@ unsafe extern "C" fn layout_cell_is_first_tiled(
     }
     lcchild = (*lcparent).cells.tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
-        if layout_cell_is_tiled(lcchild) != 0
-            || layout_cell_has_tiled_child(lcchild) != 0
-        {
+        if layout_cell_is_tiled(lcchild) != 0 || layout_cell_has_tiled_child(lcchild) != 0 {
             break;
         }
         lcchild = (*lcchild).entry.tqe_next;
     }
     return (lcchild == lc) as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_cell_get_first_tiled(
-    mut lc: *mut layout_cell,
-) -> *mut layout_cell {
+unsafe extern "C" fn layout_cell_get_first_tiled(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcchild2: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     if layout_cell_is_tiled(lc) != 0 {
@@ -961,16 +870,13 @@ unsafe extern "C" fn layout_fix_offsets1(mut lc: *mut layout_cell) {
         xoff = (*lc).g.xoff;
         lcchild = (*lc).cells.tqh_first as *mut layout_cell;
         while !lcchild.is_null() {
-            if !(layout_cell_is_tiled(lcchild) == 0
-                && layout_cell_has_tiled_child(lcchild) == 0)
-            {
+            if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
                 (*lcchild).g.xoff = xoff;
                 (*lcchild).g.yoff = (*lc).g.yoff;
                 if (*lcchild).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0 {
                     layout_fix_offsets1(lcchild);
                 }
-                xoff = (xoff as u_int)
-                    .wrapping_add((*lcchild).g.sx.wrapping_add(1 as u_int))
+                xoff = (xoff as u_int).wrapping_add((*lcchild).g.sx.wrapping_add(1 as u_int))
                     as ::core::ffi::c_int;
             }
             lcchild = (*lcchild).entry.tqe_next;
@@ -979,16 +885,13 @@ unsafe extern "C" fn layout_fix_offsets1(mut lc: *mut layout_cell) {
         yoff = (*lc).g.yoff;
         lcchild = (*lc).cells.tqh_first as *mut layout_cell;
         while !lcchild.is_null() {
-            if !(layout_cell_is_tiled(lcchild) == 0
-                && layout_cell_has_tiled_child(lcchild) == 0)
-            {
+            if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
                 (*lcchild).g.xoff = (*lc).g.xoff;
                 (*lcchild).g.yoff = yoff;
                 if (*lcchild).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0 {
                     layout_fix_offsets1(lcchild);
                 }
-                yoff = (yoff as u_int)
-                    .wrapping_add((*lcchild).g.sy.wrapping_add(1 as u_int))
+                yoff = (yoff as u_int).wrapping_add((*lcchild).g.sy.wrapping_add(1 as u_int))
                     as ::core::ffi::c_int;
             }
             lcchild = (*lcchild).entry.tqe_next;
@@ -1005,24 +908,18 @@ pub unsafe extern "C" fn layout_fix_offsets(mut w: *mut window) {
     (*lc).g.yoff = 0 as ::core::ffi::c_int;
     layout_fix_offsets1(lc);
 }
-unsafe extern "C" fn layout_cell_is_last_tiled(
-    mut lc: *mut layout_cell,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn layout_cell_is_last_tiled(mut lc: *mut layout_cell) -> ::core::ffi::c_int {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcparent: *mut layout_cell = (*lc).parent;
     if lcparent.is_null() {
         return layout_cell_is_tiled(lc);
     }
-    lcchild = *(*((*lcparent).cells.tqh_last as *mut layout_cells)).tqh_last
-        as *mut layout_cell;
+    lcchild = *(*((*lcparent).cells.tqh_last as *mut layout_cells)).tqh_last as *mut layout_cell;
     while !lcchild.is_null() {
-        if layout_cell_is_tiled(lcchild) != 0
-            || layout_cell_has_tiled_child(lcchild) != 0
-        {
+        if layout_cell_is_tiled(lcchild) != 0 || layout_cell_has_tiled_child(lcchild) != 0 {
             break;
         }
-        lcchild = *(*((*lcchild).entry.tqe_prev as *mut layout_cells)).tqh_last
-            as *mut layout_cell;
+        lcchild = *(*((*lcchild).entry.tqe_prev as *mut layout_cells)).tqh_last as *mut layout_cell;
     }
     return (lcchild == lc) as ::core::ffi::c_int;
 }
@@ -1055,8 +952,7 @@ unsafe extern "C" fn layout_cell_is_bottom(
         if next.is_null() {
             return 0 as ::core::ffi::c_int;
         }
-        if (*next).r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0
-            && layout_cell_is_last_tiled(lc) == 0
+        if (*next).r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 && layout_cell_is_last_tiled(lc) == 0
         {
             return 0 as ::core::ffi::c_int;
         }
@@ -1079,10 +975,7 @@ pub unsafe extern "C" fn layout_add_horizontal_border(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_fix_panes(
-    mut w: *mut window,
-    mut skip: *mut window_pane,
-) {
+pub unsafe extern "C" fn layout_fix_panes(mut w: *mut window, mut skip: *mut window_pane) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut root: *mut layout_cell = (*w).layout_root;
@@ -1130,13 +1023,10 @@ pub unsafe extern "C" fn layout_fix_panes(
                 }
                 if (*w).sb_pos == PANE_SCROLLBARS_LEFT {
                     if sx as ::core::ffi::c_int - sb_w - sb_pad < PANE_MINIMUM {
-                        (*wp).xoff = (*wp).xoff + sx as ::core::ffi::c_int
-                            - PANE_MINIMUM;
+                        (*wp).xoff = (*wp).xoff + sx as ::core::ffi::c_int - PANE_MINIMUM;
                         sx = PANE_MINIMUM as u_int;
                     } else {
-                        sx = sx
-                            .wrapping_sub(sb_w as u_int)
-                            .wrapping_sub(sb_pad as u_int);
+                        sx = sx.wrapping_sub(sb_w as u_int).wrapping_sub(sb_pad as u_int);
                         (*wp).xoff = (*wp).xoff + sb_w + sb_pad;
                     }
                 } else if sx as ::core::ffi::c_int - sb_w - sb_pad < PANE_MINIMUM {
@@ -1147,7 +1037,9 @@ pub unsafe extern "C" fn layout_fix_panes(
                 (*wp).flags |= PANE_REDRAWSCROLLBAR;
             }
             window_pane_resize(wp, sx, sy);
-            if (*wp).xoff != old_xoff || (*wp).yoff != old_yoff || (*wp).sx != old_sx
+            if (*wp).xoff != old_xoff
+                || (*wp).yoff != old_yoff
+                || (*wp).sx != old_sx
                 || (*wp).sy != old_sy
             {
                 changed = 1 as ::core::ffi::c_int;
@@ -1233,9 +1125,7 @@ unsafe extern "C" fn layout_resize_check(
         minimum = UINT_MAX as u_int;
         lcchild = (*lc).cells.tqh_first as *mut layout_cell;
         while !lcchild.is_null() {
-            if !(layout_cell_is_tiled(lcchild) == 0
-                && layout_cell_has_tiled_child(lcchild) == 0)
-            {
+            if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
                 available = layout_resize_check(w, lcchild, r#type);
                 if available < minimum {
                     minimum = available;
@@ -1267,9 +1157,7 @@ pub unsafe extern "C" fn layout_resize_adjust(
     if (*lc).r#type.0 != r#type.0 {
         lcchild = (*lc).cells.tqh_first as *mut layout_cell;
         while !lcchild.is_null() {
-            if !(layout_cell_is_tiled(lcchild) == 0
-                && layout_cell_has_tiled_child(lcchild) == 0)
-            {
+            if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
                 layout_resize_adjust(w, lcchild, r#type, change);
             }
             lcchild = (*lcchild).entry.tqe_next;
@@ -1286,9 +1174,7 @@ pub unsafe extern "C" fn layout_resize_adjust(
             if change == 0 as ::core::ffi::c_int {
                 break;
             }
-            if !(layout_cell_is_tiled(lcchild) == 0
-                && layout_cell_has_tiled_child(lcchild) == 0)
-            {
+            if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
                 if change > 0 as ::core::ffi::c_int {
                     layout_resize_adjust(w, lcchild, r#type, 1 as ::core::ffi::c_int);
                     change -= 1;
@@ -1330,20 +1216,16 @@ unsafe extern "C" fn layout_cell_get_neighbour_dir(
         if direction != 0 {
             lcn = (*lcn).entry.tqe_next;
         } else {
-            lcn = *(*((*lcn).entry.tqe_prev as *mut layout_cells)).tqh_last
-                as *mut layout_cell;
+            lcn = *(*((*lcn).entry.tqe_prev as *mut layout_cells)).tqh_last as *mut layout_cell;
         }
-        if lcn.is_null() || layout_cell_is_tiled(lcn) != 0
-            || layout_cell_has_tiled_child(lcn) != 0
+        if lcn.is_null() || layout_cell_is_tiled(lcn) != 0 || layout_cell_has_tiled_child(lcn) != 0
         {
             return lcn;
         }
-    };
+    }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_cell_get_neighbour(
-    mut lc: *mut layout_cell,
-) -> *mut layout_cell {
+pub unsafe extern "C" fn layout_cell_get_neighbour(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut lcother: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcparent: *mut layout_cell = (*lc).parent;
     let mut direction: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -1355,10 +1237,7 @@ pub unsafe extern "C" fn layout_cell_get_neighbour(
     }
     lcother = layout_cell_get_neighbour_dir(lc, direction);
     if lcother.is_null() {
-        lcother = layout_cell_get_neighbour_dir(
-            lc,
-            (direction == 0) as ::core::ffi::c_int,
-        );
+        lcother = layout_cell_get_neighbour_dir(lc, (direction == 0) as ::core::ffi::c_int);
     }
     return lcother;
 }
@@ -1427,8 +1306,8 @@ pub unsafe extern "C" fn layout_destroy_cell(
             if !(*lc).entry.tqe_next.is_null() {
                 (*(*lc).entry.tqe_next).entry.tqe_prev = &raw mut (*lc).entry.tqe_next;
             } else {
-                (*(*lc).parent).cells.tqh_last = &raw mut (*lc).entry.tqe_next
-                    as *mut *mut layout_cell;
+                (*(*lc).parent).cells.tqh_last =
+                    &raw mut (*lc).entry.tqe_next as *mut *mut layout_cell;
             }
             (*lc).entry.tqe_prev = (*lcparent).entry.tqe_prev;
             *(*lc).entry.tqe_prev = lc;
@@ -1439,8 +1318,8 @@ pub unsafe extern "C" fn layout_destroy_cell(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn layout_init(mut w: *mut window, mut wp: *mut window_pane) {
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    (*w).layout_root = layout_create_cell(::core::ptr::null_mut::<layout_cell>())
-        as *mut layout_cell;
+    (*w).layout_root =
+        layout_create_cell(::core::ptr::null_mut::<layout_cell>()) as *mut layout_cell;
     lc = (*w).layout_root as *mut layout_cell;
     layout_set_size(
         lc,
@@ -1453,17 +1332,10 @@ pub unsafe extern "C" fn layout_init(mut w: *mut window, mut wp: *mut window_pan
     layout_fix_panes(w, ::core::ptr::null_mut::<window_pane>());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_free(
-    mut w: *mut window,
-    mut only_nodes: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn layout_free(mut w: *mut window, mut only_nodes: ::core::ffi::c_int) {
     layout_free_cell((*w).layout_root, only_nodes);
 }
-unsafe extern "C" fn layout_clamp_floating_panes(
-    mut w: *mut window,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn layout_clamp_floating_panes(mut w: *mut window, mut sx: u_int, mut sy: u_int) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut pad: u_int = 0;
@@ -1508,20 +1380,28 @@ unsafe extern "C" fn layout_clamp_floating_panes(
             if csx != (*lc).g.sx || csy != (*lc).g.sy {
                 layout_set_size(lc, csx, csy, (*lc).g.xoff, (*lc).g.yoff);
             }
-            if ((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx).wrapping_add(pad) > sx {
+            if ((*lc).g.xoff as u_int)
+                .wrapping_add((*lc).g.sx)
+                .wrapping_add(pad)
+                > sx
+            {
                 if (*lc).g.sx.wrapping_add((2 as u_int).wrapping_mul(pad)) >= sx {
                     (*lc).g.xoff = pad as ::core::ffi::c_int;
                 } else {
-                    (*lc).g.xoff = sx.wrapping_sub((*lc).g.sx).wrapping_sub(pad)
-                        as ::core::ffi::c_int;
+                    (*lc).g.xoff =
+                        sx.wrapping_sub((*lc).g.sx).wrapping_sub(pad) as ::core::ffi::c_int;
                 }
             }
-            if ((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy).wrapping_add(pad) > sy {
+            if ((*lc).g.yoff as u_int)
+                .wrapping_add((*lc).g.sy)
+                .wrapping_add(pad)
+                > sy
+            {
                 if (*lc).g.sy.wrapping_add((2 as u_int).wrapping_mul(pad)) >= sy {
                     (*lc).g.yoff = pad as ::core::ffi::c_int;
                 } else {
-                    (*lc).g.yoff = sy.wrapping_sub((*lc).g.sy).wrapping_sub(pad)
-                        as ::core::ffi::c_int;
+                    (*lc).g.yoff =
+                        sy.wrapping_sub((*lc).g.sy).wrapping_sub(pad) as ::core::ffi::c_int;
                 }
             }
         }
@@ -1529,26 +1409,20 @@ unsafe extern "C" fn layout_clamp_floating_panes(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_resize(
-    mut w: *mut window,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+pub unsafe extern "C" fn layout_resize(mut w: *mut window, mut sx: u_int, mut sy: u_int) {
     let mut lc: *mut layout_cell = (*w).layout_root;
     let mut xlimit: ::core::ffi::c_int = 0;
     let mut ylimit: ::core::ffi::c_int = 0;
     let mut xchange: ::core::ffi::c_int = 0;
     let mut ychange: ::core::ffi::c_int = 0;
-    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0
-        && (*lc).flags & LAYOUT_CELL_FLOATING != 0
+    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 && (*lc).flags & LAYOUT_CELL_FLOATING != 0
     {
         layout_clamp_floating_panes(w, sx, sy);
         layout_fix_panes(w, ::core::ptr::null_mut::<window_pane>());
         return;
     }
     xchange = sx.wrapping_sub((*lc).g.sx) as ::core::ffi::c_int;
-    xlimit = layout_resize_check(w, lc, layout_type::LAYOUT_LEFTRIGHT)
-        as ::core::ffi::c_int;
+    xlimit = layout_resize_check(w, lc, layout_type::LAYOUT_LEFTRIGHT) as ::core::ffi::c_int;
     if xchange < 0 as ::core::ffi::c_int && xchange < -xlimit {
         xchange = -xlimit;
     }
@@ -1563,8 +1437,7 @@ pub unsafe extern "C" fn layout_resize(
         layout_resize_adjust(w, lc, layout_type::LAYOUT_LEFTRIGHT, xchange);
     }
     ychange = sy.wrapping_sub((*lc).g.sy) as ::core::ffi::c_int;
-    ylimit = layout_resize_check(w, lc, layout_type::LAYOUT_TOPBOTTOM)
-        as ::core::ffi::c_int;
+    ylimit = layout_resize_check(w, lc, layout_type::LAYOUT_TOPBOTTOM) as ::core::ffi::c_int;
     if ychange < 0 as ::core::ffi::c_int && ychange < -ylimit {
         ychange = -ylimit;
     }
@@ -1622,9 +1495,7 @@ pub unsafe extern "C" fn layout_resize_floating_pane_to(
 ) -> ::core::ffi::c_int {
     let mut lc: *mut layout_cell = (*wp).layout_cell;
     if !(*lc).flags & LAYOUT_CELL_FLOATING != 0 {
-        *cause = xstrdup(
-            b"pane is not floating\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"pane is not floating\0".as_ptr() as *const ::core::ffi::c_char);
         return -1 as ::core::ffi::c_int;
     }
     if window_pane_get_pane_lines(wp).0 != pane_lines::PANE_LINES_NONE.0
@@ -1633,9 +1504,7 @@ pub unsafe extern "C" fn layout_resize_floating_pane_to(
         size = size.wrapping_sub(2 as u_int);
     }
     if size < PANE_MINIMUM as u_int || size > PANE_MAXIMUM as u_int {
-        *cause = xstrdup(
-            b"size is too big or too small\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"size is too big or too small\0".as_ptr() as *const ::core::ffi::c_char);
         return -1 as ::core::ffi::c_int;
     }
     if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
@@ -1663,9 +1532,7 @@ pub unsafe extern "C" fn layout_resize_floating_pane(
     let mut lc: *mut layout_cell = (*wp).layout_cell;
     let mut size: u_int = 0;
     if !(*lc).flags & LAYOUT_CELL_FLOATING != 0 {
-        *cause = xstrdup(
-            b"pane is not floating\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"pane is not floating\0".as_ptr() as *const ::core::ffi::c_char);
         return -1 as ::core::ffi::c_int;
     }
     if change == 0 as ::core::ffi::c_int {
@@ -1674,10 +1541,8 @@ pub unsafe extern "C" fn layout_resize_floating_pane(
     if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
         size = (*lc).g.sy.wrapping_add(change as u_int);
         if size < PANE_MINIMUM as u_int || size > PANE_MAXIMUM as u_int {
-            *cause = xstrdup(
-                b"change is too big or too small\0".as_ptr()
-                    as *const ::core::ffi::c_char,
-            );
+            *cause =
+                xstrdup(b"change is too big or too small\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         (*lc).g.sy = size;
@@ -1687,10 +1552,8 @@ pub unsafe extern "C" fn layout_resize_floating_pane(
     } else {
         size = (*lc).g.sx.wrapping_add(change as u_int);
         if size < PANE_MINIMUM as u_int || size > PANE_MAXIMUM as u_int {
-            *cause = xstrdup(
-                b"change is too big or too small\0".as_ptr()
-                    as *const ::core::ffi::c_char,
-            );
+            *cause =
+                xstrdup(b"change is too big or too small\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         (*lc).g.sx = size;
@@ -1792,7 +1655,12 @@ unsafe extern "C" fn layout_resize_pane_grow(
         size = needed as u_int;
     }
     layout_resize_adjust(w, lcadd, r#type, size as ::core::ffi::c_int);
-    layout_resize_adjust(w, lcremove, r#type, size.wrapping_neg() as ::core::ffi::c_int);
+    layout_resize_adjust(
+        w,
+        lcremove,
+        r#type,
+        size.wrapping_neg() as ::core::ffi::c_int,
+    );
     return size as ::core::ffi::c_int;
 }
 unsafe extern "C" fn layout_resize_pane_shrink(
@@ -1826,7 +1694,12 @@ unsafe extern "C" fn layout_resize_pane_shrink(
         size = -needed as u_int;
     }
     layout_resize_adjust(w, lcadd, r#type, size as ::core::ffi::c_int);
-    layout_resize_adjust(w, lcremove, r#type, size.wrapping_neg() as ::core::ffi::c_int);
+    layout_resize_adjust(
+        w,
+        lcremove,
+        r#type,
+        size.wrapping_neg() as ::core::ffi::c_int,
+    );
     return size as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -1935,9 +1808,7 @@ unsafe extern "C" fn layout_set_size_check(
                 }
                 available = available.wrapping_sub(new_size.wrapping_add(1 as u_int));
             }
-            if layout_set_size_check(w, lcchild, r#type, new_size as ::core::ffi::c_int)
-                == 0
-            {
+            if layout_set_size_check(w, lcchild, r#type, new_size as ::core::ffi::c_int) == 0 {
                 return 0 as ::core::ffi::c_int;
             }
             idx = idx.wrapping_add(1);
@@ -1956,10 +1827,7 @@ unsafe extern "C" fn layout_set_size_check(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_resize_child_cells(
-    mut w: *mut window,
-    mut lc: *mut layout_cell,
-) {
+unsafe extern "C" fn layout_resize_child_cells(mut w: *mut window, mut lc: *mut layout_cell) {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut prev: u_int = 0;
     let mut available: u_int = 0;
@@ -1972,9 +1840,7 @@ unsafe extern "C" fn layout_resize_child_cells(
     prev = 0 as u_int;
     lcchild = (*lc).cells.tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
-        if !(layout_cell_is_tiled(lcchild) == 0
-            && layout_cell_has_tiled_child(lcchild) == 0)
-        {
+        if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
             count = count.wrapping_add(1);
             if (*lc).r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
                 prev = prev.wrapping_add((*lcchild).g.sx);
@@ -1994,9 +1860,7 @@ unsafe extern "C" fn layout_resize_child_cells(
     idx = 0 as u_int;
     lcchild = (*lc).cells.tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
-        if !(layout_cell_is_tiled(lcchild) == 0
-            && layout_cell_has_tiled_child(lcchild) == 0)
-        {
+        if !(layout_cell_is_tiled(lcchild) == 0 && layout_cell_has_tiled_child(lcchild) == 0) {
             if (*lc).r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
                 (*lcchild).g.sx = (*lc).g.sx;
                 (*lcchild).g.xoff = (*lc).g.xoff;
@@ -2010,8 +1874,7 @@ unsafe extern "C" fn layout_resize_child_cells(
                     count.wrapping_sub(idx),
                     available,
                 );
-                available = available
-                    .wrapping_sub((*lcchild).g.sx.wrapping_add(1 as u_int));
+                available = available.wrapping_sub((*lcchild).g.sx.wrapping_add(1 as u_int));
             }
             if (*lc).r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
                 (*lcchild).g.sy = (*lc).g.sy;
@@ -2026,8 +1889,7 @@ unsafe extern "C" fn layout_resize_child_cells(
                     count.wrapping_sub(idx),
                     available,
                 );
-                available = available
-                    .wrapping_sub((*lcchild).g.sy.wrapping_add(1 as u_int));
+                available = available.wrapping_sub((*lcchild).g.sy.wrapping_add(1 as u_int));
             }
             layout_resize_child_cells(w, lcchild);
             idx = idx.wrapping_add(1);
@@ -2050,12 +1912,10 @@ pub unsafe extern "C" fn layout_replace_with_node(
     } else {
         (*lcparent).entry.tqe_next = (*lc).entry.tqe_next;
         if !(*lcparent).entry.tqe_next.is_null() {
-            (*(*lcparent).entry.tqe_next).entry.tqe_prev = &raw mut (*lcparent)
-                .entry
-                .tqe_next;
+            (*(*lcparent).entry.tqe_next).entry.tqe_prev = &raw mut (*lcparent).entry.tqe_next;
         } else {
-            (*(*lc).parent).cells.tqh_last = &raw mut (*lcparent).entry.tqe_next
-                as *mut *mut layout_cell;
+            (*(*lc).parent).cells.tqh_last =
+                &raw mut (*lcparent).entry.tqe_next as *mut *mut layout_cell;
         }
         (*lcparent).entry.tqe_prev = (*lc).entry.tqe_prev;
         *(*lcparent).entry.tqe_prev = lcparent;
@@ -2065,8 +1925,7 @@ pub unsafe extern "C" fn layout_replace_with_node(
     if !(*lc).entry.tqe_next.is_null() {
         (*(*lcparent).cells.tqh_first).entry.tqe_prev = &raw mut (*lc).entry.tqe_next;
     } else {
-        (*lcparent).cells.tqh_last = &raw mut (*lc).entry.tqe_next
-            as *mut *mut layout_cell;
+        (*lcparent).cells.tqh_last = &raw mut (*lc).entry.tqe_next as *mut *mut layout_cell;
     }
     (*lcparent).cells.tqh_first = lc as *mut layout_cell;
     (*lc).entry.tqe_prev = &raw mut (*lcparent).cells.tqh_first as *mut *mut layout_cell;
@@ -2085,19 +1944,18 @@ pub unsafe extern "C" fn layout_split_check_space(
     let mut sy: u_int = (*lc).g.sy;
     let mut status: ::core::ffi::c_int = 0;
     if (*lc).flags & LAYOUT_CELL_FLOATING != 0 {
-        fatalx(
-            b"floating cells cannot be split\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        fatalx(b"floating cells cannot be split\0".as_ptr() as *const ::core::ffi::c_char);
     }
     status = window_get_pane_status((*wp).window);
     match r#type {
         layout_type::LAYOUT_LEFTRIGHT => {
             if (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS {
-                minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int + (*sb_style).width
+                minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int
+                    + (*sb_style).width
                     + (*sb_style).pad) as u_int;
             } else {
-                minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int
-                    + 1 as ::core::ffi::c_int) as u_int;
+                minimum =
+                    (PANE_MINIMUM * 2 as ::core::ffi::c_int + 1 as ::core::ffi::c_int) as u_int;
             }
             if sx < minimum {
                 return 0 as ::core::ffi::c_int;
@@ -2105,11 +1963,11 @@ pub unsafe extern "C" fn layout_split_check_space(
         }
         layout_type::LAYOUT_TOPBOTTOM => {
             if layout_add_horizontal_border(root, lc, status) != 0 {
-                minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int
-                    + 2 as ::core::ffi::c_int) as u_int;
+                minimum =
+                    (PANE_MINIMUM * 2 as ::core::ffi::c_int + 2 as ::core::ffi::c_int) as u_int;
             } else {
-                minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int
-                    + 1 as ::core::ffi::c_int) as u_int;
+                minimum =
+                    (PANE_MINIMUM * 2 as ::core::ffi::c_int + 1 as ::core::ffi::c_int) as u_int;
             }
             if sy < minimum {
                 return 0 as ::core::ffi::c_int;
@@ -2211,12 +2069,7 @@ pub unsafe extern "C" fn layout_split_pane(
         new_size = size1;
     }
     if full_size != 0
-        && layout_set_size_check(
-            (*wp).window,
-            lc,
-            r#type,
-            new_size as ::core::ffi::c_int,
-        ) == 0
+        && layout_set_size_check((*wp).window, lc, r#type, new_size as ::core::ffi::c_int) == 0
     {
         return ::core::ptr::null_mut::<layout_cell>();
     }
@@ -2231,12 +2084,10 @@ pub unsafe extern "C" fn layout_split_pane(
         } else {
             (*lcnew).entry.tqe_next = (*lc).entry.tqe_next;
             if !(*lcnew).entry.tqe_next.is_null() {
-                (*(*lcnew).entry.tqe_next).entry.tqe_prev = &raw mut (*lcnew)
-                    .entry
-                    .tqe_next;
+                (*(*lcnew).entry.tqe_next).entry.tqe_prev = &raw mut (*lcnew).entry.tqe_next;
             } else {
-                (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-                    as *mut *mut layout_cell;
+                (*lcparent).cells.tqh_last =
+                    &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
             }
             (*lc).entry.tqe_next = lcnew;
             (*lcnew).entry.tqe_prev = &raw mut (*lc).entry.tqe_next;
@@ -2253,8 +2104,7 @@ pub unsafe extern "C" fn layout_split_pane(
         }
         resize_first = 1 as u_int;
         lcnew = layout_create_cell(lc);
-        size = saved_size.wrapping_sub(1 as u_int).wrapping_sub(new_size)
-            as ::core::ffi::c_int;
+        size = saved_size.wrapping_sub(1 as u_int).wrapping_sub(new_size) as ::core::ffi::c_int;
         if (*lc).r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
             layout_set_size(
                 lcnew,
@@ -2275,22 +2125,17 @@ pub unsafe extern "C" fn layout_split_pane(
         if flags & SPAWN_BEFORE != 0 {
             (*lcnew).entry.tqe_next = (*lc).cells.tqh_first as *mut layout_cell;
             if !(*lcnew).entry.tqe_next.is_null() {
-                (*(*lc).cells.tqh_first).entry.tqe_prev = &raw mut (*lcnew)
-                    .entry
-                    .tqe_next;
+                (*(*lc).cells.tqh_first).entry.tqe_prev = &raw mut (*lcnew).entry.tqe_next;
             } else {
-                (*lc).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-                    as *mut *mut layout_cell;
+                (*lc).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
             }
             (*lc).cells.tqh_first = lcnew as *mut layout_cell;
-            (*lcnew).entry.tqe_prev = &raw mut (*lc).cells.tqh_first
-                as *mut *mut layout_cell;
+            (*lcnew).entry.tqe_prev = &raw mut (*lc).cells.tqh_first as *mut *mut layout_cell;
         } else {
             (*lcnew).entry.tqe_next = ::core::ptr::null_mut::<layout_cell>();
             (*lcnew).entry.tqe_prev = (*lc).cells.tqh_last as *mut *mut layout_cell;
             *(*lc).cells.tqh_last = lcnew as *mut layout_cell;
-            (*lc).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-                as *mut *mut layout_cell;
+            (*lc).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
         }
     } else {
         lcparent = layout_replace_with_node((*wp).window, lc, r#type);
@@ -2298,23 +2143,18 @@ pub unsafe extern "C" fn layout_split_pane(
         if flags & SPAWN_BEFORE != 0 {
             (*lcnew).entry.tqe_next = (*lcparent).cells.tqh_first as *mut layout_cell;
             if !(*lcnew).entry.tqe_next.is_null() {
-                (*(*lcparent).cells.tqh_first).entry.tqe_prev = &raw mut (*lcnew)
-                    .entry
-                    .tqe_next;
+                (*(*lcparent).cells.tqh_first).entry.tqe_prev = &raw mut (*lcnew).entry.tqe_next;
             } else {
-                (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-                    as *mut *mut layout_cell;
+                (*lcparent).cells.tqh_last =
+                    &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
             }
             (*lcparent).cells.tqh_first = lcnew as *mut layout_cell;
-            (*lcnew).entry.tqe_prev = &raw mut (*lcparent).cells.tqh_first
-                as *mut *mut layout_cell;
+            (*lcnew).entry.tqe_prev = &raw mut (*lcparent).cells.tqh_first as *mut *mut layout_cell;
         } else {
             (*lcnew).entry.tqe_next = ::core::ptr::null_mut::<layout_cell>();
-            (*lcnew).entry.tqe_prev = (*lcparent).cells.tqh_last
-                as *mut *mut layout_cell;
+            (*lcnew).entry.tqe_prev = (*lcparent).cells.tqh_last as *mut *mut layout_cell;
             *(*lcparent).cells.tqh_last = lcnew as *mut layout_cell;
-            (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-                as *mut *mut layout_cell;
+            (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
         }
     }
     if flags & SPAWN_BEFORE != 0 {
@@ -2336,8 +2176,7 @@ pub unsafe extern "C" fn layout_split_pane(
             lc2,
             size2,
             sy,
-            xoff.wrapping_add((*lc1).g.sx).wrapping_add(1 as u_int)
-                as ::core::ffi::c_int,
+            xoff.wrapping_add((*lc1).g.sx).wrapping_add(1 as u_int) as ::core::ffi::c_int,
             yoff as ::core::ffi::c_int,
         );
     } else if resize_first == 0 && r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
@@ -2389,8 +2228,7 @@ pub unsafe extern "C" fn layout_floating_pane(
     if !(*lcnew).entry.tqe_next.is_null() {
         (*(*lcnew).entry.tqe_next).entry.tqe_prev = &raw mut (*lcnew).entry.tqe_next;
     } else {
-        (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next
-            as *mut *mut layout_cell;
+        (*lcparent).cells.tqh_last = &raw mut (*lcnew).entry.tqe_next as *mut *mut layout_cell;
     }
     (*lc).entry.tqe_next = lcnew;
     (*lcnew).entry.tqe_prev = &raw mut (*lc).entry.tqe_next;
@@ -2451,12 +2289,14 @@ pub unsafe extern "C" fn layout_spread_cell(
             size = (*parent).g.sy;
         }
     } else {
-        return 0 as ::core::ffi::c_int
+        return 0 as ::core::ffi::c_int;
     }
     if size < number.wrapping_sub(1 as u_int) {
         return 0 as ::core::ffi::c_int;
     }
-    each = size.wrapping_sub(number.wrapping_sub(1 as u_int)).wrapping_div(number);
+    each = size
+        .wrapping_sub(number.wrapping_sub(1 as u_int))
+        .wrapping_div(number);
     if each == 0 as u_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -2517,7 +2357,7 @@ pub unsafe extern "C" fn layout_spread_out(mut wp: *mut window_pane) {
                 break;
             }
         }
-    };
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn layout_get_tiled_cell(
@@ -2532,13 +2372,9 @@ pub unsafe extern "C" fn layout_get_tiled_cell(
     let mut r#type: layout_type = layout_type::LAYOUT_TOPBOTTOM;
     let mut curval: u_int = 0;
     let mut size: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if window_pane_is_floating(wp) != 0 {
-        *cause = xstrdup(
-            b"can't split a floating pane\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"can't split a floating pane\0".as_ptr() as *const ::core::ffi::c_char);
         return ::core::ptr::null_mut::<layout_cell>();
     }
     if flags & SPAWN_HORIZONTAL != 0 {
@@ -2577,8 +2413,9 @@ pub unsafe extern "C" fn layout_get_tiled_cell(
             &raw mut error,
         ) as ::core::ffi::c_int;
         if error.is_null() {
-            size = curval.wrapping_mul(size as u_int).wrapping_div(100 as u_int)
-                as ::core::ffi::c_int;
+            size = curval
+                .wrapping_mul(size as u_int)
+                .wrapping_div(100 as u_int) as ::core::ffi::c_int;
         }
     }
     if !error.is_null() {
@@ -2597,9 +2434,7 @@ pub unsafe extern "C" fn layout_get_tiled_cell(
     }
     lc = layout_split_pane(wp, r#type, size, flags);
     if lc.is_null() {
-        *cause = xstrdup(
-            b"no space for a new pane\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"no space for a new pane\0".as_ptr() as *const ::core::ffi::c_char);
     }
     return lc;
 }
@@ -2631,12 +2466,20 @@ pub unsafe extern "C" fn layout_get_floating_cell(
     } else if layout_floating_args_parse(item, args, lines, w, &raw mut fg, cause)
         != 0 as ::core::ffi::c_int
     {
-        return ::core::ptr::null_mut::<layout_cell>()
+        return ::core::ptr::null_mut::<layout_cell>();
     }
     if flags & SPAWN_FLOATOVERZOOM != 0 {
-        window_push_zoom((*wp).window, 0 as ::core::ffi::c_int, 1 as ::core::ffi::c_int);
+        window_push_zoom(
+            (*wp).window,
+            0 as ::core::ffi::c_int,
+            1 as ::core::ffi::c_int,
+        );
     } else if window_active_pane_is_over_zoom(w) != 0 {
-        window_push_zoom((*wp).window, 0 as ::core::ffi::c_int, 1 as ::core::ffi::c_int);
+        window_push_zoom(
+            (*wp).window,
+            0 as ::core::ffi::c_int,
+            1 as ::core::ffi::c_int,
+        );
     } else {
         window_push_zoom((*wp).window, 1 as ::core::ffi::c_int, flags & SPAWN_ZOOM);
     }
@@ -2656,13 +2499,17 @@ pub unsafe extern "C" fn layout_floating_args_parse(
     let mut sy: ::core::ffi::c_int = 0;
     let mut ox: ::core::ffi::c_int = 0;
     let mut oy: ::core::ffi::c_int = 0;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    sx = (if (*lg).sx == UINT_MAX { (*w).sx.wrapping_div(2 as u_int) } else { (*lg).sx })
-        as ::core::ffi::c_int;
-    sy = (if (*lg).sy == UINT_MAX { (*w).sy.wrapping_div(4 as u_int) } else { (*lg).sy })
-        as ::core::ffi::c_int;
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    sx = (if (*lg).sx == UINT_MAX {
+        (*w).sx.wrapping_div(2 as u_int)
+    } else {
+        (*lg).sx
+    }) as ::core::ffi::c_int;
+    sy = (if (*lg).sy == UINT_MAX {
+        (*w).sy.wrapping_div(4 as u_int)
+    } else {
+        (*lg).sy
+    }) as ::core::ffi::c_int;
     ox = (*lg).xoff;
     oy = (*lg).yoff;
     if args_has(args, 'x' as u_char) != 0 {
@@ -2817,11 +2664,9 @@ pub unsafe extern "C" fn layout_split_floating_cell(
         yoff: 0,
     };
     let mut tborder: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-    let mut bborder: ::core::ffi::c_int = (*w).sy.wrapping_sub(1 as u_int)
-        as ::core::ffi::c_int;
+    let mut bborder: ::core::ffi::c_int = (*w).sy.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
     let mut lborder: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-    let mut rborder: ::core::ffi::c_int = (*w).sx.wrapping_sub(3 as u_int)
-        as ::core::ffi::c_int;
+    let mut rborder: ::core::ffi::c_int = (*w).sx.wrapping_sub(3 as u_int) as ::core::ffi::c_int;
     let mut border: ::core::ffi::c_int = if lines.0 != pane_lines::PANE_LINES_NONE.0 {
         1 as ::core::ffi::c_int
     } else {
@@ -2853,26 +2698,26 @@ pub unsafe extern "C" fn layout_split_floating_cell(
     );
     if flags & SPAWN_HORIZONTAL != 0 {
         if flags & SPAWN_BEFORE != 0 {
-            new.xoff = (new.xoff as u_int)
-                .wrapping_sub(
-                    old.sx.wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
-                ) as ::core::ffi::c_int;
+            new.xoff = (new.xoff as u_int).wrapping_sub(
+                old.sx
+                    .wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
+            ) as ::core::ffi::c_int;
         } else {
-            new.xoff = (new.xoff as u_int)
-                .wrapping_add(
-                    old.sx.wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
-                ) as ::core::ffi::c_int;
+            new.xoff = (new.xoff as u_int).wrapping_add(
+                old.sx
+                    .wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
+            ) as ::core::ffi::c_int;
         }
     } else if flags & SPAWN_BEFORE != 0 {
-        new.yoff = (new.yoff as u_int)
-            .wrapping_sub(
-                old.sy.wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
-            ) as ::core::ffi::c_int;
+        new.yoff = (new.yoff as u_int).wrapping_sub(
+            old.sy
+                .wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
+        ) as ::core::ffi::c_int;
     } else {
-        new.yoff = (new.yoff as u_int)
-            .wrapping_add(
-                old.sy.wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
-            ) as ::core::ffi::c_int;
+        new.yoff = (new.yoff as u_int).wrapping_add(
+            old.sy
+                .wrapping_add((2 as ::core::ffi::c_int * border) as u_int),
+        ) as ::core::ffi::c_int;
     }
     if lborder > new.xoff - border {
         space = (old.xoff as u_int)
@@ -2892,8 +2737,7 @@ pub unsafe extern "C" fn layout_split_floating_cell(
             old.sx = old.sx.wrapping_sub(1 as u_int);
         }
     } else if rborder < new.xoff + new.sx as ::core::ffi::c_int + border {
-        space = rborder - old.xoff - 3 as ::core::ffi::c_int * border
-            + 1 as ::core::ffi::c_int;
+        space = rborder - old.xoff - 3 as ::core::ffi::c_int * border + 1 as ::core::ffi::c_int;
         size = space / 2 as ::core::ffi::c_int;
         new.sx = size as u_int;
         old.sx = size as u_int;
@@ -2923,8 +2767,7 @@ pub unsafe extern "C" fn layout_split_floating_cell(
             old.sy = old.sy.wrapping_sub(1 as u_int);
         }
     } else if bborder < new.yoff + new.sy as ::core::ffi::c_int + border {
-        space = bborder - old.yoff - 3 as ::core::ffi::c_int * border
-            + 1 as ::core::ffi::c_int;
+        space = bborder - old.yoff - 3 as ::core::ffi::c_int * border + 1 as ::core::ffi::c_int;
         size = space / 2 as ::core::ffi::c_int;
         new.sy = size as u_int;
         old.sy = size as u_int;
@@ -2942,8 +2785,7 @@ pub unsafe extern "C" fn layout_split_floating_cell(
             new.sy = (bborder - tborder - 2 as ::core::ffi::c_int * border) as u_int;
             if flags & SPAWN_BEFORE != 0 {
                 new.xoff = lborder + border;
-                new.sx = (old.xoff - new.xoff - 2 as ::core::ffi::c_int * border)
-                    as u_int;
+                new.sx = (old.xoff - new.xoff - 2 as ::core::ffi::c_int * border) as u_int;
             } else {
                 new.sx = (rborder - new.xoff - border) as u_int;
             }
@@ -2952,19 +2794,18 @@ pub unsafe extern "C" fn layout_split_floating_cell(
             new.sx = (rborder - lborder - 2 as ::core::ffi::c_int * border) as u_int;
             if flags & SPAWN_BEFORE != 0 {
                 new.yoff = tborder + border;
-                new.sy = (old.yoff - new.yoff - 2 as ::core::ffi::c_int * border)
-                    as u_int;
+                new.sy = (old.yoff - new.yoff - 2 as ::core::ffi::c_int * border) as u_int;
             } else {
                 new.sy = (bborder - new.yoff - border) as u_int;
             }
         }
     }
-    if new.sx < PANE_MINIMUM as u_int || new.sy < PANE_MINIMUM as u_int
-        || old.sx < PANE_MINIMUM as u_int || old.sy < PANE_MINIMUM as u_int
+    if new.sx < PANE_MINIMUM as u_int
+        || new.sy < PANE_MINIMUM as u_int
+        || old.sx < PANE_MINIMUM as u_int
+        || old.sy < PANE_MINIMUM as u_int
     {
-        *cause = xstrdup(
-            b"no space for a new pane\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"no space for a new pane\0".as_ptr() as *const ::core::ffi::c_char);
         return -1 as ::core::ffi::c_int;
     }
     layout_set_size(lc, old.sx, old.sy, old.xoff, old.yoff);
@@ -3028,10 +2869,7 @@ pub unsafe extern "C" fn layout_insert_tile(
     let mut size2: u_int = 0;
     let mut saved_size: u_int = 0;
     if lc.is_null() {
-        fatalx(
-            b"layout cell cannot be null when tiling\0".as_ptr()
-                as *const ::core::ffi::c_char,
-        );
+        fatalx(b"layout cell cannot be null when tiling\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if layout_cell_is_tiled(lc) != 0 {
         return -1 as ::core::ffi::c_int;

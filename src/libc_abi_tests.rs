@@ -1,11 +1,10 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
 use crate::platform::libc_bindings::{
-    __sighandler_t, bitstr_t, cc_t, cmsghdr, gid_t, glob_t, group, in6_addr, in_addr,
-    intptr_t, iovec, msghdr, passwd, pollfd, regex_t, regmatch_t, sigaction, siginfo_t,
+    __sighandler_t, FILE, S_IFCHR, S_IFREG, bitstr_t, cc_t, cmsghdr, gid_t, glob_t, group, in_addr,
+    in6_addr, intptr_t, iovec, msghdr, passwd, pollfd, regex_t, regmatch_t, sigaction, siginfo_t,
     sigset_t, size_t, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage, sockaddr_un,
-    socklen_t, speed_t, stat, tcflag_t, timespec, timeval, tm, ucred, uid_t, utsname,
-    winsize, FILE, S_IFCHR, S_IFREG,
+    socklen_t, speed_t, stat, tcflag_t, timespec, timeval, tm, ucred, uid_t, utsname, winsize,
 };
 use std::fmt::Write as _;
 use std::fs;
@@ -62,9 +61,9 @@ fn run_bounded(mut command: Command, description: &str) -> Output {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .unwrap_or_else(|error| panic!("failed to collect {description} output: {error}"));
+                return child.wait_with_output().unwrap_or_else(|error| {
+                    panic!("failed to collect {description} output: {error}")
+                });
             }
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
             Ok(None) => break,
@@ -130,7 +129,7 @@ fn rust_abi() -> String {
     abi_line!(
         output,
         "termios",
-            crate::platform::libc_bindings::termios,
+        crate::platform::libc_bindings::termios,
         c_iflag,
         c_oflag,
         c_cflag,
@@ -140,24 +139,12 @@ fn rust_abi() -> String {
         c2rust_unnamed,
         c2rust_unnamed_0,
     );
-    abi_line!(output, "winsize", winsize, ws_row, ws_col, ws_xpixel, ws_ypixel);
     abi_line!(
-        output,
-        "stat",
-        stat,
-        st_dev,
-        st_ino,
-        st_nlink,
-        st_mode,
-        st_uid,
-        st_gid,
-        st_rdev,
-        st_size,
-        st_blksize,
-        st_blocks,
-        st_atim,
-        st_mtim,
-        st_ctim,
+        output, "winsize", winsize, ws_row, ws_col, ws_xpixel, ws_ypixel
+    );
+    abi_line!(
+        output, "stat", stat, st_dev, st_ino, st_nlink, st_mode, st_uid, st_gid, st_rdev, st_size,
+        st_blksize, st_blocks, st_atim, st_mtim, st_ctim,
     );
     abi_line!(
         output, "passwd", passwd, pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir, pw_shell,
@@ -214,7 +201,14 @@ fn rust_abi() -> String {
         sin6_scope_id,
     );
     abi_line!(output, "sigset_t", sigset_t);
-    abi_line!(output, "sigaction", sigaction, sa_mask, sa_flags, sa_restorer);
+    abi_line!(
+        output,
+        "sigaction",
+        sigaction,
+        sa_mask,
+        sa_flags,
+        sa_restorer
+    );
     abi_line!(output, "siginfo_t", siginfo_t, si_signo, si_errno, si_code);
     abi_line!(
         output,
@@ -256,7 +250,15 @@ fn rust_abi() -> String {
     abi_line!(output, "uid_t", uid_t);
     abi_line!(output, "gid_t", gid_t);
     abi_line!(output, "bitstr_t", bitstr_t);
-    abi_line!(output, "option", crate::platform::libc_bindings::option, name, has_arg, flag, val);
+    abi_line!(
+        output,
+        "option",
+        crate::platform::libc_bindings::option,
+        name,
+        has_arg,
+        flag,
+        val
+    );
     writeln!(
         &mut output,
         "option_arguments {} {} {}",
@@ -280,12 +282,9 @@ fn rust_abi() -> String {
         (intptr_t::MIN < 0) as u8,
     )
     .unwrap();
-    let ignore_handler = unsafe {
-        std::mem::transmute::<intptr_t, __sighandler_t>(1 as intptr_t)
-    };
-    let ignore_representation = unsafe {
-        std::mem::transmute::<__sighandler_t, intptr_t>(ignore_handler)
-    };
+    let ignore_handler = unsafe { std::mem::transmute::<intptr_t, __sighandler_t>(1 as intptr_t) };
+    let ignore_representation =
+        unsafe { std::mem::transmute::<__sighandler_t, intptr_t>(ignore_handler) };
     writeln!(&mut output, "SIG_IGN {ignore_representation}").unwrap();
     writeln!(
         &mut output,

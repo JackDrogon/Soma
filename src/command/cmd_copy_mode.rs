@@ -1,21 +1,20 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 pub use crate::mux::window::window_mode;
 
 unsafe extern "C" {
@@ -65,9 +64,7 @@ unsafe extern "C" {
     unsafe fn window_copy_start_drag(_: *mut client, _: *mut mouse_event);
     unsafe fn window_copy_set_line_numbers(_: *mut window_pane, _: ::core::ffi::c_int);
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -157,12 +154,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -171,9 +166,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -316,38 +310,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -372,20 +334,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -447,8 +395,6 @@ impl style_align {
     pub const STYLE_ALIGN_RIGHT: Self = Self(3);
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -560,8 +506,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2730,10 +2674,8 @@ impl C2Rust_Unnamed_35 {
     pub const KEYC_TRIPLECLICK10_CONTROL9: Self = Self(51539610131);
     pub const KEYC_TRIPLECLICK11_CONTROL9: Self = Self(51539610387);
 }
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_TARGET_PANE_USAGE: [::core::ffi::c_char; 17] = unsafe {
@@ -2749,8 +2691,7 @@ pub static mut cmd_copy_mode_entry: cmd_entry = cmd_entry {
         upper: 0 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-dekHMqSu] [-s src-pane] [-t target-pane]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: b"[-dekHMqSu] [-s src-pane] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 's' as ::core::ffi::c_char,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -2762,10 +2703,7 @@ pub static mut cmd_copy_mode_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK | CMD_READONLY,
-    exec: Some(
-        cmd_copy_mode_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_copy_mode_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_clock_mode_entry: cmd_entry = cmd_entry {
@@ -2789,10 +2727,7 @@ pub static mut cmd_clock_mode_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_copy_mode_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_copy_mode_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_copy_mode_exec(
     mut self_0: *mut cmd,
@@ -2850,10 +2785,12 @@ unsafe extern "C" fn cmd_copy_mode_exec(
             == C2Rust_Unnamed_35::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || (*event).key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && (*event).key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int)
     {
         line_numbers = 0 as ::core::ffi::c_int;
     }

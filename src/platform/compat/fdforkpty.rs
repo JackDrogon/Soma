@@ -1,7 +1,5 @@
 use crate::platform::libc_bindings::forkpty;
-pub use crate::platform::libc_bindings::{
-    pid_t, termios, winsize, INT_MAX,
-};
+pub use crate::platform::libc_bindings::{INT_MAX, pid_t, termios, winsize};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getptmfd() -> ::core::ffi::c_int {
     return INT_MAX;

@@ -1,30 +1,30 @@
-use crate::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
-pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::app::server_client::client;
+use crate::app::server_client::{
+    server_client_check_nested, server_client_get_cwd, server_client_open, server_client_set_flags,
+    server_client_set_key_table, server_client_set_session,
+};
 use crate::command::cmd_find::cmd_find_from_session;
+pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::{environ, environ_create, environ_put};
 pub use crate::mux::session::{
     options, session, session_create, session_destroy, session_find, session_group,
     session_group_add, session_group_contains, session_group_find, session_group_new,
     session_group_synchronize_to, session_select, tmuxpeer,
 };
-pub use crate::app::server_client::client;
-use crate::app::server_client::{
-    server_client_check_nested, server_client_get_cwd, server_client_open,
-    server_client_set_flags, server_client_set_key_table, server_client_set_session,
-};
 use crate::mux::window::winlinks_RB_MINMAX;
-pub use crate::mux::window::{layout_cell, winlink, window, window_pane};
+pub use crate::mux::window::{layout_cell, window, window_pane, winlink};
+use crate::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::config::options::options_entry;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -106,15 +106,12 @@ unsafe extern "C" {
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn spawn_window(
-        _: *mut spawn_context,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut winlink;
+    unsafe fn spawn_window(_: *mut spawn_context, _: *mut *mut ::core::ffi::c_char)
+    -> *mut winlink;
 }
 pub use crate::platform::libc_bindings::{
-    size_t, termios, termios_input_speed as C2Rust_Unnamed_0,
-    termios_output_speed as C2Rust_Unnamed, u_char, u_int,
-    uint64_t, USHRT_MAX,
+    USHRT_MAX, size_t, termios, termios_input_speed as C2Rust_Unnamed_0,
+    termios_output_speed as C2Rust_Unnamed, u_char, u_int, uint64_t,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -222,10 +219,7 @@ pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CLIENT_ATTACHED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CMD_TARGET_SESSION_USAGE: [::core::ffi::c_char; 20] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 20],
-        [::core::ffi::c_char; 20],
-    >(*b"[-t target-session]\0")
+    ::core::mem::transmute::<[u8; 20], [::core::ffi::c_char; 20]>(*b"[-t target-session]\0")
 };
 pub const NEW_SESSION_TEMPLATE: [::core::ffi::c_char; 17] = unsafe {
     ::core::mem::transmute::<[u8; 17], [::core::ffi::c_char; 17]>(*b"#{session_name}:\0")
@@ -281,8 +275,7 @@ pub static mut cmd_has_session_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_new_session_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_new_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_new_session_exec(
@@ -310,37 +303,17 @@ unsafe extern "C" fn cmd_new_session_exec(
     };
     let mut tiop: *mut termios = ::core::ptr::null_mut::<termios>();
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut group: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut group: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut tmp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut ename: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut wname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut sname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ename: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut wname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut sname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut detached: ::core::ffi::c_int = 0;
     let mut already_attached: ::core::ffi::c_int = 0;
     let mut is_control: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -383,8 +356,7 @@ unsafe extern "C" fn cmd_new_session_exec(
     {
         cmdq_error(
             item,
-            b"command or window name given with target\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"command or window name given with target\0".as_ptr() as *const ::core::ffi::c_char,
         );
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -478,8 +450,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                 } else if check_name(group) == 0 {
                     cmdq_error(
                         item,
-                        b"invalid session group name: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"invalid session group name: %s\0".as_ptr() as *const ::core::ffi::c_char,
                         group,
                     );
                     break '_fail;
@@ -508,26 +479,23 @@ unsafe extern "C" fn cmd_new_session_exec(
                     ::core::ptr::null_mut::<window_pane>(),
                 );
             } else {
-                cwd = xstrdup(
-                    server_client_get_cwd(c, ::core::ptr::null_mut::<session>()),
-                );
+                cwd = xstrdup(server_client_get_cwd(c, ::core::ptr::null_mut::<session>()));
             }
-            if detached == 0 && already_attached == 0
+            if detached == 0
+                && already_attached == 0
                 && (*c).fd != -1 as ::core::ffi::c_int
                 && !(*c).flags & CLIENT_CONTROL as uint64_t != 0
             {
                 if server_client_check_nested(cmdq_get_client(item)) != 0 {
                     cmdq_error(
                         item,
-                        b"sessions should be nested with care, unset $TMUX to force\0"
-                            .as_ptr() as *const ::core::ffi::c_char,
+                        b"sessions should be nested with care, unset $TMUX to force\0".as_ptr()
+                            as *const ::core::ffi::c_char,
                     );
                     break '_fail;
                 } else {
                     if tcgetattr((*c).fd, &raw mut tio) != 0 as ::core::ffi::c_int {
-                        fatal(
-                            b"tcgetattr failed\0".as_ptr() as *const ::core::ffi::c_char,
-                        );
+                        fatal(b"tcgetattr failed\0".as_ptr() as *const ::core::ffi::c_char);
                     }
                     tiop = &raw mut tio;
                 }
@@ -538,8 +506,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                 if server_client_open(c, &raw mut cause) != 0 as ::core::ffi::c_int {
                     cmdq_error(
                         item,
-                        b"open terminal failed: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"open terminal failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
                         cause,
                     );
                     free(cause as *mut ::core::ffi::c_void);
@@ -733,10 +700,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                     }
                     server_client_set_session(c, s);
                     if !cmdq_get_flags(item) & CMDQ_STATE_REPEAT != 0 {
-                        server_client_set_key_table(
-                            c,
-                            ::core::ptr::null::<::core::ffi::c_char>(),
-                        );
+                        server_client_set_key_table(c, ::core::ptr::null::<::core::ffi::c_char>());
                     }
                 }
                 if args_has(args, 'P' as u_char) != 0 {

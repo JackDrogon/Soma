@@ -1,42 +1,31 @@
-use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::ui::prompt::{
-    prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
-};
+use crate::app::server_client::server_client_clear_overlay;
+pub use crate::app::server_client::{client, clients, mouse_event, prompt};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::grid::{
-    grid, grid_cell,
-    utf8_data,
-};
+pub use crate::mux::session::{options, session};
+pub use crate::mux::window::{window_pane, winlink};
+use crate::runtime::backend::soma_event_release as event_release;
+pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
 use crate::terminal::grid::{grid_cells_equal, grid_compare};
 pub use crate::terminal::screen::{
     hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
-pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen::{screen_free, screen_init, screen_resize};
-pub use crate::app::server_client::{
-    client, clients, mouse_event, prompt,
-};
-use crate::app::server_client::server_client_clear_overlay;
-pub use crate::mux::session::{options, session};
+pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::style::{
-    format_tree, style, style_align, style_line_entry,
-    style_range, style_ranges,
+    format_tree, style, style_align, style_line_entry, style_range, style_ranges,
 };
 use crate::terminal::style::{
     style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
-pub use crate::terminal::tty::{
-    tty, tty_ctx,
-};
-pub use crate::mux::window::{
-    winlink, window_pane,
+pub use crate::terminal::tty::{tty, tty_ctx};
+pub use crate::ui::prompt::{
+    prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
 };
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::{cmd_retval, cmds};
-
+pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::config::options::options_entry;
 
@@ -112,10 +101,7 @@ unsafe extern "C" {
         _: *mut style_ranges,
         _: ::core::ffi::c_int,
     );
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_getv(
         _: *mut options_entry,
         _: *const ::core::ffi::c_char,
@@ -166,11 +152,7 @@ unsafe extern "C" {
     unsafe fn prompt_closed(_: *mut prompt) -> ::core::ffi::c_int;
     unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
     unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_char,
-    );
+    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
     unsafe fn screen_write_fast_copy(
         _: *mut screen_write_ctx,
         _: *mut screen,
@@ -188,13 +170,12 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t,
-    timeval, u_char, u_int, uint64_t,
-};
-pub use crate::runtime::event;
 pub use crate::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{
+    __suseconds_t, __time_t, size_t, timeval, u_char, u_int, uint64_t,
+};
+use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
+pub use crate::runtime::event;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -295,9 +276,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -308,9 +288,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -372,9 +350,8 @@ pub struct status_line {
     pub style: grid_cell,
     pub entries: [style_line_entry; 5],
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct key_code_type(pub ::core::ffi::c_uint);
@@ -2452,9 +2429,8 @@ impl C2Rust_Unnamed_38 {
     pub const KEYC_TRIPLECLICK10_CONTROL9: Self = Self(51539610131);
     pub const KEYC_TRIPLECLICK11_CONTROL9: Self = Self(51539610387);
 }
-pub type cmdq_cb = Option<
-    unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
->;
+pub type cmdq_cb =
+    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 pub type prompt_input_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -2493,10 +2469,8 @@ pub struct status_prompt_data {
     pub freecb: prompt_free_cb,
     pub data: *mut ::core::ffi::c_void,
 }
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 pub const MOUSE_BUTTON_1: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -2512,13 +2486,15 @@ pub const CLIENT_REDRAWBORDERS: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CLIENT_STATUSFORCE: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
 pub const CLIENT_STATUSOFF: ::core::ffi::c_int = 0x800000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000
-    as ::core::ffi::c_int;
+pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWMENU: ::core::ffi::c_int = 0x20000000 as ::core::ffi::c_int;
 pub const CLIENT_ALLREDRAWFLAGS: ::core::ffi::c_int = CLIENT_REDRAWWINDOW
-    | CLIENT_REDRAWSTATUS | CLIENT_REDRAWSTATUSALWAYS | CLIENT_REDRAWBORDERS
-    | CLIENT_REDRAWOVERLAY | CLIENT_REDRAWMENU;
+    | CLIENT_REDRAWSTATUS
+    | CLIENT_REDRAWSTATUSALWAYS
+    | CLIENT_REDRAWBORDERS
+    | CLIENT_REDRAWOVERLAY
+    | CLIENT_REDRAWMENU;
 pub const FORMAT_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_FORCE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -2529,7 +2505,10 @@ unsafe extern "C" fn status_timer_callback(
 ) {
     let mut c: *mut client = arg as *mut client;
     let mut s: *mut session = (*c).session;
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     event_del(&raw mut (*c).status.timer);
     if s.is_null() {
         return;
@@ -2670,8 +2649,7 @@ pub unsafe extern "C" fn status_get_range(
         return ::core::ptr::null_mut::<style_range>();
     }
     return style_ranges_get_range(
-        &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry).offset(y as isize))
-            .ranges,
+        &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry).offset(y as isize)).ranges,
         x,
     );
 }
@@ -2702,9 +2680,7 @@ pub unsafe extern "C" fn status_init(mut c: *mut client) {
             .wrapping_div(::core::mem::size_of::<style_line_entry>())
     {
         style_ranges_init(
-            &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry)
-                .offset(i as isize))
-                .ranges,
+            &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize)).ranges,
         );
         i = i.wrapping_add(1);
     }
@@ -2721,9 +2697,7 @@ pub unsafe extern "C" fn status_free(mut c: *mut client) {
             .wrapping_div(::core::mem::size_of::<style_line_entry>())
     {
         style_ranges_free(
-            &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry)
-                .offset(i as isize))
-                .ranges,
+            &raw mut (*(&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize)).ranges,
         );
         free((*sl).entries[i as usize].expanded as *mut ::core::ffi::c_void);
         i = i.wrapping_add(1);
@@ -2778,9 +2752,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     log_debug(
         b"%s enter\0".as_ptr() as *const ::core::ffi::c_char,
         b"status_redraw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2857,11 +2829,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
                 i as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            ov = options_array_getv(
-                o,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-            );
+            ov = options_array_getv(o, b"%u\0".as_ptr() as *const ::core::ffi::c_char, i);
             if ov.is_null() {
                 n = 0 as u_int;
                 while n < width {
@@ -2869,10 +2837,10 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
                     n = n.wrapping_add(1);
                 }
             } else {
-                sle = (&raw mut (*sl).entries as *mut style_line_entry)
-                    .offset(i as isize);
+                sle = (&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize);
                 expanded = format_expand_time(ft, (*ov).string);
-                if force == 0 && !(*sle).expanded.is_null()
+                if force == 0
+                    && !(*sle).expanded.is_null()
                     && strcmp(expanded, (*sle).expanded) == 0 as ::core::ffi::c_int
                 {
                     free(expanded as *mut ::core::ffi::c_void);
@@ -2919,9 +2887,7 @@ unsafe extern "C" fn status_message_escape(
     mut s: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: size_t = 0 as size_t;
     cp = s;
@@ -2931,8 +2897,7 @@ unsafe extern "C" fn status_message_escape(
         }
         cp = cp.offset(1);
     }
-    out = xmalloc(strlen(s).wrapping_add(n).wrapping_add(1 as size_t))
-        as *mut ::core::ffi::c_char;
+    out = xmalloc(strlen(s).wrapping_add(n).wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
     p = out;
     cp = s;
     while *cp as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -2959,7 +2924,10 @@ pub unsafe extern "C" fn status_message_set(
     mut fmt: *const ::core::ffi::c_char,
     mut c2rust_args: ...
 ) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut ap: ::core::ffi::VaList;
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
@@ -3065,8 +3033,7 @@ unsafe extern "C" fn status_message_area(
     }
     if !sy.is_null() {
         match (*sy).align {
-            style_align::STYLE_ALIGN_CENTRE
-            | style_align::STYLE_ALIGN_ABSOLUTE_CENTRE => {
+            style_align::STYLE_ALIGN_CENTRE | style_align::STYLE_ALIGN_ABSOLUTE_CENTRE => {
                 *area_x = (*c).tty.sx.wrapping_sub(w).wrapping_div(2 as u_int);
             }
             style_align::STYLE_ALIGN_RIGHT => {
@@ -3090,9 +3057,7 @@ unsafe extern "C" fn status_message_callback(
     status_message_clear(c);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_message_redraw(
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ffi::c_int {
     let mut sl: *mut status_line = &raw mut (*c).status;
     let mut ctx: screen_write_ctx = screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
@@ -3167,15 +3132,9 @@ pub unsafe extern "C" fn status_message_redraw(
         link: 0,
     };
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut msgfmt: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut msgfmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*c).tty.sx == 0 as u_int || (*c).tty.sy == 0 as u_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -3392,10 +3351,9 @@ pub unsafe extern "C" fn status_prompt_set(
                 prompt_key_result,
             ) -> prompt_result,
     ) as prompt_input_cb;
-    pd.freecb = Some(
-        status_prompt_free_callback
-            as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-    ) as prompt_free_cb;
+    pd.freecb =
+        Some(status_prompt_free_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ())
+            as prompt_free_cb;
     pd.data = spd as *mut ::core::ffi::c_void;
     (*c).prompt = prompt_create(&raw mut pd);
     if !flags & PROMPT_INCREMENTAL != 0 && !flags & PROMPT_NOFREEZE != 0 {
@@ -3589,12 +3547,15 @@ pub unsafe extern "C" fn status_prompt_key(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
-        if m.is_null() || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
+        if m.is_null()
+            || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
             || (*m).b & MOUSE_MASK_DRAG as u_int != 0
             || (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
             || (*m).y != status_prompt_screen_line(c)

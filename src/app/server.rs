@@ -1,18 +1,17 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 pub use crate::config::options::options_entry;
 
@@ -57,10 +56,7 @@ unsafe extern "C" {
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
     unsafe fn proc_start(_: *const ::core::ffi::c_char) -> *mut tmuxproc;
-    unsafe fn proc_loop(
-        _: *mut tmuxproc,
-        _: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>,
-    );
+    unsafe fn proc_loop(_: *mut tmuxproc, _: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>);
     unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
     unsafe fn proc_toggle_log(_: *mut tmuxproc);
     unsafe fn proc_fork_and_daemon(_: *mut ::core::ffi::c_int) -> pid_t;
@@ -103,10 +99,7 @@ unsafe extern "C" {
     unsafe fn windows_clear();
     unsafe fn all_window_panes_clear();
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut sessions,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn session_destroy(
         _: *mut session,
         _: ::core::ffi::c_int,
@@ -120,22 +113,21 @@ unsafe extern "C" {
     unsafe fn server_acl_init();
     unsafe fn server_acl_join(_: *mut client) -> ::core::ffi::c_int;
 }
+pub use crate::platform::libc_bindings::{
+    __CONST_SOCKADDR_ARG, __SOCKADDR_ARG, __mode_t, __socket_type, __suseconds_t, __time_t,
+    AF_UNIX, EAGAIN, ECHILD, ECONNABORTED, EINTR, EINVAL, EMFILE, ENAMETOOLONG, ENFILE, S_IRGRP,
+    S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT,
+    SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t, pid_t,
+    sa_family_t, size_t, sockaddr, sockaddr_storage, sockaddr_un, socklen_t, stat, time_t,
+    timespec, timeval, u_char, u_int, u_short, uint64_t,
+};
 use crate::platform::libc_bindings::{
-    __errno_location, accept, bind, chmod, close, exit, fprintf, free, gettimeofday, kill,
-    killpg, libc_stat as stat, listen, malloc_trim, memset, stderr, socket, strlcpy, strerror,
-    strsignal, time, umask, unlink, waitpid,
+    __errno_location, accept, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg,
+    libc_stat as stat, listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal,
+    time, umask, unlink, waitpid,
 };
 use crate::process::proc::{
     proc_activate_signals, proc_prepare_signals, proc_set_original_signal_mask,
-};
-pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG,
-    __SOCKADDR_ARG, __mode_t, __suseconds_t, __time_t, mode_t, pid_t,
-    sa_family_t, size_t, sockaddr, sockaddr_storage, sockaddr_un, socklen_t, stat, time_t, timespec, timeval, u_char, u_int,
-    AF_UNIX, EAGAIN, ECHILD, ECONNABORTED, EINTR, EINVAL, EMFILE, ENAMETOOLONG, ENFILE, S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH,
-    S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2,
-    WAIT_ANY, WNOHANG, WUNTRACED,
-    __socket_type, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,12 +218,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -240,9 +230,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -385,38 +374,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -441,20 +398,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -517,8 +460,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -565,9 +506,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -578,9 +518,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -675,8 +613,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -992,9 +928,7 @@ pub unsafe extern "C" fn server_start(
 ) -> ::core::ffi::c_int {
     let mut fd: ::core::ffi::c_int = 0;
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tv: timeval = timeval {
         tv_sec: 3600 as __time_t,
         tv_usec: 0,
@@ -1010,8 +944,7 @@ pub unsafe extern "C" fn server_start(
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_SERVER);
     if let Err(error) = crate::runtime::backend::start() {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
-        fatal(b"starting Tokio server backend failed\0".as_ptr()
-            as *const ::core::ffi::c_char);
+        fatal(b"starting Tokio server backend failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
     proc_set_original_signal_mask(
@@ -1027,8 +960,7 @@ pub unsafe extern "C" fn server_start(
     server_signal(SIGCHLD);
     if let Err(error) = crate::runtime::bootstrap::restore_signals() {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
-        fatal(b"restoring Tokio server signals failed\0".as_ptr()
-            as *const ::core::ffi::c_char);
+        fatal(b"restoring Tokio server signals failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_SERVER);
@@ -1075,7 +1007,11 @@ pub unsafe extern "C" fn server_start(
             (*c).retval = 1 as ::core::ffi::c_int;
             (*c).flags |= CLIENT_EXIT as uint64_t;
         } else {
-            fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
+            fprintf(
+                stderr,
+                b"%s\n\0".as_ptr() as *const ::core::ffi::c_char,
+                cause,
+            );
             exit(1 as ::core::ffi::c_int);
         }
     }
@@ -1130,7 +1066,8 @@ unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {
     if options_get_number(
         global_options,
         b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 && server_exit == 0
+    ) == 0
+        && server_exit == 0
     {
         return 0 as ::core::ffi::c_int;
     }
@@ -1166,12 +1103,10 @@ unsafe extern "C" fn server_send_exit() {
     let mut s1: *mut session = ::core::ptr::null_mut::<session>();
     cmd_wait_for_flush();
     c = clients.tqh_first;
-    while !c.is_null()
-        && {
-            c1 = (*c).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !c.is_null() && {
+        c1 = (*c).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*c).flags & CLIENT_SUSPENDED as uint64_t != 0 {
             server_client_lost(c);
         } else {
@@ -1182,12 +1117,10 @@ unsafe extern "C" fn server_send_exit() {
         c = c1;
     }
     s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
-    while !s.is_null()
-        && {
-            s1 = sessions_RB_NEXT(s);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !s.is_null() && {
+        s1 = sessions_RB_NEXT(s);
+        1 as ::core::ffi::c_int != 0
+    } {
         session_destroy(
             s,
             1 as ::core::ffi::c_int,
@@ -1214,9 +1147,18 @@ pub unsafe extern "C" fn server_update_socket() {
         st_size: 0,
         st_blksize: 0,
         st_blocks: 0,
-        st_atim: timespec { tv_sec: 0, tv_nsec: 0 },
-        st_mtim: timespec { tv_sec: 0, tv_nsec: 0 },
-        st_ctim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_atim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        st_mtim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        st_ctim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
         __glibc_reserved: [0; 3],
     };
     n = 0 as ::core::ffi::c_int;
@@ -1276,7 +1218,8 @@ unsafe extern "C" fn server_accept(
         &raw mut slen,
     );
     if newfd == -1 as ::core::ffi::c_int {
-        if *__errno_location() == EAGAIN || *__errno_location() == EINTR
+        if *__errno_location() == EAGAIN
+            || *__errno_location() == EINTR
             || *__errno_location() == ECONNABORTED
         {
             return;
@@ -1293,9 +1236,7 @@ unsafe extern "C" fn server_accept(
     }
     c = server_client_create(newfd);
     if server_acl_join(c) == 0 {
-        (*c).exit_message = xstrdup(
-            b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
         (*c).retval = 1 as ::core::ffi::c_int;
         (*c).flags |= CLIENT_EXIT as uint64_t;
     }
@@ -1399,27 +1340,23 @@ unsafe extern "C" fn server_child_signal() {
             server_child_stopped(pid, status);
         } else if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
             || ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-                as ::core::ffi::c_schar as ::core::ffi::c_int >> 1 as ::core::ffi::c_int
+                as ::core::ffi::c_schar as ::core::ffi::c_int
+                >> 1 as ::core::ffi::c_int
                 > 0 as ::core::ffi::c_int
         {
             server_child_exited(pid, status);
         }
-    };
+    }
 }
-unsafe extern "C" fn server_child_exited(
-    mut pid: pid_t,
-    mut status: ::core::ffi::c_int,
-) {
+unsafe extern "C" fn server_child_exited(mut pid: pid_t, mut status: ::core::ffi::c_int) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut w1: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
-    while !w.is_null()
-        && {
-            w1 = windows_RB_NEXT(w);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !w.is_null() && {
+        w1 = windows_RB_NEXT(w);
+        1 as ::core::ffi::c_int != 0
+    } {
         wp = (*w).panes.tqh_first;
         while !wp.is_null() {
             if (*wp).pid == pid {
@@ -1444,10 +1381,7 @@ unsafe extern "C" fn server_child_exited(
     }
     job_check_died(pid, status);
 }
-unsafe extern "C" fn server_child_stopped(
-    mut pid: pid_t,
-    mut status: ::core::ffi::c_int,
-) {
+unsafe extern "C" fn server_child_stopped(mut pid: pid_t, mut status: ::core::ffi::c_int) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     if (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTIN
@@ -1483,8 +1417,7 @@ pub unsafe extern "C" fn server_add_message(
     ap = c2rust_args.clone();
     xvasprintf(&raw mut s, fmt, ap.clone());
     log_debug(b"message: %s\0".as_ptr() as *const ::core::ffi::c_char, s);
-    msg = xcalloc(1 as size_t, ::core::mem::size_of::<message_entry>())
-        as *mut message_entry;
+    msg = xcalloc(1 as size_t, ::core::mem::size_of::<message_entry>()) as *mut message_entry;
     gettimeofday(&raw mut (*msg).msg_time, NULL);
     let c2rust_fresh0 = message_next;
     message_next = message_next.wrapping_add(1);
@@ -1499,12 +1432,10 @@ pub unsafe extern "C" fn server_add_message(
         b"message-limit\0".as_ptr() as *const ::core::ffi::c_char,
     ) as u_int;
     msg = message_log.tqh_first;
-    while !msg.is_null()
-        && {
-            msg1 = (*msg).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !msg.is_null() && {
+        msg1 = (*msg).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if (*msg).msg_num.wrapping_add(limit) >= message_next {
             break;
         }

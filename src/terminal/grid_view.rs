@@ -1,7 +1,7 @@
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::screen_sel;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen_write::screen_write_cline;
 
 unsafe extern "C" {
     unsafe fn grid_collect_history(_: *mut grid, _: ::core::ffi::c_int);
@@ -21,14 +21,7 @@ unsafe extern "C" {
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
     unsafe fn grid_clear(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
     unsafe fn grid_move_lines(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_move_cells(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    );
+    unsafe fn grid_move_cells(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
     unsafe fn grid_string_cells(
         _: *mut grid,
         _: u_int,
@@ -39,8 +32,8 @@ unsafe extern "C" {
         _: *mut screen,
     ) -> *mut ::core::ffi::c_char;
 }
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 pub use crate::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {
@@ -343,9 +336,25 @@ pub unsafe extern "C" fn grid_view_insert_lines_region(
     let mut ny2: u_int = 0;
     rlower = (*gd).hsize.wrapping_add(rlower);
     py = (*gd).hsize.wrapping_add(py);
-    ny2 = rlower.wrapping_add(1 as u_int).wrapping_sub(py).wrapping_sub(ny);
-    grid_move_lines(gd, rlower.wrapping_add(1 as u_int).wrapping_sub(ny2), py, ny2, bg);
-    grid_clear(gd, 0 as u_int, py.wrapping_add(ny2), (*gd).sx, ny.wrapping_sub(ny2), bg);
+    ny2 = rlower
+        .wrapping_add(1 as u_int)
+        .wrapping_sub(py)
+        .wrapping_sub(ny);
+    grid_move_lines(
+        gd,
+        rlower.wrapping_add(1 as u_int).wrapping_sub(ny2),
+        py,
+        ny2,
+        bg,
+    );
+    grid_clear(
+        gd,
+        0 as u_int,
+        py.wrapping_add(ny2),
+        (*gd).sx,
+        ny.wrapping_sub(ny2),
+        bg,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_view_delete_lines(
@@ -377,9 +386,19 @@ pub unsafe extern "C" fn grid_view_delete_lines_region(
     let mut ny2: u_int = 0;
     rlower = (*gd).hsize.wrapping_add(rlower);
     py = (*gd).hsize.wrapping_add(py);
-    ny2 = rlower.wrapping_add(1 as u_int).wrapping_sub(py).wrapping_sub(ny);
+    ny2 = rlower
+        .wrapping_add(1 as u_int)
+        .wrapping_sub(py)
+        .wrapping_sub(ny);
     grid_move_lines(gd, py, py.wrapping_add(ny), ny2, bg);
-    grid_clear(gd, 0 as u_int, py.wrapping_add(ny2), (*gd).sx, ny.wrapping_sub(ny2), bg);
+    grid_clear(
+        gd,
+        0 as u_int,
+        py.wrapping_add(ny2),
+        (*gd).sx,
+        ny.wrapping_sub(ny2),
+        bg,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_view_insert_cells(

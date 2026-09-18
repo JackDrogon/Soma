@@ -1,27 +1,26 @@
-use crate::platform::libc_bindings::{free, strtonum};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, strtonum};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::layout_type;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::grid::grid;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::mux::window::layout_type;
-pub use crate::terminal::grid::grid;
-pub use crate::mux::window::layout_cell;
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
@@ -38,10 +37,7 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_mouse_window(
-        _: *mut mouse_event,
-        _: *mut *mut session,
-    ) -> *mut winlink;
+    unsafe fn cmd_mouse_window(_: *mut mouse_event, _: *mut *mut session) -> *mut winlink;
     unsafe fn cmd_mouse_pane(
         _: *mut mouse_event,
         _: *mut *mut session,
@@ -73,11 +69,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: ::core::ffi::c_int,
     );
-    unsafe fn layout_search_by_border(
-        _: *mut layout_cell,
-        _: u_int,
-        _: u_int,
-    ) -> *mut layout_cell;
+    unsafe fn layout_search_by_border(_: *mut layout_cell, _: u_int, _: u_int) -> *mut layout_cell;
     unsafe fn layout_set_size(
         _: *mut layout_cell,
         _: u_int,
@@ -109,7 +101,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, INT_MAX, INT_MIN,
+    INT_MAX, INT_MIN, size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,12 +192,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -214,9 +204,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -260,8 +249,6 @@ pub struct utf8_data {
     pub size: u_char,
     pub width: u_char,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -348,61 +335,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -465,8 +403,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -513,9 +449,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -526,9 +461,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -615,8 +548,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -756,21 +687,15 @@ unsafe extern "C" fn cmd_resize_pane_exec(
     let mut w: *mut window = (*wl).window;
     let mut lc: *mut layout_cell = (*wp).layout_cell;
     let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut argval: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut argval: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let flags: [::core::ffi::c_char; 4] = [
         'U' as ::core::ffi::c_char,
         'D' as ::core::ffi::c_char,
         'L' as ::core::ffi::c_char,
         'R' as ::core::ffi::c_char,
     ];
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: ::core::ffi::c_char = 0;
     let mut adjust: ::core::ffi::c_int = 0;
     let mut x: ::core::ffi::c_int = 0;
@@ -943,13 +868,8 @@ unsafe extern "C" fn cmd_resize_pane_exec(
                 {
                     opposite = 1 as ::core::ffi::c_int;
                 }
-                if layout_resize_floating_pane(
-                    wp,
-                    r#type,
-                    adjust,
-                    opposite,
-                    &raw mut cause,
-                ) != 0 as ::core::ffi::c_int
+                if layout_resize_floating_pane(wp, r#type, adjust, opposite, &raw mut cause)
+                    != 0 as ::core::ffi::c_int
                 {
                     cmdq_error(
                         item,
@@ -1007,7 +927,8 @@ unsafe extern "C" fn cmd_resize_pane_mouse_update(
         (*c).tty.mouse_drag_update = Some(
             cmd_resize_pane_mouse_resize_tiled
                 as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-        ) as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+        )
+            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
         cmd_resize_pane_mouse_resize_tiled(c, &raw mut (*event).m);
         return cmd_retval::CMD_RETURN_NORMAL;
     }
@@ -1016,7 +937,8 @@ unsafe extern "C" fn cmd_resize_pane_mouse_update(
     (*c).tty.mouse_drag_update = Some(
         cmd_resize_pane_mouse_resize_move_floating
             as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
-    ) as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+    )
+        as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
     cmd_resize_pane_mouse_resize_move_floating(c, &raw mut (*event).m);
     return cmd_retval::CMD_RETURN_NORMAL;
 }
@@ -1054,25 +976,19 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
     right = (*wp).xoff + sx;
     if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_LEFT {
         left -= (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
-    } else if window_pane_scrollbar_reserve(wp) != 0
-        && (*w).sb_pos == PANE_SCROLLBARS_RIGHT
-    {
+    } else if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_RIGHT {
         right += (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
     }
     y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
     x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int
-        && y >= (*m).statuslines as ::core::ffi::c_int
-    {
+    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
         y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
     } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
         y = (*m).statusat - 1 as ::core::ffi::c_int;
     }
     ly = (*m).ly.wrapping_add((*m).oy) as ::core::ffi::c_int;
     lx = (*m).lx.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int
-        && ly >= (*m).statuslines as ::core::ffi::c_int
-    {
+    if (*m).statusat == 0 as ::core::ffi::c_int && ly >= (*m).statuslines as ::core::ffi::c_int {
         ly = (ly as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
     } else if (*m).statusat > 0 as ::core::ffi::c_int && ly >= (*m).statusat {
         ly = (*m).statusat - 1 as ::core::ffi::c_int;
@@ -1106,9 +1022,7 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
         new_yoff = y + 1 as ::core::ffi::c_int;
         layout_set_size(lc, new_sx as u_int, new_sy as u_int, (*lc).g.xoff, new_yoff);
         resizes += 1;
-    } else if (lx == left || lx == left + 1 as ::core::ffi::c_int)
-        && ly == (*wp).yoff + sy
-    {
+    } else if (lx == left || lx == left + 1 as ::core::ffi::c_int) && ly == (*wp).yoff + sy {
         new_sx = (*lc).g.sx.wrapping_add((lx - x) as u_int) as ::core::ffi::c_int;
         if new_sx < PANE_MINIMUM {
             new_sx = PANE_MINIMUM;
@@ -1120,9 +1034,7 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
         new_xoff = x + 1 as ::core::ffi::c_int;
         layout_set_size(lc, new_sx as u_int, new_sy as u_int, new_xoff, (*lc).g.yoff);
         resizes += 1;
-    } else if (lx == right + 1 as ::core::ffi::c_int || lx == right)
-        && ly == (*wp).yoff + sy
-    {
+    } else if (lx == right + 1 as ::core::ffi::c_int || lx == right) && ly == (*wp).yoff + sy {
         new_sx = x - (*lc).g.xoff;
         if new_sx < PANE_MINIMUM {
             new_sx = PANE_MINIMUM;

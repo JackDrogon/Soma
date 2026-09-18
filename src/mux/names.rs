@@ -1,18 +1,17 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -73,21 +72,17 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn server_redraw_window_borders(_: *mut window);
     unsafe fn server_status_window(_: *mut window);
-    unsafe fn window_set_name(
-        _: *mut window,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __xpg_basename, free, gettimeofday, memcpy, strchr, strcmp, strcspn,
-    strlen, strncmp,
+    __ctype_b_loc, __xpg_basename, free, gettimeofday, memcpy, strchr, strcmp, strcspn, strlen,
+    strncmp,
 };
 pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, timeval, u_char, u_int, u_short,
 };
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -177,12 +172,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -191,9 +184,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -336,38 +328,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -392,20 +352,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -468,8 +414,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -516,9 +460,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -529,9 +472,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -626,8 +567,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -739,26 +678,32 @@ unsafe extern "C" fn name_time_expired(
     mut w: *mut window,
     mut tv: *mut timeval,
 ) -> ::core::ffi::c_int {
-    let mut offset: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut offset: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     offset.tv_sec = (*tv).tv_sec - (*w).name_time.tv_sec;
     offset.tv_usec = (*tv).tv_usec - (*w).name_time.tv_usec;
     if offset.tv_usec < 0 as __suseconds_t {
         offset.tv_sec -= 1;
         offset.tv_usec += 1000000 as __suseconds_t;
     }
-    if offset.tv_sec != 0 as __time_t || offset.tv_usec > NAME_INTERVAL as __suseconds_t
-    {
+    if offset.tv_sec != 0 as __time_t || offset.tv_usec > NAME_INTERVAL as __suseconds_t {
         return 0 as ::core::ffi::c_int;
     }
     return (NAME_INTERVAL as __suseconds_t - offset.tv_usec) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
-    let mut next: timeval = timeval { tv_sec: 0, tv_usec: 0 };
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut next: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut left: ::core::ffi::c_int = 0;
     if (*w).active.is_null() {
         return;
@@ -807,8 +752,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
         ) == 0
         {
             log_debug(
-                b"@%u name timer queued (%d left)\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"@%u name timer queued (%d left)\0".as_ptr() as *const ::core::ffi::c_char,
                 (*w).id,
                 left,
             );
@@ -818,8 +762,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
             event_add(&raw mut (*w).name_event, &raw mut next);
         } else {
             log_debug(
-                b"@%u name timer already queued (%d left)\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"@%u name timer already queued (%d left)\0".as_ptr() as *const ::core::ffi::c_char,
                 (*w).id,
                 left,
             );
@@ -856,12 +799,8 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
     free(name as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn default_window_name(
-    mut w: *mut window,
-) -> *mut ::core::ffi::c_char {
-    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn default_window_name(mut w: *mut window) -> *mut ::core::ffi::c_char {
+    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*w).active.is_null() {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
@@ -878,9 +817,7 @@ pub unsafe extern "C" fn default_window_name(
 unsafe extern "C" fn format_window_name(mut w: *mut window) -> *mut ::core::ffi::c_char {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut fmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
@@ -901,24 +838,16 @@ unsafe extern "C" fn format_window_name(mut w: *mut window) -> *mut ::core::ffi:
 pub unsafe extern "C" fn parse_window_name(
     mut r#in: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     copy = xstrdup(r#in);
     name = copy;
     if *name as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
         name = name.offset(1);
     }
-    *name
-        .offset(
-            strcspn(name, b"\"\0".as_ptr() as *const ::core::ffi::c_char) as isize,
-        ) = '\0' as ::core::ffi::c_char;
+    *name.offset(strcspn(name, b"\"\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
+        '\0' as ::core::ffi::c_char;
     if strncmp(
         name,
         b"exec \0".as_ptr() as *const ::core::ffi::c_char,
@@ -945,12 +874,14 @@ pub unsafe extern "C" fn parse_window_name(
         while ptr > name
             && *(*__ctype_b_loc()).offset(*ptr as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int == 0
+                & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                == 0
             && *(*__ctype_b_loc()).offset(*ptr as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISpunct.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int == 0
+                & C2Rust_Unnamed::_ISpunct.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                == 0
         {
             let c2rust_fresh0 = ptr;
             ptr = ptr.offset(-1);

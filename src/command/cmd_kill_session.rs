@@ -1,22 +1,21 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
-
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn format_true(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
@@ -47,16 +46,10 @@ unsafe extern "C" {
     unsafe fn server_redraw_session(_: *mut session);
     unsafe fn server_destroy_session(_: *mut session);
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     static mut sessions: sessions;
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut sessions,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn session_destroy(
         _: *mut session,
         _: ::core::ffi::c_int,
@@ -65,9 +58,7 @@ unsafe extern "C" {
     unsafe fn session_group_contains(_: *mut session) -> *mut session_group;
 }
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -157,12 +148,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -171,9 +160,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -316,38 +304,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -372,20 +328,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -448,8 +390,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -496,9 +436,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -509,9 +448,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -606,8 +543,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -729,13 +664,12 @@ pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const WINDOW_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINDOW_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY
-    | WINDOW_SILENCE;
+pub const WINDOW_ALERTFLAGS: ::core::ffi::c_int = WINDOW_BELL | WINDOW_ACTIVITY | WINDOW_SILENCE;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY
-    | WINLINK_SILENCE;
+pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
+    WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_kill_session_entry: cmd_entry = cmd_entry {
@@ -747,8 +681,7 @@ pub static mut cmd_kill_session_entry: cmd_entry = cmd_entry {
         upper: 0 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-aCg] [-f filter] [-t target-session]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: b"[-aCg] [-f filter] [-t target-session]\0".as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 0,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -761,8 +694,7 @@ pub static mut cmd_kill_session_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_kill_session_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_kill_session_exec(
@@ -795,20 +727,16 @@ unsafe extern "C" fn cmd_kill_session_exec(
         }
         server_redraw_session(s);
     } else if args_has(args, 'a' as u_char) != 0 {
-        return cmd_kill_session_all(item, filter)
-    } else if args_has(args, 'g' as u_char) != 0
-        && {
-            sg = session_group_contains(s);
-            !sg.is_null()
-        }
-    {
+        return cmd_kill_session_all(item, filter);
+    } else if args_has(args, 'g' as u_char) != 0 && {
+        sg = session_group_contains(s);
+        !sg.is_null()
+    } {
         sloop = (*sg).sessions.tqh_first as *mut session;
-        while !sloop.is_null()
-            && {
-                stmp = (*sloop).gentry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !sloop.is_null() && {
+            stmp = (*sloop).gentry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             server_destroy_session(sloop);
             session_destroy(
                 sloop,
@@ -835,12 +763,10 @@ unsafe extern "C" fn cmd_kill_session_all(
     let mut sloop: *mut session = ::core::ptr::null_mut::<session>();
     let mut stmp: *mut session = ::core::ptr::null_mut::<session>();
     sloop = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
-    while !sloop.is_null()
-        && {
-            stmp = sessions_RB_NEXT(sloop);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !sloop.is_null() && {
+        stmp = sessions_RB_NEXT(sloop);
+        1 as ::core::ffi::c_int != 0
+    } {
         if sloop != s {
             if cmd_kill_session_filter(item, sloop, filter) != 0 {
                 server_destroy_session(sloop);
@@ -861,9 +787,7 @@ unsafe extern "C" fn cmd_kill_session_filter(
     mut filter: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: ::core::ffi::c_int = 0;
     if filter.is_null() {
         return 1 as ::core::ffi::c_int;

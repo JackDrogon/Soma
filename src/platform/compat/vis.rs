@@ -1,6 +1,8 @@
-use crate::platform::libc_bindings::{__ctype_b_loc, __errno_location, calloc, memcpy, realloc, strlen};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, UCHAR_MAX};
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::libc_bindings::{
+    __ctype_b_loc, __errno_location, calloc, memcpy, realloc, strlen,
+};
+pub use crate::platform::libc_bindings::{UCHAR_MAX, size_t, u_char, u_int};
 pub use crate::platform::libc_bindings::{
     VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP,
     VIS_TAB,
@@ -16,31 +18,31 @@ pub unsafe extern "C" fn vis(
         && (c as u_int <= UCHAR_MAX as u_int
             && c as u_char as ::core::ffi::c_int & !(0x7f as ::core::ffi::c_int)
                 == 0 as ::core::ffi::c_int
-            && (c != '*' as ::core::ffi::c_int && c != '?' as ::core::ffi::c_int
-                && c != '[' as ::core::ffi::c_int && c != '#' as ::core::ffi::c_int
+            && (c != '*' as ::core::ffi::c_int
+                && c != '?' as ::core::ffi::c_int
+                && c != '[' as ::core::ffi::c_int
+                && c != '#' as ::core::ffi::c_int
                 || flag & VIS_GLOB == 0 as ::core::ffi::c_int)
             && *(*__ctype_b_loc()).offset(c as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int != 0
+                & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                != 0
             || flag & VIS_SP == 0 as ::core::ffi::c_int && c == ' ' as ::core::ffi::c_int
-            || flag & VIS_TAB == 0 as ::core::ffi::c_int
-                && c == '\t' as ::core::ffi::c_int
-            || flag & VIS_NL == 0 as ::core::ffi::c_int
-                && c == '\n' as ::core::ffi::c_int
+            || flag & VIS_TAB == 0 as ::core::ffi::c_int && c == '\t' as ::core::ffi::c_int
+            || flag & VIS_NL == 0 as ::core::ffi::c_int && c == '\n' as ::core::ffi::c_int
             || flag & VIS_SAFE != 0
                 && (c == '\u{8}' as ::core::ffi::c_int
                     || c == '\u{7}' as ::core::ffi::c_int
                     || c == '\r' as ::core::ffi::c_int
-                    || *(*__ctype_b_loc())
-                        .offset(c as u_char as ::core::ffi::c_int as isize)
+                    || *(*__ctype_b_loc()).offset(c as u_char as ::core::ffi::c_int as isize)
                         as ::core::ffi::c_int
-                        & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ushort as ::core::ffi::c_int != 0))
+                        & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                            as ::core::ffi::c_int
+                        != 0))
     {
         if c == '"' as ::core::ffi::c_int && flag & VIS_DQ != 0 as ::core::ffi::c_int
-            || c == '\\' as ::core::ffi::c_int
-                && flag & VIS_NOSLASH == 0 as ::core::ffi::c_int
+            || c == '\\' as ::core::ffi::c_int && flag & VIS_NOSLASH == 0 as ::core::ffi::c_int
         {
             let c2rust_fresh0 = dst;
             dst = dst.offset(1);
@@ -135,8 +137,7 @@ pub unsafe extern "C" fn vis(
                     dst = dst.offset(1);
                     *c2rust_fresh19 = '0' as ::core::ffi::c_char;
                     if nextc as u_char as ::core::ffi::c_int >= '0' as ::core::ffi::c_int
-                        && nextc as u_char as ::core::ffi::c_int
-                            <= '7' as ::core::ffi::c_int
+                        && nextc as u_char as ::core::ffi::c_int <= '7' as ::core::ffi::c_int
                     {
                         let c2rust_fresh20 = dst;
                         dst = dst.offset(1);
@@ -153,27 +154,28 @@ pub unsafe extern "C" fn vis(
         if c & 0o177 as ::core::ffi::c_int == ' ' as ::core::ffi::c_int
             || flag & VIS_OCTAL != 0
             || flag & VIS_GLOB != 0
-                && (c == '*' as ::core::ffi::c_int || c == '?' as ::core::ffi::c_int
-                    || c == '[' as ::core::ffi::c_int || c == '#' as ::core::ffi::c_int)
+                && (c == '*' as ::core::ffi::c_int
+                    || c == '?' as ::core::ffi::c_int
+                    || c == '[' as ::core::ffi::c_int
+                    || c == '#' as ::core::ffi::c_int)
         {
             let c2rust_fresh22 = dst;
             dst = dst.offset(1);
             *c2rust_fresh22 = '\\' as ::core::ffi::c_char;
             let c2rust_fresh23 = dst;
             dst = dst.offset(1);
-            *c2rust_fresh23 = ((c as u_char as ::core::ffi::c_int
-                >> 6 as ::core::ffi::c_int & 0o7 as ::core::ffi::c_int)
+            *c2rust_fresh23 = ((c as u_char as ::core::ffi::c_int >> 6 as ::core::ffi::c_int
+                & 0o7 as ::core::ffi::c_int)
                 + '0' as ::core::ffi::c_int) as ::core::ffi::c_char;
             let c2rust_fresh24 = dst;
             dst = dst.offset(1);
-            *c2rust_fresh24 = ((c as u_char as ::core::ffi::c_int
-                >> 3 as ::core::ffi::c_int & 0o7 as ::core::ffi::c_int)
+            *c2rust_fresh24 = ((c as u_char as ::core::ffi::c_int >> 3 as ::core::ffi::c_int
+                & 0o7 as ::core::ffi::c_int)
                 + '0' as ::core::ffi::c_int) as ::core::ffi::c_char;
             let c2rust_fresh25 = dst;
             dst = dst.offset(1);
-            *c2rust_fresh25 = ((c as u_char as ::core::ffi::c_int
-                & 0o7 as ::core::ffi::c_int) + '0' as ::core::ffi::c_int)
-                as ::core::ffi::c_char;
+            *c2rust_fresh25 = ((c as u_char as ::core::ffi::c_int & 0o7 as ::core::ffi::c_int)
+                + '0' as ::core::ffi::c_int) as ::core::ffi::c_char;
         } else {
             if flag & VIS_NOSLASH == 0 as ::core::ffi::c_int {
                 let c2rust_fresh26 = dst;
@@ -188,8 +190,9 @@ pub unsafe extern "C" fn vis(
             }
             if *(*__ctype_b_loc()).offset(c as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_IScntrl.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int != 0
+                & C2Rust_Unnamed::_IScntrl.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                != 0
             {
                 let c2rust_fresh28 = dst;
                 dst = dst.offset(1);
@@ -201,8 +204,7 @@ pub unsafe extern "C" fn vis(
                 } else {
                     let c2rust_fresh30 = dst;
                     dst = dst.offset(1);
-                    *c2rust_fresh30 = (c + '@' as ::core::ffi::c_int)
-                        as ::core::ffi::c_char;
+                    *c2rust_fresh30 = (c + '@' as ::core::ffi::c_int) as ::core::ffi::c_char;
                 }
             } else {
                 let c2rust_fresh31 = dst;
@@ -224,9 +226,7 @@ pub unsafe extern "C" fn strvis(
     mut flag: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut c: ::core::ffi::c_char = 0;
-    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     start = dst;
     loop {
         c = *src;
@@ -234,7 +234,12 @@ pub unsafe extern "C" fn strvis(
             break;
         }
         src = src.offset(1);
-        dst = vis(dst, c as ::core::ffi::c_int, flag, *src as ::core::ffi::c_int);
+        dst = vis(
+            dst,
+            c as ::core::ffi::c_int,
+            flag,
+            *src as ::core::ffi::c_int,
+        );
     }
     *dst = '\0' as ::core::ffi::c_char;
     return dst.offset_from(start) as ::core::ffi::c_int;
@@ -246,18 +251,16 @@ pub unsafe extern "C" fn strnvis(
     mut siz: size_t,
     mut flag: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut end: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut end: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tbuf: [::core::ffi::c_char; 5] = [0; 5];
     let mut c: ::core::ffi::c_int = 0;
     let mut i: ::core::ffi::c_int = 0;
     i = 0 as ::core::ffi::c_int;
     start = dst;
-    end = start.offset(siz as isize).offset(-(1 as ::core::ffi::c_int as isize));
+    end = start
+        .offset(siz as isize)
+        .offset(-(1 as ::core::ffi::c_int as isize));
     loop {
         c = *src as ::core::ffi::c_int;
         if !(c != 0 && dst < end) {
@@ -267,32 +270,32 @@ pub unsafe extern "C" fn strnvis(
             && (c as u_int <= UCHAR_MAX as u_int
                 && c as u_char as ::core::ffi::c_int & !(0x7f as ::core::ffi::c_int)
                     == 0 as ::core::ffi::c_int
-                && (c != '*' as ::core::ffi::c_int && c != '?' as ::core::ffi::c_int
-                    && c != '[' as ::core::ffi::c_int && c != '#' as ::core::ffi::c_int
+                && (c != '*' as ::core::ffi::c_int
+                    && c != '?' as ::core::ffi::c_int
+                    && c != '[' as ::core::ffi::c_int
+                    && c != '#' as ::core::ffi::c_int
                     || flag & VIS_GLOB == 0 as ::core::ffi::c_int)
                 && *(*__ctype_b_loc()).offset(c as u_char as ::core::ffi::c_int as isize)
                     as ::core::ffi::c_int
-                    & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ushort as ::core::ffi::c_int != 0
-                || flag & VIS_SP == 0 as ::core::ffi::c_int
-                    && c == ' ' as ::core::ffi::c_int
-                || flag & VIS_TAB == 0 as ::core::ffi::c_int
-                    && c == '\t' as ::core::ffi::c_int
-                || flag & VIS_NL == 0 as ::core::ffi::c_int
-                    && c == '\n' as ::core::ffi::c_int
+                    & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                        as ::core::ffi::c_int
+                    != 0
+                || flag & VIS_SP == 0 as ::core::ffi::c_int && c == ' ' as ::core::ffi::c_int
+                || flag & VIS_TAB == 0 as ::core::ffi::c_int && c == '\t' as ::core::ffi::c_int
+                || flag & VIS_NL == 0 as ::core::ffi::c_int && c == '\n' as ::core::ffi::c_int
                 || flag & VIS_SAFE != 0
                     && (c == '\u{8}' as ::core::ffi::c_int
                         || c == '\u{7}' as ::core::ffi::c_int
                         || c == '\r' as ::core::ffi::c_int
-                        || *(*__ctype_b_loc())
-                            .offset(c as u_char as ::core::ffi::c_int as isize)
+                        || *(*__ctype_b_loc()).offset(c as u_char as ::core::ffi::c_int as isize)
                             as ::core::ffi::c_int
                             & C2Rust_Unnamed::_ISgraph.0 as ::core::ffi::c_int
-                                as ::core::ffi::c_ushort as ::core::ffi::c_int != 0))
+                                as ::core::ffi::c_ushort
+                                as ::core::ffi::c_int
+                            != 0))
         {
             if c == '"' as ::core::ffi::c_int && flag & VIS_DQ != 0 as ::core::ffi::c_int
-                || c == '\\' as ::core::ffi::c_int
-                    && flag & VIS_NOSLASH == 0 as ::core::ffi::c_int
+                || c == '\\' as ::core::ffi::c_int && flag & VIS_NOSLASH == 0 as ::core::ffi::c_int
             {
                 if dst.offset(1 as ::core::ffi::c_int as isize) >= end {
                     i = 2 as ::core::ffi::c_int;
@@ -311,18 +314,17 @@ pub unsafe extern "C" fn strnvis(
         } else {
             src = src.offset(1);
             i = vis(
-                    &raw mut tbuf as *mut ::core::ffi::c_char,
-                    c,
-                    flag,
-                    *src as ::core::ffi::c_int,
-                )
-                .offset_from(&raw mut tbuf as *mut ::core::ffi::c_char)
+                &raw mut tbuf as *mut ::core::ffi::c_char,
+                c,
+                flag,
+                *src as ::core::ffi::c_int,
+            )
+            .offset_from(&raw mut tbuf as *mut ::core::ffi::c_char)
                 as ::core::ffi::c_int;
             if dst.offset(i as isize) <= end {
                 memcpy(
                     dst as *mut ::core::ffi::c_void,
-                    &raw mut tbuf as *mut ::core::ffi::c_char
-                        as *const ::core::ffi::c_void,
+                    &raw mut tbuf as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
                     i as size_t,
                 );
                 dst = dst.offset(i as isize);
@@ -342,16 +344,15 @@ pub unsafe extern "C" fn strnvis(
                 break;
             }
             src = src.offset(1);
-            dst = dst
-                .offset(
-                    vis(
-                            &raw mut tbuf as *mut ::core::ffi::c_char,
-                            c,
-                            flag,
-                            *src as ::core::ffi::c_int,
-                        )
-                        .offset_from(&raw mut tbuf as *mut ::core::ffi::c_char) as isize,
-                );
+            dst = dst.offset(
+                vis(
+                    &raw mut tbuf as *mut ::core::ffi::c_char,
+                    c,
+                    flag,
+                    *src as ::core::ffi::c_int,
+                )
+                .offset_from(&raw mut tbuf as *mut ::core::ffi::c_char) as isize,
+            );
         }
     }
     return dst.offset_from(start) as ::core::ffi::c_int;
@@ -362,13 +363,10 @@ pub unsafe extern "C" fn stravis(
     mut src: *const ::core::ffi::c_char,
     mut flag: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: ::core::ffi::c_int = 0;
     let mut serrno: ::core::ffi::c_int = 0;
-    buf = calloc(4 as size_t, strlen(src).wrapping_add(1 as size_t))
-        as *mut ::core::ffi::c_char;
+    buf = calloc(4 as size_t, strlen(src).wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
     if buf.is_null() {
         return -1 as ::core::ffi::c_int;
     }
@@ -392,18 +390,26 @@ pub unsafe extern "C" fn strvisx(
     mut flag: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut c: ::core::ffi::c_char = 0;
-    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut start: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     start = dst;
     while len > 1 as size_t {
         c = *src;
         src = src.offset(1);
-        dst = vis(dst, c as ::core::ffi::c_int, flag, *src as ::core::ffi::c_int);
+        dst = vis(
+            dst,
+            c as ::core::ffi::c_int,
+            flag,
+            *src as ::core::ffi::c_int,
+        );
         len = len.wrapping_sub(1);
     }
     if len != 0 {
-        dst = vis(dst, *src as ::core::ffi::c_int, flag, '\0' as ::core::ffi::c_int);
+        dst = vis(
+            dst,
+            *src as ::core::ffi::c_int,
+            flag,
+            '\0' as ::core::ffi::c_int,
+        );
     }
     *dst = '\0' as ::core::ffi::c_char;
     return dst.offset_from(start) as ::core::ffi::c_int;

@@ -17,11 +17,7 @@ unsafe extern "C" {
     unsafe fn ibuf_size(_: *const ibuf) -> size_t;
     unsafe fn ibuf_rewind(_: *mut ibuf);
     unsafe fn ibuf_close(_: *mut msgbuf, _: *mut ibuf);
-    unsafe fn ibuf_get(
-        _: *mut ibuf,
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
+    unsafe fn ibuf_get(_: *mut ibuf, _: *mut ::core::ffi::c_void, _: size_t) -> ::core::ffi::c_int;
     unsafe fn ibuf_get_ibuf(_: *mut ibuf, _: size_t, _: *mut ibuf) -> ::core::ffi::c_int;
     unsafe fn ibuf_get_strbuf(
         _: *mut ibuf,
@@ -75,8 +71,7 @@ unsafe extern "C" {
     unsafe fn ibufq_push(_: *mut ibufqueue, _: *mut ibuf);
 }
 pub use crate::platform::libc_bindings::{
-    iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t, EBADMSG, EINVAL, ERANGE, NULL,
-    UINT32_MAX,
+    EBADMSG, EINVAL, ERANGE, NULL, UINT32_MAX, iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t,
 };
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -193,12 +188,12 @@ unsafe fn imsgbuf_read_inner(
         if let Some(owner) = owner {
             return msgbuf_read_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
-        return msgbuf_read((*imsgbuf).fd, (*imsgbuf).w)
+        return msgbuf_read((*imsgbuf).fd, (*imsgbuf).w);
     } else {
         if let Some(owner) = owner {
             return ibuf_read_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
-        return ibuf_read((*imsgbuf).fd, (*imsgbuf).w)
+        return ibuf_read((*imsgbuf).fd, (*imsgbuf).w);
     };
 }
 #[unsafe(no_mangle)]
@@ -224,12 +219,12 @@ unsafe fn imsgbuf_write_inner(
         if let Some(owner) = owner {
             return msgbuf_write_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
-        return msgbuf_write((*imsgbuf).fd, (*imsgbuf).w)
+        return msgbuf_write((*imsgbuf).fd, (*imsgbuf).w);
     } else {
         if let Some(owner) = owner {
             return ibuf_write_event((*imsgbuf).fd, (*imsgbuf).w, owner);
         }
-        return ibuf_write((*imsgbuf).fd, (*imsgbuf).w)
+        return ibuf_write((*imsgbuf).fd, (*imsgbuf).w);
     };
 }
 #[unsafe(no_mangle)]
@@ -289,10 +284,7 @@ pub unsafe extern "C" fn imsgbuf_get(
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn imsg_get(
-    mut imsgbuf: *mut imsgbuf,
-    mut imsg: *mut imsg,
-) -> ssize_t {
+pub unsafe extern "C" fn imsg_get(mut imsgbuf: *mut imsgbuf, mut imsg: *mut imsg) -> ssize_t {
     let mut rv: ::core::ffi::c_int = 0;
     rv = imsgbuf_get(imsgbuf, imsg);
     if rv != 1 as ::core::ffi::c_int {

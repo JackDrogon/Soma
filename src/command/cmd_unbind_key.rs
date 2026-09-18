@@ -1,11 +1,11 @@
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
@@ -21,9 +21,7 @@ unsafe extern "C" {
     unsafe fn key_bindings_remove_table(_: *const ::core::ffi::c_char);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
 }
-pub use crate::platform::libc_bindings::{
-    timeval, u_char, u_int,
-};
+pub use crate::platform::libc_bindings::{timeval, u_char, u_int};
 pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2154,10 +2152,7 @@ pub static mut cmd_unbind_key_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_unbind_key_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_unbind_key_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_unbind_key_exec(
     mut self_0: *mut cmd,
@@ -2165,9 +2160,7 @@ unsafe extern "C" fn cmd_unbind_key_exec(
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut key: key_code = 0;
-    let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut keystr: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     let mut quiet: ::core::ffi::c_int = args_has(args, 'q' as u_char);
     if args_has(args, 'a' as u_char) != 0 {
@@ -2203,7 +2196,10 @@ unsafe extern "C" fn cmd_unbind_key_exec(
     }
     if keystr.is_null() {
         if quiet == 0 {
-            cmdq_error(item, b"missing key\0".as_ptr() as *const ::core::ffi::c_char);
+            cmdq_error(
+                item,
+                b"missing key\0".as_ptr() as *const ::core::ffi::c_char,
+            );
         }
         return cmd_retval::CMD_RETURN_ERROR;
     }

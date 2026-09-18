@@ -1,17 +1,16 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -23,35 +22,19 @@ unsafe extern "C" {
     unsafe fn key_bindings_first_table() -> *mut key_table;
     unsafe fn key_bindings_next_table(_: *mut key_table) -> *mut key_table;
     unsafe fn key_bindings_first(_: *mut key_table) -> *mut key_binding;
-    unsafe fn key_bindings_next(
-        _: *mut key_table,
-        _: *mut key_binding,
-    ) -> *mut key_binding;
+    unsafe fn key_bindings_next(_: *mut key_table, _: *mut key_binding) -> *mut key_binding;
     static mut clients: clients;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
-    unsafe fn window_pane_index(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pane_zindex(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
+    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
+    unsafe fn window_pane_zindex(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
     static mut sessions: sessions;
-    unsafe fn sessions_RB_MINMAX(
-        _: *mut sessions,
-        _: ::core::ffi::c_int,
-    ) -> *mut session;
+    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
     unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
 }
 use crate::platform::libc_bindings::{qsort, strcasecmp, strcmp};
 pub use crate::platform::libc_bindings::{
-    size_t, time_t, timeval, u_char, u_int, u_short,
-    uint64_t,
+    size_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,12 +125,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -156,9 +137,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -301,38 +281,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -357,20 +305,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -433,8 +367,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -481,9 +413,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -494,9 +425,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -591,8 +520,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -745,14 +672,13 @@ pub struct sort_criteria {
     pub order_seq: *mut sort_order,
 }
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CLIENT_ATTACHED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED
-    | CLIENT_EXIT;
+pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
 static mut sort_criteria: *mut sort_criteria = ::core::ptr::null_mut::<sort_criteria>();
 unsafe extern "C" fn sort_qsort(
     mut l: *mut ::core::ffi::c_void,
@@ -767,12 +693,8 @@ unsafe extern "C" fn sort_qsort(
     mut sort_crit: *mut sort_criteria,
 ) {
     let mut i: u_int = 0;
-    let mut tmp: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        ::core::ffi::c_void,
-    >();
-    let mut ll: *mut *mut ::core::ffi::c_void = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_void,
-    >();
+    let mut tmp: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
+    let mut ll: *mut *mut ::core::ffi::c_void = ::core::ptr::null_mut::<*mut ::core::ffi::c_void>();
     if len < 2 as u_int || (*sort_crit).order.0 == sort_order::SORT_END.0 {
         return;
     }
@@ -782,8 +704,8 @@ unsafe extern "C" fn sort_qsort(
             i = 0 as u_int;
             while i < len.wrapping_div(2 as u_int) {
                 tmp = *ll.offset(i as isize);
-                *ll.offset(i as isize) = *ll
-                    .offset(len.wrapping_sub(1 as u_int).wrapping_sub(i) as isize);
+                *ll.offset(i as isize) =
+                    *ll.offset(len.wrapping_sub(1 as u_int).wrapping_sub(i) as isize);
                 *ll.offset(len.wrapping_sub(1 as u_int).wrapping_sub(i) as isize) = tmp;
                 i = i.wrapping_add(1);
             }
@@ -857,20 +779,16 @@ unsafe extern "C" fn sort_client_cmp(
         }
         sort_order::SORT_CREATION => {
             if if (*ca).creation_time.tv_sec == (*cb).creation_time.tv_sec {
-                ((*ca).creation_time.tv_usec > (*cb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*ca).creation_time.tv_usec > (*cb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*ca).creation_time.tv_sec > (*cb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*ca).creation_time.tv_sec > (*cb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
             } else if if (*ca).creation_time.tv_sec == (*cb).creation_time.tv_sec {
-                ((*ca).creation_time.tv_usec < (*cb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*ca).creation_time.tv_usec < (*cb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*ca).creation_time.tv_sec < (*cb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*ca).creation_time.tv_sec < (*cb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
@@ -878,20 +796,16 @@ unsafe extern "C" fn sort_client_cmp(
         }
         sort_order::SORT_ACTIVITY => {
             if if (*ca).activity_time.tv_sec == (*cb).activity_time.tv_sec {
-                ((*ca).activity_time.tv_usec > (*cb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*ca).activity_time.tv_usec > (*cb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*ca).activity_time.tv_sec > (*cb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*ca).activity_time.tv_sec > (*cb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
             } else if if (*ca).activity_time.tv_sec == (*cb).activity_time.tv_sec {
-                ((*ca).activity_time.tv_usec < (*cb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*ca).activity_time.tv_usec < (*cb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*ca).activity_time.tv_sec < (*cb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*ca).activity_time.tv_sec < (*cb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
@@ -928,20 +842,16 @@ unsafe extern "C" fn sort_session_cmp(
         }
         sort_order::SORT_CREATION => {
             if if (*sa).creation_time.tv_sec == (*sb).creation_time.tv_sec {
-                ((*sa).creation_time.tv_usec > (*sb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*sa).creation_time.tv_usec > (*sb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*sa).creation_time.tv_sec > (*sb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*sa).creation_time.tv_sec > (*sb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
             } else if if (*sa).creation_time.tv_sec == (*sb).creation_time.tv_sec {
-                ((*sa).creation_time.tv_usec < (*sb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*sa).creation_time.tv_usec < (*sb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*sa).creation_time.tv_sec < (*sb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*sa).creation_time.tv_sec < (*sb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
@@ -949,20 +859,16 @@ unsafe extern "C" fn sort_session_cmp(
         }
         sort_order::SORT_ACTIVITY => {
             if if (*sa).activity_time.tv_sec == (*sb).activity_time.tv_sec {
-                ((*sa).activity_time.tv_usec > (*sb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*sa).activity_time.tv_usec > (*sb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*sa).activity_time.tv_sec > (*sb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*sa).activity_time.tv_sec > (*sb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
             } else if if (*sa).activity_time.tv_sec == (*sb).activity_time.tv_sec {
-                ((*sa).activity_time.tv_usec < (*sb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*sa).activity_time.tv_usec < (*sb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*sa).activity_time.tv_sec < (*sb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*sa).activity_time.tv_sec < (*sb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
@@ -998,8 +904,7 @@ unsafe extern "C" fn sort_pane_cmp(
     let mut bi: u_int = 0;
     match (*sort_crit).order {
         sort_order::SORT_ACTIVITY => {
-            result = (*a).active_point.wrapping_sub((*b).active_point)
-                as ::core::ffi::c_int;
+            result = (*a).active_point.wrapping_sub((*b).active_point) as ::core::ffi::c_int;
         }
         sort_order::SORT_CREATION => {
             result = (*a).id.wrapping_sub((*b).id) as ::core::ffi::c_int;
@@ -1008,7 +913,8 @@ unsafe extern "C" fn sort_pane_cmp(
             result = (*a)
                 .sx
                 .wrapping_mul((*a).sy)
-                .wrapping_sub((*b).sx.wrapping_mul((*b).sy)) as ::core::ffi::c_int;
+                .wrapping_sub((*b).sx.wrapping_mul((*b).sy))
+                as ::core::ffi::c_int;
         }
         sort_order::SORT_INDEX => {
             window_pane_index(a, &raw mut ai);
@@ -1023,10 +929,7 @@ unsafe extern "C" fn sort_pane_cmp(
             window_pane_zindex(b, &raw mut bi);
             result = ai.wrapping_sub(bi) as ::core::ffi::c_int;
         }
-        sort_order::SORT_MODIFIER
-        | sort_order::SORT_ORDER
-        | sort_order::SORT_END
-        | _ => {}
+        sort_order::SORT_MODIFIER | sort_order::SORT_ORDER | sort_order::SORT_END | _ => {}
     }
     if result == 0 as ::core::ffi::c_int {
         result = strcmp((*(*a).screen).title, (*(*b).screen).title);
@@ -1054,20 +957,16 @@ unsafe extern "C" fn sort_winlink_cmp(
         }
         sort_order::SORT_CREATION => {
             if if (*wa).creation_time.tv_sec == (*wb).creation_time.tv_sec {
-                ((*wa).creation_time.tv_usec > (*wb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*wa).creation_time.tv_usec > (*wb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*wa).creation_time.tv_sec > (*wb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*wa).creation_time.tv_sec > (*wb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
             } else if if (*wa).creation_time.tv_sec == (*wb).creation_time.tv_sec {
-                ((*wa).creation_time.tv_usec < (*wb).creation_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*wa).creation_time.tv_usec < (*wb).creation_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*wa).creation_time.tv_sec < (*wb).creation_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*wa).creation_time.tv_sec < (*wb).creation_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
@@ -1075,20 +974,16 @@ unsafe extern "C" fn sort_winlink_cmp(
         }
         sort_order::SORT_ACTIVITY => {
             if if (*wa).activity_time.tv_sec == (*wb).activity_time.tv_sec {
-                ((*wa).activity_time.tv_usec > (*wb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*wa).activity_time.tv_usec > (*wb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*wa).activity_time.tv_sec > (*wb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*wa).activity_time.tv_sec > (*wb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = -1 as ::core::ffi::c_int;
             } else if if (*wa).activity_time.tv_sec == (*wb).activity_time.tv_sec {
-                ((*wa).activity_time.tv_usec < (*wb).activity_time.tv_usec)
-                    as ::core::ffi::c_int
+                ((*wa).activity_time.tv_usec < (*wb).activity_time.tv_usec) as ::core::ffi::c_int
             } else {
-                ((*wa).activity_time.tv_sec < (*wb).activity_time.tv_sec)
-                    as ::core::ffi::c_int
+                ((*wa).activity_time.tv_sec < (*wb).activity_time.tv_sec) as ::core::ffi::c_int
             } != 0
             {
                 result = 1 as ::core::ffi::c_int;
@@ -1101,7 +996,8 @@ unsafe extern "C" fn sort_winlink_cmp(
             result = (*wa)
                 .sx
                 .wrapping_mul((*wa).sy)
-                .wrapping_sub((*wb).sx.wrapping_mul((*wb).sy)) as ::core::ffi::c_int;
+                .wrapping_sub((*wb).sx.wrapping_mul((*wb).sy))
+                as ::core::ffi::c_int;
         }
         sort_order::SORT_MODIFIER
         | sort_order::SORT_ORDER
@@ -1130,12 +1026,12 @@ unsafe extern "C" fn sort_key_binding_cmp(
             result = (*a).key.wrapping_sub((*b).key) as ::core::ffi::c_int;
         }
         sort_order::SORT_MODIFIER => {
-            result = ((*a).key & KEYC_MASK_MODIFIERS)
-                .wrapping_sub((*b).key & KEYC_MASK_MODIFIERS) as ::core::ffi::c_int;
+            result = ((*a).key & KEYC_MASK_MODIFIERS).wrapping_sub((*b).key & KEYC_MASK_MODIFIERS)
+                as ::core::ffi::c_int;
         }
         sort_order::SORT_NAME => {
-            result = (strcasecmp((*a).tablename, (*b).tablename)
-                == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+            result = (strcasecmp((*a).tablename, (*b).tablename) == 0 as ::core::ffi::c_int)
+                as ::core::ffi::c_int;
         }
         sort_order::SORT_ACTIVITY
         | sort_order::SORT_CREATION
@@ -1230,9 +1126,7 @@ pub unsafe extern "C" fn sort_order_from_string(
     return sort_order::SORT_END;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_order_to_string(
-    mut order: sort_order,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn sort_order_to_string(mut order: sort_order) -> *const ::core::ffi::c_char {
     if order.0 == sort_order::SORT_ACTIVITY.0 {
         return b"activity\0".as_ptr() as *const ::core::ffi::c_char;
     }

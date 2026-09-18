@@ -7,20 +7,18 @@ mod tests;
 use core::ffi::{c_char, c_int};
 use std::ffi::CStr;
 
+use crate::app::tmux::shell_argv0_name;
+use crate::environment::{EnvironmentEntryView, EnvironmentValue, environ, visit_entries};
 use crate::platform::libc_bindings::{
-    __pid_t, __sigset_t, _PATH_BSHELL, _PATH_DEVNULL, _exit, chdir, close, closefrom, dup2,
+    __pid_t, __sigset_t, _PATH_BSHELL, _PATH_DEVNULL, _exit, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL,
+    SIG_SETMASK, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, chdir, close, closefrom, dup2,
     environ as libc_environ, execl, execvp, open, setpgid, sigaction, sigaction_handler,
-    sigprocmask, sigset_t, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL, SIG_SETMASK, STDERR_FILENO,
-    STDIN_FILENO, STDOUT_FILENO,
-};
-use crate::environment::{
-    environ, visit_entries, EnvironmentEntryView, EnvironmentValue,
+    sigprocmask, sigset_t,
 };
 use crate::process::proc::{
-    reset_signal_dispositions, PROC_SIGNAL_DEFAULTS_AFTER_BACKEND,
-    PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND,
+    PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND,
+    reset_signal_dispositions,
 };
-use crate::app::tmux::shell_argv0_name;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -77,7 +75,9 @@ impl ExecSignalState {
         Self {
             old_mask,
             default_action: sigaction {
-                __sigaction_handler: sigaction_handler { sa_handler: SIG_DFL },
+                __sigaction_handler: sigaction_handler {
+                    sa_handler: SIG_DFL,
+                },
                 sa_mask: __sigset_t { __val: [0; 16] },
                 sa_flags: SA_RESTART,
                 sa_restorer: None,
@@ -391,12 +391,7 @@ impl PreparedEnvironmentVariant {
         &self,
         shell: *const c_char,
     ) -> Result<Self, PreparationError> {
-        prepare_environment_variant(
-            self.view,
-            b"SHELL",
-            shell,
-            MissingVariablePosition::End,
-        )
+        prepare_environment_variant(self.view, b"SHELL", shell, MissingVariablePosition::End)
     }
 }
 
@@ -491,10 +486,7 @@ unsafe fn environment_pointer_count(mut pointers: *mut *mut c_char) -> usize {
     count
 }
 
-unsafe fn environment_name_index(
-    pointers: *mut *mut c_char,
-    wanted: &[u8],
-) -> Option<usize> {
+unsafe fn environment_name_index(pointers: *mut *mut c_char, wanted: &[u8]) -> Option<usize> {
     let count = environment_pointer_count(pointers);
     let mut index = 0;
     while index < count {
@@ -508,7 +500,10 @@ unsafe fn environment_name_index(
 
 unsafe fn environment_name<'a>(pointer: *const c_char) -> &'a [u8] {
     let bytes = CStr::from_ptr(pointer).to_bytes();
-    let equals = bytes.iter().position(|byte| *byte == b'=').unwrap_or(bytes.len());
+    let equals = bytes
+        .iter()
+        .position(|byte| *byte == b'=')
+        .unwrap_or(bytes.len());
     &bytes[..equals]
 }
 

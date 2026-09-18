@@ -1,21 +1,21 @@
 use std::io;
 use std::os::fd::AsRawFd;
 
+pub use crate::platform::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
     __cmsg_nxthdr, __errno_location, abort, calloc, close, free, freezero, htonl, htonll, htons,
     malloc, memcpy, memmove, memset, ntohl, ntohll, ntohs, readv, realloc, recvmsg, sendmsg,
     strlcpy, strndup, writev,
 };
+pub use crate::platform::libc_bindings::{
+    EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL, SIZE_MAX,
+    SOL_SOCKET, UINT8_MAX, UINT16_MAX, UINT32_MAX, caddr_t, cmsghdr, iovec, msghdr, size_t,
+    ssize_t,
+};
+pub use crate::platform::libc_bindings::{uint8_t, uint16_t, uint32_t, uint64_t};
+use crate::runtime::backend::try_io_event;
 use crate::runtime::event;
 use crate::runtime::reactor::{IoAttempt, IoDirection};
-use crate::runtime::backend::try_io_event;
-pub use crate::platform::libc_bindings::{
-    caddr_t, cmsghdr, iovec, msghdr, size_t, ssize_t,
-    EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL,
-    SIZE_MAX, SOL_SOCKET, UINT16_MAX, UINT32_MAX, UINT8_MAX,
-};
-pub use crate::platform::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
-pub use crate::platform::libc_bindings::{uint16_t, uint32_t, uint64_t, uint8_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -77,9 +77,7 @@ pub union C2Rust_Unnamed_3 {
 }
 pub const IBUF_READ_SIZE: ::core::ffi::c_int = 65535 as ::core::ffi::c_int;
 pub const IBUF_FD_MARK_ON_STACK: ::core::ffi::c_int = -2 as ::core::ffi::c_int;
-unsafe fn map_event_io_attempt(
-    result: io::Result<IoAttempt<ssize_t>>,
-) -> ssize_t {
+unsafe fn map_event_io_attempt(result: io::Result<IoAttempt<ssize_t>>) -> ssize_t {
     match result {
         Ok(IoAttempt::Ready(n)) => n,
         Ok(IoAttempt::NoReadiness | IoAttempt::WouldBlock) => {
@@ -219,9 +217,7 @@ pub unsafe extern "C" fn ibuf_reserve(
         return NULL;
     }
     if (*buf).wpos.wrapping_add(len) > (*buf).size {
-        let mut nb: *mut ::core::ffi::c_uchar = ::core::ptr::null_mut::<
-            ::core::ffi::c_uchar,
-        >();
+        let mut nb: *mut ::core::ffi::c_uchar = ::core::ptr::null_mut::<::core::ffi::c_uchar>();
         if (*buf).wpos.wrapping_add(len) > (*buf).max {
             *__errno_location() = ERANGE;
             return NULL;
@@ -378,10 +374,7 @@ pub unsafe extern "C" fn ibuf_add_h64(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ibuf_add_zero(
-    mut buf: *mut ibuf,
-    mut len: size_t,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn ibuf_add_zero(mut buf: *mut ibuf, mut len: size_t) -> ::core::ffi::c_int {
     let mut b: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     if len == 0 as size_t {
         return 0 as ::core::ffi::c_int;
@@ -423,7 +416,8 @@ pub unsafe extern "C" fn ibuf_seek(
     mut pos: size_t,
     mut len: size_t,
 ) -> *mut ::core::ffi::c_void {
-    if ibuf_size(buf) < pos || (SIZE_MAX as size_t).wrapping_sub(pos) < len
+    if ibuf_size(buf) < pos
+        || (SIZE_MAX as size_t).wrapping_sub(pos) < len
         || ibuf_size(buf) < pos.wrapping_add(len)
     {
         *__errno_location() = ERANGE;
@@ -604,10 +598,7 @@ pub unsafe extern "C" fn ibuf_left(mut buf: *const ibuf) -> size_t {
     return (*buf).max.wrapping_sub((*buf).wpos);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ibuf_truncate(
-    mut buf: *mut ibuf,
-    mut len: size_t,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn ibuf_truncate(mut buf: *mut ibuf, mut len: size_t) -> ::core::ffi::c_int {
     if ibuf_size(buf) >= len {
         (*buf).wpos = (*buf).rpos.wrapping_add(len);
         return 0 as ::core::ffi::c_int;
@@ -765,9 +756,7 @@ pub unsafe extern "C" fn ibuf_get_string(
     mut buf: *mut ibuf,
     mut len: size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut str: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut str: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if ibuf_size(buf) < len {
         *__errno_location() = EBADMSG;
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -795,18 +784,14 @@ pub unsafe extern "C" fn ibuf_get_strbuf(
     if *str.offset(len.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
         != '\0' as ::core::ffi::c_int
     {
-        *str.offset(len.wrapping_sub(1 as size_t) as isize) = '\0'
-            as ::core::ffi::c_char;
+        *str.offset(len.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
         *__errno_location() = EOVERFLOW;
         return -1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ibuf_skip(
-    mut buf: *mut ibuf,
-    mut len: size_t,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn ibuf_skip(mut buf: *mut ibuf, mut len: size_t) -> ::core::ffi::c_int {
     if ibuf_size(buf) < len {
         *__errno_location() = EBADMSG;
         return -1 as ::core::ffi::c_int;
@@ -881,12 +866,8 @@ pub unsafe extern "C" fn msgbuf_new_reader(
     mut arg: *mut ::core::ffi::c_void,
 ) -> *mut msgbuf {
     let mut msgbuf: *mut msgbuf = ::core::ptr::null_mut::<msgbuf>();
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if hdrsz == 0 as size_t
-        || hdrsz > (IBUF_READ_SIZE / 2 as ::core::ffi::c_int) as size_t
-    {
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if hdrsz == 0 as size_t || hdrsz > (IBUF_READ_SIZE / 2 as ::core::ffi::c_int) as size_t {
         *__errno_location() = EINVAL;
         return ::core::ptr::null_mut::<msgbuf>();
     }
@@ -931,10 +912,7 @@ pub unsafe extern "C" fn msgbuf_get(mut msgbuf: *mut msgbuf) -> *mut ibuf {
     return ibufq_pop(&raw mut (*msgbuf).rbufs);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn msgbuf_concat(
-    mut msgbuf: *mut msgbuf,
-    mut from: *mut ibufqueue,
-) {
+pub unsafe extern "C" fn msgbuf_concat(mut msgbuf: *mut msgbuf, mut from: *mut ibufqueue) {
     ibufq_concat(&raw mut (*msgbuf).bufs, from);
 }
 #[unsafe(no_mangle)]
@@ -1098,8 +1076,7 @@ unsafe fn msgbuf_write_inner(
     msg.msg_iovlen = i as size_t;
     if !buf0.is_null() {
         msg.msg_control = &raw mut cmsgbuf.buf as caddr_t as *mut ::core::ffi::c_void;
-        msg.msg_controllen = ::core::mem::size_of::<[::core::ffi::c_char; 24]>()
-            as size_t;
+        msg.msg_controllen = ::core::mem::size_of::<[::core::ffi::c_char; 24]>() as size_t;
         cmsg = if msg.msg_controllen >= ::core::mem::size_of::<cmsghdr>() {
             msg.msg_control as *mut cmsghdr
         } else {
@@ -1109,11 +1086,12 @@ unsafe fn msgbuf_write_inner(
             .wrapping_add(::core::mem::size_of::<size_t>())
             .wrapping_sub(1usize)
             & !::core::mem::size_of::<size_t>().wrapping_sub(1usize))
-            .wrapping_add(::core::mem::size_of::<::core::ffi::c_int>()) as size_t;
+        .wrapping_add(::core::mem::size_of::<::core::ffi::c_int>())
+            as size_t;
         (*cmsg).cmsg_level = SOL_SOCKET;
         (*cmsg).cmsg_type = C2Rust_Unnamed::SCM_RIGHTS.0 as ::core::ffi::c_int;
-        *(&raw mut (*cmsg).__cmsg_data as *mut ::core::ffi::c_uchar
-            as *mut ::core::ffi::c_int) = (*buf0).fd;
+        *(&raw mut (*cmsg).__cmsg_data as *mut ::core::ffi::c_uchar as *mut ::core::ffi::c_int) =
+            (*buf0).fd;
     }
     's_129: {
         loop {
@@ -1178,16 +1156,12 @@ unsafe extern "C" fn ibuf_read_process(
                 if ibuf_size(&raw mut rbuf) < (*msgbuf).hdrsize {
                     break;
                 }
-                ibuf_from_buffer(
+                ibuf_from_buffer(&raw mut msg, ibuf_data(&raw mut rbuf), (*msgbuf).hdrsize);
+                (*msgbuf).rpmsg = (*msgbuf).readhdr.expect("non-null function pointer")(
                     &raw mut msg,
-                    ibuf_data(&raw mut rbuf),
-                    (*msgbuf).hdrsize,
+                    (*msgbuf).rarg,
+                    &raw mut fd,
                 );
-                (*msgbuf).rpmsg = (*msgbuf)
-                    .readhdr
-                    .expect(
-                        "non-null function pointer",
-                    )(&raw mut msg, (*msgbuf).rarg, &raw mut fd);
                 if (*msgbuf).rpmsg.is_null() {
                     break '_fail;
                 }
@@ -1197,10 +1171,8 @@ unsafe extern "C" fn ibuf_read_process(
             } else {
                 sz = ibuf_size(&raw mut rbuf) as ssize_t;
             }
-            if ibuf_get_ibuf(&raw mut rbuf, sz as size_t, &raw mut msg)
-                == -1 as ::core::ffi::c_int
-                || ibuf_add_ibuf((*msgbuf).rpmsg, &raw mut msg)
-                    == -1 as ::core::ffi::c_int
+            if ibuf_get_ibuf(&raw mut rbuf, sz as size_t, &raw mut msg) == -1 as ::core::ffi::c_int
+                || ibuf_add_ibuf((*msgbuf).rpmsg, &raw mut msg) == -1 as ::core::ffi::c_int
             {
                 break '_fail;
             }
@@ -1263,8 +1235,7 @@ unsafe fn ibuf_read_inner(
         *__errno_location() = EINVAL;
         return -1 as ::core::ffi::c_int;
     }
-    iov.iov_base = (*msgbuf).rbuf.offset((*msgbuf).roff as isize)
-        as *mut ::core::ffi::c_void;
+    iov.iov_base = (*msgbuf).rbuf.offset((*msgbuf).roff as isize) as *mut ::core::ffi::c_void;
     iov.iov_len = (IBUF_READ_SIZE as size_t).wrapping_sub((*msgbuf).roff);
     's_45: {
         loop {
@@ -1355,8 +1326,7 @@ unsafe fn msgbuf_read_inner(
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<C2Rust_Unnamed_3>(),
     );
-    iov.iov_base = (*msgbuf).rbuf.offset((*msgbuf).roff as isize)
-        as *mut ::core::ffi::c_void;
+    iov.iov_base = (*msgbuf).rbuf.offset((*msgbuf).roff as isize) as *mut ::core::ffi::c_void;
     iov.iov_len = (IBUF_READ_SIZE as size_t).wrapping_sub((*msgbuf).roff);
     msg.msg_iov = &raw mut iov as *mut iovec;
     msg.msg_iovlen = 1 as size_t;
@@ -1387,8 +1357,7 @@ unsafe fn msgbuf_read_inner(
             };
             while !cmsg.is_null() {
                 if (*cmsg).cmsg_level == SOL_SOCKET
-                    && (*cmsg).cmsg_type
-                        == C2Rust_Unnamed::SCM_RIGHTS.0 as ::core::ffi::c_int
+                    && (*cmsg).cmsg_type == C2Rust_Unnamed::SCM_RIGHTS.0 as ::core::ffi::c_int
                 {
                     let mut i: ::core::ffi::c_int = 0;
                     let mut j: ::core::ffi::c_int = 0;
@@ -1418,7 +1387,7 @@ unsafe fn msgbuf_read_inner(
             }
             return ibuf_read_process(msgbuf, fdpass);
         }
-    };
+    }
 }
 unsafe extern "C" fn msgbuf_drain(mut msgbuf: *mut msgbuf, mut n: size_t) {
     let mut buf: *mut ibuf = ::core::ptr::null_mut::<ibuf>();
@@ -1441,7 +1410,7 @@ unsafe extern "C" fn msgbuf_drain(mut msgbuf: *mut msgbuf, mut n: size_t) {
             (*buf).rpos = (*buf).rpos.wrapping_add(n);
             return;
         }
-    };
+    }
 }
 unsafe extern "C" fn ibufq_init(mut bufq: *mut ibufqueue) {
     (*bufq).bufs.tqh_first = ::core::ptr::null_mut::<ibuf>();

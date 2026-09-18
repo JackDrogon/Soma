@@ -47,7 +47,13 @@ fn control_slow_reader_pauses_recovers_and_preserves_other_clients() {
 fn control_backpressure_harness_rejects_false_evidence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("/usr/bin/timeout")
-        .args(["--foreground", "--kill-after=1s", "10s", "/usr/bin/python3", "-B"])
+        .args([
+            "--foreground",
+            "--kill-after=1s",
+            "10s",
+            "/usr/bin/python3",
+            "-B",
+        ])
         .arg(root.join("tests/e2e/test_control_backpressure.py"))
         .output()
         .expect("failed to launch backpressure harness regression checks");

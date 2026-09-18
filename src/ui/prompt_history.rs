@@ -29,27 +29,17 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::{
-    __errno_location, fclose, fopen, fputc, fputs, free, getline, memmove, strcmp, strerror,
-    strsep,
+    __errno_location, fclose, fopen, fputc, fputs, free, getline, memmove, strcmp, strerror, strsep,
 };
-pub use crate::platform::libc_bindings::{
-    FILE, size_t, ssize_t, u_int,
-};
+pub use crate::platform::libc_bindings::{FILE, size_t, ssize_t, u_int};
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-static mut prompt_hlist: [*mut *mut ::core::ffi::c_char; 2] = [::core::ptr::null_mut::<
-    *mut ::core::ffi::c_char,
->(); 2];
+static mut prompt_hlist: [*mut *mut ::core::ffi::c_char; 2] =
+    [::core::ptr::null_mut::<*mut ::core::ffi::c_char>(); 2];
 static mut prompt_hsize: [u_int; 2] = [0; 2];
 unsafe extern "C" fn prompt_find_history_file() -> *mut ::core::ffi::c_char {
-    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut history_file: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut history_file: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     history_file = options_get_string(
         global_options,
         b"history-file\0".as_ptr() as *const ::core::ffi::c_char,
@@ -61,8 +51,7 @@ unsafe extern "C" fn prompt_find_history_file() -> *mut ::core::ffi::c_char {
         return xstrdup(history_file);
     }
     if *history_file.offset(0isize) as ::core::ffi::c_int != '~' as ::core::ffi::c_int
-        || *history_file.offset(1isize) as ::core::ffi::c_int
-            != '/' as ::core::ffi::c_int
+        || *history_file.offset(1isize) as ::core::ffi::c_int != '/' as ::core::ffi::c_int
     {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -79,9 +68,7 @@ unsafe extern "C" fn prompt_find_history_file() -> *mut ::core::ffi::c_char {
     return path;
 }
 unsafe extern "C" fn prompt_add_typed_history(mut line: *mut ::core::ffi::c_char) {
-    let mut typestr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut typestr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut r#type: prompt_type = prompt_type::PROMPT_TYPE_INVALID;
     typestr = strsep(&raw mut line, b":\0".as_ptr() as *const ::core::ffi::c_char);
     if !line.is_null() {
@@ -103,12 +90,8 @@ unsafe extern "C" fn prompt_add_typed_history(mut line: *mut ::core::ffi::c_char
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prompt_load_history() {
     let mut f: *mut FILE = ::core::ptr::null_mut::<FILE>();
-    let mut history_file: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut history_file: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut length: size_t = 0 as size_t;
     let mut got: ssize_t = 0;
     history_file = prompt_find_history_file();
@@ -136,8 +119,7 @@ pub unsafe extern "C" fn prompt_load_history() {
             break;
         }
         if got > 0 as ssize_t
-            && *line.offset(got - 1 as ssize_t) as ::core::ffi::c_int
-                == '\n' as ::core::ffi::c_int
+            && *line.offset(got - 1 as ssize_t) as ::core::ffi::c_int == '\n' as ::core::ffi::c_int
         {
             *line.offset(got - 1 as ssize_t) = '\0' as ::core::ffi::c_char;
         }
@@ -153,9 +135,7 @@ pub unsafe extern "C" fn prompt_save_history() {
     let mut f: *mut FILE = ::core::ptr::null_mut::<FILE>();
     let mut i: u_int = 0;
     let mut r#type: u_int = 0;
-    let mut history_file: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut history_file: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     history_file = prompt_find_history_file();
     if history_file.is_null() {
         return;
@@ -204,10 +184,7 @@ pub unsafe extern "C" fn prompt_up_history(
     }
     *idx.offset(r#type as isize) = (*idx.offset(r#type as isize)).wrapping_add(1);
     return *prompt_hlist[r#type as usize]
-        .offset(
-            prompt_hsize[r#type as usize].wrapping_sub(*idx.offset(r#type as isize))
-                as isize,
-        );
+        .offset(prompt_hsize[r#type as usize].wrapping_sub(*idx.offset(r#type as isize)) as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prompt_down_history(
@@ -217,9 +194,7 @@ pub unsafe extern "C" fn prompt_down_history(
     if r#type >= PROMPT_NTYPES as u_int {
         return b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if prompt_hsize[r#type as usize] == 0 as u_int
-        || *idx.offset(r#type as isize) == 0 as u_int
-    {
+    if prompt_hsize[r#type as usize] == 0 as u_int || *idx.offset(r#type as isize) == 0 as u_int {
         return b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
     *idx.offset(r#type as isize) = (*idx.offset(r#type as isize)).wrapping_sub(1);
@@ -227,10 +202,7 @@ pub unsafe extern "C" fn prompt_down_history(
         return b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
     return *prompt_hlist[r#type as usize]
-        .offset(
-            prompt_hsize[r#type as usize].wrapping_sub(*idx.offset(r#type as isize))
-                as isize,
-        );
+        .offset(prompt_hsize[r#type as usize].wrapping_sub(*idx.offset(r#type as isize)) as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prompt_add_history(
@@ -250,8 +222,7 @@ pub unsafe extern "C" fn prompt_add_history(
     oldsize = prompt_hsize[r#type as usize];
     if oldsize > 0 as u_int
         && strcmp(
-            *prompt_hlist[r#type as usize]
-                .offset(oldsize.wrapping_sub(1 as u_int) as isize),
+            *prompt_hlist[r#type as usize].offset(oldsize.wrapping_sub(1 as u_int) as isize),
             line,
         ) == 0 as ::core::ffi::c_int
     {
@@ -277,14 +248,12 @@ pub unsafe extern "C" fn prompt_add_history(
         }
         i = 0 as u_int;
         while i < freecount {
-            free(
-                *prompt_hlist[r#type as usize].offset(i as isize)
-                    as *mut ::core::ffi::c_void,
-            );
+            free(*prompt_hlist[r#type as usize].offset(i as isize) as *mut ::core::ffi::c_void);
             i = i.wrapping_add(1);
         }
         movesize = (oldsize.wrapping_sub(freecount) as usize)
-            .wrapping_mul(::core::mem::size_of::<*mut ::core::ffi::c_char>()) as size_t;
+            .wrapping_mul(::core::mem::size_of::<*mut ::core::ffi::c_char>())
+            as size_t;
         if movesize > 0 as size_t {
             memmove(
                 prompt_hlist[r#type as usize].offset(0isize) as *mut ::core::ffi::c_void,
@@ -296,9 +265,7 @@ pub unsafe extern "C" fn prompt_add_history(
     }
     if newsize == 0 as u_int {
         free(prompt_hlist[r#type as usize] as *mut ::core::ffi::c_void);
-        prompt_hlist[r#type as usize] = ::core::ptr::null_mut::<
-            *mut ::core::ffi::c_char,
-        >();
+        prompt_hlist[r#type as usize] = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     } else if newsize != oldsize {
         prompt_hlist[r#type as usize] = xreallocarray(
             prompt_hlist[r#type as usize] as *mut ::core::ffi::c_void,
@@ -307,8 +274,8 @@ pub unsafe extern "C" fn prompt_add_history(
         ) as *mut *mut ::core::ffi::c_char;
     }
     if new == 1 as u_int && newsize > 0 as u_int {
-        *prompt_hlist[r#type as usize]
-            .offset(newsize.wrapping_sub(1 as u_int) as isize) = xstrdup(line);
+        *prompt_hlist[r#type as usize].offset(newsize.wrapping_sub(1 as u_int) as isize) =
+            xstrdup(line);
     }
     prompt_hsize[r#type as usize] = newsize;
 }
@@ -340,15 +307,10 @@ pub unsafe extern "C" fn prompt_history_clear(mut r#type: prompt_type) {
     }
     idx = 0 as u_int;
     while idx < prompt_hsize[r#type.0 as usize] {
-        free(
-            *prompt_hlist[r#type.0 as usize].offset(idx as isize)
-                as *mut ::core::ffi::c_void,
-        );
+        free(*prompt_hlist[r#type.0 as usize].offset(idx as isize) as *mut ::core::ffi::c_void);
         idx = idx.wrapping_add(1);
     }
     free(prompt_hlist[r#type.0 as usize] as *mut ::core::ffi::c_void);
-    prompt_hlist[r#type.0 as usize] = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
+    prompt_hlist[r#type.0 as usize] = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     prompt_hsize[r#type.0 as usize] = 0 as u_int;
 }

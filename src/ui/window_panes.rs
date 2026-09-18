@@ -1,24 +1,23 @@
-use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
 pub use crate::command::cmd::cmd;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::terminal::screen::screen;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
 pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -146,11 +145,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn screen_write_putc(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_char,
-    );
+    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
     unsafe fn screen_write_fast_copy(
         _: *mut screen_write_ctx,
         _: *mut screen,
@@ -159,12 +154,7 @@ unsafe extern "C" {
         _: u_int,
         _: u_int,
     );
-    unsafe fn screen_write_preview(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-    );
+    unsafe fn screen_write_preview(_: *mut screen_write_ctx, _: *mut screen, _: u_int, _: u_int);
     unsafe fn screen_write_cursormove(
         _: *mut screen_write_ctx,
         _: ::core::ffi::c_int,
@@ -181,10 +171,7 @@ unsafe extern "C" {
     unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_unzoom(_: *mut window, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn window_pane_at_index(_: *mut window, _: u_int) -> *mut window_pane;
-    unsafe fn window_pane_index(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
     unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_reset_mode(_: *mut window_pane);
     unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
@@ -204,10 +191,10 @@ unsafe extern "C" {
         _: *mut format_tree,
     );
 }
-use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, timeval, u_char, u_int, u_short,
 };
+use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -297,12 +284,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -311,9 +296,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -322,8 +306,6 @@ pub type overlay_mode_cb = Option<
         *mut u_int,
     ) -> *mut screen,
 >;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -459,61 +441,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -576,8 +509,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -624,9 +555,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -637,9 +567,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -735,8 +663,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_table {
@@ -827,9 +753,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_ctx {
@@ -886,9 +811,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -3000,12 +2924,10 @@ pub struct window_panes_area {
     pub sy: u_int,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CELL_UD: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -3020,9 +2942,8 @@ pub const CELL_URD: ::core::ffi::c_int = 9 as ::core::ffi::c_int;
 pub const CELL_ULD: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
 pub const CELL_LRUD: ::core::ffi::c_int = 11 as ::core::ffi::c_int;
 pub const CELL_NONE: ::core::ffi::c_int = 12 as ::core::ffi::c_int;
-pub const CELL_BORDERS: [::core::ffi::c_char; 14] = unsafe {
-    ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0")
-};
+pub const CELL_BORDERS: [::core::ffi::c_char; 14] =
+    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0") };
 pub const WINDOW_MODE_HIDE_PANE_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_MODE_NO_STACK: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINDOW_MODE_FILL_WINDOW: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -3036,7 +2957,9 @@ pub const LAYOUT_CELL_FLOATING: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub static mut window_panes_mode: window_mode = window_mode {
     name: b"panes-mode\0".as_ptr() as *const ::core::ffi::c_char,
     default_format: ::core::ptr::null::<::core::ffi::c_char>(),
-    flags: WINDOW_MODE_HIDE_PANE_STATUS | WINDOW_MODE_NO_STACK | WINDOW_MODE_FILL_WINDOW
+    flags: WINDOW_MODE_HIDE_PANE_STATUS
+        | WINDOW_MODE_NO_STACK
+        | WINDOW_MODE_FILL_WINDOW
         | WINDOW_MODE_HIDE_SCROLLBARS,
     init: Some(
         window_panes_init
@@ -3049,8 +2972,7 @@ pub static mut window_panes_mode: window_mode = window_mode {
     ),
     free: Some(window_panes_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
     resize: Some(
-        window_panes_resize
-            as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
+        window_panes_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
     ),
     update: None,
     style_changed: None,
@@ -3162,9 +3084,7 @@ unsafe extern "C" fn window_panes_add_area(
     (*area).sx = sx;
     (*area).sy = sy;
 }
-unsafe extern "C" fn window_panes_pane_floating(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_pane_floating(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut lc: *mut layout_cell = (*wp).saved_layout_cell;
     if lc.is_null() {
         lc = (*wp).layout_cell as *mut layout_cell;
@@ -3174,9 +3094,7 @@ unsafe extern "C" fn window_panes_pane_floating(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_pane_visible(
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_pane_visible(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     if !(*wp).saved_layout_cell.is_null() {
         return 1 as ::core::ffi::c_int;
     }
@@ -3205,7 +3123,10 @@ unsafe extern "C" fn window_panes_get_geometry(
     if lc.is_null() {
         lc = (*wp).layout_cell as *mut layout_cell;
     }
-    if lc.is_null() || osx == 0 as u_int || osy == 0 as u_int || dsx == 0 as u_int
+    if lc.is_null()
+        || osx == 0 as u_int
+        || osy == 0 as u_int
+        || dsx == 0 as u_int
         || dsy == 0 as u_int
     {
         return 0 as ::core::ffi::c_int;
@@ -3307,9 +3228,7 @@ unsafe extern "C" fn window_panes_map_y(
     }
     return y.wrapping_mul(dsy).wrapping_div(osy) as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_next_tiled_cell(
-    mut lc: *mut layout_cell,
-) -> *mut layout_cell {
+unsafe extern "C" fn window_panes_next_tiled_cell(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut next: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     next = (*lc).entry.tqe_next;
     while !next.is_null() {
@@ -3329,9 +3248,9 @@ unsafe extern "C" fn window_panes_mark_border(
     mut mask: u_char,
 ) {
     if x < dsx && y < dsy {
-        *map.offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) = (*map
-            .offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) as ::core::ffi::c_int
-            | mask as ::core::ffi::c_int) as u_char;
+        *map.offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) =
+            (*map.offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) as ::core::ffi::c_int
+                | mask as ::core::ffi::c_int) as u_char;
     }
 }
 unsafe extern "C" fn window_panes_mark_vline(
@@ -3488,11 +3407,7 @@ unsafe extern "C" fn window_panes_mark_pane_status_borders(
             }
             if !(lc.is_null() || layout_add_horizontal_border(root, lc, status) == 0) {
                 x = window_panes_map_x((*lc).g.xoff as u_int, osx, dsx);
-                x2 = window_panes_map_x(
-                    ((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx),
-                    osx,
-                    dsx,
-                );
+                x2 = window_panes_map_x(((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx), osx, dsx);
                 if status == PANE_STATUS_TOP {
                     y = window_panes_map_y((*lc).g.yoff as u_int, osy, dsy);
                 } else {
@@ -3531,31 +3446,15 @@ unsafe extern "C" fn window_panes_get_floating_borders(
     if (*lc).g.xoff == 0 as ::core::ffi::c_int {
         *xp = -1 as ::core::ffi::c_int;
     } else {
-        *xp = window_panes_map_x(
-            ((*lc).g.xoff - 1 as ::core::ffi::c_int) as u_int,
-            osx,
-            dsx,
-        );
+        *xp = window_panes_map_x(((*lc).g.xoff - 1 as ::core::ffi::c_int) as u_int, osx, dsx);
     }
     if (*lc).g.yoff == 0 as ::core::ffi::c_int {
         *yp = -1 as ::core::ffi::c_int;
     } else {
-        *yp = window_panes_map_y(
-            ((*lc).g.yoff - 1 as ::core::ffi::c_int) as u_int,
-            osy,
-            dsy,
-        );
+        *yp = window_panes_map_y(((*lc).g.yoff - 1 as ::core::ffi::c_int) as u_int, osy, dsy);
     }
-    *x2p = window_panes_map_x(
-        ((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx),
-        osx,
-        dsx,
-    );
-    *y2p = window_panes_map_y(
-        ((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy),
-        osy,
-        dsy,
-    );
+    *x2p = window_panes_map_x(((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx), osx, dsx);
+    *y2p = window_panes_map_y(((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy), osy, dsy);
     return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_panes_clip_floating_pane(
@@ -3593,10 +3492,8 @@ unsafe extern "C" fn window_panes_clip_floating_pane(
     }
     bx = *xp as ::core::ffi::c_int;
     by = *yp as ::core::ffi::c_int;
-    bx2 = (bx as u_int).wrapping_add(*sxp).wrapping_sub(1 as u_int)
-        as ::core::ffi::c_int;
-    by2 = (by as u_int).wrapping_add(*syp).wrapping_sub(1 as u_int)
-        as ::core::ffi::c_int;
+    bx2 = (bx as u_int).wrapping_add(*sxp).wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+    by2 = (by as u_int).wrapping_add(*syp).wrapping_sub(1 as u_int) as ::core::ffi::c_int;
     if x >= 0 as ::core::ffi::c_int && bx <= x {
         bx = x + 1 as ::core::ffi::c_int;
     }
@@ -3618,9 +3515,7 @@ unsafe extern "C" fn window_panes_clip_floating_pane(
     *syp = (by2 - by + 1 as ::core::ffi::c_int) as u_int;
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_border_cell_type(
-    mut mask: u_char,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_border_cell_type(mut mask: u_char) -> ::core::ffi::c_int {
     match mask as ::core::ffi::c_int {
         15 => return CELL_LRUD,
         7 => return CELL_LRU,
@@ -3637,15 +3532,11 @@ unsafe extern "C" fn window_panes_border_cell_type(
     }
     return CELL_NONE;
 }
-unsafe extern "C" fn window_panes_border_has_horizontal(
-    mut mask: u_char,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_border_has_horizontal(mut mask: u_char) -> ::core::ffi::c_int {
     return (mask as ::core::ffi::c_int & (WINDOW_PANES_BORDER_L | WINDOW_PANES_BORDER_R)
         != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_border_has_vertical(
-    mut mask: u_char,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_border_has_vertical(mut mask: u_char) -> ::core::ffi::c_int {
     return (mask as ::core::ffi::c_int & (WINDOW_PANES_BORDER_U | WINDOW_PANES_BORDER_D)
         != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
@@ -3687,12 +3578,12 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                     if !(x < 0 as ::core::ffi::c_int || x as u_int >= dsx) {
                         if y > 0 as ::core::ffi::c_int
                             && window_panes_border_has_horizontal(
-                                *map
-                                    .offset(
-                                        ((y - 1 as ::core::ffi::c_int) as u_int)
-                                            .wrapping_mul(dsx)
-                                            .wrapping_add(x as u_int) as isize,
-                                    ),
+                                *map.offset(
+                                    ((y - 1 as ::core::ffi::c_int) as u_int)
+                                        .wrapping_mul(dsx)
+                                        .wrapping_add(x as u_int)
+                                        as isize,
+                                ),
                             ) != 0
                         {
                             window_panes_mark_border(
@@ -3714,11 +3605,10 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                         }
                         if (y2 as u_int) < dsy
                             && window_panes_border_has_horizontal(
-                                *map
-                                    .offset(
-                                        (y2 as u_int).wrapping_mul(dsx).wrapping_add(x as u_int)
-                                            as isize,
-                                    ),
+                                *map.offset(
+                                    (y2 as u_int).wrapping_mul(dsx).wrapping_add(x as u_int)
+                                        as isize,
+                                ),
                             ) != 0
                         {
                             window_panes_mark_border(
@@ -3754,13 +3644,13 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                     if !(y < 0 as ::core::ffi::c_int || y as u_int >= dsy) {
                         if x > 0 as ::core::ffi::c_int
                             && window_panes_border_has_vertical(
-                                *map
-                                    .offset(
-                                        (y as u_int)
-                                            .wrapping_mul(dsx)
-                                            .wrapping_add(x as u_int)
-                                            .wrapping_sub(1 as u_int) as isize,
-                                    ),
+                                *map.offset(
+                                    (y as u_int)
+                                        .wrapping_mul(dsx)
+                                        .wrapping_add(x as u_int)
+                                        .wrapping_sub(1 as u_int)
+                                        as isize,
+                                ),
                             ) != 0
                         {
                             window_panes_mark_border(
@@ -3782,11 +3672,10 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                         }
                         if (x2 as u_int) < dsx
                             && window_panes_border_has_vertical(
-                                *map
-                                    .offset(
-                                        (y as u_int).wrapping_mul(dsx).wrapping_add(x2 as u_int)
-                                            as isize,
-                                    ),
+                                *map.offset(
+                                    (y as u_int).wrapping_mul(dsx).wrapping_add(x2 as u_int)
+                                        as isize,
+                                ),
                             ) != 0
                         {
                             window_panes_mark_border(
@@ -3852,8 +3741,8 @@ unsafe extern "C" fn window_panes_draw_borders(
     while yy < dsy {
         xx = 0 as u_int;
         while xx < dsx {
-            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize)
-                as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize) as ::core::ffi::c_int
+                != 0 as ::core::ffi::c_int
             {
                 cell_type = window_panes_border_cell_type(
                     *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize),
@@ -3863,8 +3752,8 @@ unsafe extern "C" fn window_panes_draw_borders(
                     gc as *const ::core::ffi::c_void,
                     ::core::mem::size_of::<grid_cell>(),
                 );
-                border_gc.attr = (border_gc.attr as ::core::ffi::c_int
-                    | GRID_ATTR_CHARSET) as u_short;
+                border_gc.attr =
+                    (border_gc.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
                 utf8_set(
                     &raw mut border_gc.data,
                     CELL_BORDERS[cell_type as usize] as u_char,
@@ -3940,8 +3829,8 @@ unsafe extern "C" fn window_panes_draw_floating_border(
     while yy < dsy {
         xx = 0 as u_int;
         while xx < dsx {
-            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize)
-                as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize) as ::core::ffi::c_int
+                != 0 as ::core::ffi::c_int
             {
                 cell_type = window_panes_border_cell_type(
                     *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize),
@@ -3951,8 +3840,8 @@ unsafe extern "C" fn window_panes_draw_floating_border(
                     gc as *const ::core::ffi::c_void,
                     ::core::mem::size_of::<grid_cell>(),
                 );
-                border_gc.attr = (border_gc.attr as ::core::ffi::c_int
-                    | GRID_ATTR_CHARSET) as u_short;
+                border_gc.attr =
+                    (border_gc.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
                 utf8_set(
                     &raw mut border_gc.data,
                     CELL_BORDERS[cell_type as usize] as u_char,
@@ -4055,12 +3944,8 @@ unsafe extern "C" fn window_panes_draw_format(
 ) {
     let mut s: *mut session = (*data).session;
     let mut wl: *mut winlink = (*s).curw;
-    let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if sx == 0 as u_int {
         return;
     }
@@ -4149,9 +4034,7 @@ unsafe extern "C" fn window_panes_draw_number(
         link: 0,
     };
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut buf: [::core::ffi::c_char; 16] = [0; 16];
     let mut lbuf: [::core::ffi::c_char; 16] = [
         0 as ::core::ffi::c_char,
@@ -4171,9 +4054,7 @@ unsafe extern "C" fn window_panes_draw_number(
         0,
         0,
     ];
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut llen: size_t = 0 as size_t;
     let mut width: size_t = 0;
@@ -4235,10 +4116,11 @@ unsafe extern "C" fn window_panes_draw_number(
     bgc.bg = fgc.fg;
     format = 0 as u_int;
     if *options_get_string(
-            oo,
-            b"display-panes-format\0".as_ptr() as *const ::core::ffi::c_char,
-        )
-        .offset(0isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+        oo,
+        b"display-panes-format\0".as_ptr() as *const ::core::ffi::c_char,
+    )
+    .offset(0isize) as ::core::ffi::c_int
+        != '\0' as ::core::ffi::c_int
     {
         format = 1 as u_int;
     }
@@ -4252,9 +4134,7 @@ unsafe extern "C" fn window_panes_draw_number(
             }) as u_int
     {
         width = len;
-        if llen != 0 as size_t
-            && sx as size_t >= len.wrapping_add(llen).wrapping_add(1 as size_t)
-        {
+        if llen != 0 as size_t && sx as size_t >= len.wrapping_add(llen).wrapping_add(1 as size_t) {
             width = width.wrapping_add(llen.wrapping_add(1 as size_t));
         }
         cx = (x as size_t)
@@ -4320,8 +4200,9 @@ unsafe extern "C" fn window_panes_draw_number(
     }
     window_panes_draw_format(data, ctx, wp, x, y, sx, &raw mut fgc);
     if llen != 0 as size_t {
-        cx = (x.wrapping_add(px) as size_t).wrapping_sub(llen).wrapping_sub(1 as size_t)
-            as u_int;
+        cx = (x.wrapping_add(px) as size_t)
+            .wrapping_sub(llen)
+            .wrapping_sub(1 as size_t) as u_int;
         cy = y.wrapping_add(py).wrapping_add(5 as u_int);
         screen_write_cursormove(
             ctx,
@@ -4395,8 +4276,10 @@ unsafe extern "C" fn window_panes_draw_pane(
         y as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    if !(*data).preview.is_null() && wp == (*data).wp
-        && sx <= (*(*(*data).preview).grid).sx && sy <= (*(*(*data).preview).grid).sy
+    if !(*data).preview.is_null()
+        && wp == (*data).wp
+        && sx <= (*(*(*data).preview).grid).sx
+        && sy <= (*(*(*data).preview).grid).sy
     {
         s = (*data).preview;
     }
@@ -4471,16 +4354,7 @@ unsafe extern "C" fn window_panes_draw_screen(mut wme: *mut window_mode_entry) {
         wp = (*wp).entry.tqe_next;
     }
     window_panes_get_border_cell(data, &raw mut border_gc);
-    window_panes_draw_borders(
-        &raw mut ctx,
-        w,
-        root,
-        &raw mut border_gc,
-        osx,
-        osy,
-        sx,
-        sy,
-    );
+    window_panes_draw_borders(&raw mut ctx, w, root, &raw mut border_gc, osx, osy, sx, sy);
     wp = *(*((*w).z_index.tqh_last as *mut window_panes_zindex)).tqh_last;
     while !wp.is_null() {
         if window_panes_pane_floating(wp) != 0 {
@@ -4517,17 +4391,16 @@ unsafe extern "C" fn window_panes_init(
 ) -> *mut screen {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut w: *mut window = (*wp).window;
-    let mut data: *mut window_panes_modedata = ::core::ptr::null_mut::<
-        window_panes_modedata,
-    >();
+    let mut data: *mut window_panes_modedata = ::core::ptr::null_mut::<window_panes_modedata>();
     let mut self_0: *mut cmd = ::core::ptr::null_mut::<cmd>();
     let mut source: *mut cmd_find_state = ::core::ptr::null_mut::<cmd_find_state>();
     let mut target: *mut cmd_find_state = ::core::ptr::null_mut::<cmd_find_state>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut sx: u_int = (*(*wp).base.grid).sx;
     let mut sy: u_int = (*(*wp).base.grid).sy;
     let mut delay: u_int = 0;
@@ -4661,12 +4534,8 @@ unsafe extern "C" fn window_panes_run_command(
 ) {
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
     let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     xasprintf(
         &raw mut expanded,
         b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4720,10 +4589,9 @@ unsafe extern "C" fn window_panes_key_pane(
         if key < 'a' as key_code || key > 'z' as key_code {
             return ::core::ptr::null_mut::<window_pane>();
         }
-        index = (10 as key_code).wrapping_add(key.wrapping_sub('a' as key_code))
-            as u_int;
+        index = (10 as key_code).wrapping_add(key.wrapping_sub('a' as key_code)) as u_int;
     } else {
-        return ::core::ptr::null_mut::<window_pane>()
+        return ::core::ptr::null_mut::<window_pane>();
     }
     if window_panes_get_source(
         data,
@@ -4750,12 +4618,15 @@ unsafe extern "C" fn window_panes_get_target(
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
-        if key != C2Rust_Unnamed_38::KEYC_MOUSEDOWN1_PANE.0 as key_code || m.is_null()
+        if key != C2Rust_Unnamed_38::KEYC_MOUSEDOWN1_PANE.0 as key_code
+            || m.is_null()
             || cmd_mouse_at(
                 (*wme).wp,
                 m,
@@ -4788,14 +4659,15 @@ unsafe extern "C" fn window_panes_key(
     target = window_panes_get_target(wme, key, m);
     if target.is_null() {
         if (*data).ignore_keys == 0
-            && !(key & KEYC_MASK_KEY
-                == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+            && !(key & KEYC_MASK_KEY == C2Rust_Unnamed_38::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                 || key & KEYC_MASK_TYPE
                     >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
                     && key & KEYC_MASK_TYPE
                         <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                            as ::core::ffi::c_ulonglong)
+                            << 32 as ::core::ffi::c_int)
         {
             window_pane_reset_mode(wp);
         }

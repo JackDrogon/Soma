@@ -1,6 +1,6 @@
-use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 use std::cmp::Ordering;
@@ -8,15 +8,14 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_new"]
@@ -32,16 +31,10 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xmemdup(
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -60,16 +53,8 @@ unsafe extern "C" {
     );
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_session(
-        _: *mut cmd_find_state,
-        _: *mut session,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn cmd_find_from_winlink(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: ::core::ffi::c_int,
-    );
+    unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
+    unsafe fn cmd_find_from_winlink(_: *mut cmd_find_state, _: *mut winlink, _: ::core::ffi::c_int);
     unsafe fn cmd_find_from_session_window(
         _: *mut cmd_find_state,
         _: *mut session,
@@ -92,10 +77,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
     unsafe fn server_client_unref(_: *mut client);
-    unsafe fn winlink_find_by_index(
-        _: *mut winlinks,
-        _: ::core::ffi::c_int,
-    ) -> *mut winlink;
+    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
@@ -108,8 +90,7 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::{
-    size_t, ssize_t, time_t,
-    timeval, u_char, u_int, u_short,
+    size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,12 +181,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -214,9 +193,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -359,38 +337,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -415,20 +361,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -491,8 +423,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -539,9 +469,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -552,9 +481,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -649,8 +576,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -789,12 +714,9 @@ pub struct C2Rust_Unnamed_37 {
     pub free_cb: event_payload_free_cb,
     pub print_cb: event_payload_print_cb,
 }
-pub type event_payload_print_cb = Option<
-    unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut evbuffer) -> (),
->;
-pub type event_payload_free_cb = Option<
-    unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
->;
+pub type event_payload_print_cb =
+    Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut evbuffer) -> ()>;
+pub type event_payload_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct event_payload_type(pub ::core::ffi::c_uint);
@@ -840,7 +762,10 @@ static mut EVENT_PAYLOAD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 unsafe extern "C" fn event_payload_tree_RB_NEXT(
     mut elm: *mut event_payload_item,
 ) -> *mut event_payload_item {
-    let Some(head) = (*(&raw mut EVENT_PAYLOAD_OWNER)).get(&(elm as usize)).copied() else {
+    let Some(head) = (*(&raw mut EVENT_PAYLOAD_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut EVENT_PAYLOAD_TREES)).get(&head) else {
@@ -983,9 +908,9 @@ unsafe extern "C" fn event_payload_free_value(mut epi: *mut event_payload_item) 
                     .c2rust_unnamed
                     .pointer
                     .free_cb
-                    .expect(
-                        "non-null function pointer",
-                    )((*epi).c2rust_unnamed.pointer.ptr);
+                    .expect("non-null function pointer")(
+                    (*epi).c2rust_unnamed.pointer.ptr
+                );
             }
         }
         event_payload_type::EVENT_PAYLOAD_INT
@@ -1013,8 +938,7 @@ unsafe extern "C" fn event_payload_set_item(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn event_payload_create() -> *mut event_payload {
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    ep = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload>())
-        as *mut event_payload;
+    ep = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload>()) as *mut event_payload;
     (*ep).items.rbh_root = ::core::ptr::null_mut::<event_payload_item>();
     cmd_find_clear_state(&raw mut (*ep).target, 0 as ::core::ffi::c_int);
     return ep;
@@ -1022,17 +946,13 @@ pub unsafe extern "C" fn event_payload_create() -> *mut event_payload {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn event_payload_free(mut ep: *mut event_payload) {
     let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut epi1: *mut event_payload_item = ::core::ptr::null_mut::<
-        event_payload_item,
-    >();
+    let mut epi1: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
     if !ep.is_null() {
         epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-        while !epi.is_null()
-            && {
-                epi1 = event_payload_tree_RB_NEXT(epi);
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !epi.is_null() && {
+            epi1 = event_payload_tree_RB_NEXT(epi);
+            1 as ::core::ffi::c_int != 0
+        } {
             event_payload_tree_RB_REMOVE(&raw mut (*ep).items, epi);
             event_payload_free_value(epi);
             free((*epi).name as *mut ::core::ffi::c_void);
@@ -1098,7 +1018,9 @@ pub unsafe extern "C" fn event_payload_get_target(
     let mut t: *mut cmd_find_state = &raw mut (*ep).target;
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut flags: ::core::ffi::c_int = (*fs).flags;
-    if (*t).idx != -1 as ::core::ffi::c_int && !(*t).s.is_null() && !(*t).w.is_null()
+    if (*t).idx != -1 as ::core::ffi::c_int
+        && !(*t).s.is_null()
+        && !(*t).w.is_null()
         && session_alive((*t).s) != 0
     {
         wl = winlink_find_by_index(&raw mut (*(*t).s).windows, (*t).idx);
@@ -1111,12 +1033,15 @@ pub unsafe extern "C" fn event_payload_get_target(
     (*fs).w = (*t).w;
     (*fs).wp = (*t).wp;
     (*fs).wl = wl;
-    (*fs).idx = if !wl.is_null() { (*wl).idx } else { -1 as ::core::ffi::c_int };
+    (*fs).idx = if !wl.is_null() {
+        (*wl).idx
+    } else {
+        -1 as ::core::ffi::c_int
+    };
     if cmd_find_valid_state(fs) != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    if !wl.is_null() && !(*t).wp.is_null() && window_has_pane((*wl).window, (*t).wp) != 0
-    {
+    if !wl.is_null() && !(*t).wp.is_null() && window_has_pane((*wl).window, (*t).wp) != 0 {
         cmd_find_from_winlink_pane(fs, wl, (*t).wp, flags);
         if cmd_find_valid_state(fs) != 0 {
             return 1 as ::core::ffi::c_int;
@@ -1134,9 +1059,11 @@ pub unsafe extern "C" fn event_payload_get_target(
             return 1 as ::core::ffi::c_int;
         }
     }
-    if !(*t).s.is_null() && !(*t).w.is_null() && session_alive((*t).s) != 0
-        && cmd_find_from_session_window(fs, (*t).s, (*t).w, flags)
-            == 0 as ::core::ffi::c_int && cmd_find_valid_state(fs) != 0
+    if !(*t).s.is_null()
+        && !(*t).w.is_null()
+        && session_alive((*t).s) != 0
+        && cmd_find_from_session_window(fs, (*t).s, (*t).w, flags) == 0 as ::core::ffi::c_int
+        && cmd_find_valid_state(fs) != 0
     {
         return 1 as ::core::ffi::c_int;
     }
@@ -1368,9 +1295,9 @@ unsafe extern "C" fn event_payload_add_item(
                     .c2rust_unnamed
                     .pointer
                     .print_cb
-                    .expect(
-                        "non-null function pointer",
-                    )((*epi).c2rust_unnamed.pointer.ptr, evb);
+                    .expect("non-null function pointer")(
+                    (*epi).c2rust_unnamed.pointer.ptr, evb
+                );
             } else {
                 evbuffer_add_printf(
                     evb,
@@ -1387,9 +1314,7 @@ pub unsafe extern "C" fn event_payload_item_print(
     mut epi: *mut event_payload_item,
 ) -> *mut ::core::ffi::c_char {
     let mut evb: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     evb = evbuffer_new() as *mut evbuffer;
     if evb.is_null() {
@@ -1427,12 +1352,8 @@ pub unsafe extern "C" fn event_payload_add_formats(
     mut prefix: *const ::core::ffi::c_char,
 ) {
     let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if prefix.is_null() {
         prefix = b"\0".as_ptr() as *const ::core::ffi::c_char;
@@ -1448,7 +1369,12 @@ pub unsafe extern "C" fn event_payload_add_formats(
                 prefix,
                 key,
             );
-            format_add(ft, name, b"%s\0".as_ptr() as *const ::core::ffi::c_char, value);
+            format_add(
+                ft,
+                name,
+                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+                value,
+            );
             free(name as *mut ::core::ffi::c_void);
             free(value as *mut ::core::ffi::c_void);
             if (*epi).r#type.0 == event_payload_type::EVENT_PAYLOAD_SESSION.0 {
@@ -1517,9 +1443,7 @@ pub unsafe extern "C" fn event_payload_log(
     let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
     let mut evb: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
     let mut ap: ::core::ffi::VaList;
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     xvasprintf(&raw mut prefix, fmt, ap.clone());
     evb = evbuffer_new() as *mut evbuffer;

@@ -1,8 +1,8 @@
+pub use crate::command::cmd::cmds;
+pub use crate::config::options::options;
 use crate::platform::libc_bindings::{strtonum, vis};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-pub use crate::config::options::options;
-pub use crate::command::cmd::cmds;
 
 pub use crate::config::options::options_entry;
 
@@ -11,10 +11,7 @@ pub use crate::config::options::options_array_item;
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -22,24 +19,19 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_options: *mut options;
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
     unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::platform::libc_bindings::{
-    __ctype_b_loc, __ctype_get_mb_cur_max, __errno_location, free, mbtowc, memcmp, memcpy,
-    memset, strchr, strlen, strncmp, strtoull, wctomb, wcwidth,
-};
-pub use crate::platform::libc_bindings::{
-    size_t, ssize_t, u_char, u_int, u_short, wchar_t,
-};
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::libc_bindings::{
+    __ctype_b_loc, __ctype_get_mb_cur_max, __errno_location, free, mbtowc, memcmp, memcpy, memset,
+    strchr, strlen, strncmp, strtoull, wctomb, wcwidth,
+};
+pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int, u_short, wchar_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -191,9 +183,9 @@ pub struct utf8_data_tree {
 pub struct utf8_index_tree {
     pub rbh_root: *mut utf8_item,
 }
-pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
-pub use crate::platform::libc_bindings::ULLONG_MAX;
 pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::ULLONG_MAX;
+pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -1170,8 +1162,7 @@ unsafe extern "C" fn utf8_insert_width_cache(mut wc: wchar_t, mut width: u_int) 
         wc as u_int,
         width,
     );
-    uw = xcalloc(1 as size_t, ::core::mem::size_of::<utf8_width_item>())
-        as *mut utf8_width_item;
+    uw = xcalloc(1 as size_t, ::core::mem::size_of::<utf8_width_item>()) as *mut utf8_width_item;
     (*uw).wc = wc;
     (*uw).width = width;
     (*uw).allocated = 1 as ::core::ffi::c_int;
@@ -1182,19 +1173,11 @@ unsafe extern "C" fn utf8_insert_width_cache(mut wc: wchar_t, mut width: u_int) 
     }
 }
 unsafe extern "C" fn utf8_add_to_width_cache(mut s: *const ::core::ffi::c_char) {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut width: u_int = 0;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
     let mut wc: wchar_t = 0;
     let mut wc_start: wchar_t = 0;
@@ -1219,8 +1202,11 @@ unsafe extern "C" fn utf8_add_to_width_cache(mut s: *const ::core::ffi::c_char) 
         free(copy as *mut ::core::ffi::c_void);
         return;
     }
-    if strncmp(copy, b"U+\0".as_ptr() as *const ::core::ffi::c_char, 2 as size_t)
-        == 0 as ::core::ffi::c_int
+    if strncmp(
+        copy,
+        b"U+\0".as_ptr() as *const ::core::ffi::c_char,
+        2 as size_t,
+    ) == 0 as ::core::ffi::c_int
     {
         *__errno_location() = 0 as ::core::ffi::c_int;
         n = strtoull(
@@ -1289,8 +1275,7 @@ unsafe extern "C" fn utf8_add_to_width_cache(mut s: *const ::core::ffi::c_char) 
         }
         if mbtowc(
             &raw mut wc,
-            &raw mut (*ud.offset(0isize)).data as *mut u_char
-                as *const ::core::ffi::c_char,
+            &raw mut (*ud.offset(0isize)).data as *mut u_char as *const ::core::ffi::c_char,
             (*ud.offset(0isize)).size as size_t,
         ) <= 0 as ::core::ffi::c_int
         {
@@ -1308,10 +1293,8 @@ pub unsafe extern "C" fn utf8_update_width_cache() {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut i: u_int = 0;
-    let cached_items: Vec<*mut utf8_width_item> = (*(&raw mut UTF8_WIDTH_CACHE))
-        .values()
-        .copied()
-        .collect();
+    let cached_items: Vec<*mut utf8_width_item> =
+        (*(&raw mut UTF8_WIDTH_CACHE)).values().copied().collect();
     (*(&raw mut UTF8_WIDTH_CACHE)).clear();
     for uw in cached_items {
         if (*uw).allocated != 0 {
@@ -1323,8 +1306,7 @@ pub unsafe extern "C" fn utf8_update_width_cache() {
         < ::core::mem::size_of::<[utf8_width_item; 162]>()
             .wrapping_div(::core::mem::size_of::<utf8_width_item>())
     {
-        let uw = (&raw mut utf8_default_width_cache as *mut utf8_width_item)
-            .offset(i as isize);
+        let uw = (&raw mut utf8_default_width_cache as *mut utf8_width_item).offset(i as isize);
         let _ = (*(&raw mut UTF8_WIDTH_CACHE)).insert((*uw).wc, uw);
         i = i.wrapping_add(1);
     }
@@ -1356,9 +1338,7 @@ unsafe extern "C" fn utf8_put_item(
         );
         return 0 as ::core::ffi::c_int;
     }
-    if utf8_next_index
-        == (0xffffff as ::core::ffi::c_int + 1 as ::core::ffi::c_int) as u_int
-    {
+    if utf8_next_index == (0xffffff as ::core::ffi::c_int + 1 as ::core::ffi::c_int) as u_int {
         return -1 as ::core::ffi::c_int;
     }
     ui = xcalloc(1 as size_t, ::core::mem::size_of::<utf8_item>()) as *mut utf8_item;
@@ -1410,8 +1390,8 @@ pub unsafe extern "C" fn utf8_from_data(
                 break '_fail;
             }
             *uc = (((*ud).size as u_int) << 24 as ::core::ffi::c_int
-                | ((*ud).width as u_int).wrapping_add(1 as u_int)
-                    << 29 as ::core::ffi::c_int | index) as utf8_char;
+                | ((*ud).width as u_int).wrapping_add(1 as u_int) << 29 as ::core::ffi::c_int
+                | index) as utf8_char;
             log_debug(
                 b"%s: (%d %d %.*s) -> %08x\0".as_ptr() as *const ::core::ffi::c_char,
                 b"utf8_from_data\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1431,11 +1411,13 @@ pub unsafe extern "C" fn utf8_from_data(
     } else if (*ud).width as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
         *uc = (1 as ::core::ffi::c_int as utf8_char) << 24 as ::core::ffi::c_int
             | (1 as ::core::ffi::c_int as utf8_char).wrapping_add(1 as utf8_char)
-                << 29 as ::core::ffi::c_int | 0x20 as utf8_char;
+                << 29 as ::core::ffi::c_int
+            | 0x20 as utf8_char;
     } else {
         *uc = (1 as ::core::ffi::c_int as utf8_char) << 24 as ::core::ffi::c_int
             | (1 as ::core::ffi::c_int as utf8_char).wrapping_add(1 as utf8_char)
-                << 29 as ::core::ffi::c_int | 0x2020 as utf8_char;
+                << 29 as ::core::ffi::c_int
+            | 0x2020 as utf8_char;
     }
     return utf8_state::UTF8_ERROR;
 }
@@ -1450,12 +1432,10 @@ pub unsafe extern "C" fn utf8_to_data(mut uc: utf8_char, mut ud: *mut utf8_data)
     );
     (*ud).have = (uc >> 24 as ::core::ffi::c_int & 0x1f as utf8_char) as u_char;
     (*ud).size = (*ud).have;
-    (*ud).width = (uc >> 29 as ::core::ffi::c_int).wrapping_sub(1 as utf8_char)
-        as u_char;
+    (*ud).width = (uc >> 29 as ::core::ffi::c_int).wrapping_sub(1 as utf8_char) as u_char;
     if (*ud).size as ::core::ffi::c_int <= 3 as ::core::ffi::c_int {
         (*ud).data[2usize] = (uc >> 16 as ::core::ffi::c_int) as u_char;
-        (*ud).data[1usize] = (uc >> 8 as ::core::ffi::c_int & 0xff as utf8_char)
-            as u_char;
+        (*ud).data[1usize] = (uc >> 8 as ::core::ffi::c_int & 0xff as utf8_char) as u_char;
         (*ud).data[0usize] = (uc & 0xff as utf8_char) as u_char;
     } else {
         index = (uc & 0xffffff as ::core::ffi::c_int as utf8_char) as u_int;
@@ -1469,8 +1449,7 @@ pub unsafe extern "C" fn utf8_to_data(mut uc: utf8_char, mut ud: *mut utf8_data)
         } else {
             memcpy(
                 &raw mut (*ud).data as *mut u_char as *mut ::core::ffi::c_void,
-                &raw mut (*ui).data as *mut ::core::ffi::c_char
-                    as *const ::core::ffi::c_void,
+                &raw mut (*ui).data as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
                 (*ud).size as size_t,
             );
         }
@@ -1489,7 +1468,8 @@ pub unsafe extern "C" fn utf8_to_data(mut uc: utf8_char, mut ud: *mut utf8_data)
 pub unsafe extern "C" fn utf8_build_one(mut ch: u_char) -> utf8_char {
     return (1 as ::core::ffi::c_int as utf8_char) << 24 as ::core::ffi::c_int
         | (1 as ::core::ffi::c_int as utf8_char).wrapping_add(1 as utf8_char)
-            << 29 as ::core::ffi::c_int | ch as utf8_char;
+            << 29 as ::core::ffi::c_int
+        | ch as utf8_char;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn utf8_set(mut ud: *mut utf8_data, mut ch: u_char) {
@@ -1591,10 +1571,7 @@ unsafe extern "C" fn utf8_width(
     return utf8_state::UTF8_ERROR;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_towc(
-    mut ud: *const utf8_data,
-    mut wc: *mut wchar_t,
-) -> utf8_state {
+pub unsafe extern "C" fn utf8_towc(mut ud: *const utf8_data, mut wc: *mut wchar_t) -> utf8_state {
     match mbtowc(
         wc,
         &raw const (*ud).data as *const u_char as *const ::core::ffi::c_char,
@@ -1626,9 +1603,7 @@ pub unsafe extern "C" fn utf8_towc(
     return utf8_state::UTF8_DONE;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_has_whitespace(
-    mut ud: *const utf8_data,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn utf8_has_whitespace(mut ud: *const utf8_data) -> ::core::ffi::c_int {
     let mut tmp: utf8_data = utf8_data {
         data: [0; 32],
         have: 0,
@@ -1658,7 +1633,7 @@ pub unsafe extern "C" fn utf8_has_whitespace(
             {
                 size = 4 as u_int;
             } else {
-                return 0 as ::core::ffi::c_int
+                return 0 as ::core::ffi::c_int;
             }
             if size > ((*ud).size as u_int).wrapping_sub(offset) {
                 return 0 as ::core::ffi::c_int;
@@ -1683,8 +1658,8 @@ pub unsafe extern "C" fn utf8_has_whitespace(
         offset = offset.wrapping_add(size);
         match wc {
             0x9 | 0xa | 0xb | 0xc | 0xd | 0x20 | 0x85 | 0xa0 | 0x1680 | 0x2000 | 0x2001
-            | 0x2002 | 0x2003 | 0x2004 | 0x2005 | 0x2006 | 0x2007 | 0x2008 | 0x2009
-            | 0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => {
+            | 0x2002 | 0x2003 | 0x2004 | 0x2005 | 0x2006 | 0x2007 | 0x2008 | 0x2009 | 0x200a
+            | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => {
                 return 1 as ::core::ffi::c_int;
             }
             _ => {}
@@ -1693,13 +1668,13 @@ pub unsafe extern "C" fn utf8_has_whitespace(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_fromwc(
-    mut wc: wchar_t,
-    mut ud: *mut utf8_data,
-) -> utf8_state {
+pub unsafe extern "C" fn utf8_fromwc(mut wc: wchar_t, mut ud: *mut utf8_data) -> utf8_state {
     let mut size: ::core::ffi::c_int = 0;
     let mut width: ::core::ffi::c_int = 0;
-    size = wctomb(&raw mut (*ud).data as *mut u_char as *mut ::core::ffi::c_char, wc);
+    size = wctomb(
+        &raw mut (*ud).data as *mut u_char as *mut ::core::ffi::c_char,
+        wc,
+    );
     if size < 0 as ::core::ffi::c_int {
         log_debug(
             b"UTF-8 %d, wctomb() %d\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1721,10 +1696,7 @@ pub unsafe extern "C" fn utf8_fromwc(
     return utf8_state::UTF8_ERROR;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_open(
-    mut ud: *mut utf8_data,
-    mut ch: u_char,
-) -> utf8_state {
+pub unsafe extern "C" fn utf8_open(mut ud: *mut utf8_data, mut ch: u_char) -> utf8_state {
     memset(
         ud as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
@@ -1743,28 +1715,22 @@ pub unsafe extern "C" fn utf8_open(
     {
         (*ud).size = 4 as u_char;
     } else {
-        return utf8_state::UTF8_ERROR
+        return utf8_state::UTF8_ERROR;
     }
     utf8_append(ud, ch);
     return utf8_state::UTF8_MORE;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_append(
-    mut ud: *mut utf8_data,
-    mut ch: u_char,
-) -> utf8_state {
+pub unsafe extern "C" fn utf8_append(mut ud: *mut utf8_data, mut ch: u_char) -> utf8_state {
     let mut width: ::core::ffi::c_int = 0;
     if (*ud).have as ::core::ffi::c_int >= (*ud).size as ::core::ffi::c_int {
         fatalx(b"UTF-8 character overflow\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if (*ud).size as usize > ::core::mem::size_of::<[u_char; 32]>() {
-        fatalx(
-            b"UTF-8 character size too large\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        fatalx(b"UTF-8 character size too large\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if (*ud).have as ::core::ffi::c_int != 0 as ::core::ffi::c_int
-        && ch as ::core::ffi::c_int & 0xc0 as ::core::ffi::c_int
-            != 0x80 as ::core::ffi::c_int
+        && ch as ::core::ffi::c_int & 0xc0 as ::core::ffi::c_int != 0x80 as ::core::ffi::c_int
     {
         (*ud).width = 0xff as u_char;
     }
@@ -1832,8 +1798,9 @@ pub unsafe extern "C" fn utf8_strvis(
             if *(*__ctype_b_loc())
                 .offset(*src.offset(1isize) as u_char as ::core::ffi::c_int as isize)
                 as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISalpha.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ushort as ::core::ffi::c_int != 0
+                & C2Rust_Unnamed::_ISalpha.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                    as ::core::ffi::c_int
+                != 0
                 || *src.offset(1isize) as ::core::ffi::c_int == '_' as ::core::ffi::c_int
                 || *src.offset(1isize) as ::core::ffi::c_int == '{' as ::core::ffi::c_int
             {
@@ -1870,15 +1837,15 @@ pub unsafe extern "C" fn utf8_stravis(
     mut src: *const ::core::ffi::c_char,
     mut flag: ::core::ffi::c_int,
 ) -> size_t {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     buf = xreallocarray(NULL, 4 as size_t, strlen(src).wrapping_add(1 as size_t))
         as *mut ::core::ffi::c_char;
     len = utf8_strvis(buf, src, strlen(src), flag);
-    *dst = xrealloc(buf as *mut ::core::ffi::c_void, len.wrapping_add(1 as size_t))
-        as *mut ::core::ffi::c_char;
+    *dst = xrealloc(
+        buf as *mut ::core::ffi::c_void,
+        len.wrapping_add(1 as size_t),
+    ) as *mut ::core::ffi::c_char;
     return len;
 }
 #[unsafe(no_mangle)]
@@ -1888,21 +1855,19 @@ pub unsafe extern "C" fn utf8_stravisx(
     mut srclen: size_t,
     mut flag: ::core::ffi::c_int,
 ) -> size_t {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     buf = xreallocarray(NULL, 4 as size_t, srclen.wrapping_add(1 as size_t))
         as *mut ::core::ffi::c_char;
     len = utf8_strvis(buf, src, srclen, flag);
-    *dst = xrealloc(buf as *mut ::core::ffi::c_void, len.wrapping_add(1 as size_t))
-        as *mut ::core::ffi::c_char;
+    *dst = xrealloc(
+        buf as *mut ::core::ffi::c_void,
+        len.wrapping_add(1 as size_t),
+    ) as *mut ::core::ffi::c_char;
     return len;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_isvalid(
-    mut s: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn utf8_isvalid(mut s: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
     let mut ud: utf8_data = utf8_data {
         data: [0; 32],
         have: 0,
@@ -1941,9 +1906,7 @@ pub unsafe extern "C" fn utf8_isvalid(
 pub unsafe extern "C" fn utf8_sanitize(
     mut src: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut dst: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut dst: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: size_t = 0 as size_t;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     let mut ud: utf8_data = utf8_data {
@@ -2019,10 +1982,7 @@ pub unsafe extern "C" fn utf8_strlen(mut s: *const utf8_data) -> size_t {
     return i;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_strwidth(
-    mut s: *const utf8_data,
-    mut n: ssize_t,
-) -> u_int {
+pub unsafe extern "C" fn utf8_strwidth(mut s: *const utf8_data, mut n: ssize_t) -> u_int {
     let mut i: ssize_t = 0;
     let mut width: u_int = 0 as u_int;
     i = 0 as ssize_t;
@@ -2036,9 +1996,7 @@ pub unsafe extern "C" fn utf8_strwidth(
     return width;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_fromcstr(
-    mut src: *const ::core::ffi::c_char,
-) -> *mut utf8_data {
+pub unsafe extern "C" fn utf8_fromcstr(mut src: *const ::core::ffi::c_char) -> *mut utf8_data {
     let mut dst: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
     let mut n: size_t = 0 as size_t;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
@@ -2063,10 +2021,7 @@ pub unsafe extern "C" fn utf8_fromcstr(
                 n = n.wrapping_add(1);
                 continue;
             } else {
-                src = src
-                    .offset(
-                        -((*dst.offset(n as isize)).have as ::core::ffi::c_int as isize),
-                    );
+                src = src.offset(-((*dst.offset(n as isize)).have as ::core::ffi::c_int as isize));
             }
         }
         utf8_set(dst.offset(n as isize), *src as u_char);
@@ -2082,12 +2037,8 @@ pub unsafe extern "C" fn utf8_fromcstr(
     return dst;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_tocstr(
-    mut src: *mut utf8_data,
-) -> *mut ::core::ffi::c_char {
-    let mut dst: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+pub unsafe extern "C" fn utf8_tocstr(mut src: *mut utf8_data) -> *mut ::core::ffi::c_char {
+    let mut dst: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: size_t = 0 as size_t;
     while (*src).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
         dst = xreallocarray(
@@ -2156,9 +2107,7 @@ pub unsafe extern "C" fn utf8_padcstr(
     mut width: u_int,
 ) -> *mut ::core::ffi::c_char {
     let mut slen: size_t = 0;
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: u_int = 0;
     let mut i: u_int = 0;
     n = utf8_cstrwidth(s);
@@ -2167,9 +2116,14 @@ pub unsafe extern "C" fn utf8_padcstr(
     }
     slen = strlen(s);
     out = xmalloc(
-        slen.wrapping_add(1 as size_t).wrapping_add(width.wrapping_sub(n) as size_t),
+        slen.wrapping_add(1 as size_t)
+            .wrapping_add(width.wrapping_sub(n) as size_t),
     ) as *mut ::core::ffi::c_char;
-    memcpy(out as *mut ::core::ffi::c_void, s as *const ::core::ffi::c_void, slen);
+    memcpy(
+        out as *mut ::core::ffi::c_void,
+        s as *const ::core::ffi::c_void,
+        slen,
+    );
     i = n;
     while i < width {
         let c2rust_fresh9 = slen;
@@ -2186,9 +2140,7 @@ pub unsafe extern "C" fn utf8_rpadcstr(
     mut width: u_int,
 ) -> *mut ::core::ffi::c_char {
     let mut slen: size_t = 0;
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: u_int = 0;
     let mut i: u_int = 0;
     n = utf8_cstrwidth(s);
@@ -2197,7 +2149,8 @@ pub unsafe extern "C" fn utf8_rpadcstr(
     }
     slen = strlen(s);
     out = xmalloc(
-        slen.wrapping_add(1 as size_t).wrapping_add(width.wrapping_sub(n) as size_t),
+        slen.wrapping_add(1 as size_t)
+            .wrapping_add(width.wrapping_sub(n) as size_t),
     ) as *mut ::core::ffi::c_char;
     i = 0 as u_int;
     while i < width.wrapping_sub(n) {

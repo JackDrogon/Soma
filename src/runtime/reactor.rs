@@ -5,13 +5,13 @@
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. The name of the author may not be used to endorse or promote products
- *    derived from this software without specific prior written permission.
+ * 1. Redistributions of source code must retain the above copyright notice, this list of
+ *    conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice, this list of
+ *    conditions and the following disclaimer in the documentation and/or other materials
+ *    provided with the distribution.
+ * 3. The name of the author may not be used to endorse or promote products derived from this
+ *    software without specific prior written permission.
  *
  * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
  * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
@@ -27,9 +27,9 @@
 
 //! Tokio event host used when the compile-time backend feature selects it.
 
-use std::cell::RefCell;
 #[cfg(test)]
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Write};
@@ -41,14 +41,14 @@ use std::time::Duration;
 
 use core::ffi::{c_int, c_short, c_void};
 
-use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
 use tokio::runtime::Runtime;
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::platform::libc_bindings::{
-    __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, SIGHUP, SIGCHLD,
-    SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, iovec, poll, pollfd, readv, write,
+    __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, SIGCHLD, SIGCONT,
+    SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, iovec, poll, pollfd, readv, write,
 };
 use crate::runtime::{EventCallback, EventToken, build_current_thread, event};
 
@@ -517,16 +517,18 @@ impl HostCore {
         let Some(event) = self.events.get_mut(token) else {
             return Ok(());
         };
-        if event.revision != revision
-            || !event.timer.as_ref().is_some_and(|timer| timer.pending)
-        {
+        if event.revision != revision || !event.timer.as_ref().is_some_and(|timer| timer.pending) {
             return Ok(());
         }
         let fd = event.config.fd;
         let had_io = event.io_pending;
         event.io_pending = false;
         event.signal_pending = false;
-        event.timer.as_mut().expect("pending timer disappeared").pending = false;
+        event
+            .timer
+            .as_mut()
+            .expect("pending timer disappeared")
+            .pending = false;
         event.inflight_mask = 0;
         event.inflight_calls = 0;
         self.cancel_queued(token);
@@ -591,9 +593,11 @@ impl HostCore {
         let Some(registration) = self.registrations.get_mut(&fd) else {
             return;
         };
-        let Some(index) = registration.bindings.iter().position(
-            |binding| matches!(binding, FdBinding::DispatchHold(held) if *held == token),
-        ) else {
+        let Some(index) = registration
+            .bindings
+            .iter()
+            .position(|binding| matches!(binding, FdBinding::DispatchHold(held) if *held == token))
+        else {
             return;
         };
         if retained_registration == Some(registration.id) {
@@ -655,14 +659,11 @@ impl HostCore {
                         .get(token)
                         .is_some_and(|event| event.signal_pending)
                 }))
-            || self
-                .events
-                .tokens()
-                .any(|token| {
-                    self.events.get(token).is_some_and(|event| {
-                        event.timer.as_ref().is_some_and(|timer| timer.pending)
-                    })
-                })
+            || self.events.tokens().any(|token| {
+                self.events
+                    .get(token)
+                    .is_some_and(|event| event.timer.as_ref().is_some_and(|timer| timer.pending))
+            })
     }
 
     fn signal_configuration_error(&self) -> Option<io::Error> {
@@ -725,9 +726,9 @@ impl HostCore {
         if registration.id != registration_id {
             return;
         }
-        registration.bindings.retain(|binding| {
-            !matches!(binding, FdBinding::Retained(token) if owners.contains(token))
-        });
+        registration.bindings.retain(
+            |binding| !matches!(binding, FdBinding::Retained(token) if owners.contains(token)),
+        );
         if registration.bindings.is_empty() {
             self.registrations.remove(&fd);
         }
@@ -998,7 +999,11 @@ impl EventHost {
                 .last_registration_id
                 .checked_add(1)
                 .ok_or_else(registration_id_exhausted)?;
-            Some(FdRegistration::new(id, self.create_fd_source(fd)?, bindings))
+            Some(FdRegistration::new(
+                id,
+                self.create_fd_source(fd)?,
+                bindings,
+            ))
         } else {
             self.core.borrow().fail_capacity_if_requested()?;
             self.core
@@ -1084,7 +1089,11 @@ impl EventHost {
                 .last_registration_id
                 .checked_add(1)
                 .ok_or_else(registration_id_exhausted)?;
-            Some(FdRegistration::new(id, self.create_fd_source(fd)?, bindings))
+            Some(FdRegistration::new(
+                id,
+                self.create_fd_source(fd)?,
+                bindings,
+            ))
         } else {
             if needs_binding {
                 self.core.borrow().fail_capacity_if_requested()?;
@@ -1181,7 +1190,10 @@ impl EventHost {
             let core = self.core.borrow();
             let event = core.event(token)?;
             (
-                event.revision.checked_add(1).ok_or_else(revision_exhausted)?,
+                event
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(revision_exhausted)?,
                 event.config.fd,
                 event.config.events & IO_EVENTS,
                 event.io_pending,
@@ -1425,9 +1437,7 @@ impl EventHost {
                     });
                     SourceAttempt::Pollable(result, operation_called)
                 }
-                FdSource::Immediate { fd, kind: _ } => {
-                    SourceAttempt::Immediate(operation(fd))
-                }
+                FdSource::Immediate { fd, kind: _ } => SourceAttempt::Immediate(operation(fd)),
             };
             (event.config.fd, result)
         };
@@ -1446,9 +1456,7 @@ impl EventHost {
             {
                 IoAttempt::NoReadiness
             }
-            SourceAttempt::Immediate(Err(error))
-                if error.kind() == io::ErrorKind::WouldBlock =>
-            {
+            SourceAttempt::Immediate(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                 self.core.borrow_mut().stop_io_interest(fd, owner.token);
                 IoAttempt::Error(error)
             }
@@ -1501,7 +1509,9 @@ impl EventHost {
         };
         #[cfg(not(test))]
         let result = poll_io_ready(fd, direction);
-        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
             && let FdSource::Pollable(source) = &registration.source
         {
             let interest = match direction {
@@ -1590,7 +1600,9 @@ impl EventHost {
                     ));
                     unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
                     #[cfg(feature = "usdt-probes")]
-                    crate::runtime::trace::probes::dispatch__done!(|| crate::runtime::trace::pack_token(token));
+                    crate::runtime::trace::probes::dispatch__done!(|| {
+                        crate::runtime::trace::pack_token(token)
+                    });
                 }
                 self.finish_dispatch(token, dispatch);
             }
@@ -1618,14 +1630,15 @@ impl EventHost {
                 event.persistent(),
                 event.once,
                 event.config.events & IO_EVENTS != 0
-                    && core.registrations.get(&event.config.fd).is_some_and(
-                        |registration| {
+                    && core
+                        .registrations
+                        .get(&event.config.fd)
+                        .is_some_and(|registration| {
                             registration
                                 .bindings
                                 .iter()
                                 .any(|binding| binding.token() == token)
-                        },
-                    ),
+                        }),
             )
         };
         let mut callback_errno = None;
@@ -1758,7 +1771,12 @@ impl EventHost {
                 }
                 event.inflight_calls -= 1;
                 let config = event.config;
-                (config.fd, config.callback, config.argument, event.inflight_mask)
+                (
+                    config.fd,
+                    config.callback,
+                    config.argument,
+                    event.inflight_mask,
+                )
             };
             dispatch.fd = snapshot.0;
             dispatch.callback = snapshot.1;
@@ -1773,7 +1791,9 @@ impl EventHost {
                 ));
                 unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
                 #[cfg(feature = "usdt-probes")]
-                crate::runtime::trace::probes::dispatch__done!(|| crate::runtime::trace::pack_token(token));
+                crate::runtime::trace::probes::dispatch__done!(|| {
+                    crate::runtime::trace::pack_token(token)
+                });
             }
         }
         self.finish_dispatch(token, dispatch);
@@ -1793,7 +1813,11 @@ impl EventHost {
     #[cfg(any(test, soma_internal_resource_probe))]
     pub(super) fn live_counts(&self) -> (usize, usize, usize) {
         let core = self.core.borrow();
-        (core.events.len(), core.registrations.len(), core.ready.len())
+        (
+            core.events.len(),
+            core.registrations.len(),
+            core.ready.len(),
+        )
     }
 
     #[cfg(test)]
@@ -1916,9 +1940,9 @@ struct DispatchSnapshot {
 }
 
 fn make_timer(base: Instant, delay: Duration, persistent: bool) -> io::Result<TimerState> {
-    let deadline = base.checked_add(delay).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "timer deadline overflow")
-    })?;
+    let deadline = base
+        .checked_add(delay)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "timer deadline overflow"))?;
     let sleep = Box::try_new(sleep_until(deadline)).map_err(|_| out_of_memory())?;
     Ok(TimerState {
         deadline,

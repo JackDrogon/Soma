@@ -1,59 +1,51 @@
-use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::ui::prompt::prompt_key_result;
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::environment::{self as environment, environ, EnvironmentValue};
+use crate::environment::{self as environment, EnvironmentValue, environ};
 pub use crate::ipc::imsg::imsg;
-pub use crate::terminal::screen::{
-    progress_bar, screen,
-};
-use crate::terminal::screen::screen_mode_to_string;
 pub use crate::mux::session::{options, session};
 use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
-pub use crate::ui::status::status_line;
-pub use crate::terminal::style::{
-    format_tree,
-    style_range, style_range_type,
-};
-pub use crate::terminal::tty::{tty, tty_term};
-use crate::terminal::tty::{
-    tty_close, tty_cursor, tty_free, tty_init, tty_invalidate, tty_margin_off, tty_open,
-    tty_region_off, tty_repeat_requests, tty_reset, tty_resize, tty_send_requests,
-    tty_set_path, tty_set_progress_bar, tty_set_title, tty_start_tty, tty_stop_tty, tty_sync_end,
-    tty_update_client_offset, tty_update_mode, tty_window_offset,
-};
-use crate::ui::status::{
-    status_at_line, status_free, status_get_range, status_init, status_line_size,
-    status_message_clear, status_prompt_clear, status_prompt_cursor, status_timer_start,
-};
-pub use crate::mux::window::{
-    menu_data,
-    visible_range, visible_ranges, winlink, window, window_mode,
-    window_mode_entry, window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, windows,
-};
 use crate::mux::window::{
-    all_window_panes, window_get_active_at, window_pane_clear_resizes,
-    window_pane_contains, window_pane_find_by_id, window_pane_get_new_data,
-    window_pane_get_pane_status, window_pane_has_prompt, window_pane_is_floating,
-    window_pane_is_visible,
-    window_pane_key, window_pane_paste, window_pane_scrollbar_overlay,
-    window_pane_scrollbar_overlay_visible, window_pane_scrollbar_reserve,
-    window_pane_scrollbar_show, window_pane_scrollbar_start_timer,
+    all_window_panes, window_get_active_at, window_pane_clear_resizes, window_pane_contains,
+    window_pane_find_by_id, window_pane_get_new_data, window_pane_get_pane_status,
+    window_pane_has_prompt, window_pane_is_floating, window_pane_is_visible, window_pane_key,
+    window_pane_paste, window_pane_scrollbar_overlay, window_pane_scrollbar_overlay_visible,
+    window_pane_scrollbar_reserve, window_pane_scrollbar_show, window_pane_scrollbar_start_timer,
     window_pane_scrollbar_visible, window_pane_send_resize, window_pane_send_theme_update,
     window_pane_status_get_range, window_pane_tree_RB_MINMAX, window_pane_tree_RB_NEXT,
     window_redraw_active_switch, window_set_active_pane, window_update_focus, windows_RB_MINMAX,
     windows_RB_NEXT, winlink_find_by_index,
 };
+pub use crate::mux::window::{
+    menu_data, visible_range, visible_ranges, window, window_mode, window_mode_entry, window_pane,
+    window_pane_offset, window_pane_resize, window_pane_resizes, windows, winlink,
+};
+use crate::runtime::backend::soma_event_release as event_release;
+use crate::terminal::screen::screen_mode_to_string;
+pub use crate::terminal::screen::{progress_bar, screen};
+pub use crate::terminal::style::{format_tree, style_range, style_range_type};
+pub use crate::terminal::tty::{tty, tty_term};
+use crate::terminal::tty::{
+    tty_close, tty_cursor, tty_free, tty_init, tty_invalidate, tty_margin_off, tty_open,
+    tty_region_off, tty_repeat_requests, tty_reset, tty_resize, tty_send_requests, tty_set_path,
+    tty_set_progress_bar, tty_set_title, tty_start_tty, tty_stop_tty, tty_sync_end,
+    tty_update_client_offset, tty_update_mode, tty_window_offset,
+};
+pub use crate::ui::prompt::prompt_key_result;
+pub use crate::ui::status::status_line;
+use crate::ui::status::{
+    status_at_line, status_free, status_get_range, status_init, status_line_size,
+    status_message_clear, status_prompt_clear, status_prompt_cursor, status_timer_start,
+};
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::command::cmd_queue::cmdq_list;
-pub use crate::format::format_job_tree;
 pub use crate::control::control_state;
-pub use crate::terminal::input::input_request;
-pub use crate::ui::screen_redraw::redraw_scene;
+pub use crate::format::format_job_tree;
 pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::ui::prompt::prompt;
+pub use crate::ui::screen_redraw::redraw_scene;
 
 pub use crate::config::options::options_entry;
 
@@ -121,10 +113,7 @@ unsafe extern "C" {
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(
-        buf: *mut evbuffer,
-        size: ssize_t,
-    ) -> *mut ::core::ffi::c_uchar;
+    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     #[link_name = "soma_bufferevent_get_input"]
     unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
     #[cfg(soma_internal_resource_probe)]
@@ -254,10 +243,7 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn options_get_command(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut cmd_list;
+    unsafe fn options_get_command(_: *mut options, _: *const ::core::ffi::c_char) -> *mut cmd_list;
     unsafe fn options_set_number(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -289,10 +275,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_all_have(
-        _: *mut cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn cmd_list_all_have(_: *mut cmd_list, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn cmd_parse_from_arguments(
         _: *mut args_value,
         _: u_int,
@@ -370,10 +353,7 @@ unsafe extern "C" {
     unsafe fn input_cancel_requests(_: *mut client);
     unsafe fn colour_totheme(_: ::core::ffi::c_int) -> client_theme;
     unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn colour_theme_option(
-        _: u_int,
-        _: client_theme,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn colour_theme_option(_: u_int, _: client_theme) -> *const ::core::ffi::c_char;
     unsafe fn colour_theme_terminal_colour(_: u_int) -> ::core::ffi::c_int;
     unsafe fn redraw_screen(_: *mut client);
     unsafe fn redraw_pane(_: *mut client, _: *mut window_pane);
@@ -394,10 +374,7 @@ unsafe extern "C" {
         _: *mut mouse_event,
     ) -> prompt_key_result;
     unsafe fn window_pane_get_pane_lines(_: *mut window_pane) -> pane_lines;
-    unsafe fn window_position_is_visible(
-        _: *mut visible_ranges,
-        _: u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn window_position_is_visible(_: *mut visible_ranges, _: u_int) -> ::core::ffi::c_int;
     unsafe fn window_visible_ranges(
         _: *mut window_pane,
         _: ::core::ffi::c_int,
@@ -439,19 +416,14 @@ unsafe extern "C" {
     unsafe fn menu_close(_: *mut window);
     unsafe fn menu_screen(_: *mut menu_data) -> *mut screen;
     unsafe fn menu_get_cursor(_: *mut menu_data, _: *mut u_int, _: *mut u_int);
-    unsafe fn menu_key(
-        _: *mut client,
-        _: *mut menu_data,
-        _: *mut key_event,
-    ) -> ::core::ffi::c_int;
+    unsafe fn menu_key(_: *mut client, _: *mut menu_data, _: *mut key_event) -> ::core::ffi::c_int;
 }
+pub use crate::platform::libc_bindings::{
+    __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int, uint32_t, uint64_t,
+};
 use crate::platform::libc_bindings::{
     access, close, free, gettimeofday, isatty, memcpy, sscanf, strchr, strcmp, strlcat, strlen,
     strsep, ttyname,
-};
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int,
-    uint32_t, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};
 #[derive(Copy, Clone)]
@@ -659,12 +631,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -704,9 +674,8 @@ pub struct mouse_event {
     pub sgr_b: u_int,
 }
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -3206,39 +3175,32 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb = Option<
-    unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
->;
+pub type cmdq_cb =
+    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
+pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_TTY, X_OK};
 pub use crate::platform::libc_bindings::{
     EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
-pub use crate::platform::libc_bindings::{X_OK, _PATH_BSHELL, _PATH_TTY};
-pub use crate::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_SENT: ::core::ffi::c_ulonglong = 0x40000000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong = 0xff0000000000
-    as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_SENT: ::core::ffi::c_ulonglong = 0x40000000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
+    0xff0000000000 as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const KEYC_CLICK_TIMEOUT: ::core::ffi::c_int = 300 as ::core::ffi::c_int;
 pub const KEYC_MOUSE_LOCATION_SHIFT: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const KEYC_MOUSE_BUTTON_SHIFT: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
@@ -3250,10 +3212,10 @@ pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const MODE_CURSOR_VERY_VISIBLE: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
 pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON
-    | MODE_MOUSE_ALL;
-pub const CURSOR_MODES: ::core::ffi::c_int = MODE_CURSOR | MODE_CURSOR_BLINKING
-    | MODE_CURSOR_VERY_VISIBLE;
+pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
+    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
+pub const CURSOR_MODES: ::core::ffi::c_int =
+    MODE_CURSOR | MODE_CURSOR_BLINKING | MODE_CURSOR_VERY_VISIBLE;
 pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
 pub const COLOUR_THEME_COUNT: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
@@ -3268,8 +3230,8 @@ pub const WINDOW_RESIZE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY
-    | WINLINK_SILENCE;
+pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
+    WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const WINDOW_SIZE_LATEST: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
 pub const PANE_STATUS_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_STATUS_TOP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -3319,30 +3281,30 @@ pub const CLIENT_IDENTIFIED: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
 pub const CLIENT_STATUSFORCE: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
 pub const CLIENT_DOUBLECLICK: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const CLIENT_TRIPLECLICK: ::core::ffi::c_int = 0x200000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000
-    as ::core::ffi::c_int;
+pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL_NOOUTPUT: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWMENU: ::core::ffi::c_int = 0x20000000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSCROLLBARS: ::core::ffi::c_ulonglong = 0x80000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_CONTROL_PAUSEAFTER: ::core::ffi::c_ulonglong = 0x100000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_CONTROL_WAITEXIT: ::core::ffi::c_ulonglong = 0x200000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_CONTROL_NEWLAYOUTS: ::core::ffi::c_ulonglong = 0x800000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_BRACKETPASTING: ::core::ffi::c_ulonglong = 0x1000000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_ASSUMEPASTING: ::core::ffi::c_ulonglong = 0x2000000000
-    as ::core::ffi::c_ulonglong;
-pub const CLIENT_NO_DETACH_ON_DESTROY: ::core::ffi::c_ulonglong = 0x8000000000
-    as ::core::ffi::c_ulonglong;
+pub const CLIENT_REDRAWSCROLLBARS: ::core::ffi::c_ulonglong =
+    0x80000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_CONTROL_PAUSEAFTER: ::core::ffi::c_ulonglong =
+    0x100000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_CONTROL_WAITEXIT: ::core::ffi::c_ulonglong =
+    0x200000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_CONTROL_NEWLAYOUTS: ::core::ffi::c_ulonglong =
+    0x800000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_BRACKETPASTING: ::core::ffi::c_ulonglong =
+    0x1000000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_ASSUMEPASTING: ::core::ffi::c_ulonglong = 0x2000000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_NO_DETACH_ON_DESTROY: ::core::ffi::c_ulonglong =
+    0x8000000000 as ::core::ffi::c_ulonglong;
 pub const CLIENT_ALLREDRAWFLAGS: ::core::ffi::c_int = CLIENT_REDRAWWINDOW
-    | CLIENT_REDRAWSTATUS | CLIENT_REDRAWSTATUSALWAYS | CLIENT_REDRAWBORDERS
-    | CLIENT_REDRAWOVERLAY | CLIENT_REDRAWMENU;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED
-    | CLIENT_EXIT;
+    | CLIENT_REDRAWSTATUS
+    | CLIENT_REDRAWSTATUSALWAYS
+    | CLIENT_REDRAWBORDERS
+    | CLIENT_REDRAWOVERLAY
+    | CLIENT_REDRAWMENU;
+pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
 pub const CLIENT_NODETACHFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_EXIT;
 pub const KEY_BINDING_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -3354,9 +3316,7 @@ pub unsafe extern "C" fn server_client_how_many() -> u_int {
     n = 0 as u_int;
     c = clients.tqh_first;
     while !c.is_null() {
-        if !(*c).session.is_null()
-            && !(*c).flags & CLIENT_UNATTACHEDFLAGS as uint64_t != 0
-        {
+        if !(*c).session.is_null() && !(*c).flags & CLIENT_UNATTACHEDFLAGS as uint64_t != 0 {
             n = n.wrapping_add(1);
         }
         c = (*c).entry.tqe_next;
@@ -3382,7 +3342,10 @@ pub unsafe extern "C" fn server_client_set_overlay(
     mut resizecb: overlay_resize_cb,
     mut data: *mut ::core::ffi::c_void,
 ) {
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     if (*c).overlay_draw.is_some() {
         server_client_clear_overlay(c);
     }
@@ -3464,10 +3427,7 @@ pub unsafe extern "C" fn server_client_ranges_is_empty(
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_ensure_ranges(
-    mut r: *mut visible_ranges,
-    mut n: u_int,
-) {
+pub unsafe extern "C" fn server_client_ensure_ranges(mut r: *mut visible_ranges, mut n: u_int) {
     if (*r).size >= n {
         return;
     }
@@ -3525,9 +3485,7 @@ pub unsafe extern "C" fn server_client_overlay_range(
     (*r).used = 2 as u_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_check_nested(
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn server_client_check_nested(mut c: *mut client) -> ::core::ffi::c_int {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let Some(envent) = environment::find_entry(
         (*c).environ,
@@ -3562,19 +3520,17 @@ pub unsafe extern "C" fn server_client_set_key_table(
         name = server_client_get_key_table(c);
     }
     key_bindings_unref_table((*c).keytable);
-    (*c).keytable = key_bindings_get_table(name, 1 as ::core::ffi::c_int)
-        as *mut key_table;
+    (*c).keytable = key_bindings_get_table(name, 1 as ::core::ffi::c_int) as *mut key_table;
     (*(*c).keytable).references = (*(*c).keytable).references.wrapping_add(1);
-    if gettimeofday(&raw mut (*(*c).keytable).activity_time, NULL)
-        != 0 as ::core::ffi::c_int
-    {
+    if gettimeofday(&raw mut (*(*c).keytable).activity_time, NULL) != 0 as ::core::ffi::c_int {
         fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
 }
-unsafe extern "C" fn server_client_key_table_activity_diff(
-    mut c: *mut client,
-) -> uint64_t {
-    let mut diff: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+unsafe extern "C" fn server_client_key_table_activity_diff(mut c: *mut client) -> uint64_t {
+    let mut diff: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     diff.tv_sec = (*c).activity_time.tv_sec - (*(*c).keytable).activity_time.tv_sec;
     diff.tv_usec = (*c).activity_time.tv_usec - (*(*c).keytable).activity_time.tv_usec;
     if diff.tv_usec < 0 as __suseconds_t {
@@ -3593,9 +3549,7 @@ pub unsafe extern "C" fn server_client_get_key_table(
     mut c: *mut client,
 ) -> *const ::core::ffi::c_char {
     let mut s: *mut session = (*c).session;
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if s.is_null() {
         return b"root\0".as_ptr() as *const ::core::ffi::c_char;
     }
@@ -3612,13 +3566,11 @@ unsafe extern "C" fn server_client_is_default_key_table(
     mut c: *mut client,
     mut table: *mut key_table,
 ) -> ::core::ffi::c_int {
-    return (strcmp((*table).name, server_client_get_key_table(c))
-        == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+    return (strcmp((*table).name, server_client_get_key_table(c)) == 0 as ::core::ffi::c_int)
+        as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_create(
-    mut fd: ::core::ffi::c_int,
-) -> *mut client {
+pub unsafe extern "C" fn server_client_create(mut fd: ::core::ffi::c_int) -> *mut client {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut i: u_int = 0;
     setblocking(fd, 0 as ::core::ffi::c_int);
@@ -3727,17 +3679,20 @@ pub unsafe extern "C" fn server_client_open(
             && {
                 ttynam = ttyname(STDIN_FILENO);
                 !ttynam.is_null()
-            } && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int
+            }
+            && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int
             || isatty(STDOUT_FILENO) != 0
                 && {
                     ttynam = ttyname(STDOUT_FILENO);
                     !ttynam.is_null()
-                } && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int
+                }
+                && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int
             || isatty(STDERR_FILENO) != 0
                 && {
                     ttynam = ttyname(STDERR_FILENO);
                     !ttynam.is_null()
-                } && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int)
+                }
+                && strcmp((*c).ttyname, ttynam) == 0 as ::core::ffi::c_int)
     {
         xasprintf(
             cause,
@@ -3761,7 +3716,10 @@ unsafe extern "C" fn server_client_attached_lost(mut c: *mut client) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut found: *mut client = ::core::ptr::null_mut::<client>();
-    log_debug(b"lost attached client %p\0".as_ptr() as *const ::core::ffi::c_char, c);
+    log_debug(
+        b"lost attached client %p\0".as_ptr() as *const ::core::ffi::c_char,
+        c,
+    );
     w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
     while !w.is_null() {
         if (*w).latest == c as *mut ::core::ffi::c_void {
@@ -3771,14 +3729,12 @@ unsafe extern "C" fn server_client_attached_lost(mut c: *mut client) {
                 s = (*r#loop).session;
                 if !(r#loop == c || s.is_null() || (*(*s).curw).window != w) {
                     if found.is_null()
-                        || if (*r#loop).activity_time.tv_sec
-                            == (*found).activity_time.tv_sec
-                        {
-                            ((*r#loop).activity_time.tv_usec
-                                > (*found).activity_time.tv_usec) as ::core::ffi::c_int
+                        || if (*r#loop).activity_time.tv_sec == (*found).activity_time.tv_sec {
+                            ((*r#loop).activity_time.tv_usec > (*found).activity_time.tv_usec)
+                                as ::core::ffi::c_int
                         } else {
-                            ((*r#loop).activity_time.tv_sec
-                                > (*found).activity_time.tv_sec) as ::core::ffi::c_int
+                            ((*r#loop).activity_time.tv_sec > (*found).activity_time.tv_sec)
+                                as ::core::ffi::c_int
                         } != 0
                     {
                         found = r#loop;
@@ -3793,10 +3749,7 @@ unsafe extern "C" fn server_client_attached_lost(mut c: *mut client) {
         w = windows_RB_NEXT(w);
     }
 }
-unsafe extern "C" fn server_client_fire_session_changed(
-    mut c: *mut client,
-    mut old: *mut session,
-) {
+unsafe extern "C" fn server_client_fire_session_changed(mut c: *mut client, mut old: *mut session) {
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     let mut fs: cmd_find_state = cmd_find_state {
         flags: 0,
@@ -3831,11 +3784,7 @@ unsafe extern "C" fn server_client_fire_session_changed(
         );
     }
     if !fs.w.is_null() {
-        event_payload_set_window(
-            ep,
-            b"window\0".as_ptr() as *const ::core::ffi::c_char,
-            fs.w,
-        );
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, fs.w);
     }
     if !fs.wl.is_null() {
         event_payload_set_int(
@@ -3851,13 +3800,12 @@ unsafe extern "C" fn server_client_fire_session_changed(
         );
     }
     if !fs.wp.is_null() {
-        event_payload_set_pane(
-            ep,
-            b"pane\0".as_ptr() as *const ::core::ffi::c_char,
-            fs.wp,
-        );
+        event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, fs.wp);
     }
-    events_fire(b"client-session-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"client-session-changed\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 unsafe extern "C" fn server_client_fire_resized(
     mut c: *mut client,
@@ -3886,11 +3834,7 @@ unsafe extern "C" fn server_client_fire_resized(
         );
     }
     if !fs.w.is_null() {
-        event_payload_set_window(
-            ep,
-            b"window\0".as_ptr() as *const ::core::ffi::c_char,
-            fs.w,
-        );
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, fs.w);
     }
     if !fs.wl.is_null() {
         event_payload_set_int(
@@ -3906,11 +3850,7 @@ unsafe extern "C" fn server_client_fire_resized(
         );
     }
     if !fs.wp.is_null() {
-        event_payload_set_pane(
-            ep,
-            b"pane\0".as_ptr() as *const ::core::ffi::c_char,
-            fs.wp,
-        );
+        event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, fs.wp);
     }
     event_payload_set_uint(
         ep,
@@ -3932,13 +3872,13 @@ unsafe extern "C" fn server_client_fire_resized(
         b"old_height\0".as_ptr() as *const ::core::ffi::c_char,
         old_sy,
     );
-    events_fire(b"client-resized\0".as_ptr() as *const ::core::ffi::c_char, ep);
+    events_fire(
+        b"client-resized\0".as_ptr() as *const ::core::ffi::c_char,
+        ep,
+    );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_set_session(
-    mut c: *mut client,
-    mut s: *mut session,
-) {
+pub unsafe extern "C" fn server_client_set_session(mut c: *mut client, mut s: *mut session) {
     let mut old: *mut session = (*c).session;
     if !s.is_null() && !(*c).session.is_null() && (*c).session != s {
         (*c).last_session = (*c).session;
@@ -3979,12 +3919,10 @@ pub unsafe extern "C" fn server_client_lost(mut c: *mut client) {
     status_prompt_clear(c);
     status_message_clear(c);
     cf = client_files_RB_MINMAX(&raw mut (*c).files, RB_NEGINF);
-    while !cf.is_null()
-        && {
-            cf1 = client_files_RB_NEXT(cf);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !cf.is_null() && {
+        cf1 = client_files_RB_NEXT(cf);
+        1 as ::core::ffi::c_int != 0
+    } {
         (*cf).error = EINTR;
         file_fire_done(cf);
         cf = cf1;
@@ -3995,7 +3933,10 @@ pub unsafe extern "C" fn server_client_lost(mut c: *mut client) {
         clients.tqh_last = (*c).entry.tqe_prev;
     }
     *(*c).entry.tqe_prev = (*c).entry.tqe_next;
-    log_debug(b"lost client %p\0".as_ptr() as *const ::core::ffi::c_char, c);
+    log_debug(
+        b"lost client %p\0".as_ptr() as *const ::core::ffi::c_char,
+        c,
+    );
     if (*c).flags & CLIENT_ATTACHED as uint64_t != 0 {
         server_client_attached_lost(c);
         events_fire_client(
@@ -4003,9 +3944,7 @@ pub unsafe extern "C" fn server_client_lost(mut c: *mut client) {
             c,
         );
     }
-    if !(*c).name.is_null()
-        && (*c).flags & (CLIENT_CONTROL | CLIENT_TERMINAL) as uint64_t != 0
-    {
+    if !(*c).name.is_null() && (*c).flags & (CLIENT_CONTROL | CLIENT_TERMINAL) as uint64_t != 0 {
         events_fire_client(b"client-closed\0".as_ptr() as *const ::core::ffi::c_char, c);
     }
     if (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
@@ -4128,10 +4067,7 @@ pub unsafe extern "C" fn server_client_suspend(mut c: *mut client) {
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_detach(
-    mut c: *mut client,
-    mut msgtype_0: msgtype,
-) {
+pub unsafe extern "C" fn server_client_detach(mut c: *mut client, mut msgtype_0: msgtype) {
     let mut s: *mut session = (*c).session;
     if s.is_null() || (*c).flags & CLIENT_NODETACHFLAGS as uint64_t != 0 {
         return;
@@ -4147,12 +4083,8 @@ pub unsafe extern "C" fn server_client_exec(
     mut cmd: *const ::core::ffi::c_char,
 ) {
     let mut s: *mut session = (*c).session;
-    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cmdsize: size_t = 0;
     let mut shellsize: size_t = 0;
     if *cmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
@@ -4175,7 +4107,11 @@ pub unsafe extern "C" fn server_client_exec(
     }
     shellsize = strlen(shell).wrapping_add(1 as size_t);
     msg = xmalloc(cmdsize.wrapping_add(shellsize)) as *mut ::core::ffi::c_char;
-    memcpy(msg as *mut ::core::ffi::c_void, cmd as *const ::core::ffi::c_void, cmdsize);
+    memcpy(
+        msg as *mut ::core::ffi::c_void,
+        cmd as *const ::core::ffi::c_void,
+        cmdsize,
+    );
     memcpy(
         msg.offset(cmdsize as isize) as *mut ::core::ffi::c_void,
         shell as *const ::core::ffi::c_void,
@@ -4283,8 +4219,7 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
     if pane_status == PANE_STATUS_TOP {
         pane_status_line = (*wp).yoff - 1 as ::core::ffi::c_int;
     } else if pane_status == PANE_STATUS_BOTTOM {
-        pane_status_line = ((*wp).yoff as u_int).wrapping_add((*wp).sy)
-            as ::core::ffi::c_int;
+        pane_status_line = ((*wp).yoff as u_int).wrapping_add((*wp).sy) as ::core::ffi::c_int;
     } else {
         pane_status_line = -1 as ::core::ffi::c_int;
     }
@@ -4292,39 +4227,41 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
     if sb_overlay == 0 && (*w).sb_pos == PANE_SCROLLBARS_LEFT {
         bdr_left -= sb_pad + sb_w;
     }
-    if sb_overlay != 0 && sb_w != 0 as ::core::ffi::c_int && py >= (*wp).yoff
-        && py < (*wp).yoff + (*wp).sy as ::core::ffi::c_int && px >= (*wp).xoff
+    if sb_overlay != 0
+        && sb_w != 0 as ::core::ffi::c_int
+        && py >= (*wp).yoff
+        && py < (*wp).yoff + (*wp).sy as ::core::ffi::c_int
+        && px >= (*wp).xoff
         && px < (*wp).xoff + (*wp).sx as ::core::ffi::c_int
     {
         if (*w).sb_pos == PANE_SCROLLBARS_LEFT {
             sb_start = (*wp).xoff;
             sb_end = sb_start + sb_w - 1 as ::core::ffi::c_int;
         } else {
-            sb_end = (*wp).xoff + (*wp).sx as ::core::ffi::c_int
-                - 1 as ::core::ffi::c_int;
+            sb_end = (*wp).xoff + (*wp).sx as ::core::ffi::c_int - 1 as ::core::ffi::c_int;
             sb_start = sb_end - sb_w + 1 as ::core::ffi::c_int;
         }
         if px >= sb_start && px <= sb_end {
-            sl_top = ((*wp).yoff as u_int).wrapping_add((*wp).sb_slider_y)
-                as ::core::ffi::c_int;
+            sl_top = ((*wp).yoff as u_int).wrapping_add((*wp).sb_slider_y) as ::core::ffi::c_int;
             sl_bottom = ((*wp).yoff as u_int)
                 .wrapping_add((*wp).sb_slider_y)
                 .wrapping_add((*wp).sb_slider_h)
                 .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
             if py < sl_top {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP
+                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP;
             } else if py >= sl_top && py <= sl_bottom {
                 *sl_mpos = (py as u_int)
                     .wrapping_sub((*wp).sb_slider_y)
                     .wrapping_sub((*wp).yoff as u_int);
                 return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER;
             } else {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN
+                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN;
             }
         }
         return key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE;
     }
-    if (pane_status != PANE_STATUS_OFF && py != pane_status_line
+    if (pane_status != PANE_STATUS_OFF
+        && py != pane_status_line
         && py != (*wp).yoff + (*wp).sy as ::core::ffi::c_int
         || (*wp).yoff == 0 as ::core::ffi::c_int && py < (*wp).sy as ::core::ffi::c_int
         || py >= (*wp).yoff && py < (*wp).yoff + (*wp).sy as ::core::ffi::c_int)
@@ -4339,38 +4276,37 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
             || (*w).sb_pos == PANE_SCROLLBARS_LEFT
                 && (px >= (*wp).xoff - sb_pad - sb_w && px < (*wp).xoff - sb_pad)
         {
-            sl_top = ((*wp).yoff as u_int).wrapping_add((*wp).sb_slider_y)
-                as ::core::ffi::c_int;
+            sl_top = ((*wp).yoff as u_int).wrapping_add((*wp).sb_slider_y) as ::core::ffi::c_int;
             sl_bottom = ((*wp).yoff as u_int)
                 .wrapping_add((*wp).sb_slider_y)
                 .wrapping_add((*wp).sb_slider_h)
                 .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
             if py < sl_top {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP
+                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP;
             } else if py >= sl_top && py <= sl_bottom {
                 *sl_mpos = (py as u_int)
                     .wrapping_sub((*wp).sb_slider_y)
                     .wrapping_sub((*wp).yoff as u_int);
                 return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER;
             } else {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN
+                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN;
             }
         } else if window_pane_is_floating(wp) != 0
             && window_pane_get_pane_lines(wp).0 != pane_lines::PANE_LINES_NONE.0
-            && (px == bdr_left || py == (*wp).yoff - 1 as ::core::ffi::c_int
+            && (px == bdr_left
+                || py == (*wp).yoff - 1 as ::core::ffi::c_int
                 || py == (*wp).yoff + (*wp).sy as ::core::ffi::c_int)
         {
-            return key_code_mouse_location::KEYC_MOUSE_LOCATION_BORDER
+            return key_code_mouse_location::KEYC_MOUSE_LOCATION_BORDER;
         } else {
-            return key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE
+            return key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE;
         }
     } else {
         fwp = (*w).panes.tqh_first;
         while !fwp.is_null() {
             if window_pane_is_visible(fwp) != 0 {
                 if !(window_pane_is_floating(fwp) != 0
-                    && window_pane_get_pane_lines(fwp).0
-                        == pane_lines::PANE_LINES_NONE.0)
+                    && window_pane_get_pane_lines(fwp).0 == pane_lines::PANE_LINES_NONE.0)
                 {
                     if window_pane_scrollbar_reserve(fwp) != 0 {
                         sb_w = (*fwp).scrollbar_style.width;
@@ -4380,18 +4316,19 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                         sb_pad = 0 as ::core::ffi::c_int;
                     }
                     bdr_top = (*fwp).yoff - 1 as ::core::ffi::c_int;
-                    bdr_bottom = ((*fwp).yoff as u_int).wrapping_add((*fwp).sy)
-                        as ::core::ffi::c_int;
+                    bdr_bottom =
+                        ((*fwp).yoff as u_int).wrapping_add((*fwp).sy) as ::core::ffi::c_int;
                     bdr_left = (*fwp).xoff - 1 as ::core::ffi::c_int;
                     if (*w).sb_pos == PANE_SCROLLBARS_LEFT {
                         bdr_left -= sb_pad + sb_w;
-                        bdr_right = ((*fwp).xoff as u_int).wrapping_add((*fwp).sx)
-                            as ::core::ffi::c_int;
+                        bdr_right =
+                            ((*fwp).xoff as u_int).wrapping_add((*fwp).sx) as ::core::ffi::c_int;
                     } else {
                         bdr_right = ((*fwp).xoff as u_int)
                             .wrapping_add((*fwp).sx)
                             .wrapping_add(sb_pad as u_int)
-                            .wrapping_add(sb_w as u_int) as ::core::ffi::c_int;
+                            .wrapping_add(sb_w as u_int)
+                            as ::core::ffi::c_int;
                     }
                     if py >= (*fwp).yoff - 1 as ::core::ffi::c_int
                         && py <= (*fwp).yoff + (*fwp).sy as ::core::ffi::c_int
@@ -4405,11 +4342,9 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                             }
                         }
                     }
-                    if px >= bdr_left
-                        && px <= (*fwp).xoff + (*fwp).sx as ::core::ffi::c_int
-                    {
-                        bdr_bottom = ((*fwp).yoff as u_int).wrapping_add((*fwp).sy)
-                            as ::core::ffi::c_int;
+                    if px >= bdr_left && px <= (*fwp).xoff + (*fwp).sx as ::core::ffi::c_int {
+                        bdr_bottom =
+                            ((*fwp).yoff as u_int).wrapping_add((*fwp).sy) as ::core::ffi::c_int;
                         if py == bdr_bottom {
                             break;
                         }
@@ -4452,13 +4387,15 @@ unsafe extern "C" fn server_client_check_mouse(
     let mut ignore: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut modal_drag: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut key: key_code = 0;
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut r#type: key_code_type = key_code_type::KEYC_TYPE_NOTYPE;
     let mut loc: key_code_mouse_location = key_code_mouse_location::KEYC_MOUSE_LOCATION_NOWHERE;
     log_debug(
-        b"%s mouse %02x at %u,%u (last %u,%u) (%d)\0".as_ptr()
-            as *const ::core::ffi::c_char,
+        b"%s mouse %02x at %u,%u (last %u,%u) (%d)\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
         (*m).b,
         (*m).x,
@@ -4492,7 +4429,8 @@ unsafe extern "C" fn server_client_check_mouse(
         } else if (*m).sgr_type != ' ' as u_int
             && (*m).sgr_b & MOUSE_MASK_DRAG as u_int != 0
             && (*m).sgr_b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-            || (*m).sgr_type == ' ' as u_int && (*m).b & MOUSE_MASK_DRAG as u_int != 0
+            || (*m).sgr_type == ' ' as u_int
+                && (*m).b & MOUSE_MASK_DRAG as u_int != 0
                 && (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
                 && (*m).lb & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
         {
@@ -4500,7 +4438,11 @@ unsafe extern "C" fn server_client_check_mouse(
             x = (*m).x;
             y = (*m).y;
             b = 0 as u_int;
-            log_debug(b"move at %u,%u\0".as_ptr() as *const ::core::ffi::c_char, x, y);
+            log_debug(
+                b"move at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
+                x,
+                y,
+            );
         } else if (*m).b & MOUSE_MASK_DRAG as u_int != 0 {
             r#type = key_code_type::KEYC_TYPE_MOUSEDRAG;
             if (*c).tty.mouse_drag_flag != 0 {
@@ -4536,7 +4478,11 @@ unsafe extern "C" fn server_client_check_mouse(
             x = (*m).x;
             y = (*m).y;
             b = (*m).b;
-            log_debug(b"wheel at %u,%u\0".as_ptr() as *const ::core::ffi::c_char, x, y);
+            log_debug(
+                b"wheel at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
+                x,
+                y,
+            );
         } else if (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int {
             r#type = key_code_type::KEYC_TYPE_MOUSEUP;
             x = (*m).x;
@@ -4545,7 +4491,11 @@ unsafe extern "C" fn server_client_check_mouse(
             if (*m).sgr_type == 'm' as u_int {
                 b = (*m).sgr_b;
             }
-            log_debug(b"up at %u,%u\0".as_ptr() as *const ::core::ffi::c_char, x, y);
+            log_debug(
+                b"up at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
+                x,
+                y,
+            );
         } else {
             if (*c).flags & CLIENT_DOUBLECLICK as uint64_t != 0 {
                 event_del(&raw mut (*c).click_timer);
@@ -4597,7 +4547,8 @@ unsafe extern "C" fn server_client_check_mouse(
     (*m).ignore = ignore;
     (*m).statusat = status_at_line(c);
     (*m).statuslines = status_line_size(c);
-    if (*m).statusat != -1 as ::core::ffi::c_int && y >= (*m).statusat as u_int
+    if (*m).statusat != -1 as ::core::ffi::c_int
+        && y >= (*m).statusat as u_int
         && y < ((*m).statusat as u_int).wrapping_add((*m).statuslines)
     {
         sr = status_get_range(c, x, y.wrapping_sub((*m).statusat as u_int));
@@ -4609,15 +4560,11 @@ unsafe extern "C" fn server_client_check_mouse(
                     return C2Rust_Unnamed_36::KEYC_UNKNOWN.0 as key_code;
                 }
                 style_range_type::STYLE_RANGE_LEFT => {
-                    log_debug(
-                        b"mouse range: left\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    log_debug(b"mouse range: left\0".as_ptr() as *const ::core::ffi::c_char);
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS_LEFT;
                 }
                 style_range_type::STYLE_RANGE_RIGHT => {
-                    log_debug(
-                        b"mouse range: right\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    log_debug(b"mouse range: right\0".as_ptr() as *const ::core::ffi::c_char);
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS_RIGHT;
                 }
                 style_range_type::STYLE_RANGE_PANE => {
@@ -4627,8 +4574,7 @@ unsafe extern "C" fn server_client_check_mouse(
                     }
                     (*m).wp = (*sr).argument as ::core::ffi::c_int;
                     log_debug(
-                        b"mouse range: pane %%%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"mouse range: pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
                         (*m).wp,
                     );
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
@@ -4643,8 +4589,7 @@ unsafe extern "C" fn server_client_check_mouse(
                     }
                     (*m).w = (*(*fwl).window).id as ::core::ffi::c_int;
                     log_debug(
-                        b"mouse range: window @%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"mouse range: window @%u\0".as_ptr() as *const ::core::ffi::c_char,
                         (*m).w,
                     );
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
@@ -4656,23 +4601,19 @@ unsafe extern "C" fn server_client_check_mouse(
                     }
                     (*m).s = (*sr).argument as ::core::ffi::c_int;
                     log_debug(
-                        b"mouse range: session $%u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"mouse range: session $%u\0".as_ptr() as *const ::core::ffi::c_char,
                         (*m).s,
                     );
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
                 }
                 style_range_type::STYLE_RANGE_USER => {
-                    log_debug(
-                        b"mouse range: user\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    log_debug(b"mouse range: user\0".as_ptr() as *const ::core::ffi::c_char);
                     loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
                 }
                 style_range_type::STYLE_RANGE_CONTROL => {
                     n = (*sr).argument;
                     log_debug(
-                        b"mouse range: control %u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"mouse range: control %u\0".as_ptr() as *const ::core::ffi::c_char,
                         n,
                     );
                     loc = key_code_mouse_location(
@@ -4697,8 +4638,7 @@ unsafe extern "C" fn server_client_check_mouse(
         px = x;
         if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines {
             py = y.wrapping_sub((*m).statuslines);
-        } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat as u_int
-        {
+        } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat as u_int {
             py = ((*m).statusat - 1 as ::core::ffi::c_int) as u_int;
         } else {
             py = y;
@@ -4711,8 +4651,7 @@ unsafe extern "C" fn server_client_check_mouse(
             &raw mut sy,
         );
         log_debug(
-            b"mouse window @%u at %u,%u (%ux%u)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"mouse window @%u at %u,%u (%ux%u)\0".as_ptr() as *const ::core::ffi::c_char,
             (*w).id,
             (*m).ox,
             (*m).oy,
@@ -4731,7 +4670,8 @@ unsafe extern "C" fn server_client_check_mouse(
         px = px.wrapping_add((*m).ox);
         py = py.wrapping_add((*m).oy);
         if !(*w).modal.is_null() && window_pane_contains((*w).modal, px, py) == 0 {
-            if lwp == (*w).modal && (*c).tty.mouse_drag_flag != 0 as ::core::ffi::c_int
+            if lwp == (*w).modal
+                && (*c).tty.mouse_drag_flag != 0 as ::core::ffi::c_int
                 && (r#type.0 == key_code_type::KEYC_TYPE_MOUSEDRAG.0
                     || r#type.0 == key_code_type::KEYC_TYPE_MOUSEUP.0)
             {
@@ -4811,19 +4751,15 @@ unsafe extern "C" fn server_client_check_mouse(
                     );
                 }
                 log_debug(
-                    b"mouse on pane %%%u border\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"mouse on pane %%%u border\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
-            } else if loc.0
-                == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP.0
-                || loc.0
-                    == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER.0
+            } else if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP.0
+                || loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER.0
                 || loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN.0
             {
                 log_debug(
-                    b"mouse on pane %%%u scrollbar\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"mouse on pane %%%u scrollbar\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
             }
@@ -4844,14 +4780,12 @@ unsafe extern "C" fn server_client_check_mouse(
     {
         if r#type.0 != key_code_type::KEYC_TYPE_MOUSEDOWN.0
             && ((*m).b != (*c).click_button
-                || loc.0
-                    != key_code_mouse_location((*c).click_loc as ::core::ffi::c_uint).0
+                || loc.0 != key_code_mouse_location((*c).click_loc as ::core::ffi::c_uint).0
                 || (*m).wp != (*c).click_wp)
         {
             r#type = key_code_type::KEYC_TYPE_MOUSEDOWN;
             log_debug(
-                b"click sequence reset at %u,%u\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"click sequence reset at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                 x,
                 y,
             );
@@ -4871,8 +4805,8 @@ unsafe extern "C" fn server_client_check_mouse(
             (*c).click_wp = (*m).wp;
             log_debug(b"click timer started\0".as_ptr() as *const ::core::ffi::c_char);
             tv.tv_sec = (KEYC_CLICK_TIMEOUT / 1000 as ::core::ffi::c_int) as __time_t;
-            tv.tv_usec = ((KEYC_CLICK_TIMEOUT % 1000 as ::core::ffi::c_int)
-                as ::core::ffi::c_long * 1000 as ::core::ffi::c_long) as __suseconds_t;
+            tv.tv_usec = ((KEYC_CLICK_TIMEOUT % 1000 as ::core::ffi::c_int) as ::core::ffi::c_long
+                * 1000 as ::core::ffi::c_long) as __suseconds_t;
             event_del(&raw mut (*c).click_timer);
             event_add(&raw mut (*c).click_timer, &raw mut tv);
         }
@@ -4886,7 +4820,9 @@ unsafe extern "C" fn server_client_check_mouse(
         && (*c).tty.mouse_drag_flag != 0 as ::core::ffi::c_int
     {
         if (*c).tty.mouse_drag_release.is_some() {
-            (*c).tty.mouse_drag_release.expect("non-null function pointer")(c, m);
+            (*c).tty
+                .mouse_drag_release
+                .expect("non-null function pointer")(c, m);
         }
         (*c).tty.mouse_drag_update = None;
         (*c).tty.mouse_drag_release = None;
@@ -4900,7 +4836,8 @@ unsafe extern "C" fn server_client_check_mouse(
         && loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE.0
     {
         key = C2Rust_Unnamed_36::KEYC_MOUSEMOVE_PANE.0 as key_code;
-        if !wp.is_null() && wp != (*w).active
+        if !wp.is_null()
+            && wp != (*w).active
             && options_get_number(
                 (*s).options,
                 b"focus-follows-mouse\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4920,8 +4857,8 @@ unsafe extern "C" fn server_client_check_mouse(
             (*c).tty.mouse_drag_x = px;
             (*c).tty.mouse_drag_y = py;
         }
-        (*c).tty.mouse_drag_flag = (b & MOUSE_MASK_BUTTONS as u_int)
-            .wrapping_add(1 as u_int) as ::core::ffi::c_int;
+        (*c).tty.mouse_drag_flag =
+            (b & MOUSE_MASK_BUTTONS as u_int).wrapping_add(1 as u_int) as ::core::ffi::c_int;
         if lwp.is_null() {
             wp = window_get_active_at(w, px, py);
             lwp = wp;
@@ -4934,8 +4871,8 @@ unsafe extern "C" fn server_client_check_mouse(
         {
             (*c).tty.mouse_scrolling_flag = 1 as ::core::ffi::c_int;
             if (*m).statusat == 0 as ::core::ffi::c_int {
-                (*c).tty.mouse_slider_mpos = sl_mpos.wrapping_add((*m).statuslines)
-                    as ::core::ffi::c_int;
+                (*c).tty.mouse_slider_mpos =
+                    sl_mpos.wrapping_add((*m).statuslines) as ::core::ffi::c_int;
             } else {
                 (*c).tty.mouse_slider_mpos = sl_mpos as ::core::ffi::c_int;
             }
@@ -4988,16 +4925,10 @@ unsafe extern "C" fn server_client_check_mouse(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_client_update_theme_colours(mut c: *mut client) {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut theme: client_theme = client_theme::THEME_UNKNOWN;
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut colour: ::core::ffi::c_int = 0;
     let mut option: ::core::ffi::c_int = 0;
@@ -5059,11 +4990,8 @@ unsafe extern "C" fn server_client_is_bracket_paste(
     mut c: *mut client,
     mut key: key_code,
 ) -> ::core::ffi::c_int {
-    if key & KEYC_MASK_KEY
-        == C2Rust_Unnamed_36::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
-    {
-        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_BRACKETPASTING)
-            as uint64_t;
+    if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong {
+        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_BRACKETPASTING) as uint64_t;
         (*c).paste_time = current_time;
         log_debug(
             b"%s: bracket paste on\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5071,11 +4999,8 @@ unsafe extern "C" fn server_client_is_bracket_paste(
         );
         return 0 as ::core::ffi::c_int;
     }
-    if key & KEYC_MASK_KEY
-        == C2Rust_Unnamed_36::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong
-    {
-        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong & !CLIENT_BRACKETPASTING)
-            as uint64_t;
+    if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong {
+        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong & !CLIENT_BRACKETPASTING) as uint64_t;
         log_debug(
             b"%s: bracket paste off\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
@@ -5085,11 +5010,12 @@ unsafe extern "C" fn server_client_is_bracket_paste(
     return ((*c).flags as ::core::ffi::c_ulonglong & CLIENT_BRACKETPASTING != 0)
         as ::core::ffi::c_int;
 }
-unsafe extern "C" fn server_client_is_assume_paste(
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn server_client_is_assume_paste(mut c: *mut client) -> ::core::ffi::c_int {
     let mut s: *mut session = (*c).session;
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut t: ::core::ffi::c_int = 0;
     if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_BRACKETPASTING != 0 {
         return 0 as ::core::ffi::c_int;
@@ -5110,14 +5036,12 @@ unsafe extern "C" fn server_client_is_assume_paste(
         tv.tv_sec -= 1;
         tv.tv_usec += 1000000 as __suseconds_t;
     }
-    if tv.tv_sec == 0 as __time_t
-        && tv.tv_usec < (t * 1000 as ::core::ffi::c_int) as __suseconds_t
+    if tv.tv_sec == 0 as __time_t && tv.tv_usec < (t * 1000 as ::core::ffi::c_int) as __suseconds_t
     {
         if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_ASSUMEPASTING != 0 {
             return 1 as ::core::ffi::c_int;
         }
-        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_ASSUMEPASTING)
-            as uint64_t;
+        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_ASSUMEPASTING) as uint64_t;
         (*c).paste_time = current_time;
         log_debug(
             b"%s: assume paste on\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5126,8 +5050,7 @@ unsafe extern "C" fn server_client_is_assume_paste(
         return 0 as ::core::ffi::c_int;
     }
     if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_ASSUMEPASTING != 0 {
-        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong & !CLIENT_ASSUMEPASTING)
-            as uint64_t;
+        (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong & !CLIENT_ASSUMEPASTING) as uint64_t;
         log_debug(
             b"%s: assume paste off\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
@@ -5187,18 +5110,21 @@ unsafe extern "C" fn server_client_handle_dead_key(
     mut key: key_code,
 ) -> ::core::ffi::c_int {
     let mut remain_on_exit: ::core::ffi::c_int = 0;
-    if wp.is_null() || !(*wp).flags & PANE_EXITED != 0
-        || (key & KEYC_MASK_KEY
-            == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+    if wp.is_null()
+        || !(*wp).flags & PANE_EXITED != 0
+        || (key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
             || key & KEYC_MASK_TYPE
                 >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
                 && key & KEYC_MASK_TYPE
                     <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int)
         || key & KEYC_MASK_TYPE
             == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && (key & KEYC_MASK_KEY
                 == C2Rust_Unnamed_36::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
                 || key & KEYC_MASK_KEY
@@ -5210,9 +5136,7 @@ unsafe extern "C" fn server_client_handle_dead_key(
         (*wp).options,
         b"remain-on-exit\0".as_ptr() as *const ::core::ffi::c_char,
     ) as ::core::ffi::c_int;
-    if remain_on_exit != 3 as ::core::ffi::c_int
-        && remain_on_exit != 4 as ::core::ffi::c_int
-    {
+    if remain_on_exit != 3 as ::core::ffi::c_int && remain_on_exit != 4 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
     options_set_number(
@@ -5236,7 +5160,10 @@ unsafe extern "C" fn server_client_key_callback(
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut first: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
@@ -5269,8 +5196,7 @@ unsafe extern "C" fn server_client_key_callback(
                 &raw mut (*c).activity_time as *const ::core::ffi::c_void,
                 ::core::mem::size_of::<timeval>(),
             );
-            if gettimeofday(&raw mut (*c).activity_time, NULL) != 0 as ::core::ffi::c_int
-            {
+            if gettimeofday(&raw mut (*c).activity_time, NULL) != 0 as ::core::ffi::c_int {
                 fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
             }
             session_update_activity(s, &raw mut (*c).activity_time);
@@ -5288,13 +5214,13 @@ unsafe extern "C" fn server_client_key_callback(
                         (*m).valid = 1 as ::core::ffi::c_int;
                         (*m).key = key;
                         if key & KEYC_MASK_KEY
-                            == C2Rust_Unnamed_36::KEYC_DRAGGING.0
-                                as ::core::ffi::c_ulonglong
+                            == C2Rust_Unnamed_36::KEYC_DRAGGING.0 as ::core::ffi::c_ulonglong
                         {
-                            (*c)
-                                .tty
+                            (*c).tty
                                 .mouse_drag_update
-                                .expect("non-null function pointer")(c, m);
+                                .expect("non-null function pointer")(
+                                c, m
+                            );
                             break '_out;
                         } else {
                             (*event).key = key;
@@ -5302,14 +5228,15 @@ unsafe extern "C" fn server_client_key_callback(
                     }
                 }
             }
-            if !(key & KEYC_MASK_KEY
-                == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+            if !(key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                 || key & KEYC_MASK_TYPE
                     >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
                     && key & KEYC_MASK_TYPE
                         <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                            as ::core::ffi::c_ulonglong)
+                            << 32 as ::core::ffi::c_int)
                 || cmd_find_from_mouse(&raw mut fs, m, 0 as ::core::ffi::c_int)
                     != 0 as ::core::ffi::c_int
             {
@@ -5321,10 +5248,11 @@ unsafe extern "C" fn server_client_key_callback(
                     == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                     || key & KEYC_MASK_TYPE
                         >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                            as ::core::ffi::c_ulonglong)
+                            << 32 as ::core::ffi::c_int
                         && key & KEYC_MASK_TYPE
-                            <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0
-                                as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                            <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
+                                as ::core::ffi::c_ulonglong)
                                 << 32 as ::core::ffi::c_int)
                     && options_get_number(
                         (*s).options,
@@ -5333,39 +5261,39 @@ unsafe extern "C" fn server_client_key_callback(
                 {
                     if server_client_is_bracket_paste(c, key) == 0 {
                         if !(!(key & KEYC_MASK_KEY
-                            == C2Rust_Unnamed_36::KEYC_MOUSE.0
-                                as ::core::ffi::c_ulonglong
+                            == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                             || key & KEYC_MASK_TYPE
-                                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0
-                                    as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
+                                    as ::core::ffi::c_ulonglong)
                                     << 32 as ::core::ffi::c_int
                                 && key & KEYC_MASK_TYPE
-                                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0
-                                        as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
+                                        as ::core::ffi::c_ulonglong)
                                         << 32 as ::core::ffi::c_int)
                             && key != C2Rust_Unnamed_36::KEYC_FOCUS_IN.0 as key_code
                             && key != C2Rust_Unnamed_36::KEYC_FOCUS_OUT.0 as key_code
                             && !key & KEYC_SENT != 0
                             && server_client_is_assume_paste(c) != 0)
                         {
-                            if !wp.is_null() && (*wp).flags & PANE_CAPTUREALLKEYS != 0
+                            if !wp.is_null()
+                                && (*wp).flags & PANE_CAPTUREALLKEYS != 0
                                 && !(*wp).flags & PANE_EXITED != 0
                                 && !(key & KEYC_MASK_KEY
-                                    == C2Rust_Unnamed_36::KEYC_MOUSE.0
-                                        as ::core::ffi::c_ulonglong
+                                    == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                                     || key & KEYC_MASK_TYPE
                                         >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0
-                                            as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                                            as ::core::ffi::c_int
+                                            as ::core::ffi::c_ulonglong)
                                             << 32 as ::core::ffi::c_int
                                         && key & KEYC_MASK_TYPE
                                             <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0
-                                                as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                                                as ::core::ffi::c_int
+                                                as ::core::ffi::c_ulonglong)
                                                 << 32 as ::core::ffi::c_int)
                                 && (*wp).modes.tqh_first.is_null()
                             {
                                 break '_forward_key;
-                            } else if key
-                                == C2Rust_Unnamed_36::KEYC_FOCUS_IN.0 as key_code
+                            } else if key == C2Rust_Unnamed_36::KEYC_FOCUS_IN.0 as key_code
                                 || key == C2Rust_Unnamed_36::KEYC_FOCUS_OUT.0 as key_code
                             {
                                 break '_forward_key;
@@ -5375,12 +5303,15 @@ unsafe extern "C" fn server_client_key_callback(
                                     && {
                                         wme = (*wp).modes.tqh_first;
                                         !wme.is_null()
-                                    } && (*(*wme).mode).key_table.is_some()
+                                    }
+                                    && (*(*wme).mode).key_table.is_some()
                                 {
                                     table = key_bindings_get_table(
                                         (*(*wme).mode)
                                             .key_table
-                                            .expect("non-null function pointer")(wme),
+                                            .expect("non-null function pointer")(
+                                            wme
+                                        ),
                                         1 as ::core::ffi::c_int,
                                     );
                                 } else {
@@ -5396,8 +5327,8 @@ unsafe extern "C" fn server_client_key_callback(
                                         (*s).options,
                                         b"prefix2\0".as_ptr() as *const ::core::ffi::c_char,
                                     ) as key_code;
-                                    key0 = (key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS))
-                                        as key_code;
+                                    key0 =
+                                        (key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)) as key_code;
                                     if (key0 == prefix & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)
                                         || key0 == prefix2 & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS))
                                         && strcmp(
@@ -5429,22 +5360,24 @@ unsafe extern "C" fn server_client_key_callback(
                                                 );
                                             }
                                             if (*c).flags & CLIENT_REPEAT as uint64_t != 0 {
-                                                log_debug(
-                                                    b"currently repeating\0".as_ptr()
-                                                        as *const ::core::ffi::c_char,
-                                                );
+                                                log_debug(b"currently repeating\0".as_ptr()
+                                                    as *const ::core::ffi::c_char);
                                             }
                                             bd = key_bindings_get(table, key0);
                                             prefix_delay = options_get_number(
                                                 global_options,
-                                                b"prefix-timeout\0".as_ptr() as *const ::core::ffi::c_char,
-                                            ) as uint64_t;
+                                                b"prefix-timeout\0".as_ptr()
+                                                    as *const ::core::ffi::c_char,
+                                            )
+                                                as uint64_t;
                                             if prefix_delay > 0 as uint64_t
                                                 && strcmp(
                                                     (*table).name,
-                                                    b"prefix\0".as_ptr() as *const ::core::ffi::c_char,
+                                                    b"prefix\0".as_ptr()
+                                                        as *const ::core::ffi::c_char,
                                                 ) == 0 as ::core::ffi::c_int
-                                                && server_client_key_table_activity_diff(c) > prefix_delay
+                                                && server_client_key_table_activity_diff(c)
+                                                    > prefix_delay
                                             {
                                                 if !bd.is_null()
                                                     && (*c).flags & CLIENT_REPEAT as uint64_t != 0
@@ -5474,7 +5407,8 @@ unsafe extern "C" fn server_client_key_callback(
                                                     && !(*bd).flags & KEY_BINDING_REPEAT != 0
                                                 {
                                                     log_debug(
-                                                        b"found in key table %s (not repeating)\0".as_ptr()
+                                                        b"found in key table %s (not repeating)\0"
+                                                            .as_ptr()
                                                             as *const ::core::ffi::c_char,
                                                         (*table).name,
                                                     );
@@ -5493,30 +5427,46 @@ unsafe extern "C" fn server_client_key_callback(
                                                             as *const ::core::ffi::c_char,
                                                         (*table).name,
                                                     );
-                                                    (*table).references = (*table).references.wrapping_add(1);
+                                                    (*table).references =
+                                                        (*table).references.wrapping_add(1);
                                                     repeat = server_client_repeat_time(c, bd);
                                                     if repeat != 0 as u_int {
                                                         (*c).flags |= CLIENT_REPEAT as uint64_t;
                                                         (*c).last_key = (*bd).key;
-                                                        tv.tv_sec = repeat.wrapping_div(1000 as u_int) as __time_t;
-                                                        tv.tv_usec = (repeat.wrapping_rem(1000 as u_int)
-                                                            as ::core::ffi::c_long * 1000 as ::core::ffi::c_long)
+                                                        tv.tv_sec = repeat
+                                                            .wrapping_div(1000 as u_int)
+                                                            as __time_t;
+                                                        tv.tv_usec = (repeat
+                                                            .wrapping_rem(1000 as u_int)
+                                                            as ::core::ffi::c_long
+                                                            * 1000 as ::core::ffi::c_long)
                                                             as __suseconds_t;
                                                         event_del(&raw mut (*c).repeat_timer);
-                                                        event_add(&raw mut (*c).repeat_timer, &raw mut tv);
+                                                        event_add(
+                                                            &raw mut (*c).repeat_timer,
+                                                            &raw mut tv,
+                                                        );
                                                     } else {
                                                         (*c).flags &= !CLIENT_REPEAT as uint64_t;
                                                         server_client_set_key_table(
                                                             c,
-                                                            ::core::ptr::null::<::core::ffi::c_char>(),
+                                                            ::core::ptr::null::<::core::ffi::c_char>(
+                                                            ),
                                                         );
                                                     }
                                                     server_status_client(c);
-                                                    key_bindings_dispatch(bd, item, c, event, &raw mut fs);
+                                                    key_bindings_dispatch(
+                                                        bd,
+                                                        item,
+                                                        c,
+                                                        event,
+                                                        &raw mut fs,
+                                                    );
                                                     key_bindings_unref_table(table);
                                                     break '_out;
                                                 }
-                                            } else if key0 != C2Rust_Unnamed_36::KEYC_ANY.0 as key_code
+                                            } else if key0
+                                                != C2Rust_Unnamed_36::KEYC_ANY.0 as key_code
                                             {
                                                 key0 = C2Rust_Unnamed_36::KEYC_ANY.0 as key_code;
                                             } else {
@@ -5546,10 +5496,8 @@ unsafe extern "C" fn server_client_key_callback(
                                                 if server_client_is_default_key_table(c, table) == 0
                                                     || (*c).flags & CLIENT_REPEAT as uint64_t != 0
                                                 {
-                                                    log_debug(
-                                                        b"trying in root table\0".as_ptr()
-                                                            as *const ::core::ffi::c_char,
-                                                    );
+                                                    log_debug(b"trying in root table\0".as_ptr()
+                                                        as *const ::core::ffi::c_char);
                                                     server_client_set_key_table(
                                                         c,
                                                         ::core::ptr::null::<::core::ffi::c_char>(),
@@ -5655,14 +5603,15 @@ unsafe extern "C" fn server_client_handle_menu_key(
         event as *const ::core::ffi::c_void,
         ::core::mem::size_of::<key_event>(),
     );
-    if (*event).key & KEYC_MASK_KEY
-        == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
+    if (*event).key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
         || (*event).key & KEYC_MASK_TYPE
             >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                as ::core::ffi::c_ulonglong)
+                << 32 as ::core::ffi::c_int
             && (*event).key & KEYC_MASK_TYPE
                 <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                    as ::core::ffi::c_ulonglong)
+                    << 32 as ::core::ffi::c_int
     {
         m = &raw mut new_event.m;
         (*m).statusat = status_at_line(c);
@@ -5682,9 +5631,7 @@ unsafe extern "C" fn server_client_handle_menu_key(
             } else {
                 (*m).y = (*m).y.wrapping_sub((*m).statuslines).wrapping_add(oy);
             }
-        } else if (*m).statusat > 0 as ::core::ffi::c_int
-            && (*m).y >= (*m).statusat as u_int
-        {
+        } else if (*m).statusat > 0 as ::core::ffi::c_int && (*m).y >= (*m).statusat as u_int {
             (*m).y = UINT_MAX as u_int;
             (*m).x = (*m).y;
         } else {
@@ -5724,9 +5671,7 @@ unsafe extern "C" fn server_client_handle_key0(
             status_message_clear(c);
         }
         if (*c).overlay_key.is_some() {
-            match (*c)
-                .overlay_key
-                .expect("non-null function pointer")(c, (*c).overlay_data, event)
+            match (*c).overlay_key.expect("non-null function pointer")(c, (*c).overlay_data, event)
             {
                 0 => return 0 as ::core::ffi::c_int,
                 1 => {
@@ -5741,7 +5686,8 @@ unsafe extern "C" fn server_client_handle_key0(
         if server_client_handle_dead_key(wp, (*event).key) != 0 {
             return 0 as ::core::ffi::c_int;
         }
-        if !wp.is_null() && wp == (*(*wp).window).modal
+        if !wp.is_null()
+            && wp == (*(*wp).window).modal
             && (*wp).flags & PANE_CLOSEONCANCEL != 0
             && ((*event).key == '\u{1b}' as key_code
                 || (*event).key == 'c' as ::core::ffi::c_ulonglong | KEYC_CTRL)
@@ -5749,16 +5695,19 @@ unsafe extern "C" fn server_client_handle_key0(
             server_kill_pane(wp);
             return 0 as ::core::ffi::c_int;
         }
-        if !wp.is_null() && (*wp).flags & PANE_CAPTUREALLKEYS != 0
+        if !wp.is_null()
+            && (*wp).flags & PANE_CAPTUREALLKEYS != 0
             && (*wp).modes.tqh_first.is_null()
             && !((*event).key & KEYC_MASK_KEY
                 == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                 || (*event).key & KEYC_MASK_TYPE
                     >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
+                        as ::core::ffi::c_ulonglong)
+                        << 32 as ::core::ffi::c_int
                     && (*event).key & KEYC_MASK_TYPE
                         <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int)
+                            as ::core::ffi::c_ulonglong)
+                            << 32 as ::core::ffi::c_int)
         {
             if !(*wp).flags & PANE_EXITED != 0 {
                 window_pane_key(wp, c, s, (*s).curw, (*event).key, &raw mut (*event).m);
@@ -5770,8 +5719,9 @@ unsafe extern "C" fn server_client_handle_key0(
         }
         if !(*c).prompt.is_null() {
             match status_prompt_key(c, (*event).key, &raw mut (*event).m) {
-                prompt_key_result::PROMPT_KEY_HANDLED
-                | prompt_key_result::PROMPT_KEY_CLOSE => return 0 as ::core::ffi::c_int,
+                prompt_key_result::PROMPT_KEY_HANDLED | prompt_key_result::PROMPT_KEY_CLOSE => {
+                    return 0 as ::core::ffi::c_int;
+                }
                 prompt_key_result::PROMPT_KEY_NOT_HANDLED
                 | prompt_key_result::PROMPT_KEY_MOVE
                 | _ => {}
@@ -5787,9 +5737,7 @@ unsafe extern "C" fn server_client_handle_key0(
                 wp = (*wp).entry.tqe_next;
             }
         }
-        if !wp.is_null() && window_pane_has_prompt(wp) != 0
-            && window_pane_is_visible(wp) != 0
-        {
+        if !wp.is_null() && window_pane_has_prompt(wp) != 0 && window_pane_is_visible(wp) != 0 {
             match window_pane_prompt_key(wp, c, (*event).key, &raw mut (*event).m) {
                 prompt_key_result::PROMPT_KEY_HANDLED
                 | prompt_key_result::PROMPT_KEY_CLOSE
@@ -5798,12 +5746,12 @@ unsafe extern "C" fn server_client_handle_key0(
                     if (*event).key & KEYC_MASK_KEY
                         == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
                         || (*event).key & KEYC_MASK_TYPE
-                            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0
-                                as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
+                                as ::core::ffi::c_ulonglong)
                                 << 32 as ::core::ffi::c_int
                             && (*event).key & KEYC_MASK_TYPE
-                                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0
-                                    as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
+                                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
+                                    as ::core::ffi::c_ulonglong)
                                     << 32 as ::core::ffi::c_int
                     {
                         return 0 as ::core::ffi::c_int;
@@ -5817,10 +5765,7 @@ unsafe extern "C" fn server_client_handle_key0(
         b"server_client_key_callback\0".as_ptr() as *const ::core::ffi::c_char,
         Some(
             server_client_key_callback
-                as unsafe extern "C" fn(
-                    *mut cmdq_item,
-                    *mut ::core::ffi::c_void,
-                ) -> cmd_retval,
+                as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
         ),
         event as *mut ::core::ffi::c_void,
     );
@@ -5961,12 +5906,8 @@ unsafe extern "C" fn server_client_resize_timer(
 }
 unsafe extern "C" fn server_client_check_pane_resize(mut wp: *mut window_pane) {
     let mut r: *mut window_pane_resize = ::core::ptr::null_mut::<window_pane_resize>();
-    let mut first: *mut window_pane_resize = ::core::ptr::null_mut::<
-        window_pane_resize,
-    >();
-    let mut last: *mut window_pane_resize = ::core::ptr::null_mut::<
-        window_pane_resize,
-    >();
+    let mut first: *mut window_pane_resize = ::core::ptr::null_mut::<window_pane_resize>();
+    let mut last: *mut window_pane_resize = ::core::ptr::null_mut::<window_pane_resize>();
     let mut tv: timeval = timeval {
         tv_sec: 0,
         tv_usec: 250000 as __suseconds_t,
@@ -6069,8 +6010,7 @@ unsafe extern "C" fn server_client_check_pane_buffer(mut wp: *mut window_pane) {
                     log_debug(
                         b"%s: %s has %zu bytes used and %zu left for %%%u\0".as_ptr()
                             as *const ::core::ffi::c_char,
-                        b"server_client_check_pane_buffer\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"server_client_check_pane_buffer\0".as_ptr() as *const ::core::ffi::c_char,
                         (*c).name,
                         (*wpo).used.wrapping_sub((*wp).base_offset),
                         new_size,
@@ -6100,24 +6040,17 @@ unsafe extern "C" fn server_client_check_pane_buffer(mut wp: *mut window_pane) {
         evbuffer_drain(evb, minimum);
         if (*wp).base_offset > (SIZE_MAX as size_t).wrapping_sub(minimum) {
             log_debug(
-                b"%s: %%%u base offset has wrapped\0".as_ptr()
-                    as *const ::core::ffi::c_char,
-                b"server_client_check_pane_buffer\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"%s: %%%u base offset has wrapped\0".as_ptr() as *const ::core::ffi::c_char,
+                b"server_client_check_pane_buffer\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wp).id,
             );
             (*wp).offset.used = (*wp).offset.used.wrapping_sub((*wp).base_offset);
             if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
-                (*wp).pipe_offset.used = (*wp)
-                    .pipe_offset
-                    .used
-                    .wrapping_sub((*wp).base_offset);
+                (*wp).pipe_offset.used = (*wp).pipe_offset.used.wrapping_sub((*wp).base_offset);
             }
             c = clients.tqh_first;
             while !c.is_null() {
-                if !((*c).session.is_null()
-                    || !(*c).flags & CLIENT_CONTROL as uint64_t != 0)
-                {
+                if !((*c).session.is_null() || !(*c).flags & CLIENT_CONTROL as uint64_t != 0) {
                     wpo = control_pane_offset(c, wp, &raw mut flag);
                     if !wpo.is_null() && flag == 0 {
                         (*wpo).used = (*wpo).used.wrapping_sub((*wp).base_offset);
@@ -6147,9 +6080,7 @@ unsafe extern "C" fn server_client_check_pane_buffer(mut wp: *mut window_pane) {
         evbuffer_get_length(evb as *const evbuffer),
         (*wp).pipe_fd != -1 as ::core::ffi::c_int,
         if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
-            evbuffer_get_length(
-                bufferevent_get_output((*wp).pipe_event) as *const evbuffer,
-            )
+            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer)
         } else {
             0
         },
@@ -6184,11 +6115,13 @@ unsafe extern "C" fn server_client_prompt_cursor(
     if status_at_line(c) == 0 as ::core::ffi::c_int {
         py = (*wp).yoff;
     } else {
-        py = ((*wp).yoff as u_int).wrapping_add((*wp).sy).wrapping_sub(1 as u_int)
-            as ::core::ffi::c_int;
+        py = ((*wp).yoff as u_int)
+            .wrapping_add((*wp).sy)
+            .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
     }
     px = ((*wp).xoff as u_int).wrapping_add((*wp).prompt_cx) as ::core::ffi::c_int;
-    if px < ox as ::core::ffi::c_int || px > ox.wrapping_add(sx) as ::core::ffi::c_int
+    if px < ox as ::core::ffi::c_int
+        || px > ox.wrapping_add(sx) as ::core::ffi::c_int
         || py < oy as ::core::ffi::c_int
         || py > oy.wrapping_add(sy) as ::core::ffi::c_int
     {
@@ -6238,11 +6171,12 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
     (*tty).flags &= !TTY_BLOCK;
     if (*c).overlay_draw.is_some() {
         if (*c).overlay_mode.is_some() {
-            s = (*c)
-                .overlay_mode
-                .expect(
-                    "non-null function pointer",
-                )(c, (*c).overlay_data, &raw mut cx, &raw mut cy);
+            s = (*c).overlay_mode.expect("non-null function pointer")(
+                c,
+                (*c).overlay_data,
+                &raw mut cx,
+                &raw mut cy,
+            );
         }
     } else if !(*w).menu.is_null() {
         menu_get_cursor((*w).menu, &raw mut cx, &raw mut cy);
@@ -6271,9 +6205,7 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
     } else if !wp.is_null() && (*c).overlay_draw.is_none() {
         if !(*w).menu.is_null() {
             tty_window_offset(tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
-            if cx < ox || cx >= ox.wrapping_add(sx) || cy < oy
-                || cy >= oy.wrapping_add(sy)
-            {
+            if cx < ox || cx >= ox.wrapping_add(sx) || cy < oy || cy >= oy.wrapping_add(sy) {
                 mode &= !MODE_CURSOR;
             } else {
                 cx = cx.wrapping_sub(ox);
@@ -6284,13 +6216,8 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
             }
             prompt = 1 as u_int;
         } else {
-            prompt = server_client_prompt_cursor(
-                c,
-                wp,
-                &raw mut mode,
-                &raw mut cx,
-                &raw mut cy,
-            ) as u_int;
+            prompt = server_client_prompt_cursor(c, wp, &raw mut mode, &raw mut cx, &raw mut cy)
+                as u_int;
         }
         if prompt == 0 {
             cursor = 0 as ::core::ffi::c_int;
@@ -6304,10 +6231,10 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
                     <= oy as ::core::ffi::c_int + sy as ::core::ffi::c_int
             {
                 cursor = 1 as ::core::ffi::c_int;
-                cx = ((*wp).xoff + (*s).cx as ::core::ffi::c_int
-                    - ox as ::core::ffi::c_int) as u_int;
-                cy = ((*wp).yoff + (*s).cy as ::core::ffi::c_int
-                    - oy as ::core::ffi::c_int) as u_int;
+                cx = ((*wp).xoff + (*s).cx as ::core::ffi::c_int - ox as ::core::ffi::c_int)
+                    as u_int;
+                cy = ((*wp).yoff + (*s).cy as ::core::ffi::c_int - oy as ::core::ffi::c_int)
+                    as u_int;
                 r = window_visible_ranges(
                     wp,
                     cx as ::core::ffi::c_int,
@@ -6327,9 +6254,7 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
                         if (*s).cx < sb_w {
                             cursor = 0 as ::core::ffi::c_int;
                         }
-                    } else if sb_w != 0 as u_int
-                        && (*s).cx >= (*wp).sx.wrapping_sub(sb_w)
-                    {
+                    } else if sb_w != 0 as u_int && (*s).cx >= (*wp).sx.wrapping_sub(sb_w) {
                         cursor = 0 as ::core::ffi::c_int;
                     }
                 }
@@ -6371,7 +6296,9 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
         if options_get_number(
             oo,
             b"focus-follows-mouse\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0 || (*w).sb == PANE_SCROLLBARS_MODAL || (*w).sb == PANE_SCROLLBARS_AUTOHIDE
+        ) != 0
+            || (*w).sb == PANE_SCROLLBARS_MODAL
+            || (*w).sb == PANE_SCROLLBARS_AUTOHIDE
         {
             mode |= MODE_MOUSE_ALL;
         } else if !mode & MODE_MOUSE_ALL != 0 {
@@ -6407,8 +6334,7 @@ unsafe extern "C" fn server_client_click_timer(
     let mut event: *mut key_event = ::core::ptr::null_mut::<key_event>();
     log_debug(b"click timer expired\0".as_ptr() as *const ::core::ffi::c_char);
     if (*c).flags & CLIENT_TRIPLECLICK as uint64_t != 0 {
-        event = xcalloc(1 as size_t, ::core::mem::size_of::<key_event>())
-            as *mut key_event;
+        event = xcalloc(1 as size_t, ::core::mem::size_of::<key_event>()) as *mut key_event;
         (*event).key = C2Rust_Unnamed_36::KEYC_DOUBLECLICK.0 as key_code;
         memcpy(
             &raw mut (*event).m as *mut ::core::ffi::c_void,
@@ -6461,15 +6387,10 @@ unsafe extern "C" fn server_client_exit_timer(
         server_client_check_exit(c, 1 as ::core::ffi::c_int);
     }
 }
-unsafe extern "C" fn server_client_check_exit(
-    mut c: *mut client,
-    mut force: ::core::ffi::c_int,
-) {
+unsafe extern "C" fn server_client_check_exit(mut c: *mut client, mut force: ::core::ffi::c_int) {
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut name: *const ::core::ffi::c_char = (*c).exit_session;
-    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     let mut msize: size_t = 0;
     if (*c).flags & (CLIENT_DEAD | CLIENT_EXITED) as uint64_t != 0 {
@@ -6509,8 +6430,7 @@ unsafe extern "C" fn server_client_check_exit(
             } else {
                 msize = 0 as size_t;
             }
-            size = ::core::mem::size_of::<::core::ffi::c_int>().wrapping_add(msize)
-                as size_t;
+            size = ::core::mem::size_of::<::core::ffi::c_int>().wrapping_add(msize) as size_t;
             data = xmalloc(size) as *mut ::core::ffi::c_char;
             memcpy(
                 data as *mut ::core::ffi::c_void,
@@ -6581,9 +6501,7 @@ unsafe extern "C" fn server_client_check_modes(mut c: *mut client) {
         wp = (*wp).entry.tqe_next;
     }
 }
-unsafe extern "C" fn server_client_any_pane_redraw(
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn server_client_any_pane_redraw(mut c: *mut client) -> ::core::ffi::c_int {
     let mut s: *mut session = (*c).session;
     let mut w: *mut window = (*(*s).curw).window;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -6664,15 +6582,13 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
     if n != 0 as size_t || (*tty).flags & TTY_BLOCK != 0 {
         if n != 0 as size_t {
             log_debug(
-                b"%s: redraw deferred (%zu left)\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"%s: redraw deferred (%zu left)\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
                 n,
             );
         } else {
             log_debug(
-                b"%s: redraw deferred (blocked)\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"%s: redraw deferred (blocked)\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
             );
         }
@@ -6708,15 +6624,18 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
                 break;
             } else {
                 if (*wp).flags & PANE_REDRAWSCROLLBAR != 0 {
-                    (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong
-                        | CLIENT_REDRAWSCROLLBARS) as uint64_t;
+                    (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_REDRAWSCROLLBARS)
+                        as uint64_t;
                 }
                 wp = (*wp).entry.tqe_next;
             }
         }
         return;
     }
-    log_debug(b"%s: redraw needed\0".as_ptr() as *const ::core::ffi::c_char, (*c).name);
+    log_debug(
+        b"%s: redraw needed\0".as_ptr() as *const ::core::ffi::c_char,
+        (*c).name,
+    );
     tflags = (*tty).flags & (TTY_BLOCK | TTY_FREEZE | TTY_NOCURSOR);
     (*tty).flags = (*tty).flags & !(TTY_BLOCK | TTY_FREEZE) | TTY_NOCURSOR;
     if !(*c).flags & CLIENT_REDRAWWINDOW as uint64_t != 0 {
@@ -6725,8 +6644,7 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
             if (*wp).flags & PANE_REDRAW != 0 {
                 log_debug(
                     b"%s: redraw pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"server_client_check_redraw\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"server_client_check_redraw\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
                 redraw_pane(c, wp);
@@ -6734,10 +6652,8 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
                 || (*c).flags as ::core::ffi::c_ulonglong & CLIENT_REDRAWSCROLLBARS != 0
             {
                 log_debug(
-                    b"%s: redraw scrollbar %%%u\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                    b"server_client_check_redraw\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"%s: redraw scrollbar %%%u\0".as_ptr() as *const ::core::ffi::c_char,
+                    b"server_client_check_redraw\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id,
                 );
                 redraw_pane_scrollbar(c, wp);
@@ -6761,7 +6677,8 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
     tty_update_mode(tty, mode, ::core::ptr::null_mut::<screen>());
     (*tty).flags = (*tty).flags & !(TTY_BLOCK | TTY_FREEZE | TTY_NOCURSOR) | tflags;
     (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong
-        & !(CLIENT_ALLREDRAWFLAGS as ::core::ffi::c_ulonglong | CLIENT_REDRAWSCROLLBARS
+        & !(CLIENT_ALLREDRAWFLAGS as ::core::ffi::c_ulonglong
+            | CLIENT_REDRAWSCROLLBARS
             | CLIENT_STATUSFORCE as ::core::ffi::c_ulonglong)) as uint64_t;
     (*c).redraw = evbuffer_get_length((*tty).out as *const evbuffer);
     log_debug(
@@ -6772,12 +6689,8 @@ unsafe extern "C" fn server_client_check_redraw(mut c: *mut client) {
 }
 unsafe extern "C" fn server_client_set_title(mut c: *mut client) {
     let mut s: *mut session = (*c).session;
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     template = options_get_string(
         (*s).options,
@@ -6807,9 +6720,7 @@ unsafe extern "C" fn server_client_set_title(mut c: *mut client) {
 }
 unsafe extern "C" fn server_client_set_path(mut c: *mut client) {
     let mut s: *mut session = (*c).session;
-    let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if (*s).curw.is_null() || (*(*(*s).curw).window).active.is_null() {
         return;
     }
@@ -6885,9 +6796,10 @@ unsafe extern "C" fn server_client_dispatch(
                     if (*c).overlay_resize.is_none() {
                         server_client_clear_overlay(c);
                     } else {
-                        (*c)
-                            .overlay_resize
-                            .expect("non-null function pointer")(c, (*c).overlay_data);
+                        (*c).overlay_resize.expect("non-null function pointer")(
+                            c,
+                            (*c).overlay_data,
+                        );
                     }
                     server_redraw_client(c);
                     if !(*c).session.is_null() {
@@ -6921,10 +6833,7 @@ unsafe extern "C" fn server_client_dispatch(
                         if gettimeofday(&raw mut (*c).activity_time, NULL)
                             != 0 as ::core::ffi::c_int
                         {
-                            fatal(
-                                b"gettimeofday failed\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
-                            );
+                            fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
                         }
                         tty_start_tty(&raw mut (*c).tty);
                         server_redraw_client(c);
@@ -6943,14 +6852,12 @@ unsafe extern "C" fn server_client_dispatch(
                 }
             }
             305 => {
-                if file_write_ready(&raw mut (*c).files, imsg) != 0 as ::core::ffi::c_int
-                {
+                if file_write_ready(&raw mut (*c).files, imsg) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
             308 => {
-                if file_write_done(&raw mut (*c).files, imsg) != 0 as ::core::ffi::c_int
-                {
+                if file_write_done(&raw mut (*c).files, imsg) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
@@ -6979,7 +6886,10 @@ unsafe extern "C" fn server_client_read_only(
     mut item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
-    cmdq_error(item, b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char);
+    cmdq_error(
+        item,
+        b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char,
+    );
     return cmd_retval::CMD_RETURN_ERROR;
 }
 unsafe extern "C" fn server_client_default_command(
@@ -7000,10 +6910,7 @@ unsafe extern "C" fn server_client_default_command(
             b"server_client_read_only\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 server_client_read_only
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                    ) -> cmd_retval,
+                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         );
@@ -7033,17 +6940,12 @@ unsafe extern "C" fn server_client_dispatch_command(
     mut imsg: *mut imsg,
 ) -> ::core::ffi::c_int {
     let mut data: msg_command = msg_command { argc: 0 };
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut argc: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut argv: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     let mut values: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
@@ -7072,17 +6974,13 @@ unsafe extern "C" fn server_client_dispatch_command(
         return -1 as ::core::ffi::c_int;
     }
     '_error: {
-        if cmd_unpack_argv(buf, len, data.argc, &raw mut argv) != 0 as ::core::ffi::c_int
-        {
-            cause = xstrdup(
-                b"command too long\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+        if cmd_unpack_argv(buf, len, data.argc, &raw mut argv) != 0 as ::core::ffi::c_int {
+            cause = xstrdup(b"command too long\0".as_ptr() as *const ::core::ffi::c_char);
         } else {
             argc = data.argc;
             if argc == 0 as ::core::ffi::c_int {
                 new_item = cmdq_get_callback1(
-                    b"server_client_default_command\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"server_client_default_command\0".as_ptr() as *const ::core::ffi::c_char,
                     Some(
                         server_client_default_command
                             as unsafe extern "C" fn(
@@ -7112,14 +7010,14 @@ unsafe extern "C" fn server_client_dispatch_command(
                             && cmd_list_all_have((*pr).cmdlist, CMD_READONLY) == 0
                         {
                             new_item = cmdq_get_callback1(
-                                b"server_client_read_only\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
+                                b"server_client_read_only\0".as_ptr() as *const ::core::ffi::c_char,
                                 Some(
                                     server_client_read_only
                                         as unsafe extern "C" fn(
                                             *mut cmdq_item,
                                             *mut ::core::ffi::c_void,
-                                        ) -> cmd_retval,
+                                        )
+                                            -> cmd_retval,
                                 ),
                                 ::core::ptr::null_mut::<::core::ffi::c_void>(),
                             );
@@ -7137,8 +7035,7 @@ unsafe extern "C" fn server_client_dispatch_command(
             cmdq_append(
                 c,
                 cmdq_get_callback1(
-                    b"server_client_command_done\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"server_client_command_done\0".as_ptr() as *const ::core::ffi::c_char,
                     Some(
                         server_client_command_done
                             as unsafe extern "C" fn(
@@ -7162,19 +7059,13 @@ unsafe extern "C" fn server_client_dispatch_identify(
     mut c: *mut client,
     mut imsg: *mut imsg,
 ) -> ::core::ffi::c_int {
-    let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut datalen: size_t = 0;
     let mut flags: ::core::ffi::c_int = 0;
     let mut feat: ::core::ffi::c_int = 0;
     let mut longflags: uint64_t = 0;
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0 {
         return -1 as ::core::ffi::c_int;
     }
@@ -7192,8 +7083,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
             );
             (*c).term_features |= feat;
             log_debug(
-                b"client %p IDENTIFY_FEATURES %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_FEATURES %s\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 tty_get_features(feat),
             );
@@ -7225,16 +7115,15 @@ unsafe extern "C" fn server_client_dispatch_identify(
             );
             (*c).flags |= longflags;
             log_debug(
-                b"client %p IDENTIFY_LONGFLAGS %#llx\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_LONGFLAGS %#llx\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 longflags as ::core::ffi::c_ulonglong,
             );
         }
         101 => {
             if datalen == 0 as size_t
-                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    != '\0' as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
@@ -7247,8 +7136,8 @@ unsafe extern "C" fn server_client_dispatch_identify(
         }
         112 => {
             if datalen == 0 as size_t
-                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    != '\0' as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
@@ -7261,31 +7150,29 @@ unsafe extern "C" fn server_client_dispatch_identify(
             (*c).term_ncaps = (*c).term_ncaps.wrapping_add(1);
             *(*c).term_caps.offset(c2rust_fresh0 as isize) = xstrdup(data);
             log_debug(
-                b"client %p IDENTIFY_TERMINFO %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_TERMINFO %s\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 data,
             );
         }
         102 => {
             if datalen == 0 as size_t
-                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    != '\0' as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
             (*c).ttyname = xstrdup(data);
             log_debug(
-                b"client %p IDENTIFY_TTYNAME %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_TTYNAME %s\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 data,
             );
         }
         108 => {
             if datalen == 0 as size_t
-                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    != '\0' as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
@@ -7329,19 +7216,16 @@ unsafe extern "C" fn server_client_dispatch_identify(
         }
         105 => {
             if datalen == 0 as size_t
-                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize)
-                    as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+                || *data.offset(datalen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
+                    != '\0' as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
-            if !(strchr(data, '=' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-                .is_null()
-            {
+            if !(strchr(data, '=' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
                 environment::put((*c).environ, data, false);
             }
             log_debug(
-                b"client %p IDENTIFY_ENVIRON %s\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_ENVIRON %s\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 data,
             );
@@ -7356,17 +7240,14 @@ unsafe extern "C" fn server_client_dispatch_identify(
                 ::core::mem::size_of::<pid_t>(),
             );
             log_debug(
-                b"client %p IDENTIFY_CLIENTPID %ld\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"client %p IDENTIFY_CLIENTPID %ld\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
                 (*c).pid as ::core::ffi::c_long,
             );
         }
         _ => {}
     }
-    if (*imsg).hdr.r#type
-        != msgtype::MSG_IDENTIFY_DONE.0 as ::core::ffi::c_int as uint32_t
-    {
+    if (*imsg).hdr.r#type != msgtype::MSG_IDENTIFY_DONE.0 as ::core::ffi::c_int as uint32_t {
         return 0 as ::core::ffi::c_int;
     }
     (*c).flags |= CLIENT_IDENTIFIED as uint64_t;
@@ -7376,8 +7257,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
         free((*c).term_name as *mut ::core::ffi::c_void);
         (*c).term_name = xstrdup(b"unknown\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    if !(*c).ttyname.is_null()
-        && *(*c).ttyname as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+    if !(*c).ttyname.is_null() && *(*c).ttyname as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
         name = xstrdup((*c).ttyname);
     } else {
@@ -7414,8 +7294,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
             c,
         );
     }
-    if (*c).flags as ::core::ffi::c_ulonglong
-        & (CLIENT_BRACKETPASTING | CLIENT_ASSUMEPASTING) != 0
+    if (*c).flags as ::core::ffi::c_ulonglong & (CLIENT_BRACKETPASTING | CLIENT_ASSUMEPASTING) != 0
         && current_time - (*c).paste_time > CLIENT_PASTE_TIME_LIMIT as time_t
     {
         log_debug(
@@ -7425,19 +7304,13 @@ unsafe extern "C" fn server_client_dispatch_identify(
         (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong
             & !(CLIENT_BRACKETPASTING | CLIENT_ASSUMEPASTING)) as uint64_t;
     }
-    if !(*c).flags & CLIENT_EXIT as uint64_t != 0 && cfg_finished == 0
-        && c == clients.tqh_first
-    {
+    if !(*c).flags & CLIENT_EXIT as uint64_t != 0 && cfg_finished == 0 && c == clients.tqh_first {
         start_cfg();
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn server_client_dispatch_shell(
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+unsafe extern "C" fn server_client_dispatch_shell(mut c: *mut client) -> ::core::ffi::c_int {
+    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     shell = options_get_string(
         global_s_options,
         b"default-shell\0".as_ptr() as *const ::core::ffi::c_char,
@@ -7460,9 +7333,7 @@ pub unsafe extern "C" fn server_client_get_cwd(
     mut c: *mut client,
     mut s: *mut session,
 ) -> *const ::core::ffi::c_char {
-    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if cfg_finished == 0 && !cfg_client.is_null() {
         return (*cfg_client).cwd;
     }
@@ -7476,7 +7347,8 @@ pub unsafe extern "C" fn server_client_get_cwd(
         && {
             s = (*c).session;
             !s.is_null()
-        } && !(*s).cwd.is_null()
+        }
+        && !(*s).cwd.is_null()
     {
         return (*s).cwd;
     }
@@ -7490,8 +7362,10 @@ unsafe extern "C" fn server_client_control_flags(
     mut c: *mut client,
     mut next: *const ::core::ffi::c_char,
 ) -> uint64_t {
-    if strcmp(next, b"pause-after\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        next,
+        b"pause-after\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         (*c).pause_age = 0 as u_int;
         return CLIENT_CONTROL_PAUSEAFTER as uint64_t;
@@ -7515,8 +7389,10 @@ unsafe extern "C" fn server_client_control_flags(
     {
         return CLIENT_CONTROL_WAITEXIT as uint64_t;
     }
-    if strcmp(next, b"new-layouts\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
+    if strcmp(
+        next,
+        b"new-layouts\0".as_ptr() as *const ::core::ffi::c_char,
+    ) == 0 as ::core::ffi::c_int
     {
         return CLIENT_CONTROL_NEWLAYOUTS as uint64_t;
     }
@@ -7528,12 +7404,8 @@ pub unsafe extern "C" fn server_client_set_flags(
     mut flags: *const ::core::ffi::c_char,
 ) {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flag: uint64_t = 0;
     let mut not: ::core::ffi::c_int = 0;
     copy = xstrdup(flags);
@@ -7543,8 +7415,7 @@ pub unsafe extern "C" fn server_client_set_flags(
         if next.is_null() {
             break;
         }
-        not = (*next as ::core::ffi::c_int == '!' as ::core::ffi::c_int)
-            as ::core::ffi::c_int;
+        not = (*next as ::core::ffi::c_int == '!' as ::core::ffi::c_int) as ::core::ffi::c_int;
         if not != 0 {
             next = next.offset(1);
         }
@@ -7557,8 +7428,10 @@ pub unsafe extern "C" fn server_client_set_flags(
             == 0 as ::core::ffi::c_int
         {
             flag = CLIENT_READONLY as uint64_t;
-        } else if strcmp(next, b"ignore-size\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
+        } else if strcmp(
+            next,
+            b"ignore-size\0".as_ptr() as *const ::core::ffi::c_char,
+        ) == 0 as ::core::ffi::c_int
         {
             flag = CLIENT_IGNORESIZE as uint64_t;
         } else if strcmp(
@@ -7598,9 +7471,7 @@ pub unsafe extern "C" fn server_client_set_flags(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_client_get_flags(
-    mut c: *mut client,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn server_client_get_flags(mut c: *mut client) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 256] = [0; 256];
     let mut tmp: [::core::ffi::c_char; 32] = [0; 32];
     *(&raw mut s as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
@@ -7694,11 +7565,10 @@ pub unsafe extern "C" fn server_client_get_flags(
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        != '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
-        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] = '\0'
-            as ::core::ffi::c_char;
+        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
+            '\0' as ::core::ffi::c_char;
     }
     return &raw mut s as *mut ::core::ffi::c_char;
 }
@@ -7721,20 +7591,14 @@ pub unsafe extern "C" fn server_client_print(
     mut parse: ::core::ffi::c_int,
     mut evb: *mut evbuffer,
 ) {
-    let mut data: *mut ::core::ffi::c_void = evbuffer_pullup(evb, -1 as ssize_t)
-        as *mut ::core::ffi::c_void;
+    let mut data: *mut ::core::ffi::c_void =
+        evbuffer_pullup(evb, -1 as ssize_t) as *mut ::core::ffi::c_void;
     let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    let mut sanitized: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut sanitized: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut empty: ::core::ffi::c_char = '\0' as ::core::ffi::c_char;
     if parse == 0 {
         utf8_stravisx(
@@ -7752,8 +7616,7 @@ pub unsafe extern "C" fn server_client_print(
         {
             evbuffer_add(
                 evb,
-                b"\0".as_ptr() as *const ::core::ffi::c_char
-                    as *const ::core::ffi::c_void,
+                b"\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
                 1 as size_t,
             );
         }
@@ -7768,11 +7631,7 @@ pub unsafe extern "C" fn server_client_print(
             if !(*c).flags & CLIENT_UTF8 as uint64_t != 0 {
                 sanitized = utf8_sanitize(msg);
                 if (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
-                    control_write(
-                        c,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        sanitized,
-                    );
+                    control_write(c, b"%s\0".as_ptr() as *const ::core::ffi::c_char, sanitized);
                 } else {
                     file_print(
                         c,
@@ -7821,8 +7680,7 @@ pub unsafe extern "C" fn server_client_print(
                 }
                 size = evbuffer_get_length(evb as *const evbuffer);
                 if size != 0 as size_t {
-                    line = evbuffer_pullup(evb, -1 as ssize_t)
-                        as *mut ::core::ffi::c_char;
+                    line = evbuffer_pullup(evb, -1 as ssize_t) as *mut ::core::ffi::c_char;
                     window_copy_add(
                         wp,
                         1 as ::core::ffi::c_int,
@@ -7845,10 +7703,7 @@ pub unsafe extern "C" fn server_client_print(
         free(msg as *mut ::core::ffi::c_void);
     }
 }
-unsafe extern "C" fn server_client_report_theme(
-    mut c: *mut client,
-    mut theme: client_theme,
-) {
+unsafe extern "C" fn server_client_report_theme(mut c: *mut client, mut theme: client_theme) {
     let mut old: client_theme = (*c).theme;
     if theme.0 == client_theme::THEME_LIGHT.0 {
         (*c).theme = client_theme::THEME_LIGHT;

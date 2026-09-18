@@ -10,8 +10,8 @@ use core::ffi::{c_int, c_short, c_void};
 
 use super::*;
 use crate::platform::libc_bindings::{
-    EOVERFLOW, SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
-    SIG_SETMASK, getpid, kill, sigemptyset, sigprocmask, sigset_t,
+    EOVERFLOW, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
+    getpid, kill, sigemptyset, sigprocmask, sigset_t,
 };
 use crate::runtime::event;
 
@@ -133,7 +133,10 @@ fn event_host_signals_run_in_fresh_sandboxes() {
             "private {case} test failed with {status}; run root: {}",
             run_root.display()
         );
-        println!("TRACE host-signal case={case} run_root={}", run_root.display());
+        println!(
+            "TRACE host-signal case={case} run_root={}",
+            run_root.display()
+        );
     }
 }
 
@@ -203,17 +206,36 @@ unsafe fn initialize_marker(
     marker: &mut Marker,
 ) -> io::Result<()> {
     // SAFETY: the caller retains the marker, record, descriptor, and owner through release.
-    unsafe { host.initialize(owner, fd, events, Some(mark), (marker as *mut Marker).cast()) }
+    unsafe {
+        host.initialize(
+            owner,
+            fd,
+            events,
+            Some(mark),
+            (marker as *mut Marker).cast(),
+        )
+    }
 }
 
 fn signal_only_block_wakes() -> io::Result<()> {
     let host = EventHost::new()?;
     host.install_role_signals()?;
     let mut record = Record::default();
-    let mut marker = Marker { record: &raw mut record, marker: '2' };
+    let mut marker = Marker {
+        record: &raw mut record,
+        marker: '2',
+    };
     let mut owner = event::ZERO;
     // SAFETY: callback storage remains valid through dispatch and release.
-    unsafe { initialize_marker(&host, &mut owner, SIGUSR2, EV_SIGNAL | EV_PERSIST, &mut marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut owner,
+            SIGUSR2,
+            EV_SIGNAL | EV_PERSIST,
+            &mut marker,
+        )
+    }?;
     host.arm(&owner, None)?;
 
     let sender = std::thread::spawn(|| {
@@ -224,9 +246,19 @@ fn signal_only_block_wakes() -> io::Result<()> {
     let outcome = host.event_loop(WaitMode::Block)?;
     let elapsed = started.elapsed();
     sender.join().expect("signal sender panicked");
-    assert_eq!((outcome, record.calls, record.trace.as_slice()), (LoopOutcome::Dispatched, 1, ['2'].as_slice()));
-    assert!(elapsed >= Duration::from_millis(10), "Block returned before the sender wake");
-    println!("TRACE signal-only outcome={outcome:?} calls={} elapsed_ms={}", record.calls, elapsed.as_millis());
+    assert_eq!(
+        (outcome, record.calls, record.trace.as_slice()),
+        (LoopOutcome::Dispatched, 1, ['2'].as_slice())
+    );
+    assert!(
+        elapsed >= Duration::from_millis(10),
+        "Block returned before the sender wake"
+    );
+    println!(
+        "TRACE signal-only outcome={outcome:?} calls={} elapsed_ms={}",
+        record.calls,
+        elapsed.as_millis()
+    );
     host.release(&mut owner);
     Ok(())
 }
@@ -299,14 +331,23 @@ fn hot_fd_does_not_starve_counted_signal() -> io::Result<()> {
     host.arm(&signal_owner, None)?;
 
     hot_writer.write_all(b"AAA")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(hot.bytes, b"A");
 
     raise_self(SIGUSR2);
     wait_for_deliveries(&host, SIGUSR2, 1)?;
     assert_eq!(host.role_signal_count_for_test(SIGUSR2), 1);
-    assert_eq!(signal_record.calls, 0, "signal callback ran before the next loop");
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        signal_record.calls, 0,
+        "signal callback ran before the next loop"
+    );
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     let remaining_deliveries = host.role_signal_count_for_test(SIGUSR2);
     println!(
         "TRACE hot-fd-signal before=1 after={remaining_deliveries} signal_calls={} hot_bytes={}",
@@ -315,7 +356,10 @@ fn hot_fd_does_not_starve_counted_signal() -> io::Result<()> {
     );
     assert_eq!(signal_record.trace, ['2']);
     assert_eq!(remaining_deliveries, 0);
-    assert_eq!(hot.bytes, b"AA", "hot FD backlog was not retained across the signal turn");
+    assert_eq!(
+        hot.bytes, b"AA",
+        "hot FD backlog was not retained across the signal turn"
+    );
 
     host.release(&mut hot_owner);
     host.release(&mut signal_owner);
@@ -363,12 +407,26 @@ fn mixed_sources_follow_role_order() -> io::Result<()> {
     reader.set_nonblocking(true)?;
     writer.set_nonblocking(true)?;
     let mut fd_owner = event::ZERO;
-    let mut fd_marker = Marker { record: &raw mut record, marker: 'F' };
+    let mut fd_marker = Marker {
+        record: &raw mut record,
+        marker: 'F',
+    };
     // SAFETY: the private socket and callback storage outlive dispatch and release.
-    unsafe { initialize_marker(&host, &mut fd_owner, reader.as_raw_fd(), EV_READ, &mut fd_marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut fd_owner,
+            reader.as_raw_fd(),
+            EV_READ,
+            &mut fd_marker,
+        )
+    }?;
     host.arm(&fd_owner, None)?;
     let mut timer_owner = event::ZERO;
-    let mut timer_marker = Marker { record: &raw mut record, marker: 'X' };
+    let mut timer_marker = Marker {
+        record: &raw mut record,
+        marker: 'X',
+    };
     // SAFETY: callback storage outlives dispatch and release.
     unsafe { initialize_marker(&host, &mut timer_owner, -1, EV_TIMEOUT, &mut timer_marker) }?;
     host.arm(&timer_owner, Some(Duration::ZERO))?;
@@ -383,8 +441,14 @@ fn mixed_sources_follow_role_order() -> io::Result<()> {
     }
     writer.write_all(b"ready")?;
     assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
-    assert_eq!(record.trace, ['F', 'H', 'I', '1', '2', 'T', 'C', 'O', 'W', 'X']);
-    println!("TRACE mixed-sources order={}", record.trace.iter().collect::<String>());
+    assert_eq!(
+        record.trace,
+        ['F', 'H', 'I', '1', '2', 'T', 'C', 'O', 'W', 'X']
+    );
+    println!(
+        "TRACE mixed-sources order={}",
+        record.trace.iter().collect::<String>()
+    );
 
     for owner in &mut owners {
         host.release(owner);
@@ -430,7 +494,11 @@ fn completed_deliveries_obey_generation_cancellation() -> io::Result<()> {
     let host = EventHost::new()?;
     host.install_role_signals()?;
     let mut observations = Vec::new();
-    for action in [CancelAction::Delete, CancelAction::Rearm, CancelAction::Release] {
+    for action in [
+        CancelAction::Delete,
+        CancelAction::Rearm,
+        CancelAction::Release,
+    ] {
         let mut owner = event::ZERO;
         let mut state = CancelState {
             host: &raw const host,
@@ -475,16 +543,31 @@ fn coalescing_residual_and_disarmed_delivery_are_safe() -> io::Result<()> {
     let host = EventHost::new()?;
     host.install_role_signals()?;
     let mut record = Record::default();
-    let mut marker = Marker { record: &raw mut record, marker: '2' };
+    let mut marker = Marker {
+        record: &raw mut record,
+        marker: '2',
+    };
     let mut owner = event::ZERO;
     // SAFETY: callback storage remains valid through all generations and release.
-    unsafe { initialize_marker(&host, &mut owner, SIGUSR2, EV_SIGNAL | EV_PERSIST, &mut marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut owner,
+            SIGUSR2,
+            EV_SIGNAL | EV_PERSIST,
+            &mut marker,
+        )
+    }?;
     host.arm(&owner, None)?;
     for _ in 0..3 {
         raise_self(SIGUSR2);
     }
     let mut empty = sigset_t { __val: [0; 16] };
-    assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
+    assert_eq!(
+        unsafe { sigemptyset(&raw mut empty) },
+        0,
+        "sigemptyset failed"
+    );
     assert_eq!(
         unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
         0,
@@ -501,7 +584,10 @@ fn coalescing_residual_and_disarmed_delivery_are_safe() -> io::Result<()> {
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
     host.arm(&owner, None)?;
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
-    assert_eq!(record.calls, 1, "disarmed delivery escaped into the next generation");
+    assert_eq!(
+        record.calls, 1,
+        "disarmed delivery escaped into the next generation"
+    );
     println!("TRACE coalescing callbacks=1 residual=idle disarmed=discarded rearm=idle");
     host.release(&mut owner);
     Ok(())
@@ -511,14 +597,28 @@ fn sigchld_is_one_uncounted_wake() -> io::Result<()> {
     let host = EventHost::new()?;
     host.install_role_signals()?;
     let mut record = Record::default();
-    let mut marker = Marker { record: &raw mut record, marker: 'C' };
+    let mut marker = Marker {
+        record: &raw mut record,
+        marker: 'C',
+    };
     let mut owner = event::ZERO;
     // SAFETY: callback storage remains valid through dispatch and release.
-    unsafe { initialize_marker(&host, &mut owner, SIGCHLD, EV_SIGNAL | EV_PERSIST, &mut marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut owner,
+            SIGCHLD,
+            EV_SIGNAL | EV_PERSIST,
+            &mut marker,
+        )
+    }?;
     host.arm(&owner, None)?;
     raise_self(SIGCHLD);
     assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
-    assert_eq!((record.calls, record.trace.as_slice()), (1, ['C'].as_slice()));
+    assert_eq!(
+        (record.calls, record.trace.as_slice()),
+        (1, ['C'].as_slice())
+    );
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
     println!("TRACE sigchld callbacks=1 delivery_counter=none residual=idle");
     host.release(&mut owner);
@@ -529,10 +629,21 @@ fn overflow_returns_from_event_loop() -> io::Result<()> {
     let host = EventHost::new()?;
     host.install_role_signals()?;
     let mut record = Record::default();
-    let mut marker = Marker { record: &raw mut record, marker: 'T' };
+    let mut marker = Marker {
+        record: &raw mut record,
+        marker: 'T',
+    };
     let mut owner = event::ZERO;
     // SAFETY: callback storage remains valid through the rejected batch and release.
-    unsafe { initialize_marker(&host, &mut owner, SIGTERM, EV_SIGNAL | EV_PERSIST, &mut marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut owner,
+            SIGTERM,
+            EV_SIGNAL | EV_PERSIST,
+            &mut marker,
+        )
+    }?;
     host.arm(&owner, None)?;
     host.set_role_signal_count_for_test(SIGTERM, usize::MAX);
     raise_self(SIGTERM);
@@ -556,10 +667,21 @@ fn shutdown_unregisters_and_cancels_old_callbacks() -> io::Result<()> {
         .expect_err("role signal installation repeated in one process");
     assert_eq!(repeat.kind(), io::ErrorKind::AlreadyExists);
     let mut record = Record::default();
-    let mut marker = Marker { record: &raw mut record, marker: '1' };
+    let mut marker = Marker {
+        record: &raw mut record,
+        marker: '1',
+    };
     let mut owner = event::ZERO;
     // SAFETY: callback storage remains valid through shutdown and the final idle loop.
-    unsafe { initialize_marker(&host, &mut owner, SIGUSR1, EV_SIGNAL | EV_PERSIST, &mut marker) }?;
+    unsafe {
+        initialize_marker(
+            &host,
+            &mut owner,
+            SIGUSR1,
+            EV_SIGNAL | EV_PERSIST,
+            &mut marker,
+        )
+    }?;
     host.arm(&owner, None)?;
     raise_self(SIGUSR1);
     wait_for_deliveries(&host, SIGUSR1, 1)?;

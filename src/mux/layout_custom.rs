@@ -1,22 +1,21 @@
-use crate::platform::libc_bindings::{__ctype_b_loc, free, memcpy, memmove, qsort, sscanf, strcmp};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{__ctype_b_loc, free, memcpy, memmove, qsort, sscanf, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
+pub use crate::format::json::json_node;
+pub use crate::mux::session::session;
+pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::layout_type;
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::mux::window::layout_type;
-pub use crate::mux::window::layout_cell;
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-pub use crate::format::json::json_node;
-
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -51,23 +50,11 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: ::core::ffi::c_int,
     );
-    unsafe fn window_pane_index(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pane_zindex(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pane_last_index(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
+    unsafe fn window_pane_zindex(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
+    unsafe fn window_pane_last_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
     unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_pane_stack_push(
-        _: *mut crate::mux::window::window_panes,
-        _: *mut window_pane,
-    );
+    unsafe fn window_pane_stack_push(_: *mut crate::mux::window::window_panes, _: *mut window_pane);
     unsafe fn window_pane_stack_remove(
         _: *mut crate::mux::window::window_panes,
         _: *mut window_pane,
@@ -76,16 +63,8 @@ unsafe extern "C" {
     unsafe fn layout_count_cells(_: *mut layout_cell, _: ::core::ffi::c_int) -> u_int;
     unsafe fn layout_create_cell(_: *mut layout_cell) -> *mut layout_cell;
     unsafe fn layout_free_cell(_: *mut layout_cell, _: ::core::ffi::c_int);
-    unsafe fn layout_print_cell(
-        _: *mut layout_cell,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-    );
-    unsafe fn layout_destroy_cell(
-        _: *mut window,
-        _: *mut layout_cell,
-        _: *mut *mut layout_cell,
-    );
+    unsafe fn layout_print_cell(_: *mut layout_cell, _: *const ::core::ffi::c_char, _: u_int);
+    unsafe fn layout_destroy_cell(_: *mut window, _: *mut layout_cell, _: *mut *mut layout_cell);
     unsafe fn layout_set_size(
         _: *mut layout_cell,
         _: u_int,
@@ -108,16 +87,10 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut json_node;
     unsafe fn json_destroy_node(_: *mut json_node);
-    unsafe fn json_find(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut json_node;
+    unsafe fn json_find(_: *mut json_node, _: *const ::core::ffi::c_char) -> *mut json_node;
     unsafe fn json_array_first(_: *mut json_node) -> *mut json_node;
     unsafe fn json_array_next(_: *mut json_node) -> *mut json_node;
-    unsafe fn json_get_object(
-        _: *mut json_node,
-        _: *mut *mut json_node,
-    ) -> ::core::ffi::c_int;
+    unsafe fn json_get_object(_: *mut json_node, _: *mut *mut json_node) -> ::core::ffi::c_int;
     unsafe fn json_find_string(
         _: *mut json_node,
         _: *const ::core::ffi::c_char,
@@ -150,9 +123,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    int64_t, size_t,
-    timeval, u_char, u_int, u_short,
-    CTypeMask as C2Rust_Unnamed,
+    CTypeMask as C2Rust_Unnamed, int64_t, size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,12 +214,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -257,9 +226,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -402,61 +370,12 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -519,8 +438,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -567,9 +484,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -580,9 +496,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -661,8 +575,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -855,7 +767,10 @@ unsafe extern "C" fn layout_string_write(
     let mut slen: ::core::ffi::c_int = 0;
     ap = c2rust_args.clone();
     slen = xvasprintf(&raw mut s, fmt, ap.clone());
-    while (*ls).size.wrapping_add(slen as size_t).wrapping_add(1 as size_t)
+    while (*ls)
+        .size
+        .wrapping_add(slen as size_t)
+        .wrapping_add(1 as size_t)
         > (*ls).capacity
     {
         (*ls).dat = xreallocarray(
@@ -905,9 +820,7 @@ unsafe extern "C" fn layout_parse_add_cctx(
     mut index: ::core::ffi::c_int,
     mut zindex: ::core::ffi::c_int,
 ) {
-    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<
-        layout_parse_cell_ctx,
-    >();
+    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<layout_parse_cell_ctx>();
     if (*pctx).size >= (*pctx).capacity {
         (*pctx).capacity *= 2 as ::core::ffi::c_int;
         (*pctx).cctxs = xreallocarray(
@@ -929,9 +842,7 @@ unsafe extern "C" fn layout_parse_remove_cctx(
     mut pctx: *mut layout_parse_ctx,
     mut lc: *mut layout_cell,
 ) -> ::core::ffi::c_int {
-    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<
-        layout_parse_cell_ctx,
-    >();
+    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<layout_parse_cell_ctx>();
     let mut i: ::core::ffi::c_int = 0;
     i = 0 as ::core::ffi::c_int;
     while i < (*pctx).size {
@@ -949,9 +860,7 @@ unsafe extern "C" fn layout_parse_remove_cctx(
     }
     return -1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_find_bottomright(
-    mut lc: *mut layout_cell,
-) -> *mut layout_cell {
+unsafe extern "C" fn layout_find_bottomright(mut lc: *mut layout_cell) -> *mut layout_cell {
     if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
         return lc;
     }
@@ -963,8 +872,8 @@ unsafe extern "C" fn layout_checksum(mut layout: *const ::core::ffi::c_char) -> 
     csum = 0 as u_short;
     while *layout as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         csum = ((csum as ::core::ffi::c_int >> 1 as ::core::ffi::c_int)
-            + ((csum as ::core::ffi::c_int & 1 as ::core::ffi::c_int)
-                << 15 as ::core::ffi::c_int)) as u_short;
+            + ((csum as ::core::ffi::c_int & 1 as ::core::ffi::c_int) << 15 as ::core::ffi::c_int))
+            as u_short;
         csum = (csum as ::core::ffi::c_int + *layout as ::core::ffi::c_int) as u_short;
         layout = layout.offset(1);
     }
@@ -981,9 +890,7 @@ pub unsafe extern "C" fn layout_dump(
         size: 0,
         capacity: 0,
     };
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if lcroot.is_null() {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -1028,7 +935,7 @@ unsafe extern "C" fn layout_append_v2(
     } else if r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
         c = 'p' as ::core::ffi::c_char;
     } else {
-        return -1 as ::core::ffi::c_int
+        return -1 as ::core::ffi::c_int;
     }
     layout_string_write(
         ls,
@@ -1064,33 +971,18 @@ unsafe extern "C" fn layout_append_v2(
             return -1 as ::core::ffi::c_int;
         }
         if wp == (*(*wp).window).active {
-            layout_string_write(
-                ls,
-                b",\"a\":true\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            layout_string_write(ls, b",\"a\":true\0".as_ptr() as *const ::core::ffi::c_char);
         } else if window_pane_last_index(wp, &raw mut i) == 0 as ::core::ffi::c_int {
-            layout_string_write(
-                ls,
-                b",\"l\":%u\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-            );
+            layout_string_write(ls, b",\"l\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
         }
         if window_pane_index(wp, &raw mut i) != 0 as ::core::ffi::c_int {
             return -1 as ::core::ffi::c_int;
         }
-        layout_string_write(
-            ls,
-            b",\"i\":%u\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
-        );
+        layout_string_write(ls, b",\"i\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
         if (*lc).flags & LAYOUT_CELL_FLOATING != 0
             && window_pane_zindex(wp, &raw mut i) == 0 as ::core::ffi::c_int
         {
-            layout_string_write(
-                ls,
-                b",\"z\":%u\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-            );
+            layout_string_write(ls, b",\"z\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
         }
         layout_string_write(
             ls,
@@ -1106,8 +998,7 @@ unsafe extern "C" fn layout_append_v1(
     mut ls: *mut layout_string,
 ) -> ::core::ffi::c_int {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut brackets: *const ::core::ffi::c_char = b"[]\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    let mut brackets: *const ::core::ffi::c_char = b"[]\0".as_ptr() as *const ::core::ffi::c_char;
     if lc.is_null() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1164,15 +1055,12 @@ unsafe extern "C" fn layout_append_v1(
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_custom_copy_layout(
-    mut lc: *mut layout_cell,
-) -> *mut layout_cell {
+unsafe extern "C" fn layout_custom_copy_layout(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcnewchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lconly: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut lcnew: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0
-        && (*lc).flags & LAYOUT_CELL_FLOATING != 0
+    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 && (*lc).flags & LAYOUT_CELL_FLOATING != 0
     {
         return ::core::ptr::null_mut::<layout_cell>();
     }
@@ -1189,14 +1077,11 @@ unsafe extern "C" fn layout_custom_copy_layout(
             while !lcchild.is_null() {
                 lcnewchild = layout_custom_copy_layout(lcchild);
                 if !lcnewchild.is_null() {
-                    (*lcnewchild).entry.tqe_next = ::core::ptr::null_mut::<
-                        layout_cell,
-                    >();
-                    (*lcnewchild).entry.tqe_prev = (*lcnew).cells.tqh_last
-                        as *mut *mut layout_cell;
+                    (*lcnewchild).entry.tqe_next = ::core::ptr::null_mut::<layout_cell>();
+                    (*lcnewchild).entry.tqe_prev = (*lcnew).cells.tqh_last as *mut *mut layout_cell;
                     *(*lcnew).cells.tqh_last = lcnewchild as *mut layout_cell;
-                    (*lcnew).cells.tqh_last = &raw mut (*lcnewchild).entry.tqe_next
-                        as *mut *mut layout_cell;
+                    (*lcnew).cells.tqh_last =
+                        &raw mut (*lcnewchild).entry.tqe_next as *mut *mut layout_cell;
                     (*lcnewchild).parent = lcnew;
                 }
                 lcchild = (*lcchild).entry.tqe_next;
@@ -1208,12 +1093,9 @@ unsafe extern "C" fn layout_custom_copy_layout(
             }
             if (*lconly).entry.tqe_next.is_null() {
                 if !(*lconly).entry.tqe_next.is_null() {
-                    (*(*lconly).entry.tqe_next).entry.tqe_prev = (*lconly)
-                        .entry
-                        .tqe_prev;
+                    (*(*lconly).entry.tqe_next).entry.tqe_prev = (*lconly).entry.tqe_prev;
                 } else {
-                    (*lcnew).cells.tqh_last = (*lconly).entry.tqe_prev
-                        as *mut *mut layout_cell;
+                    (*lcnew).cells.tqh_last = (*lconly).entry.tqe_prev as *mut *mut layout_cell;
                 }
                 *(*lconly).entry.tqe_prev = (*lconly).entry.tqe_next;
                 (*lconly).parent = ::core::ptr::null_mut::<layout_cell>();
@@ -1225,9 +1107,7 @@ unsafe extern "C" fn layout_custom_copy_layout(
     }
     return lcnew;
 }
-unsafe extern "C" fn layout_custom_create_compat(
-    mut lcroot: *mut layout_cell,
-) -> *mut layout_cell {
+unsafe extern "C" fn layout_custom_create_compat(mut lcroot: *mut layout_cell) -> *mut layout_cell {
     let mut lccompat: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     lccompat = layout_custom_copy_layout(lcroot);
     if !lccompat.is_null() && layout_cell_is_tiled(lccompat) != 0 {
@@ -1267,8 +1147,7 @@ unsafe extern "C" fn layout_append(
     let mut lccompat: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut result: ::core::ffi::c_int = 0;
     if flags & LAYOUT_CUSTOM_OLD_FORMAT != 0 {
-        if layout_cell_is_tiled(lcroot) == 0 && layout_cell_has_tiled_child(lcroot) == 0
-        {
+        if layout_cell_is_tiled(lcroot) == 0 && layout_cell_has_tiled_child(lcroot) == 0 {
             return -1 as ::core::ffi::c_int;
         }
         lccompat = layout_custom_create_compat(lcroot);
@@ -1370,8 +1249,7 @@ pub unsafe extern "C" fn layout_parse(
                 if npanes > ncells {
                     xasprintf(
                         cause,
-                        b"have %u panes but need %u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"have %u panes but need %u\0".as_ptr() as *const ::core::ffi::c_char,
                         npanes,
                         ncells,
                     );
@@ -1385,10 +1263,8 @@ pub unsafe extern "C" fn layout_parse(
                         && layout_parse_remove_cctx(&raw mut pctx, lcchild)
                             != 0 as ::core::ffi::c_int
                     {
-                        *cause = xstrdup(
-                            b"empty/missing layout parse context\0".as_ptr()
-                                as *const ::core::ffi::c_char,
-                        );
+                        *cause = xstrdup(b"empty/missing layout parse context\0".as_ptr()
+                            as *const ::core::ffi::c_char);
                         break '_fail;
                     } else {
                         layout_destroy_cell(
@@ -1409,8 +1285,7 @@ pub unsafe extern "C" fn layout_parse(
                             || layout_cell_has_tiled_child(lcchild) != 0
                         {
                             sy = (*lcchild).g.sy.wrapping_add(1 as u_int);
-                            sx = sx
-                                .wrapping_add((*lcchild).g.sx.wrapping_add(1 as u_int));
+                            sx = sx.wrapping_add((*lcchild).g.sx.wrapping_add(1 as u_int));
                         }
                         lcchild = (*lcchild).entry.tqe_next;
                     }
@@ -1422,16 +1297,17 @@ pub unsafe extern "C" fn layout_parse(
                             || layout_cell_has_tiled_child(lcchild) != 0
                         {
                             sx = (*lcchild).g.sx.wrapping_add(1 as u_int);
-                            sy = sy
-                                .wrapping_add((*lcchild).g.sy.wrapping_add(1 as u_int));
+                            sy = sy.wrapping_add((*lcchild).g.sy.wrapping_add(1 as u_int));
                         }
                         lcchild = (*lcchild).entry.tqe_next;
                     }
                 }
                 layout_type::LAYOUT_WINDOWPANE | _ => {}
             }
-            if (*lc).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0 && sx != 0 as u_int
-                && sy != 0 as u_int && ((*lc).g.sx != sx || (*lc).g.sy != sy)
+            if (*lc).r#type.0 != layout_type::LAYOUT_WINDOWPANE.0
+                && sx != 0 as u_int
+                && sy != 0 as u_int
+                && ((*lc).g.sx != sx || (*lc).g.sy != sy)
             {
                 layout_print_cell(
                     lc,
@@ -1442,13 +1318,11 @@ pub unsafe extern "C" fn layout_parse(
                 (*lc).g.sy = sy.wrapping_sub(1 as u_int);
             }
             if layout_check(lc) == 0 {
-                *cause = xstrdup(
-                    b"size mismatch after applying layout\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                );
+                *cause =
+                    xstrdup(b"size mismatch after applying layout\0".as_ptr()
+                        as *const ::core::ffi::c_char);
             } else {
-                if layout_cell_is_tiled(lc) != 0 || layout_cell_has_tiled_child(lc) != 0
-                {
+                if layout_cell_is_tiled(lc) != 0 || layout_cell_has_tiled_child(lc) != 0 {
                     window_resize(
                         w,
                         (*lc).g.sx,
@@ -1463,13 +1337,11 @@ pub unsafe extern "C" fn layout_parse(
                         if window_pane_is_floating(wp) != 0 {
                             lcchild = (*wp).layout_cell as *mut layout_cell;
                             if !(*lcchild).entry.tqe_next.is_null() {
-                                (*(*lcchild).entry.tqe_next).entry.tqe_prev = (*lcchild)
-                                    .entry
-                                    .tqe_prev;
+                                (*(*lcchild).entry.tqe_next).entry.tqe_prev =
+                                    (*lcchild).entry.tqe_prev;
                             } else {
-                                (*(*lcchild).parent).cells.tqh_last = (*lcchild)
-                                    .entry
-                                    .tqe_prev as *mut *mut layout_cell;
+                                (*(*lcchild).parent).cells.tqh_last =
+                                    (*lcchild).entry.tqe_prev as *mut *mut layout_cell;
                             }
                             *(*lcchild).entry.tqe_prev = (*lcchild).entry.tqe_next;
                             (*lcchild).parent = ::core::ptr::null_mut::<layout_cell>();
@@ -1493,8 +1365,7 @@ pub unsafe extern "C" fn layout_parse(
                 );
                 if pctx.version == 1 as int64_t {
                     events_fire_window(
-                        b"window-layout-changed\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char,
                         w,
                     );
                 }
@@ -1507,10 +1378,7 @@ pub unsafe extern "C" fn layout_parse(
     layout_parse_free_ctx(&raw mut pctx);
     return -1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_assign_from_ctx(
-    mut w: *mut window,
-    mut pctx: *mut layout_parse_ctx,
-) {
+unsafe extern "C" fn layout_assign_from_ctx(mut w: *mut window, mut pctx: *mut layout_parse_ctx) {
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut i: ::core::ffi::c_int = 0;
@@ -1566,10 +1434,7 @@ unsafe extern "C" fn layout_assign_fallback_tiled(
         _ => {}
     };
 }
-unsafe extern "C" fn layout_assign_fallback(
-    mut w: *mut window,
-    mut lcroot: *mut layout_cell,
-) {
+unsafe extern "C" fn layout_assign_fallback(mut w: *mut window, mut lcroot: *mut layout_cell) {
     let mut wp: *mut window_pane = (*w).panes.tqh_first;
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     layout_assign_fallback_tiled(&raw mut wp, lcroot);
@@ -1586,8 +1451,7 @@ unsafe extern "C" fn layout_assign_fallback(
             (*lc).entry.tqe_next = ::core::ptr::null_mut::<layout_cell>();
             (*lc).entry.tqe_prev = (*lcroot).cells.tqh_last as *mut *mut layout_cell;
             *(*lcroot).cells.tqh_last = lc as *mut layout_cell;
-            (*lcroot).cells.tqh_last = &raw mut (*lc).entry.tqe_next
-                as *mut *mut layout_cell;
+            (*lcroot).cells.tqh_last = &raw mut (*lc).entry.tqe_next as *mut *mut layout_cell;
         }
         wp = (*wp).entry.tqe_next;
     }
@@ -1608,13 +1472,12 @@ unsafe extern "C" fn layout_construct_cell(
     let mut sy: u_int = 0;
     let mut xoff: ::core::ffi::c_int = 0;
     let mut yoff: ::core::ffi::c_int = 0;
-    let mut saved: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut saved: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int == 0
+            as ::core::ffi::c_int
+        == 0
     {
         return ::core::ptr::null_mut::<layout_cell>();
     }
@@ -1632,7 +1495,8 @@ unsafe extern "C" fn layout_construct_cell(
     while *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
     {
         *layout = (*layout).offset(1);
     }
@@ -1643,7 +1507,8 @@ unsafe extern "C" fn layout_construct_cell(
     while *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
     {
         *layout = (*layout).offset(1);
     }
@@ -1654,7 +1519,8 @@ unsafe extern "C" fn layout_construct_cell(
     while *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
     {
         *layout = (*layout).offset(1);
     }
@@ -1665,18 +1531,19 @@ unsafe extern "C" fn layout_construct_cell(
     while *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
     {
         *layout = (*layout).offset(1);
     }
     if **layout as ::core::ffi::c_int == ',' as ::core::ffi::c_int {
         saved = *layout;
         *layout = (*layout).offset(1);
-        while *(*__ctype_b_loc())
-            .offset(**layout as u_char as ::core::ffi::c_int as isize)
+        while *(*__ctype_b_loc()).offset(**layout as u_char as ::core::ffi::c_int as isize)
             as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int != 0
+                as ::core::ffi::c_int
+            != 0
         {
             *layout = (*layout).offset(1);
         }
@@ -1727,8 +1594,7 @@ unsafe extern "C" fn layout_construct_v1(
             (*lcchild).entry.tqe_next = ::core::ptr::null_mut::<layout_cell>();
             (*lcchild).entry.tqe_prev = (*lc).cells.tqh_last as *mut *mut layout_cell;
             *(*lc).cells.tqh_last = lcchild as *mut layout_cell;
-            (*lc).cells.tqh_last = &raw mut (*lcchild).entry.tqe_next
-                as *mut *mut layout_cell;
+            (*lc).cells.tqh_last = &raw mut (*lcchild).entry.tqe_next as *mut *mut layout_cell;
             if **layout as ::core::ffi::c_int != ',' as ::core::ffi::c_int {
                 break;
             }
@@ -1763,9 +1629,7 @@ unsafe extern "C" fn layout_parse_json(
     let mut num: int64_t = 0;
     let mut cause: *mut *mut ::core::ffi::c_char = (*pctx).cause;
     if json_get_object(jnroot, &raw mut jn) != 0 as ::core::ffi::c_int {
-        *cause = xstrdup(
-            b"invalid layout json\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        *cause = xstrdup(b"invalid layout json\0".as_ptr() as *const ::core::ffi::c_char);
     } else if json_find_number(
         jn,
         b"V\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1781,11 +1645,8 @@ unsafe extern "C" fn layout_parse_json(
             cause,
         ) == 0 as ::core::ffi::c_int
         {
-            (*pctx).root = layout_parse_json_layout(
-                object,
-                ::core::ptr::null_mut::<layout_cell>(),
-                pctx,
-            );
+            (*pctx).root =
+                layout_parse_json_layout(object, ::core::ptr::null_mut::<layout_cell>(), pctx);
             if !(*pctx).root.is_null() {
                 json_destroy_node(jnroot);
                 return 0 as ::core::ffi::c_int;
@@ -1824,8 +1685,7 @@ unsafe extern "C" fn layout_parse_json_layout(
             cause,
         ) == 0 as ::core::ffi::c_int
         {
-            if strcmp(str, b"p\0".as_ptr() as *const ::core::ffi::c_char)
-                == 0 as ::core::ffi::c_int
+            if strcmp(str, b"p\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
             {
                 (*lc).r#type = layout_type::LAYOUT_WINDOWPANE;
             } else if strcmp(str, b"v\0".as_ptr() as *const ::core::ffi::c_char)
@@ -1866,12 +1726,10 @@ unsafe extern "C" fn layout_parse_json_layout(
                         cause,
                     ) == 0 as ::core::ffi::c_int
                     {
-                        if num < PANE_MINIMUM as int64_t || num > PANE_MAXIMUM as int64_t
-                        {
+                        if num < PANE_MINIMUM as int64_t || num > PANE_MAXIMUM as int64_t {
                             xasprintf(
                                 cause,
-                                b"invalid height %lld\0".as_ptr()
-                                    as *const ::core::ffi::c_char,
+                                b"invalid height %lld\0".as_ptr() as *const ::core::ffi::c_char,
                                 num as ::core::ffi::c_longlong,
                             );
                         } else {
@@ -1913,12 +1771,15 @@ unsafe extern "C" fn layout_parse_json_layout(
                                         } else {
                                             (*lc).g.yoff = num as ::core::ffi::c_int;
                                             's_300: {
-                                                if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
+                                                if (*lc).r#type.0
+                                                    == layout_type::LAYOUT_WINDOWPANE.0
+                                                {
                                                     if !json_find(
-                                                            node,
-                                                            b"c\0".as_ptr() as *const ::core::ffi::c_char,
-                                                        )
-                                                        .is_null()
+                                                        node,
+                                                        b"c\0".as_ptr()
+                                                            as *const ::core::ffi::c_char,
+                                                    )
+                                                    .is_null()
                                                     {
                                                         *cause = xstrdup(
                                                             b"panes cannot have children\0".as_ptr()
@@ -1927,13 +1788,16 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                         break '_fail;
                                                     } else if json_find_number(
                                                         node,
-                                                        b"i\0".as_ptr() as *const ::core::ffi::c_char,
+                                                        b"i\0".as_ptr()
+                                                            as *const ::core::ffi::c_char,
                                                         &raw mut num,
                                                         cause,
                                                     ) != 0 as ::core::ffi::c_int
                                                     {
                                                         break '_fail;
-                                                    } else if num < 0 as int64_t || num > INT_MAX as int64_t {
+                                                    } else if num < 0 as int64_t
+                                                        || num > INT_MAX as int64_t
+                                                    {
                                                         xasprintf(
                                                             cause,
                                                             b"invalid index %lld\0".as_ptr()
@@ -1944,14 +1808,16 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                     } else {
                                                         index = num as ::core::ffi::c_int;
                                                         if !json_find(
-                                                                node,
-                                                                b"a\0".as_ptr() as *const ::core::ffi::c_char,
-                                                            )
-                                                            .is_null()
+                                                            node,
+                                                            b"a\0".as_ptr()
+                                                                as *const ::core::ffi::c_char,
+                                                        )
+                                                        .is_null()
                                                         {
                                                             if json_find_boolean(
                                                                 node,
-                                                                b"a\0".as_ptr() as *const ::core::ffi::c_char,
+                                                                b"a\0".as_ptr()
+                                                                    as *const ::core::ffi::c_char,
                                                                 &raw mut boolean,
                                                                 cause,
                                                             ) != 0 as ::core::ffi::c_int
@@ -1964,20 +1830,24 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                                 }
                                                             }
                                                         } else if !json_find(
-                                                                node,
-                                                                b"l\0".as_ptr() as *const ::core::ffi::c_char,
-                                                            )
-                                                            .is_null()
+                                                            node,
+                                                            b"l\0".as_ptr()
+                                                                as *const ::core::ffi::c_char,
+                                                        )
+                                                        .is_null()
                                                         {
                                                             if json_find_number(
                                                                 node,
-                                                                b"l\0".as_ptr() as *const ::core::ffi::c_char,
+                                                                b"l\0".as_ptr()
+                                                                    as *const ::core::ffi::c_char,
                                                                 &raw mut num,
                                                                 cause,
                                                             ) != 0 as ::core::ffi::c_int
                                                             {
                                                                 break '_fail;
-                                                            } else if num < 0 as int64_t || num > INT_MAX as int64_t {
+                                                            } else if num < 0 as int64_t
+                                                                || num > INT_MAX as int64_t
+                                                            {
                                                                 xasprintf(
                                                                     cause,
                                                                     b"invalid last %lld\0".as_ptr()
@@ -1990,21 +1860,26 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                             }
                                                         }
                                                         if !json_find(
-                                                                node,
-                                                                b"z\0".as_ptr() as *const ::core::ffi::c_char,
-                                                            )
-                                                            .is_null()
+                                                            node,
+                                                            b"z\0".as_ptr()
+                                                                as *const ::core::ffi::c_char,
+                                                        )
+                                                        .is_null()
                                                         {
                                                             if json_find_number(
                                                                 node,
-                                                                b"z\0".as_ptr() as *const ::core::ffi::c_char,
+                                                                b"z\0".as_ptr()
+                                                                    as *const ::core::ffi::c_char,
                                                                 &raw mut num,
                                                                 cause,
                                                             ) != 0 as ::core::ffi::c_int
                                                             {
                                                                 break '_fail;
                                                             } else if num < 0 as int64_t
-                                                                || num > (INT_MAX - 1 as ::core::ffi::c_int) as int64_t
+                                                                || num
+                                                                    > (INT_MAX
+                                                                        - 1 as ::core::ffi::c_int)
+                                                                        as int64_t
                                                             {
                                                                 xasprintf(
                                                                     cause,
@@ -2021,12 +1896,7 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                             zindex = INT_MAX;
                                                         }
                                                         layout_parse_add_cctx(
-                                                            pctx,
-                                                            lc,
-                                                            active,
-                                                            last,
-                                                            index,
-                                                            zindex,
+                                                            pctx, lc, active, last, index, zindex,
                                                         );
                                                     }
                                                 } else if json_find_array(
@@ -2039,9 +1909,12 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                     break '_fail;
                                                 } else {
                                                     member = json_array_first(array);
-                                                    if member.is_null() || json_array_next(member).is_null() {
+                                                    if member.is_null()
+                                                        || json_array_next(member).is_null()
+                                                    {
                                                         *cause = xstrdup(
-                                                            b"nodes must have more than one child\0".as_ptr()
+                                                            b"nodes must have more than one child\0"
+                                                                .as_ptr()
                                                                 as *const ::core::ffi::c_char,
                                                         );
                                                         break '_fail;
@@ -2050,18 +1923,23 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                             if member.is_null() {
                                                                 break 's_300;
                                                             }
-                                                            lcchild = layout_parse_json_layout(member, lc, pctx);
+                                                            lcchild = layout_parse_json_layout(
+                                                                member, lc, pctx,
+                                                            );
                                                             if lcchild.is_null() {
                                                                 break '_fail;
                                                             }
-                                                            (*lcchild).entry.tqe_next = ::core::ptr::null_mut::<
-                                                                layout_cell,
-                                                            >();
-                                                            (*lcchild).entry.tqe_prev = (*lc).cells.tqh_last
-                                                                as *mut *mut layout_cell;
-                                                            *(*lc).cells.tqh_last = lcchild as *mut layout_cell;
-                                                            (*lc).cells.tqh_last = &raw mut (*lcchild).entry.tqe_next
-                                                                as *mut *mut layout_cell;
+                                                            (*lcchild).entry.tqe_next =
+                                                                ::core::ptr::null_mut::<layout_cell>(
+                                                                );
+                                                            (*lcchild).entry.tqe_prev =
+                                                                (*lc).cells.tqh_last
+                                                                    as *mut *mut layout_cell;
+                                                            *(*lc).cells.tqh_last =
+                                                                lcchild as *mut layout_cell;
+                                                            (*lc).cells.tqh_last =
+                                                                &raw mut (*lcchild).entry.tqe_next
+                                                                    as *mut *mut layout_cell;
                                                             member = json_array_next(member);
                                                         }
                                                     }
@@ -2091,7 +1969,8 @@ unsafe extern "C" fn layout_construct(
     while *(*__ctype_b_loc()).offset(*input as u_char as ::core::ffi::c_int as isize)
         as ::core::ffi::c_int
         & C2Rust_Unnamed::_ISspace.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-            as ::core::ffi::c_int != 0
+            as ::core::ffi::c_int
+        != 0
     {
         input = input.offset(1);
     }
@@ -2101,18 +1980,17 @@ unsafe extern "C" fn layout_construct(
             b"%hx,%n\0".as_ptr() as *const ::core::ffi::c_char,
             &raw mut csum,
             &raw mut n,
-        ) != 1 as ::core::ffi::c_int || n != 5 as ::core::ffi::c_int
+        ) != 1 as ::core::ffi::c_int
+            || n != 5 as ::core::ffi::c_int
         {
-            *(*pctx).cause = xstrdup(
-                b"malformed layout header\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"malformed layout header\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         input = input.offset(n as isize);
         if csum as ::core::ffi::c_int != layout_checksum(input) as ::core::ffi::c_int {
-            *(*pctx).cause = xstrdup(
-                b"invalid layout checksum\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"invalid layout checksum\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         (*pctx).root = layout_construct_v1(
@@ -2121,15 +1999,11 @@ unsafe extern "C" fn layout_construct(
             0 as u_int,
         );
         if (*pctx).root.is_null() {
-            *(*pctx).cause = xstrdup(
-                b"invalid layout\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause = xstrdup(b"invalid layout\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         if *input as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            *(*pctx).cause = xstrdup(
-                b"trailing data\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause = xstrdup(b"trailing data\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         (*pctx).version = 1 as int64_t;
@@ -2142,21 +2016,16 @@ unsafe extern "C" fn layout_construct(
             return -1 as ::core::ffi::c_int;
         }
         if (*pctx).version != 2 as int64_t {
-            *(*pctx).cause = xstrdup(
-                b"version mismatch\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause = xstrdup(b"version mismatch\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         if (*pctx).num_active > 1 as ::core::ffi::c_int {
-            *(*pctx).cause = xstrdup(
-                b"more than one active pane\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"more than one active pane\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         if (*pctx).size == 0 as ::core::ffi::c_int {
-            *(*pctx).cause = xstrdup(
-                b"no panes\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause = xstrdup(b"no panes\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
         }
         if layout_parse_ctx_check_indexes(pctx) == 0 {
@@ -2165,13 +2034,8 @@ unsafe extern "C" fn layout_construct(
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn layout_parse_apply_ctx(
-    mut w: *mut window,
-    mut pctx: *mut layout_parse_ctx,
-) {
-    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<
-        layout_parse_cell_ctx,
-    >();
+unsafe extern "C" fn layout_parse_apply_ctx(mut w: *mut window, mut pctx: *mut layout_parse_ctx) {
+    let mut cctx: *mut layout_parse_cell_ctx = ::core::ptr::null_mut::<layout_parse_cell_ctx>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wpnext: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut i: ::core::ffi::c_int = 0;
@@ -2207,9 +2071,7 @@ unsafe extern "C" fn layout_parse_apply_ctx(
         if window_pane_is_floating(wp) != 0 {
             (*wp).zentry.tqe_next = (*w).z_index.tqh_first;
             if !(*wp).zentry.tqe_next.is_null() {
-                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp)
-                    .zentry
-                    .tqe_next;
+                (*(*w).z_index.tqh_first).zentry.tqe_prev = &raw mut (*wp).zentry.tqe_next;
             } else {
                 (*w).z_index.tqh_last = &raw mut (*wp).zentry.tqe_next;
             }
@@ -2248,9 +2110,7 @@ unsafe extern "C" fn layout_parse_apply_ctx(
     while i < (*pctx).size {
         cctx = (*pctx).cctxs.offset(i as isize);
         wp = (*(*cctx).lc).wp;
-        if !((*cctx).last < 0 as ::core::ffi::c_int
-            || (*cctx).active == 1 as ::core::ffi::c_int)
-        {
+        if !((*cctx).last < 0 as ::core::ffi::c_int || (*cctx).active == 1 as ::core::ffi::c_int) {
             window_pane_stack_push(&raw mut (*w).last_panes, wp);
         }
         i += 1;
@@ -2278,9 +2138,8 @@ unsafe extern "C" fn layout_parse_ctx_check_indexes(
         if (*(*pctx).cctxs.offset(i as isize)).index
             == (*(*pctx).cctxs.offset((i - 1 as ::core::ffi::c_int) as isize)).index
         {
-            *(*pctx).cause = xstrdup(
-                b"duplicate pane index\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"duplicate pane index\0".as_ptr() as *const ::core::ffi::c_char);
             return 0 as ::core::ffi::c_int;
         }
         i += 1;
@@ -2306,9 +2165,8 @@ unsafe extern "C" fn layout_parse_ctx_check_indexes(
         if (*(*pctx).cctxs.offset(i as isize)).zindex
             == (*(*pctx).cctxs.offset((i - 1 as ::core::ffi::c_int) as isize)).zindex
         {
-            *(*pctx).cause = xstrdup(
-                b"duplicate pane z-index\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"duplicate pane z-index\0".as_ptr() as *const ::core::ffi::c_char);
             return 0 as ::core::ffi::c_int;
         }
         i += 1;
@@ -2326,9 +2184,7 @@ unsafe extern "C" fn layout_parse_ctx_check_indexes(
         ),
     );
     n = 0 as ::core::ffi::c_int;
-    while n < (*pctx).size
-        && (*(*pctx).cctxs.offset(n as isize)).last >= 0 as ::core::ffi::c_int
-    {
+    while n < (*pctx).size && (*(*pctx).cctxs.offset(n as isize)).last >= 0 as ::core::ffi::c_int {
         n += 1;
     }
     i = 1 as ::core::ffi::c_int;
@@ -2336,9 +2192,8 @@ unsafe extern "C" fn layout_parse_ctx_check_indexes(
         if (*(*pctx).cctxs.offset(i as isize)).last
             == (*(*pctx).cctxs.offset((i - 1 as ::core::ffi::c_int) as isize)).last
         {
-            *(*pctx).cause = xstrdup(
-                b"duplicate last pane index\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            *(*pctx).cause =
+                xstrdup(b"duplicate last pane index\0".as_ptr() as *const ::core::ffi::c_char);
             return 0 as ::core::ffi::c_int;
         }
         i += 1;

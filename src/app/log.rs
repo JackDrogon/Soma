@@ -8,15 +8,12 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::{
-    __errno_location, exit, fclose, fflush, fopen, fprintf, free, getpid, gettimeofday,
-    setvbuf, snprintf, stravis, strerror, vasprintf,
+    __errno_location, exit, fclose, fflush, fopen, fprintf, free, getpid, gettimeofday, setvbuf,
+    snprintf, stravis, strerror, vasprintf,
 };
-pub use crate::platform::libc_bindings::{
-    FILE, size_t, timeval,
-};
-pub type event_log_cb = Option<
-    unsafe extern "C" fn(::core::ffi::c_int, *const ::core::ffi::c_char) -> (),
->;
+pub use crate::platform::libc_bindings::{FILE, size_t, timeval};
+pub type event_log_cb =
+    Option<unsafe extern "C" fn(::core::ffi::c_int, *const ::core::ffi::c_char) -> ()>;
 pub use crate::platform::libc_bindings::_IOLBF;
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
@@ -38,9 +35,7 @@ pub unsafe extern "C" fn log_get_level() -> ::core::ffi::c_int {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_open(mut name: *const ::core::ffi::c_char) {
-    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if log_level == 0 as ::core::ffi::c_int {
         return;
     }
@@ -62,15 +57,9 @@ pub unsafe extern "C" fn log_open(mut name: *const ::core::ffi::c_char) {
         _IOLBF,
         0 as size_t,
     );
-    event_set_log_callback(
-        Some(
-            log_event_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    *const ::core::ffi::c_char,
-                ) -> (),
-        ),
-    );
+    event_set_log_callback(Some(
+        log_event_cb as unsafe extern "C" fn(::core::ffi::c_int, *const ::core::ffi::c_char) -> (),
+    ));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_toggle(mut name: *const ::core::ffi::c_char) {
@@ -98,10 +87,11 @@ unsafe extern "C" fn log_vwrite(
     mut prefix: *const ::core::ffi::c_char,
 ) {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut tv: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut tv: timeval = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
     if log_file.is_null() {
         return;
     }
@@ -130,22 +120,20 @@ unsafe extern "C" fn log_vwrite(
     free(out as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_debug(
-    mut msg: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
+pub unsafe extern "C" fn log_debug(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) {
     let mut ap: ::core::ffi::VaList;
     if log_file.is_null() {
         return;
     }
     ap = c2rust_args.clone();
-    log_vwrite(msg, ap.clone(), b"\0".as_ptr() as *const ::core::ffi::c_char);
+    log_vwrite(
+        msg,
+        ap.clone(),
+        b"\0".as_ptr() as *const ::core::ffi::c_char,
+    );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fatal(
-    mut msg: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> ! {
+pub unsafe extern "C" fn fatal(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
     let mut tmp: [::core::ffi::c_char; 256] = [0; 256];
     let mut ap: ::core::ffi::VaList;
     if snprintf(
@@ -162,12 +150,13 @@ pub unsafe extern "C" fn fatal(
     exit(1 as ::core::ffi::c_int);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fatalx(
-    mut msg: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> ! {
+pub unsafe extern "C" fn fatalx(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
     let mut ap: ::core::ffi::VaList;
     ap = c2rust_args.clone();
-    log_vwrite(msg, ap.clone(), b"fatal: \0".as_ptr() as *const ::core::ffi::c_char);
+    log_vwrite(
+        msg,
+        ap.clone(),
+        b"fatal: \0".as_ptr() as *const ::core::ffi::c_char,
+    );
     exit(1 as ::core::ffi::c_int);
 }

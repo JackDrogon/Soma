@@ -86,9 +86,18 @@ fn naive_nonpersistent_read_mistakes_retained_readiness_for_peer_failure() -> io
     host.arm(&watched, None)?;
     writer.write_all(b"A")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!((state.calls, state.bytes.as_slice(), state.failure), (1, b"A".as_slice(), None));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        (state.calls, state.bytes.as_slice(), state.failure),
+        (1, b"A".as_slice(), None)
+    );
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(
         (state.calls, state.bytes.as_slice(), state.failure),
         (
@@ -107,25 +116,13 @@ fn shared_identity_is_reused_and_stale_handles_are_rejected() -> io::Result<()> 
     let host = EventHost::new()?;
     let mut first = event::ZERO;
     // SAFETY: no callback or descriptor is registered for this identity-only event.
-    unsafe { host.initialize(
-        &mut first,
-        -1,
-        0,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe { host.initialize(&mut first, -1, 0, None, std::ptr::null_mut()) }?;
     let stale = first;
     host.release(&mut first);
 
     let mut second = event::ZERO;
     // SAFETY: no callback or descriptor is registered for this identity-only event.
-    unsafe { host.initialize(
-        &mut second,
-        -1,
-        0,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe { host.initialize(&mut second, -1, 0, None, std::ptr::null_mut()) }?;
     assert_eq!(second.token.slot, stale.token.slot);
     assert_eq!(second.token.generation, stale.token.generation + 1);
     assert!(!host.initialized(&stale));
@@ -142,17 +139,22 @@ fn real_nonblocking_socket_readiness_dispatches_synchronously() -> io::Result<()
     let mut record = CallbackRecord::default();
     let mut watched = event::ZERO;
     // SAFETY: the nonblocking reader and callback record outlive release below.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&watched, None)?;
     writer.write_all(b"ready")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.calls, 1);
     assert_eq!(record.masks, [EV_READ]);
     assert_eq!(host.pending(&watched, EV_READ), 0);
@@ -168,13 +170,15 @@ fn canceled_and_rearmed_virtual_deadlines_do_not_deliver_old_generation() -> io:
     let mut record = CallbackRecord::default();
     let mut timer = event::ZERO;
     // SAFETY: the callback record outlives the timer and its explicit release.
-    unsafe { host.initialize(
-        &mut timer,
-        -1,
-        EV_TIMEOUT,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut timer,
+            -1,
+            EV_TIMEOUT,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&timer, Some(Duration::from_secs(10)))?;
     host.advance_for_test(Duration::from_secs(5));
     host.arm(&timer, Some(Duration::from_secs(10)))?;
@@ -182,7 +186,10 @@ fn canceled_and_rearmed_virtual_deadlines_do_not_deliver_old_generation() -> io:
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
     assert_eq!(record.calls, 0);
     host.advance_for_test(Duration::from_secs(5));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.calls, 1);
 
     host.release(&mut timer);
@@ -195,16 +202,21 @@ fn try_io_clears_only_after_a_real_would_block() -> io::Result<()> {
     let (reader, mut writer) = socketpair()?;
     let mut watched = event::ZERO;
     // SAFETY: the nonblocking reader remains open through release; no callback is installed.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_WRITE | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_WRITE | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&watched, None)?;
     writer.write_all(b"x")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
 
     let mut closure_calls = 0;
     let mut byte = [0; 1];
@@ -338,7 +350,10 @@ fn fatal_read_error_is_not_pending_and_does_not_clear_readiness() -> io::Result<
     }?;
     host.arm(&watched, None)?;
     writer.write_all(b"e")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
 
     let invalid = host.try_io(&watched, IoDirection::Read, |fd| {
         let result = unsafe { readv(fd.as_raw_fd(), std::ptr::null(), -1) };
@@ -445,7 +460,11 @@ fn partial_writes_recover_without_loss_and_preserve_reverse_read_cache() -> io::
             IoAttempt::Error(error) => return Err(error),
         }
     }
-    assert_eq!(sent, payload.len(), "bounded write turns did not finish payload");
+    assert_eq!(
+        sent,
+        payload.len(),
+        "bounded write turns did not finish payload"
+    );
 
     for _ in 0..MAX_TURNS {
         if received.len() == payload.len() {
@@ -462,10 +481,19 @@ fn partial_writes_recover_without_loss_and_preserve_reverse_read_cache() -> io::
         }
     }
 
-    assert!(saw_partial, "finite payload never exceeded the socket send capacity");
-    assert!(would_block_count > 0, "ordinary socket backpressure was not observed");
+    assert!(
+        saw_partial,
+        "finite payload never exceeded the socket send capacity"
+    );
+    assert!(
+        would_block_count > 0,
+        "ordinary socket backpressure was not observed"
+    );
     assert!(reverse_cache_checked);
-    assert_eq!(received, payload, "partial writes lost, duplicated, or reordered bytes");
+    assert_eq!(
+        received, payload,
+        "partial writes lost, duplicated, or reordered bytes"
+    );
 
     host.release(&mut watched);
     Ok(())
@@ -493,13 +521,15 @@ unsafe fn initialize_ordered(
     callback: &mut OrderedCallback,
 ) -> io::Result<()> {
     // SAFETY: forwarded callback state and descriptor lifetime are the caller's contract.
-    unsafe { host.initialize(
-        owner,
-        fd,
-        interests,
-        Some(ordered_callback),
-        (callback as *mut OrderedCallback).cast(),
-    ) }
+    unsafe {
+        host.initialize(
+            owner,
+            fd,
+            interests,
+            Some(ordered_callback),
+            (callback as *mut OrderedCallback).cast(),
+        )
+    }
 }
 
 #[test]
@@ -511,48 +541,80 @@ fn same_fd_watchers_follow_native_head_insertion_and_merge_directions() -> io::R
     let mut a = event::ZERO;
     let mut b = event::ZERO;
     let mut c = event::ZERO;
-    let mut a_cb = OrderedCallback { trace: &raw mut trace, name: 'A', masks: &raw mut masks };
-    let mut b_cb = OrderedCallback { trace: &raw mut trace, name: 'B', masks: &raw mut masks };
-    let mut c_cb = OrderedCallback { trace: &raw mut trace, name: 'C', masks: &raw mut masks };
+    let mut a_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'A',
+        masks: &raw mut masks,
+    };
+    let mut b_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'B',
+        masks: &raw mut masks,
+    };
+    let mut c_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'C',
+        masks: &raw mut masks,
+    };
     for (owner, callback) in [(&mut a, &mut a_cb), (&mut b, &mut b_cb)] {
         // SAFETY: each callback state and the nonblocking reader outlive explicit release.
-        unsafe { initialize_ordered(
-            &host,
-            owner,
-            reader.as_raw_fd(),
-            EV_READ | EV_PERSIST,
-            callback,
-        ) }?;
+        unsafe {
+            initialize_ordered(
+                &host,
+                owner,
+                reader.as_raw_fd(),
+                EV_READ | EV_PERSIST,
+                callback,
+            )
+        }?;
         host.arm(owner, None)?;
     }
     writer.write_all(b"x")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['B', 'A']);
 
     trace.clear();
     // SAFETY: callback state and the nonblocking reader outlive explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut c,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        &mut c_cb,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut c,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            &mut c_cb,
+        )
+    }?;
     host.arm(&c, None)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['C', 'B', 'A']);
 
     trace.clear();
     host.arm(&b, None)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['C', 'B', 'A'], "pending rearm moved B");
 
     trace.clear();
     host.disarm(&b)?;
     host.arm(&b, None)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['B', 'C', 'A']);
-    assert_eq!(host.live_counts().1, 1, "same FD had multiple registrations");
+    assert_eq!(
+        host.live_counts().1,
+        1,
+        "same FD had multiple registrations"
+    );
 
     host.release(&mut a);
     host.release(&mut b);
@@ -564,22 +626,44 @@ fn same_fd_watchers_follow_native_head_insertion_and_merge_directions() -> io::R
     let mut read_event = event::ZERO;
     let mut write_event = event::ZERO;
     let mut both_event = event::ZERO;
-    let mut read_cb = OrderedCallback { trace: &raw mut trace, name: 'R', masks: &raw mut masks };
-    let mut write_cb = OrderedCallback { trace: &raw mut trace, name: 'W', masks: &raw mut masks };
-    let mut both_cb = OrderedCallback { trace: &raw mut trace, name: 'B', masks: &raw mut masks };
+    let mut read_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'R',
+        masks: &raw mut masks,
+    };
+    let mut write_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'W',
+        masks: &raw mut masks,
+    };
+    let mut both_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'B',
+        masks: &raw mut masks,
+    };
     for (owner, interests, callback) in [
         (&mut read_event, EV_READ | EV_PERSIST, &mut read_cb),
         (&mut write_event, EV_WRITE | EV_PERSIST, &mut write_cb),
-        (&mut both_event, EV_READ | EV_WRITE | EV_PERSIST, &mut both_cb),
+        (
+            &mut both_event,
+            EV_READ | EV_WRITE | EV_PERSIST,
+            &mut both_cb,
+        ),
     ] {
         // SAFETY: each callback state and the nonblocking reader outlive explicit release.
         unsafe { initialize_ordered(&host, owner, reader.as_raw_fd(), interests, callback) }?;
         host.arm(owner, None)?;
     }
     writer.write_all(b"x")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['B', 'W', 'R']);
-    assert_eq!(masks, [('B', EV_READ | EV_WRITE), ('W', EV_WRITE), ('R', EV_READ)]);
+    assert_eq!(
+        masks,
+        [('B', EV_READ | EV_WRITE), ('W', EV_WRITE), ('R', EV_READ)]
+    );
     for owner in [&mut read_event, &mut write_event, &mut both_event] {
         host.release(owner);
     }
@@ -635,33 +719,43 @@ fn held_binding_callback_rearm_moves_subscriber_to_native_head() -> io::Result<(
         masks: &raw mut masks,
     };
     // SAFETY: A's callback state and the nonblocking reader outlive both dispatch turns.
-    unsafe { host.initialize(
-        &mut a,
-        reader.as_raw_fd(),
-        EV_READ,
-        Some(rearm_held_a),
-        (&raw mut a_state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut a,
+            reader.as_raw_fd(),
+            EV_READ,
+            Some(rearm_held_a),
+            (&raw mut a_state).cast(),
+        )
+    }?;
     a_state.owner = &raw const a;
     host.arm(&a, None)?;
     // SAFETY: B's callback state and the nonblocking reader outlive explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut b,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        &mut b_callback,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut b,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            &mut b_callback,
+        )
+    }?;
     host.arm(&b, None)?;
     writer.write_all(b"x")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['B', 'A']);
     assert_eq!(masks, [('B', EV_READ), ('A', EV_READ)]);
 
     trace.clear();
     masks.clear();
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A', 'B']);
     assert_eq!(masks, [('A', EV_READ), ('B', EV_READ)]);
     assert_eq!(a_state.rearms, 1);
@@ -694,27 +788,34 @@ fn held_binding_timer_expiry_rearm_moves_subscriber_to_native_head() -> io::Resu
         masks: &raw mut masks,
     };
     // SAFETY: A's callback state and the nonblocking reader outlive expiry and I/O dispatch.
-    unsafe { host.initialize(
-        &mut a,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        Some(rearm_held_a),
-        (&raw mut a_state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut a,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(rearm_held_a),
+            (&raw mut a_state).cast(),
+        )
+    }?;
     a_state.owner = &raw const a;
     host.arm(&a, Some(Duration::from_millis(10)))?;
     // SAFETY: B's callback state and the nonblocking reader outlive explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut b,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        &mut b_callback,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut b,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            &mut b_callback,
+        )
+    }?;
     host.arm(&b, None)?;
 
     host.advance_for_test(Duration::from_millis(10));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A']);
     assert_eq!(masks, [('A', EV_TIMEOUT)]);
     assert_eq!(a_state.rearms, 1);
@@ -722,7 +823,10 @@ fn held_binding_timer_expiry_rearm_moves_subscriber_to_native_head() -> io::Resu
     trace.clear();
     masks.clear();
     writer.write_all(b"x")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A', 'B']);
     assert_eq!(masks, [('A', EV_READ), ('B', EV_READ)]);
 
@@ -753,22 +857,35 @@ fn manual_activation_precedes_ready_and_can_cancel_queued_victim() -> io::Result
     let mut masks = Vec::new();
     let mut manual = event::ZERO;
     let mut ready = event::ZERO;
-    let mut manual_cb = OrderedCallback { trace: &raw mut trace, name: 'M', masks: &raw mut masks };
-    let mut ready_cb = OrderedCallback { trace: &raw mut trace, name: 'F', masks: &raw mut masks };
+    let mut manual_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'M',
+        masks: &raw mut masks,
+    };
+    let mut ready_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'F',
+        masks: &raw mut masks,
+    };
     // SAFETY: callback states outlive dispatch and explicit release.
     unsafe { initialize_ordered(&host, &mut manual, -1, 0, &mut manual_cb) }?;
     // SAFETY: callback state and the nonblocking reader outlive explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut ready,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        &mut ready_cb,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut ready,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            &mut ready_cb,
+        )
+    }?;
     host.arm(&ready, None)?;
     host.activate(&manual, EV_TIMEOUT, 1)?;
     writer.write_all(b"x")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['M', 'F']);
 
     host.release(&mut manual);
@@ -777,15 +894,21 @@ fn manual_activation_precedes_ready_and_can_cancel_queued_victim() -> io::Result
     trace.clear();
     let mut killer = event::ZERO;
     let mut victim = event::ZERO;
-    let mut victim_cb = OrderedCallback { trace: &raw mut trace, name: 'V', masks: &raw mut masks };
+    let mut victim_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'V',
+        masks: &raw mut masks,
+    };
     // SAFETY: callback state and the nonblocking reader outlive explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut victim,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        &mut victim_cb,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut victim,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            &mut victim_cb,
+        )
+    }?;
     host.arm(&victim, None)?;
     let mut delete = DeleteState {
         host: &raw const host,
@@ -793,15 +916,20 @@ fn manual_activation_precedes_ready_and_can_cancel_queued_victim() -> io::Result
         trace: &raw mut trace,
     };
     // SAFETY: delete state and its referenced host/event/trace outlive dispatch.
-    unsafe { host.initialize(
-        &mut killer,
-        -1,
-        0,
-        Some(delete_victim),
-        (&raw mut delete).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut killer,
+            -1,
+            0,
+            Some(delete_victim),
+            (&raw mut delete).cast(),
+        )
+    }?;
     host.activate(&killer, EV_TIMEOUT, 1)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['K']);
     assert_eq!(host.pending(&victim, EV_READ), 0);
 
@@ -841,8 +969,16 @@ fn activation_merging_counting_and_rearm_match_native_sequences() -> io::Result<
     let mut masks = Vec::new();
     let mut normal = event::ZERO;
     let mut marker = event::ZERO;
-    let mut normal_cb = OrderedCallback { trace: &raw mut trace, name: 'N', masks: &raw mut masks };
-    let mut marker_cb = OrderedCallback { trace: &raw mut trace, name: 'M', masks: &raw mut masks };
+    let mut normal_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'N',
+        masks: &raw mut masks,
+    };
+    let mut marker_cb = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'M',
+        masks: &raw mut masks,
+    };
     // SAFETY: callback states outlive every activation and explicit release.
     unsafe { initialize_ordered(&host, &mut normal, -1, 0, &mut normal_cb) }?;
     // SAFETY: callback states outlive every activation and explicit release.
@@ -868,13 +1004,15 @@ fn activation_merging_counting_and_rearm_match_native_sequences() -> io::Result<
             delete_first,
         };
         // SAFETY: counted callback state and all referenced values outlive release.
-        unsafe { host.initialize(
-            &mut signal,
-            10,
-            EV_SIGNAL | EV_PERSIST,
-            Some(signal_rearm),
-            (&raw mut signal_state).cast(),
-        ) }?;
+        unsafe {
+            host.initialize(
+                &mut signal,
+                10,
+                EV_SIGNAL | EV_PERSIST,
+                Some(signal_rearm),
+                (&raw mut signal_state).cast(),
+            )
+        }?;
         signal_state.owner = &raw const signal;
         host.arm(&signal, None)?;
         host.activate(&signal, EV_SIGNAL, 3)?;
@@ -883,7 +1021,11 @@ fn activation_merging_counting_and_rearm_match_native_sequences() -> io::Result<
         host.event_loop(WaitMode::NonBlock)?;
         assert_eq!(
             trace,
-            if delete_first { vec!['S', 'M'] } else { vec!['S', 'S', 'S', 'M'] }
+            if delete_first {
+                vec!['S', 'M']
+            } else {
+                vec!['S', 'S', 'S', 'M']
+            }
         );
         assert_eq!(signal_state.calls, if delete_first { 1 } else { 3 });
         assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
@@ -942,7 +1084,11 @@ fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io:
         .borrow_mut()
         .queue_counted_delivery(signal.token, first_revision, 7)?;
     assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
-    assert_eq!(host.live_counts().2, 0, "stale batch entered the ready queue");
+    assert_eq!(
+        host.live_counts().2,
+        0,
+        "stale batch entered the ready queue"
+    );
 
     host.core
         .borrow_mut()
@@ -951,8 +1097,14 @@ fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io:
         .borrow_mut()
         .queue_counted_delivery(signal.token, current_revision, 3)?;
     assert_eq!(host.core.borrow().event(signal.token)?.queued_calls, 5);
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!(record.calls, 5, "the second completed delivery batch was lost");
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        record.calls, 5,
+        "the second completed delivery batch was lost"
+    );
 
     let above_short = c_short::MAX as usize + 1;
     host.core
@@ -968,13 +1120,22 @@ fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io:
         .borrow_mut()
         .queue_counted_delivery(signal.token, current_revision, usize::MAX)
         .expect_err("queued delivery count overflow was accepted");
-    assert_eq!(overflow.raw_os_error(), Some(crate::platform::libc_bindings::EOVERFLOW));
+    assert_eq!(
+        overflow.raw_os_error(),
+        Some(crate::platform::libc_bindings::EOVERFLOW)
+    );
     host.disarm(&signal)?;
 
     host.activate(&signal, EV_SIGNAL, -1)?;
     host.activate(&signal, EV_READ, 3)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!(record.calls, 5, "negative manual calls were not clamped to zero");
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        record.calls, 5,
+        "negative manual calls were not clamped to zero"
+    );
     host.release(&mut signal);
     Ok(())
 }
@@ -997,15 +1158,18 @@ unsafe extern "C" fn turn_timer(_: c_int, _: c_short, argument: *mut c_void) {
     if state.calls == 1 {
         let host = unsafe { &*state.host };
         let owner = unsafe { &*state.owner };
-        host.arm(owner, Some(Duration::ZERO)).expect("zero rearm failed");
+        host.arm(owner, Some(Duration::ZERO))
+            .expect("zero rearm failed");
         // SAFETY: the trace pointer remains valid through same-turn one-shot dispatch.
-        unsafe { host.schedule_once(
-            -1,
-            EV_TIMEOUT,
-            Some(once_callback),
-            state.trace.cast(),
-            None,
-        ) }
+        unsafe {
+            host.schedule_once(
+                -1,
+                EV_TIMEOUT,
+                Some(once_callback),
+                state.trace.cast(),
+                None,
+            )
+        }
         .expect("immediate once failed");
     }
 }
@@ -1022,13 +1186,15 @@ fn immediate_once_runs_later_same_turn_while_zero_rearm_waits_next_turn() -> io:
         calls: 0,
     };
     // SAFETY: turn state and all referenced values outlive timer release.
-    unsafe { host.initialize(
-        &mut timer,
-        -1,
-        EV_TIMEOUT,
-        Some(turn_timer),
-        (&raw mut state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut timer,
+            -1,
+            EV_TIMEOUT,
+            Some(turn_timer),
+            (&raw mut state).cast(),
+        )
+    }?;
     state.owner = &raw const timer;
     host.arm(&timer, Some(Duration::ZERO))?;
     host.event_loop(WaitMode::NonBlock)?;
@@ -1076,13 +1242,14 @@ fn retained_same_fd_callback_zero_rearm_dispatches_timeout_next_turn() -> io::Re
         )?;
     }
     state.owner = &raw const read_owner;
-    let lease = host.retain_registration(
-        stream.as_raw_fd(),
-        [read_owner.token, write_owner.token],
-    )?;
+    let lease =
+        host.retain_registration(stream.as_raw_fd(), [read_owner.token, write_owner.token])?;
 
     host.activate(&read_owner, EV_READ, 1)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A']);
     assert_eq!(masks, [('A', EV_READ)]);
     assert_eq!(state.rearms, 1);
@@ -1091,11 +1258,17 @@ fn retained_same_fd_callback_zero_rearm_dispatches_timeout_next_turn() -> io::Re
         EV_READ | EV_TIMEOUT
     );
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A', 'A']);
     assert_eq!(masks, [('A', EV_READ), ('A', EV_TIMEOUT)]);
     assert_eq!(host.pending(&read_owner, EV_READ | EV_TIMEOUT), 0);
-    assert_eq!(host.registration_binding_count_for_test(stream.as_raw_fd()), 2);
+    assert_eq!(
+        host.registration_binding_count_for_test(stream.as_raw_fd()),
+        2
+    );
 
     drop(lease);
     host.release(&mut read_owner);
@@ -1130,7 +1303,11 @@ unsafe extern "C" fn recursive_loop(_: c_int, _: c_short, argument: *mut c_void)
 fn callbacks_may_self_free_and_recursive_loop_is_rejected() -> io::Result<()> {
     let host = EventHost::new()?;
     let mut owner = event::ZERO;
-    let mut state = SelfFreeState { host: &raw const host, owner: &raw mut owner, calls: 0 };
+    let mut state = SelfFreeState {
+        host: &raw const host,
+        owner: &raw mut owner,
+        calls: 0,
+    };
     // SAFETY: self-free state and owner remain valid through the callback that releases it.
     unsafe { host.initialize(&mut owner, -1, 0, Some(self_free), (&raw mut state).cast()) }?;
     host.activate(&owner, EV_TIMEOUT, 1)?;
@@ -1142,28 +1319,38 @@ fn callbacks_may_self_free_and_recursive_loop_is_rejected() -> io::Result<()> {
     let mut released_record = CallbackRecord::default();
     let mut released = event::ZERO;
     // SAFETY: callback storage outlives cancellation and no dispatch follows release.
-    unsafe { host.initialize(
-        &mut released,
-        -1,
-        0,
-        Some(record_callback),
-        (&raw mut released_record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut released,
+            -1,
+            0,
+            Some(record_callback),
+            (&raw mut released_record).cast(),
+        )
+    }?;
     host.activate(&released, EV_TIMEOUT, 1)?;
     host.release(&mut released);
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
-    assert_eq!(released_record.calls, 0, "released owner callback was delivered");
+    assert_eq!(
+        released_record.calls, 0,
+        "released owner callback was delivered"
+    );
 
     let mut recursive = event::ZERO;
-    let mut recursive_state = RecursiveState { host: &raw const host, rejected: false };
+    let mut recursive_state = RecursiveState {
+        host: &raw const host,
+        rejected: false,
+    };
     // SAFETY: recursive-loop state and host outlive synchronous dispatch.
-    unsafe { host.initialize(
-        &mut recursive,
-        -1,
-        0,
-        Some(recursive_loop),
-        (&raw mut recursive_state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut recursive,
+            -1,
+            0,
+            Some(recursive_loop),
+            (&raw mut recursive_state).cast(),
+        )
+    }?;
     host.activate(&recursive, EV_TIMEOUT, 1)?;
     host.event_loop(WaitMode::NonBlock)?;
     assert!(recursive_state.rejected);
@@ -1251,27 +1438,38 @@ fn nonpersistent_callback_distinguishes_backpressure_data_and_eof() -> io::Resul
         failed: false,
     };
     // SAFETY: the reader and callback state outlive every synchronous dispatch and release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ,
-        Some(read_in_callback),
-        (&raw mut state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ,
+            Some(read_in_callback),
+            (&raw mut state).cast(),
+        )
+    }?;
     state.owner = &raw const watched;
     host.arm(&watched, None)?;
     writer.write_all(b"A")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(state.outcomes, [CallbackIoOutcome::Ready(1)]);
     assert_eq!(state.bytes, b"A");
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(
         state.outcomes,
         [CallbackIoOutcome::Ready(1), CallbackIoOutcome::WouldBlock]
     );
-    assert!(!state.failed, "ordinary backpressure marked the peer failed");
+    assert!(
+        !state.failed,
+        "ordinary backpressure marked the peer failed"
+    );
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
 
     writer.write_all(b"B")?;
@@ -1289,7 +1487,10 @@ fn nonpersistent_callback_distinguishes_backpressure_data_and_eof() -> io::Resul
     assert_eq!(state.syscall_calls, 4);
     assert!(!state.failed);
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
-    assert_eq!(state.eof_calls, 1, "EOF callback was delivered more than once");
+    assert_eq!(
+        state.eof_calls, 1,
+        "EOF callback was delivered more than once"
+    );
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts().1, 0);
     host.release(&mut watched);
@@ -1334,8 +1535,7 @@ fn pty_tail_precedes_eio_child() -> io::Result<()> {
     use std::os::fd::FromRawFd;
 
     use crate::platform::libc_bindings::{
-        _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid,
-        write,
+        _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid, write,
     };
 
     if std::env::var_os("SOMA_WP5_PTY_EIO_CHILD").is_none() {
@@ -1422,16 +1622,21 @@ fn wait_batch_recollects_bytes_written_between_pre_poll_and_yield() -> io::Resul
     let mut record = CallbackRecord::default();
     let mut watched = event::ZERO;
     // SAFETY: the nonblocking reader and callback record outlive explicit release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&watched, None)?;
     host.set_before_yield_for_test(move || writer.write_all(b"late").expect("late write failed"));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.calls, 1);
     host.release(&mut watched);
     Ok(())
@@ -1504,13 +1709,27 @@ fn wait_batch_advances_cold_fd_while_hot_fd_remains_ready() -> io::Result<()> {
     host.arm(&cold_owner, None)?;
 
     hot_writer.write_all(b"AAA")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!((hot.calls, hot.bytes.as_slice(), cold.calls), (1, b"A".as_slice(), 0));
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        (hot.calls, hot.bytes.as_slice(), cold.calls),
+        (1, b"A".as_slice(), 0)
+    );
 
     cold_writer.write_all(b"B")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
     assert_eq!(
-        (hot.calls, hot.bytes.as_slice(), cold.calls, cold.bytes.as_slice()),
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        (
+            hot.calls,
+            hot.bytes.as_slice(),
+            cold.calls,
+            cold.bytes.as_slice()
+        ),
         (2, b"AA".as_slice(), 1, b"B".as_slice()),
         "the cold FD did not advance on the next loop while the hot FD retained backlog"
     );
@@ -1526,24 +1745,32 @@ fn disarm_keeps_initialization_and_failures_roll_back() -> io::Result<()> {
     let (reader, _writer) = socketpair()?;
     let mut watched = event::ZERO;
     // SAFETY: the nonblocking reader outlives every arm and explicit release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&watched, None)?;
     host.fail_next_capacity_for_test();
     let error = host
         .arm(&watched, Some(Duration::from_secs(1)))
         .expect_err("capacity injection did not fail");
-    assert_eq!(error.raw_os_error(), Some(crate::platform::libc_bindings::ENOMEM));
+    assert_eq!(
+        error.raw_os_error(),
+        Some(crate::platform::libc_bindings::ENOMEM)
+    );
     assert_eq!(host.pending(&watched, EV_READ), EV_READ);
     assert_eq!(host.pending(&watched, EV_TIMEOUT), 0);
 
     host.exhaust_revision_for_test(&watched);
-    assert!(host.arm(&watched, None).is_err(), "revision overflow was accepted");
+    assert!(
+        host.arm(&watched, None).is_err(),
+        "revision overflow was accepted"
+    );
     assert_eq!(host.pending(&watched, EV_READ), EV_READ);
     host.disarm(&watched)?;
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), 0);
@@ -1553,13 +1780,15 @@ fn disarm_keeps_initialization_and_failures_roll_back() -> io::Result<()> {
 
     let mut disarmed = event::ZERO;
     // SAFETY: the nonblocking reader outlives disarm and explicit release.
-    unsafe { host.initialize(
-        &mut disarmed,
-        reader.as_raw_fd(),
-        EV_READ,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut disarmed,
+            reader.as_raw_fd(),
+            EV_READ,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&disarmed, None)?;
     host.disarm(&disarmed)?;
     assert!(host.initialized(&disarmed));
@@ -1587,14 +1816,18 @@ fn fd_registration_error_is_exact_and_does_not_commit_pending_state() -> io::Res
     let directory = std::fs::File::open(".")?;
     let mut watched = event::ZERO;
     // SAFETY: the directory remains open through the rejected arm and explicit release.
-    unsafe { host.initialize(
-        &mut watched,
-        directory.as_raw_fd(),
-        EV_READ,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
-    let error = host.arm(&watched, None).expect_err("directory registered with epoll");
+    unsafe {
+        host.initialize(
+            &mut watched,
+            directory.as_raw_fd(),
+            EV_READ,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
+    let error = host
+        .arm(&watched, None)
+        .expect_err("directory registered with epoll");
     assert_eq!(error.raw_os_error(), Some(1));
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts(), (1, 0, 0));
@@ -1608,13 +1841,15 @@ fn blocking_mode_uses_the_concentrated_timer_wait() -> io::Result<()> {
     let mut record = CallbackRecord::default();
     let mut timer = event::ZERO;
     // SAFETY: the callback record outlives timer dispatch and explicit release.
-    unsafe { host.initialize(
-        &mut timer,
-        -1,
-        EV_TIMEOUT,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut timer,
+            -1,
+            EV_TIMEOUT,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&timer, Some(Duration::from_secs(1)))?;
     assert_eq!(host.event_loop(WaitMode::Block)?, LoopOutcome::Dispatched);
     assert_eq!(record.calls, 1);
@@ -1637,14 +1872,8 @@ unsafe extern "C" fn reset_event(_: c_int, _: c_short, argument: *mut c_void) {
     let owner = unsafe { &mut *state.owner };
     host.disarm(owner).expect("callback delete failed");
     // SAFETY: the replacement callback record remains valid through the next dispatch.
-    unsafe { host.initialize(
-        owner,
-        -1,
-        0,
-        Some(record_callback),
-        state.next.cast(),
-    ) }
-    .expect("callback set failed");
+    unsafe { host.initialize(owner, -1, 0, Some(record_callback), state.next.cast()) }
+        .expect("callback set failed");
     host.arm(owner, None).expect("callback add failed");
 }
 
@@ -1660,13 +1889,15 @@ fn callback_can_delete_set_and_add_same_event() -> io::Result<()> {
         calls: 0,
     };
     // SAFETY: reset state and replacement record outlive both synchronous dispatches.
-    unsafe { host.initialize(
-        &mut watched,
-        -1,
-        0,
-        Some(reset_event),
-        (&raw mut reset).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            -1,
+            0,
+            Some(reset_event),
+            (&raw mut reset).cast(),
+        )
+    }?;
     let token = watched.token;
     host.activate(&watched, EV_TIMEOUT, 1)?;
     host.event_loop(WaitMode::NonBlock)?;
@@ -1721,43 +1952,61 @@ fn exact_fd_reuse_child() -> io::Result<()> {
     let mut old_record = CallbackRecord::default();
     let mut old_event = event::ZERO;
     // SAFETY: old reader and callback record outlive gateway and explicit release.
-    unsafe { host.initialize(
-        &mut old_event,
-        reused_fd,
-        EV_READ | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut old_record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut old_event,
+            reused_fd,
+            EV_READ | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut old_record).cast(),
+        )
+    }?;
     host.arm(&old_event, None)?;
     old_writer.write_all(b"stale")?;
     host.before_fd_change(reused_fd)?;
-    assert_ne!(unsafe { fcntl(reused_fd, F_GETFL) }, -1, "host closed borrowed FD");
+    assert_ne!(
+        unsafe { fcntl(reused_fd, F_GETFL) },
+        -1,
+        "host closed borrowed FD"
+    );
     drop(old_reader);
     drop(old_writer);
 
     let (new_reader, mut new_writer) = socketpair()?;
     let duplicated = new_reader.as_raw_fd() != reused_fd;
     if duplicated {
-        assert_eq!(unsafe { dup2(new_reader.as_raw_fd(), reused_fd) }, reused_fd);
+        assert_eq!(
+            unsafe { dup2(new_reader.as_raw_fd(), reused_fd) },
+            reused_fd
+        );
     }
     let mut new_record = CallbackRecord::default();
     let mut new_event = event::ZERO;
     // SAFETY: reused descriptor and callback record remain valid through dispatch and gateway.
-    unsafe { host.initialize(
-        &mut new_event,
-        reused_fd,
-        EV_READ,
-        Some(record_callback),
-        (&raw mut new_record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut new_event,
+            reused_fd,
+            EV_READ,
+            Some(record_callback),
+            (&raw mut new_record).cast(),
+        )
+    }?;
     host.arm(&new_event, None)?;
     new_writer.write_all(b"fresh")?;
     host.event_loop(WaitMode::NonBlock)?;
-    assert_eq!(old_record.calls, 0, "stale owner received reused FD readiness");
+    assert_eq!(
+        old_record.calls, 0,
+        "stale owner received reused FD readiness"
+    );
     assert_eq!(new_record.calls, 1);
 
     host.before_fd_change(reused_fd)?;
-    assert_ne!(unsafe { fcntl(reused_fd, F_GETFL) }, -1, "unregister closed reused FD");
+    assert_ne!(
+        unsafe { fcntl(reused_fd, F_GETFL) },
+        -1,
+        "unregister closed reused FD"
+    );
     host.release(&mut old_event);
     host.release(&mut new_event);
     if duplicated {
@@ -1787,17 +2036,14 @@ fn expired_timers_dispatch_by_deadline_not_slot_order() -> io::Result<()> {
     unsafe { initialize_ordered(&host, &mut later, -1, EV_TIMEOUT, &mut later_callback) }?;
     host.arm(&later, Some(Duration::from_secs(20)))?;
     // SAFETY: callback state outlives timer dispatch and explicit release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut earlier,
-        -1,
-        EV_TIMEOUT,
-        &mut earlier_callback,
-    ) }?;
+    unsafe { initialize_ordered(&host, &mut earlier, -1, EV_TIMEOUT, &mut earlier_callback) }?;
     host.arm(&earlier, Some(Duration::from_secs(10)))?;
 
     host.advance_for_test(Duration::from_secs(20));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['E', 'L']);
     assert_eq!(masks, [('E', EV_TIMEOUT), ('L', EV_TIMEOUT)]);
 
@@ -1813,17 +2059,22 @@ fn readable_fd_with_expired_timeout_dispatches_timeout_only() -> io::Result<()> 
     let mut record = CallbackRecord::default();
     let mut watched = event::ZERO;
     // SAFETY: the reader and callback record outlive dispatch and explicit release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&watched, Some(Duration::ZERO))?;
     writer.write_all(b"ready")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.calls, 1);
     assert_eq!(record.masks, [EV_TIMEOUT]);
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), 0);
@@ -1838,13 +2089,15 @@ fn persistent_zero_interval_timer_is_not_rescheduled() -> io::Result<()> {
     let mut record = CallbackRecord::default();
     let mut timer = event::ZERO;
     // SAFETY: the callback record outlives both loop turns and explicit release.
-    unsafe { host.initialize(
-        &mut timer,
-        -1,
-        EV_PERSIST,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut timer,
+            -1,
+            EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&timer, Some(Duration::ZERO))?;
 
     let first_outcome = host.event_loop(WaitMode::NonBlock)?;
@@ -1862,14 +2115,7 @@ fn persistent_zero_interval_timer_is_not_rescheduled() -> io::Result<()> {
             second_calls,
             second_pending,
         ),
-        (
-            LoopOutcome::Dispatched,
-            1,
-            0,
-            LoopOutcome::Idle,
-            1,
-            0,
-        )
+        (LoopOutcome::Dispatched, 1, 0, LoopOutcome::Idle, 1, 0,)
     );
     assert_eq!(record.masks, [EV_TIMEOUT]);
 
@@ -1896,13 +2142,15 @@ fn timeout_rearm_cancels_entire_mixed_activation() -> io::Result<()> {
         masks: &raw mut masks,
     };
     // SAFETY: callback state and reader outlive queued cancellation and release.
-    unsafe { initialize_ordered(
-        &host,
-        &mut primary,
-        reader.as_raw_fd(),
-        EV_READ,
-        &mut primary_callback,
-    ) }?;
+    unsafe {
+        initialize_ordered(
+            &host,
+            &mut primary,
+            reader.as_raw_fd(),
+            EV_READ,
+            &mut primary_callback,
+        )
+    }?;
     // SAFETY: marker callback state outlives dispatch and release.
     unsafe { initialize_ordered(&host, &mut marker, -1, 0, &mut marker_callback) }?;
     host.activate(&primary, EV_READ | EV_TIMEOUT, 1)?;
@@ -1913,7 +2161,12 @@ fn timeout_rearm_cancels_entire_mixed_activation() -> io::Result<()> {
     host.event_loop(WaitMode::NonBlock)?;
     let pending_after = host.pending(&primary, EV_READ | EV_TIMEOUT);
     assert_eq!(
-        (pending_before, trace.as_slice(), masks.as_slice(), pending_after),
+        (
+            pending_before,
+            trace.as_slice(),
+            masks.as_slice(),
+            pending_after
+        ),
         (
             EV_TIMEOUT,
             ['M'].as_slice(),
@@ -1933,11 +2186,7 @@ struct PendingInsideSignalState {
     observations: Vec<(c_short, c_short, c_short)>,
 }
 
-unsafe extern "C" fn pending_inside_signal(
-    _: c_int,
-    mask: c_short,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn pending_inside_signal(_: c_int, mask: c_short, argument: *mut c_void) {
     let state = unsafe { &mut *argument.cast::<PendingInsideSignalState>() };
     let host = unsafe { &*state.host };
     let owner = unsafe { &*state.owner };
@@ -1958,13 +2207,15 @@ fn signal_callback_pending_excludes_inflight_only_bits() -> io::Result<()> {
         observations: Vec::new(),
     };
     // SAFETY: counted callback state and referenced owner outlive explicit release.
-    unsafe { host.initialize(
-        &mut signal,
-        10,
-        EV_SIGNAL | EV_PERSIST,
-        Some(pending_inside_signal),
-        (&raw mut state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut signal,
+            10,
+            EV_SIGNAL | EV_PERSIST,
+            Some(pending_inside_signal),
+            (&raw mut state).cast(),
+        )
+    }?;
     state.owner = &raw const signal;
     host.arm(&signal, None)?;
     host.activate(&signal, EV_SIGNAL | EV_READ, 2)?;
@@ -1991,22 +2242,33 @@ fn fd_change_does_not_cancel_same_numbered_signal() -> io::Result<()> {
     let mut record = CallbackRecord::default();
     let mut signal = event::ZERO;
     // SAFETY: signal callback record remains valid through counted dispatch and release.
-    unsafe { host.initialize(
-        &mut signal,
-        signum,
-        EV_SIGNAL | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut signal,
+            signum,
+            EV_SIGNAL | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&signal, None)?;
     host.activate(&signal, EV_SIGNAL, 2)?;
-    assert_eq!(host.live_counts().1, 0, "signal created an I/O registration");
+    assert_eq!(
+        host.live_counts().1,
+        0,
+        "signal created an I/O registration"
+    );
 
     host.before_fd_change(signum)?;
     let pending_after_gateway = host.pending(&signal, EV_SIGNAL);
     let loop_outcome = host.event_loop(WaitMode::NonBlock)?;
     assert_eq!(
-        (pending_after_gateway, loop_outcome, record.calls, record.masks),
+        (
+            pending_after_gateway,
+            loop_outcome,
+            record.calls,
+            record.masks
+        ),
         (
             EV_SIGNAL,
             LoopOutcome::Dispatched,
@@ -2027,20 +2289,25 @@ fn persistent_interval_metadata_survives_disarm_and_null_rearm() -> io::Result<(
     let mut record = CallbackRecord::default();
     let mut watched = event::ZERO;
     // SAFETY: the reader and callback record outlive disarm, dispatch, and release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&watched, Some(Duration::from_secs(30)))?;
     host.disarm(&watched)?;
     host.arm(&watched, None)?;
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), EV_READ);
 
     writer.write_all(b"interval")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.masks, [EV_READ]);
     assert_eq!(
         host.pending(&watched, EV_READ | EV_TIMEOUT),
@@ -2058,11 +2325,7 @@ struct PersistentPendingState {
     observations: Vec<(c_short, c_short)>,
 }
 
-unsafe extern "C" fn record_persistent_pending(
-    _: c_int,
-    mask: c_short,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn record_persistent_pending(_: c_int, mask: c_short, argument: *mut c_void) {
     let state = unsafe { &mut *argument.cast::<PersistentPendingState>() };
     let host = unsafe { &*state.host };
     let owner = unsafe { &*state.owner };
@@ -2101,15 +2364,24 @@ fn disarmed_persistent_manual_activation_recreates_fd_and_interval() -> io::Resu
     host.advance_for_test(Duration::from_secs(5));
     host.activate(&watched, EV_READ, 1)?;
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), EV_READ);
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(state.observations, [(EV_READ, EV_READ | EV_TIMEOUT)]);
-    assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), EV_READ | EV_TIMEOUT);
+    assert_eq!(
+        host.pending(&watched, EV_READ | EV_TIMEOUT),
+        EV_READ | EV_TIMEOUT
+    );
     assert_eq!(host.live_counts(), (1, 1, 0));
 
     host.advance_for_test(Duration::from_secs(29));
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
     host.advance_for_test(Duration::from_secs(1));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(
         state.observations,
         [
@@ -2166,16 +2438,33 @@ fn disarmed_persistent_manual_activation_joins_shared_fd_at_head() -> io::Result
     assert_eq!(host.live_counts().1, 1, "keeper registration disappeared");
 
     host.activate(&watched, EV_READ, 1)?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(trace, ['A']);
-    assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), EV_READ | EV_TIMEOUT);
-    assert_eq!(host.live_counts().1, 1, "same FD gained a second registration");
+    assert_eq!(
+        host.pending(&watched, EV_READ | EV_TIMEOUT),
+        EV_READ | EV_TIMEOUT
+    );
+    assert_eq!(
+        host.live_counts().1,
+        1,
+        "same FD gained a second registration"
+    );
 
     trace.clear();
     masks.clear();
     writer.write_all(b"shared")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!(trace, ['A', 'B'], "restored subscriber was not inserted at head");
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        trace,
+        ['A', 'B'],
+        "restored subscriber was not inserted at head"
+    );
     assert_eq!(masks, [('A', EV_READ), ('B', EV_READ)]);
 
     host.release(&mut watched);
@@ -2203,11 +2492,7 @@ struct AutoRearmFailureState {
     callback_errno: Option<c_int>,
 }
 
-unsafe extern "C" fn record_auto_rearm_failure(
-    _: c_int,
-    mask: c_short,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn record_auto_rearm_failure(_: c_int, mask: c_short, argument: *mut c_void) {
     let state = unsafe { &mut *argument.cast::<AutoRearmFailureState>() };
     let callback_errno = unsafe { *crate::platform::libc_bindings::__errno_location() };
     let host = unsafe { &*state.host };
@@ -2274,7 +2559,10 @@ fn assert_auto_rearm_failure_errno(
     host.fail_next_capacity_for_test();
     unsafe { *crate::platform::libc_bindings::__errno_location() = 0 };
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     let first_loop_errno = unsafe { *crate::platform::libc_bindings::__errno_location() };
     assert_eq!(state.observations, [(EV_READ, 0, ENOMEM)]);
     assert_eq!(first_loop_errno, expected_loop_errno);
@@ -2289,7 +2577,11 @@ fn assert_auto_rearm_failure_errno(
     );
     assert_eq!(
         host.live_counts(),
-        if shared_registration { (2, 1, 0) } else { (1, 0, 0) }
+        if shared_registration {
+            (2, 1, 0)
+        } else {
+            (1, 0, 0)
+        }
     );
 
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
@@ -2328,17 +2620,22 @@ fn zero_persistent_io_timeout_leaves_no_pending_source() -> io::Result<()> {
     let mut record = CallbackRecord::default();
     let mut watched = event::ZERO;
     // SAFETY: the reader and callback record outlive timeout dispatch and release.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
     host.arm(&watched, Some(Duration::ZERO))?;
     writer.write_all(b"ready")?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.masks, [EV_TIMEOUT]);
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), 0);
     assert_eq!(host.live_counts().1, 0);
@@ -2378,19 +2675,24 @@ fn inflight_signal_timeout_rearm_preserves_mask_and_remaining_calls() -> io::Res
         masks: Vec::new(),
     };
     // SAFETY: counted callback state and referenced owner outlive all three invocations.
-    unsafe { host.initialize(
-        &mut signal,
-        10,
-        EV_SIGNAL | EV_PERSIST,
-        Some(rearm_timeout_during_counted_signal),
-        (&raw mut state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut signal,
+            10,
+            EV_SIGNAL | EV_PERSIST,
+            Some(rearm_timeout_during_counted_signal),
+            (&raw mut state).cast(),
+        )
+    }?;
     state.owner = &raw const signal;
     host.arm(&signal, None)?;
     let delivered_mask = EV_SIGNAL | EV_READ | EV_TIMEOUT;
     host.activate(&signal, delivered_mask, 3)?;
 
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(state.masks, [delivered_mask; 3]);
     assert_eq!(
         host.pending(&signal, EV_SIGNAL | EV_TIMEOUT),
@@ -2410,27 +2712,32 @@ fn first_fd_subscriber_capacity_failure_rolls_back_and_keeps_fd_open() -> io::Re
     let fd = reader.as_raw_fd();
     let mut watched = event::ZERO;
     // SAFETY: the borrowed reader stays open through failed/successful arm and release.
-    unsafe { host.initialize(
-        &mut watched,
-        fd,
-        EV_READ,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe { host.initialize(&mut watched, fd, EV_READ, None, std::ptr::null_mut()) }?;
     host.fail_next_capacity_for_test();
 
     let error = host
         .arm(&watched, None)
         .expect_err("first subscriber capacity failure was not injected");
-    assert_eq!(error.raw_os_error(), Some(crate::platform::libc_bindings::ENOMEM));
+    assert_eq!(
+        error.raw_os_error(),
+        Some(crate::platform::libc_bindings::ENOMEM)
+    );
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts(), (1, 0, 0));
-    assert_ne!(unsafe { fcntl(fd, F_GETFL) }, -1, "failed arm closed borrowed FD");
+    assert_ne!(
+        unsafe { fcntl(fd, F_GETFL) },
+        -1,
+        "failed arm closed borrowed FD"
+    );
 
     host.arm(&watched, None)?;
     assert_eq!(host.live_counts(), (1, 1, 0));
     host.release(&mut watched);
-    assert_ne!(unsafe { fcntl(fd, F_GETFL) }, -1, "release closed borrowed FD");
+    assert_ne!(
+        unsafe { fcntl(fd, F_GETFL) },
+        -1,
+        "release closed borrowed FD"
+    );
     Ok(())
 }
 
@@ -2443,22 +2750,26 @@ fn fd_gateway_at_max_revision_cleans_io_but_preserves_same_numbered_signal() -> 
     let mut signal_record = CallbackRecord::default();
     let mut signal = event::ZERO;
     // SAFETY: the reader remains open through the FD gateway; no callback is installed.
-    unsafe { host.initialize(
-        &mut io_event,
-        fd,
-        EV_READ | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut io_event,
+            fd,
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&io_event, Some(Duration::from_secs(60)))?;
     // SAFETY: signal callback storage outlives counted dispatch and release.
-    unsafe { host.initialize(
-        &mut signal,
-        fd,
-        EV_SIGNAL | EV_PERSIST,
-        Some(record_callback),
-        (&raw mut signal_record).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut signal,
+            fd,
+            EV_SIGNAL | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut signal_record).cast(),
+        )
+    }?;
     host.arm(&signal, None)?;
     host.activate(&signal, EV_SIGNAL, 2)?;
     host.exhaust_revision_for_test(&io_event);
@@ -2467,7 +2778,10 @@ fn fd_gateway_at_max_revision_cleans_io_but_preserves_same_numbered_signal() -> 
     assert_eq!(host.pending(&io_event, EV_READ | EV_TIMEOUT), 0);
     assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
     assert_eq!(host.live_counts().1, 0);
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(signal_record.calls, 2);
 
     host.release(&mut io_event);
@@ -2485,11 +2799,7 @@ struct CallbackFdReuseState {
     calls: usize,
 }
 
-unsafe extern "C" fn gateway_and_reuse_fd_in_callback(
-    _: c_int,
-    _: c_short,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn gateway_and_reuse_fd_in_callback(_: c_int, _: c_short, argument: *mut c_void) {
     use crate::platform::libc_bindings::dup2;
 
     let state = unsafe { &mut *argument.cast::<CallbackFdReuseState>() };
@@ -2506,13 +2816,15 @@ unsafe extern "C" fn gateway_and_reuse_fd_in_callback(
     host.release(old_event);
     let new_event = unsafe { &mut *state.new_event };
     // SAFETY: replacement descriptor and callback record outlive the new dispatch.
-    unsafe { host.initialize(
-        new_event,
-        state.reused_fd,
-        EV_READ,
-        Some(record_callback),
-        state.new_record.cast(),
-    ) }
+    unsafe {
+        host.initialize(
+            new_event,
+            state.reused_fd,
+            EV_READ,
+            Some(record_callback),
+            state.new_record.cast(),
+        )
+    }
     .expect("callback replacement initialize failed");
     host.arm(new_event, None)
         .expect("callback replacement arm failed");
@@ -2569,22 +2881,30 @@ fn callback_exact_fd_reuse_child() -> io::Result<()> {
         calls: 0,
     };
     // SAFETY: callback state and old descriptor remain valid until the callback gateways them.
-    unsafe { host.initialize(
-        &mut old_event,
-        reused_fd,
-        EV_READ,
-        Some(gateway_and_reuse_fd_in_callback),
-        (&raw mut state).cast(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut old_event,
+            reused_fd,
+            EV_READ,
+            Some(gateway_and_reuse_fd_in_callback),
+            (&raw mut state).cast(),
+        )
+    }?;
     host.arm(&old_event, None)?;
     old_writer.write_all(b"old")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(state.calls, 1);
     assert_eq!(host.live_counts(), (1, 1, 0));
     assert_ne!(unsafe { fcntl(reused_fd, F_GETFL) }, -1);
 
     replacement_writer.write_all(b"new")?;
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(new_record.calls, 1);
     assert_eq!(new_record.masks, [EV_READ]);
 
@@ -2601,31 +2921,29 @@ fn blocking_signal_without_explicit_role_installation_is_rejected() -> io::Resul
     let mut watched = event::ZERO;
     let mut timer = event::ZERO;
     // SAFETY: logical signal has no callback; its subscription ends at release.
-    unsafe { host.initialize(
-        &mut signal,
-        10,
-        EV_SIGNAL | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut signal,
+            10,
+            EV_SIGNAL | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&signal, None)?;
     // SAFETY: the reader remains open through explicit release; no callback is installed.
-    unsafe { host.initialize(
-        &mut watched,
-        reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut watched,
+            reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&watched, None)?;
     // SAFETY: no callback or descriptor is attached to this bounded timer.
-    unsafe { host.initialize(
-        &mut timer,
-        -1,
-        EV_TIMEOUT,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe { host.initialize(&mut timer, -1, EV_TIMEOUT, None, std::ptr::null_mut()) }?;
     host.arm(&timer, Some(Duration::from_secs(60)))?;
 
     let error = host
@@ -2653,23 +2971,27 @@ fn release_and_shutdown_clear_host_state_without_closing_borrowed_fds() -> io::R
     let mut first = event::ZERO;
     let mut second = event::ZERO;
     // SAFETY: the first reader remains open through release and host shutdown.
-    unsafe { host.initialize(
-        &mut first,
-        first_reader.as_raw_fd(),
-        EV_READ,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut first,
+            first_reader.as_raw_fd(),
+            EV_READ,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&first, None)?;
     host.activate(&first, EV_READ, 1)?;
     // SAFETY: the second reader remains open through host shutdown.
-    unsafe { host.initialize(
-        &mut second,
-        second_reader.as_raw_fd(),
-        EV_READ | EV_PERSIST,
-        None,
-        std::ptr::null_mut(),
-    ) }?;
+    unsafe {
+        host.initialize(
+            &mut second,
+            second_reader.as_raw_fd(),
+            EV_READ | EV_PERSIST,
+            None,
+            std::ptr::null_mut(),
+        )
+    }?;
     host.arm(&second, Some(Duration::from_secs(60)))?;
     assert_eq!(host.live_counts(), (2, 2, 1));
 
@@ -2690,20 +3012,25 @@ fn event_initialization_reserves_normal_queue_and_scan_capacity() -> io::Result<
     let mut timers = [event::ZERO, event::ZERO];
     for (owner, record) in timers.iter_mut().zip(records.iter_mut()) {
         // SAFETY: each callback record outlives timer dispatch and host shutdown.
-        unsafe { host.initialize(
-            owner,
-            -1,
-            EV_TIMEOUT,
-            Some(record_callback),
-            (record as *mut CallbackRecord).cast(),
-        ) }?;
+        unsafe {
+            host.initialize(
+                owner,
+                -1,
+                EV_TIMEOUT,
+                Some(record_callback),
+                (record as *mut CallbackRecord).cast(),
+            )
+        }?;
         host.arm(owner, Some(Duration::from_secs(1)))?;
     }
     let capacities = host.queue_capacities_for_test();
     assert!(capacities.0 >= 2 && capacities.1 >= 2 && capacities.2 >= 2);
 
     host.advance_for_test(Duration::from_secs(1));
-    assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(host.queue_capacities_for_test(), capacities);
     assert_eq!(records[0].calls + records[1].calls, 2);
 

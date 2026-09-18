@@ -11,7 +11,7 @@ use signal_hook_registry::{SigId, register, unregister};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::platform::libc_bindings::{
-    SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
+    SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
 };
 
 static CLAIMED_SIGNALS: AtomicU64 = AtomicU64::new(0);
@@ -146,7 +146,9 @@ impl SignalReceiver {
     }
 
     pub(super) fn take_deliveries(&self) -> DeliveryCount {
-        self.state.as_ref().map_or_else(DeliveryCount::default, |state| state.take())
+        self.state
+            .as_ref()
+            .map_or_else(DeliveryCount::default, |state| state.take())
     }
 
     /// Removes only this component's counter. Tokio's process-wide handler and
@@ -173,7 +175,11 @@ impl SignalReceiver {
 
     #[cfg(test)]
     fn state_weak_for_test(&self) -> std::sync::Weak<DeliveryState> {
-        Arc::downgrade(self.state.as_ref().expect("SIGCHLD has no delivery counter"))
+        Arc::downgrade(
+            self.state
+                .as_ref()
+                .expect("SIGCHLD has no delivery counter"),
+        )
     }
 }
 

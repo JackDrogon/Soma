@@ -32,9 +32,7 @@ fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
         "unsafe extern \"C\" fn spawn_editor_free",
     );
 
-    assert!(SPAWN.contains(
-        "use crate::process::pane::{pane_child_exec, PaneSpawnData};"
-    ));
+    assert!(SPAWN.contains("use crate::process::pane::{pane_child_exec, PaneSpawnData};"));
     assert_order(
         pane,
         &[
@@ -128,11 +126,7 @@ fn pane_post_fork_branch_is_only_the_private_trampoline() {
 fn pane_trampoline_is_pod_only_and_keeps_the_fixed_child_order() {
     let helper_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/pane.rs");
     let helper = fs::read_to_string(helper_path).expect("missing private pane spawn helper");
-    let trampoline = section(
-        &helper,
-        "pub(crate) unsafe fn pane_child_exec",
-        "\n}",
-    );
+    let trampoline = section(&helper, "pub(crate) unsafe fn pane_child_exec", "\n}");
 
     assert!(helper.contains("#![deny(unused_must_use)]"));
     assert!(helper.contains("#[derive(Clone, Copy)]"));

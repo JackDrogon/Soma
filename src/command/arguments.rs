@@ -1,28 +1,24 @@
-use crate::platform::libc_bindings::{__ctype_b_loc, free, strchr, strcspn, strlcat, strlen, strtonum};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd::{cmd, cmd_entry, cmds};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-use std::collections::BTreeMap;
-use std::ops::Bound;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{
-    cmd, cmd_entry, cmds,
-};
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window_pane, winlink};
+use crate::platform::libc_bindings::{
+    __ctype_b_loc, free, strchr, strcspn, strlcat, strlen, strtonum,
+};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrecallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -58,21 +54,15 @@ unsafe extern "C" {
     );
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_get_source(
-        _: *mut cmd,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut u_int,
-    );
+    unsafe fn cmd_get_source(_: *mut cmd, _: *mut *const ::core::ffi::c_char, _: *mut u_int);
     unsafe fn cmd_list_copy(
         _: *const cmd_list,
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut cmd_list;
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_print(
-        _: *const cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
+    -> *mut ::core::ffi::c_char;
     unsafe fn cmd_list_first(_: *mut cmd_list) -> *mut cmd;
     unsafe fn cmd_template_replace(
         _: *const ::core::ffi::c_char,
@@ -96,9 +86,7 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::{
-    size_t,
-    timeval, u_char, u_int, u_short,
-    CTypeMask as C2Rust_Unnamed,
+    CTypeMask as C2Rust_Unnamed, size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,20 +224,6 @@ pub struct cmd_parse_input {
     pub fs: cmd_find_state,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct visible_ranges {
@@ -342,8 +316,6 @@ pub struct utf8_data {
     pub size: u_char,
     pub width: u_char,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -483,9 +455,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -496,35 +467,10 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 pub type key_code = ::core::ffi::c_ulonglong;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -573,17 +519,6 @@ pub struct window_panes {
     pub tqh_last: *mut *mut window_pane,
 }
 
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct client_files {
@@ -625,12 +560,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -638,9 +571,8 @@ pub type overlay_key_cb = Option<
         *mut key_event,
     ) -> ::core::ffi::c_int,
 >;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -821,11 +753,7 @@ impl args_parse_type {
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
 pub type args_parse_cb = Option<
-    unsafe extern "C" fn(
-        *mut args,
-        u_int,
-        *mut *mut ::core::ffi::c_char,
-    ) -> args_parse_type,
+    unsafe extern "C" fn(*mut args, u_int, *mut *mut ::core::ffi::c_char) -> args_parse_type,
 >;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -889,9 +817,7 @@ unsafe extern "C" fn args_tree_RB_INSERT(
     mut head: *mut args_tree,
     mut elm: *mut args_entry,
 ) -> *mut args_entry {
-    let tree = (*(&raw mut ARGS_TREES))
-        .entry(head as usize)
-        .or_default();
+    let tree = (*(&raw mut ARGS_TREES)).entry(head as usize).or_default();
     match tree.entry((*elm).flag) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
@@ -929,10 +855,7 @@ unsafe extern "C" fn args_tree_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn args_find(
-    mut args: *mut args,
-    mut flag: u_char,
-) -> *mut args_entry {
+unsafe extern "C" fn args_find(mut args: *mut args, mut flag: u_char) -> *mut args_entry {
     let mut entry: args_entry = args_entry {
         flag: 0,
         values: args_values {
@@ -951,10 +874,7 @@ unsafe extern "C" fn args_find(
     entry.flag = flag;
     return args_tree_RB_FIND(&raw mut (*args).tree, &raw mut entry);
 }
-unsafe extern "C" fn args_copy_value(
-    mut to: *mut args_value,
-    mut from: *mut args_value,
-) {
+unsafe extern "C" fn args_copy_value(mut to: *mut args_value, mut from: *mut args_value) {
     (*to).r#type = (*from).r#type;
     match (*from).r#type {
         args_type::ARGS_COMMANDS => {
@@ -967,9 +887,7 @@ unsafe extern "C" fn args_copy_value(
         args_type::ARGS_NONE | _ => {}
     };
 }
-unsafe extern "C" fn args_type_to_string(
-    mut r#type: args_type,
-) -> *const ::core::ffi::c_char {
+unsafe extern "C" fn args_type_to_string(mut r#type: args_type) -> *const ::core::ffi::c_char {
     match r#type {
         args_type::ARGS_NONE => return b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
         args_type::ARGS_STRING => {
@@ -1021,9 +939,7 @@ unsafe extern "C" fn args_parse_flag_argument(
     let mut argument: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut new: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut r#as: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut r#as: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     new = xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
     if *string as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         (*new).r#type = args_type::ARGS_STRING;
@@ -1036,8 +952,7 @@ unsafe extern "C" fn args_parse_flag_argument(
             if (*argument).r#type.0 != args_type::ARGS_STRING.0 {
                 xasprintf(
                     cause,
-                    b"-%c argument must be a string\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"-%c argument must be a string\0".as_ptr() as *const ::core::ffi::c_char,
                     flag,
                 );
                 args_free_value(new);
@@ -1072,14 +987,13 @@ unsafe extern "C" fn args_parse_flag_argument(
         if optional_argument != 0 && (*argument).r#type.0 == args_type::ARGS_STRING.0 {
             r#as = (*argument).c2rust_unnamed.string;
             if *r#as.offset(0isize) as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-                && (*r#as.offset(1isize) as ::core::ffi::c_int
-                    == '-' as ::core::ffi::c_int
+                && (*r#as.offset(1isize) as ::core::ffi::c_int == '-' as ::core::ffi::c_int
                     || *(*__ctype_b_loc())
-                        .offset(
-                            *r#as.offset(1isize) as u_char as ::core::ffi::c_int as isize,
-                        ) as ::core::ffi::c_int
-                        & C2Rust_Unnamed::_ISalpha.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ushort as ::core::ffi::c_int != 0)
+                        .offset(*r#as.offset(1isize) as u_char as ::core::ffi::c_int as isize)
+                        as ::core::ffi::c_int
+                        & C2Rust_Unnamed::_ISalpha.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
+                            as ::core::ffi::c_int
+                        != 0)
             {
                 args_free_value(new);
                 free(new as *mut ::core::ffi::c_void);
@@ -1120,12 +1034,8 @@ unsafe extern "C" fn args_parse_flags(
 ) -> ::core::ffi::c_int {
     let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut flag: u_char = 0;
-    let mut found: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut string: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut found: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut string: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut optional_argument: ::core::ffi::c_int = 0;
     value = values.offset(*i as isize);
     if (*value).r#type.0 != args_type::ARGS_STRING.0 {
@@ -1160,10 +1070,10 @@ unsafe extern "C" fn args_parse_flags(
         if flag as ::core::ffi::c_int == '?' as ::core::ffi::c_int {
             return -1 as ::core::ffi::c_int;
         }
-        if *(*__ctype_b_loc()).offset(flag as ::core::ffi::c_int as isize)
-            as ::core::ffi::c_int
+        if *(*__ctype_b_loc()).offset(flag as ::core::ffi::c_int as isize) as ::core::ffi::c_int
             & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int == 0
+                as ::core::ffi::c_int
+            == 0
         {
             xasprintf(
                 cause,
@@ -1172,8 +1082,7 @@ unsafe extern "C" fn args_parse_flags(
             );
             return -1 as ::core::ffi::c_int;
         }
-        found = strchr((*parse).template, flag as ::core::ffi::c_int)
-            as *const ::core::ffi::c_char;
+        found = strchr((*parse).template, flag as ::core::ffi::c_int) as *const ::core::ffi::c_char;
         if found.is_null() {
             xasprintf(
                 cause,
@@ -1208,7 +1117,7 @@ unsafe extern "C" fn args_parse_flags(
                 optional_argument,
             );
         }
-    };
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn args_parse(
@@ -1257,9 +1166,8 @@ pub unsafe extern "C" fn args_parse(
                 args_type_to_string((*value).r#type),
             );
             if (*parse).cb.is_some() {
-                r#type = (*parse)
-                    .cb
-                    .expect("non-null function pointer")(args, (*args).count, cause);
+                r#type =
+                    (*parse).cb.expect("non-null function pointer")(args, (*args).count, cause);
                 if r#type.0 == args_parse_type::ARGS_PARSE_INVALID.0 {
                     args_free(args);
                     return ::core::ptr::null_mut::<args>();
@@ -1278,10 +1186,7 @@ pub unsafe extern "C" fn args_parse(
             new = (*args).values.offset(c2rust_fresh0 as isize);
             match r#type {
                 args_parse_type::ARGS_PARSE_INVALID => {
-                    fatalx(
-                        b"unexpected argument type\0".as_ptr()
-                            as *const ::core::ffi::c_char,
-                    );
+                    fatalx(b"unexpected argument type\0".as_ptr() as *const ::core::ffi::c_char);
                 }
                 args_parse_type::ARGS_PARSE_STRING => {
                     if (*value).r#type.0 != args_type::ARGS_STRING.0 {
@@ -1317,25 +1222,19 @@ pub unsafe extern "C" fn args_parse(
             i = i.wrapping_add(1);
         }
     }
-    if (*parse).lower != -1 as ::core::ffi::c_int
-        && (*args).count < (*parse).lower as u_int
-    {
+    if (*parse).lower != -1 as ::core::ffi::c_int && (*args).count < (*parse).lower as u_int {
         xasprintf(
             cause,
-            b"too few arguments (need at least %u)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"too few arguments (need at least %u)\0".as_ptr() as *const ::core::ffi::c_char,
             (*parse).lower,
         );
         args_free(args);
         return ::core::ptr::null_mut::<args>();
     }
-    if (*parse).upper != -1 as ::core::ffi::c_int
-        && (*args).count > (*parse).upper as u_int
-    {
+    if (*parse).upper != -1 as ::core::ffi::c_int && (*args).count > (*parse).upper as u_int {
         xasprintf(
             cause,
-            b"too many arguments (need at most %u)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"too many arguments (need at most %u)\0".as_ptr() as *const ::core::ffi::c_char,
             (*parse).upper,
         );
         args_free(args);
@@ -1350,9 +1249,7 @@ unsafe extern "C" fn args_copy_copy_value(
     mut argv: *mut *mut ::core::ffi::c_char,
 ) {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: ::core::ffi::c_int = 0;
     (*to).r#type = (*from).r#type;
     match (*from).r#type {
@@ -1415,8 +1312,8 @@ pub unsafe extern "C" fn args_copy(
         } else {
             value = (*entry).values.tqh_first;
             while !value.is_null() {
-                new_value = xcalloc(1 as size_t, ::core::mem::size_of::<args_value>())
-                    as *mut args_value;
+                new_value =
+                    xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
                 args_copy_copy_value(new_value, value, argc, argv);
                 args_set(new_args, (*entry).flag, new_value, 0 as ::core::ffi::c_int);
                 value = (*value).entry.tqe_next;
@@ -1454,10 +1351,7 @@ pub unsafe extern "C" fn args_free_value(mut value: *mut args_value) {
     free((*value).cached as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_free_values(
-    mut values: *mut args_value,
-    mut count: u_int,
-) {
+pub unsafe extern "C" fn args_free_values(mut values: *mut args_value, mut count: u_int) {
     let mut i: u_int = 0;
     i = 0 as u_int;
     while i < count {
@@ -1474,20 +1368,16 @@ pub unsafe extern "C" fn args_free(mut args: *mut args) {
     args_free_values((*args).values, (*args).count);
     free((*args).values as *mut ::core::ffi::c_void);
     entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
-    while !entry.is_null()
-        && {
-            entry1 = args_tree_RB_NEXT(entry);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !entry.is_null() && {
+        entry1 = args_tree_RB_NEXT(entry);
+        1 as ::core::ffi::c_int != 0
+    } {
         args_tree_RB_REMOVE(&raw mut (*args).tree, entry);
         value = (*entry).values.tqh_first;
-        while !value.is_null()
-            && {
-                value1 = (*value).entry.tqe_next;
-                1 as ::core::ffi::c_int != 0
-            }
-        {
+        while !value.is_null() && {
+            value1 = (*value).entry.tqe_next;
+            1 as ::core::ffi::c_int != 0
+        } {
             if !(*value).entry.tqe_next.is_null() {
                 (*(*value).entry.tqe_next).entry.tqe_prev = (*value).entry.tqe_prev;
             } else {
@@ -1525,8 +1415,7 @@ pub unsafe extern "C" fn args_to_vector(
             }
             args_type::ARGS_COMMANDS => {
                 s = cmd_list_print(
-                    (*(*args).values.offset(i as isize)).c2rust_unnamed.cmdlist
-                        as *const cmd_list,
+                    (*(*args).values.offset(i as isize)).c2rust_unnamed.cmdlist as *const cmd_list,
                     0 as ::core::ffi::c_int,
                 );
                 cmd_append_argv(argc, argv, s);
@@ -1544,14 +1433,11 @@ pub unsafe extern "C" fn args_from_vector(
 ) -> *mut args_value {
     let mut values: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut i: ::core::ffi::c_int = 0;
-    values = xcalloc(argc as size_t, ::core::mem::size_of::<args_value>())
-        as *mut args_value;
+    values = xcalloc(argc as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
     i = 0 as ::core::ffi::c_int;
     while i < argc {
         (*values.offset(i as isize)).r#type = args_type::ARGS_STRING;
-        (*values.offset(i as isize)).c2rust_unnamed.string = xstrdup(
-            *argv.offset(i as isize),
-        );
+        (*values.offset(i as isize)).c2rust_unnamed.string = xstrdup(*argv.offset(i as isize));
         i += 1;
     }
     return values;
@@ -1577,9 +1463,7 @@ unsafe extern "C" fn args_print_add_value(
     mut len: *mut size_t,
     mut value: *mut args_value,
 ) {
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if **buf as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         args_print_add(buf, len, b" \0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1612,9 +1496,7 @@ unsafe extern "C" fn args_print_add_value(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn args_print(mut args: *mut args) -> *mut ::core::ffi::c_char {
     let mut len: size_t = 0;
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
@@ -1713,31 +1595,29 @@ pub unsafe extern "C" fn args_print(mut args: *mut args) -> *mut ::core::ffi::c_
 pub unsafe extern "C" fn args_escape(
     mut s: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    static mut dquoted: [::core::ffi::c_char; 9] = unsafe {
-        ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b" #';${}%\0")
-    };
-    static mut squoted: [::core::ffi::c_char; 3] = unsafe {
-        ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b" \"\0")
-    };
-    let mut escaped: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    static mut dquoted: [::core::ffi::c_char; 9] =
+        unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b" #';${}%\0") };
+    static mut squoted: [::core::ffi::c_char; 3] =
+        unsafe { ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b" \"\0") };
+    let mut escaped: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flags: ::core::ffi::c_int = 0;
     let mut quotes: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        xasprintf(&raw mut result, b"''\0".as_ptr() as *const ::core::ffi::c_char);
+        xasprintf(
+            &raw mut result,
+            b"''\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return result;
     }
     if *s.offset(strcspn(s, &raw const dquoted as *const ::core::ffi::c_char) as isize)
-        as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+        as ::core::ffi::c_int
+        != '\0' as ::core::ffi::c_int
     {
         quotes = '"' as ::core::ffi::c_int;
-    } else if *s
-        .offset(strcspn(s, &raw const squoted as *const ::core::ffi::c_char) as isize)
-        as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+    } else if *s.offset(strcspn(s, &raw const squoted as *const ::core::ffi::c_char) as isize)
+        as ::core::ffi::c_int
+        != '\0' as ::core::ffi::c_int
     {
         quotes = '\'' as ::core::ffi::c_int;
     }
@@ -1791,10 +1671,7 @@ pub unsafe extern "C" fn args_escape(
     return result;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_has(
-    mut args: *mut args,
-    mut flag: u_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn args_has(mut args: *mut args, mut flag: u_char) -> ::core::ffi::c_int {
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     entry = args_find(args, flag);
     if entry.is_null() {
@@ -1812,8 +1689,7 @@ pub unsafe extern "C" fn args_set(
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     entry = args_find(args, flag);
     if entry.is_null() {
-        entry = xcalloc(1 as size_t, ::core::mem::size_of::<args_entry>())
-            as *mut args_entry;
+        entry = xcalloc(1 as size_t, ::core::mem::size_of::<args_entry>()) as *mut args_entry;
         (*entry).flag = flag;
         (*entry).count = 1 as u_int;
         (*entry).flags = flags;
@@ -1877,10 +1753,7 @@ pub unsafe extern "C" fn args_values(mut args: *mut args) -> *mut args_value {
     return (*args).values;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_value(
-    mut args: *mut args,
-    mut idx: u_int,
-) -> *mut args_value {
+pub unsafe extern "C" fn args_value(mut args: *mut args, mut idx: u_int) -> *mut args_value {
     if idx >= (*args).count {
         return ::core::ptr::null_mut::<args_value>();
     }
@@ -1903,12 +1776,8 @@ pub unsafe extern "C" fn args_make_commands_now(
     mut idx: u_int,
     mut expand: ::core::ffi::c_int,
 ) -> *mut cmd_list {
-    let mut state: *mut args_command_state = ::core::ptr::null_mut::<
-        args_command_state,
-    >();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut state: *mut args_command_state = ::core::ptr::null_mut::<args_command_state>();
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
     state = args_make_commands_prepare(
         self_0,
@@ -1944,13 +1813,9 @@ pub unsafe extern "C" fn args_make_commands_prepare(
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut state: *mut args_command_state = ::core::ptr::null_mut::<
-        args_command_state,
-    >();
+    let mut state: *mut args_command_state = ::core::ptr::null_mut::<args_command_state>();
     let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut file: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut file: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     state = xcalloc(1 as size_t, ::core::mem::size_of::<args_command_state>())
         as *mut args_command_state;
     if idx < (*args).count {
@@ -1999,12 +1864,8 @@ pub unsafe extern "C" fn args_make_commands(
     mut error: *mut *mut ::core::ffi::c_char,
 ) -> *mut cmd_list {
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
-    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut new_cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: ::core::ffi::c_int = 0;
     if !(*state).cmdlist.is_null() {
         if argc == 0 as ::core::ffi::c_int {
@@ -2026,11 +1887,7 @@ pub unsafe extern "C" fn args_make_commands(
     );
     i = 0 as ::core::ffi::c_int;
     while i < argc {
-        new_cmd = cmd_template_replace(
-            cmd,
-            *argv.offset(i as isize),
-            i + 1 as ::core::ffi::c_int,
-        );
+        new_cmd = cmd_template_replace(cmd, *argv.offset(i as isize), i + 1 as ::core::ffi::c_int);
         log_debug(
             b"%s: %%%u %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
             b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2085,8 +1942,7 @@ pub unsafe extern "C" fn args_make_commands_get_command(
         }
         return xstrdup((*cmd_get_entry(first)).name);
     }
-    n = strcspn((*state).cmd, b" ,\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
+    n = strcspn((*state).cmd, b" ,\0".as_ptr() as *const ::core::ffi::c_char) as ::core::ffi::c_int;
     xasprintf(
         &raw mut s,
         b"%.*s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2119,9 +1975,7 @@ pub unsafe extern "C" fn args_strtonum(
     mut maxval: ::core::ffi::c_longlong,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ll: ::core::ffi::c_longlong = 0;
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
@@ -2131,13 +1985,19 @@ pub unsafe extern "C" fn args_strtonum(
         return 0 as ::core::ffi::c_longlong;
     }
     value = *(*((*entry).values.tqh_last as *mut args_values)).tqh_last;
-    if value.is_null() || (*value).r#type.0 != args_type::ARGS_STRING.0
+    if value.is_null()
+        || (*value).r#type.0 != args_type::ARGS_STRING.0
         || (*value).c2rust_unnamed.string.is_null()
     {
         *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
         return 0 as ::core::ffi::c_longlong;
     }
-    ll = strtonum((*value).c2rust_unnamed.string, minval, maxval, &raw mut errstr);
+    ll = strtonum(
+        (*value).c2rust_unnamed.string,
+        minval,
+        maxval,
+        &raw mut errstr,
+    );
     if !errstr.is_null() {
         *cause = xstrdup(errstr);
         return 0 as ::core::ffi::c_longlong;
@@ -2154,12 +2014,8 @@ pub unsafe extern "C" fn args_strtonum_and_expand(
     mut item: *mut cmdq_item,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut formatted: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut formatted: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ll: ::core::ffi::c_longlong = 0;
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
@@ -2169,7 +2025,8 @@ pub unsafe extern "C" fn args_strtonum_and_expand(
         return 0 as ::core::ffi::c_longlong;
     }
     value = *(*((*entry).values.tqh_last as *mut args_values)).tqh_last;
-    if value.is_null() || (*value).r#type.0 != args_type::ARGS_STRING.0
+    if value.is_null()
+        || (*value).r#type.0 != args_type::ARGS_STRING.0
         || (*value).c2rust_unnamed.string.is_null()
     {
         *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
@@ -2194,9 +2051,7 @@ pub unsafe extern "C" fn args_percentage(
     mut curval: ::core::ffi::c_longlong,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     entry = args_find(args, flag);
     if entry.is_null() {
@@ -2220,14 +2075,10 @@ pub unsafe extern "C" fn args_string_percentage(
     mut curval: ::core::ffi::c_longlong,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ll: ::core::ffi::c_longlong = 0;
     let mut valuelen: size_t = strlen(value);
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if valuelen == 0 as size_t {
         *cause = xstrdup(b"empty\0".as_ptr() as *const ::core::ffi::c_char);
         return 0 as ::core::ffi::c_longlong;
@@ -2236,8 +2087,7 @@ pub unsafe extern "C" fn args_string_percentage(
         == '%' as ::core::ffi::c_int
     {
         copy = xstrdup(value);
-        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0'
-            as ::core::ffi::c_char;
+        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
         ll = strtonum(
             copy,
             0 as ::core::ffi::c_longlong,
@@ -2278,9 +2128,7 @@ pub unsafe extern "C" fn args_percentage_and_expand(
     mut item: *mut cmdq_item,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     entry = args_find(args, flag);
     if entry.is_null() {
@@ -2305,21 +2153,16 @@ pub unsafe extern "C" fn args_string_percentage_and_expand(
     mut item: *mut cmdq_item,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ll: ::core::ffi::c_longlong = 0;
     let mut valuelen: size_t = strlen(value);
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut f: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if *value.offset(valuelen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
         == '%' as ::core::ffi::c_int
     {
         copy = xstrdup(value);
-        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0'
-            as ::core::ffi::c_char;
+        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
         f = format_single_from_target(item, copy);
         ll = strtonum(
             f,

@@ -21,11 +21,9 @@ mod libc_abi_tests;
 #[warn(unused_must_use)]
 mod app;
 #[warn(unused_must_use)]
-mod mux;
+mod command;
 #[warn(unused_must_use)]
 mod config;
-#[warn(unused_must_use)]
-mod command;
 #[warn(unused_must_use)]
 mod control;
 #[warn(unused_must_use)]
@@ -36,6 +34,8 @@ mod events;
 mod format;
 #[warn(unused_must_use)]
 mod ipc;
+#[warn(unused_must_use)]
+mod mux;
 #[warn(unused_must_use)]
 mod platform;
 #[warn(unused_must_use)]

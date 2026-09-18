@@ -46,13 +46,14 @@ fn datagrampair() -> io::Result<(UnixDatagram, UnixDatagram)> {
 #[test]
 fn buffered_io_without_fd_keeps_buffer_only_mode_available() -> io::Result<()> {
     let active = ActiveBackend::new()?;
-    let buffered_io = unsafe {
-        soma_bufferevent_new(-1, None, None, None, std::ptr::null_mut())
-    };
+    let buffered_io = unsafe { soma_bufferevent_new(-1, None, None, None, std::ptr::null_mut()) };
 
     assert!(!buffered_io.is_null());
     assert_eq!(active.backend.objects.borrow().len(), 3);
-    assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ | EV_WRITE) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_enable(buffered_io, EV_READ | EV_WRITE) },
+        0
+    );
     unsafe { soma_bufferevent_free(buffered_io) };
     assert_eq!(active.backend.objects.borrow().len(), 0);
     Ok(())
@@ -82,7 +83,10 @@ struct EmptyWriteHandoffRecord {
 unsafe extern "C" fn enable_empty_output(_: *mut bufferevent, argument: *mut c_void) {
     let record = unsafe { &mut *argument.cast::<EmptyWriteHandoffRecord>() };
     record.reads += 1;
-    assert_eq!(unsafe { soma_bufferevent_enable(record.output, EV_WRITE) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_enable(record.output, EV_WRITE) },
+        0
+    );
 }
 
 unsafe extern "C" fn record_handoff_write(_: *mut bufferevent, argument: *mut c_void) {
@@ -99,11 +103,7 @@ unsafe extern "C" fn record_batch_tail(_: *mut bufferevent, argument: *mut c_voi
     unsafe { (*record.trace).push(record.name) };
 }
 
-unsafe extern "C" fn record_event(
-    _: *mut bufferevent,
-    events: c_short,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn record_event(_: *mut bufferevent, events: c_short, argument: *mut c_void) {
     unsafe { (*argument.cast::<CallbackRecord>()).events.push(events) };
 }
 
@@ -118,10 +118,7 @@ struct OrderedReadRecord {
     fail_terminal_rearm: bool,
 }
 
-unsafe extern "C" fn record_ordered_read(
-    buffered_io: *mut bufferevent,
-    argument: *mut c_void,
-) {
+unsafe extern "C" fn record_ordered_read(buffered_io: *mut bufferevent, argument: *mut c_void) {
     let record = unsafe { &mut *argument.cast::<OrderedReadRecord>() };
     record.trace.push('D');
     if let Some(errno) = record.readiness_error {
@@ -152,7 +149,7 @@ unsafe extern "C" fn record_ordered_event(
 unsafe extern "C" fn add_printf(
     buffer: *mut evbuffer,
     format: *const c_char,
-    mut arguments: ...,
+    mut arguments: ...
 ) -> c_int {
     unsafe { soma_evbuffer_add_vprintf(buffer, format, arguments.clone()) }
 }
@@ -194,7 +191,10 @@ fn assert_later_terminal_turn(
             "pending-terminal-idle case={case} snapshot={:?} read_terminal={terminal:?} state_armed={} host_pending={} read_attempt_trace={:?} trace_truncated={}",
             active.backend.host.last_idle_snapshot_for_test(),
             state.armed,
-            active.backend.host.pending(&owner, EV_READ | super::super::reactor::EV_TIMEOUT),
+            active
+                .backend
+                .host
+                .pending(&owner, EV_READ | super::super::reactor::EV_TIMEOUT),
             state.read_attempt_trace.entries(),
             state.read_attempt_trace.truncated,
         );
@@ -219,7 +219,10 @@ fn direct_output_mutation_schedules_write_and_empty_enable_completes_once() -> i
     };
     assert!(!buffered_io.is_null());
     let output = unsafe { soma_bufferevent_get_output(buffered_io) };
-    assert_eq!(unsafe { soma_evbuffer_add(output, c"payload".as_ptr().cast(), 7) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(output, c"payload".as_ptr().cast(), 7) },
+        0
+    );
 
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,
@@ -312,7 +315,10 @@ fn repeated_empty_output_enable_does_not_starve_queued_notification() -> io::Res
     };
     let output_event = unsafe {
         soma_bufferevent_new(
-            output.as_raw_fd(), None, Some(record_handoff_write), None,
+            output.as_raw_fd(),
+            None,
+            Some(record_handoff_write),
+            None,
             (&raw mut record).cast(),
         )
     };
@@ -320,7 +326,10 @@ fn repeated_empty_output_enable_does_not_starve_queued_notification() -> io::Res
     record.output = output_event;
     let input_event = unsafe {
         soma_bufferevent_new(
-            input.as_raw_fd(), Some(enable_empty_output), None, None,
+            input.as_raw_fd(),
+            Some(enable_empty_output),
+            None,
+            None,
             (&raw mut record).cast(),
         )
     };
@@ -337,7 +346,10 @@ fn repeated_empty_output_enable_does_not_starve_queued_notification() -> io::Res
         );
     }
     assert_eq!(record.reads, 4);
-    assert!(record.writes > 0, "ready input repeatedly postponed the output notification");
+    assert!(
+        record.writes > 0,
+        "ready input repeatedly postponed the output notification"
+    );
 
     unsafe { soma_bufferevent_free(input_event) };
     unsafe { soma_bufferevent_free(output_event) };
@@ -349,9 +361,18 @@ fn empty_output_notification_runs_at_the_ready_io_batch_tail() -> io::Result<()>
     let active = ActiveBackend::new()?;
     let mut trace = Vec::new();
     let mut records = [
-        BatchTailRecord { trace: &raw mut trace, name: '?' },
-        BatchTailRecord { trace: &raw mut trace, name: '?' },
-        BatchTailRecord { trace: &raw mut trace, name: '?' },
+        BatchTailRecord {
+            trace: &raw mut trace,
+            name: '?',
+        },
+        BatchTailRecord {
+            trace: &raw mut trace,
+            name: '?',
+        },
+        BatchTailRecord {
+            trace: &raw mut trace,
+            name: '?',
+        },
     ];
     let mut streams = Vec::new();
     let mut peers = Vec::new();
@@ -380,13 +401,19 @@ fn empty_output_notification_runs_at_the_ready_io_batch_tail() -> io::Result<()>
         .position(|stream| stream.as_raw_fd() == scan_order[0])
         .expect("first scanned registration was not one of the test streams");
     records[write_index].name = 'W';
-    assert_eq!(unsafe { soma_bufferevent_enable(buffered[write_index], EV_WRITE) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_enable(buffered[write_index], EV_WRITE) },
+        0
+    );
     for index in 0..buffered.len() {
         if index == write_index {
             continue;
         }
         records[index].name = 'R';
-        assert_eq!(unsafe { soma_bufferevent_enable(buffered[index], EV_READ) }, 0);
+        assert_eq!(
+            unsafe { soma_bufferevent_enable(buffered[index], EV_READ) },
+            0
+        );
         peers[index].write_all(b"x")?;
     }
 
@@ -410,7 +437,10 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
         let mut record = CallbackRecord::default();
         let buffered = unsafe {
             soma_bufferevent_new(
-                stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+                stream.as_raw_fd(),
+                None,
+                Some(record_write),
+                Some(record_event),
                 (&raw mut record).cast(),
             )
         };
@@ -418,7 +448,10 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
         if cached {
             // Retain the shared AsyncFd through its read registration while the
             // previously observed writable state becomes stale.
-            assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) }, 0);
+            assert_eq!(
+                unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) },
+                0
+            );
             let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
             assert_eq!(record.writes, 1);
             assert_eq!(unsafe { soma_bufferevent_disable(buffered, EV_WRITE) }, 0);
@@ -428,7 +461,7 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
         for _ in 0..1024 {
             match stream.write(&[0_u8; 16384]) {
                 Ok(0) => panic!("socket closed while filling"),
-                Ok(_) => {},
+                Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     full = true;
                     break;
@@ -437,10 +470,16 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
             }
         }
         assert!(full, "socket did not reach backpressure");
-        assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) }, 0);
+        assert_eq!(
+            unsafe { soma_bufferevent_enable(buffered, EV_READ | EV_WRITE) },
+            0
+        );
         for _ in 0..2 {
             let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
-            assert_eq!(record.writes, 0, "empty callback on full socket; cached={cached}");
+            assert_eq!(
+                record.writes, 0,
+                "empty callback on full socket; cached={cached}"
+            );
         }
         active.backend.host.fail_next_capacity_for_test();
         assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, -1);
@@ -448,7 +487,7 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
         loop {
             match peer.read(&mut [0_u8; 16384]) {
                 Ok(0) => panic!("peer closed while draining"),
-                Ok(_) => {},
+                Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
             }
@@ -456,7 +495,10 @@ fn empty_output_waits_for_actual_writability_even_with_a_cached_event() -> io::R
         for _ in 0..2 {
             let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
         }
-        assert_eq!(record.writes, 1, "write readiness was lost; cached={cached}");
+        assert_eq!(
+            record.writes, 1,
+            "write readiness was lost; cached={cached}"
+        );
         assert!(record.events.is_empty());
         unsafe { soma_bufferevent_free(buffered) };
     }
@@ -470,7 +512,10 @@ fn interrupted_empty_write_probe_preserves_the_wait_without_an_error_callback() 
     let mut record = CallbackRecord::default();
     let buffered = unsafe {
         soma_bufferevent_new(
-            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            stream.as_raw_fd(),
+            None,
+            Some(record_write),
+            Some(record_event),
             (&raw mut record).cast(),
         )
     };
@@ -478,7 +523,10 @@ fn interrupted_empty_write_probe_preserves_the_wait_without_an_error_callback() 
     active.backend.host.fail_next_readiness_for_test(EINTR);
     assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
     let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
-    assert!(record.events.is_empty(), "interrupted probe became a permanent I/O error");
+    assert!(
+        record.events.is_empty(),
+        "interrupted probe became a permanent I/O error"
+    );
     assert_eq!(record.writes, 0);
     let _ = active.backend.host.event_loop(WaitMode::NonBlock)?;
     assert_eq!(record.writes, 1, "interrupted probe lost write readiness");
@@ -493,13 +541,19 @@ fn data_append_replaces_empty_write_eligibility_with_a_real_write() -> io::Resul
     let mut record = CallbackRecord::default();
     let buffered = unsafe {
         soma_bufferevent_new(
-            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            stream.as_raw_fd(),
+            None,
+            Some(record_write),
+            Some(record_event),
             (&raw mut record).cast(),
         )
     };
     assert!(!buffered.is_null());
     assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
-    assert_eq!(unsafe { soma_bufferevent_write(buffered, c"data".as_ptr().cast(), 4) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_write(buffered, c"data".as_ptr().cast(), 4) },
+        0
+    );
 
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,
@@ -522,7 +576,10 @@ fn disable_and_free_cancel_empty_write_eligibility() -> io::Result<()> {
     let mut record = CallbackRecord::default();
     let buffered = unsafe {
         soma_bufferevent_new(
-            stream.as_raw_fd(), None, Some(record_write), Some(record_event),
+            stream.as_raw_fd(),
+            None,
+            Some(record_write),
+            Some(record_event),
             (&raw mut record).cast(),
         )
     };
@@ -554,13 +611,19 @@ fn data_arriving_during_eligibility_reports_the_real_write_error() -> io::Result
     let mut record = CallbackRecord::default();
     let buffered = unsafe {
         soma_bufferevent_new(
-            full.as_raw_fd(), None, Some(record_write), Some(record_event),
+            full.as_raw_fd(),
+            None,
+            Some(record_write),
+            Some(record_event),
             (&raw mut record).cast(),
         )
     };
     assert!(!buffered.is_null());
     assert_eq!(unsafe { soma_bufferevent_enable(buffered, EV_WRITE) }, 0);
-    assert_eq!(unsafe { soma_bufferevent_write(buffered, c"x".as_ptr().cast(), 1) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_write(buffered, c"x".as_ptr().cast(), 1) },
+        0
+    );
 
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,
@@ -647,7 +710,10 @@ fn buffered_read_stops_the_turn_after_a_short_read() -> io::Result<()> {
         [ReadAttemptSnapshot::Ready(4)],
         "a short read triggered another syscall in the same readiness turn"
     );
-    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(
+        buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }),
+        b"tail"
+    );
     assert_eq!(record.reads, 1);
 
     assert_eq!(
@@ -655,11 +721,20 @@ fn buffered_read_stops_the_turn_after_a_short_read() -> io::Result<()> {
         LoopOutcome::Idle,
         "a drained short read caused a second, stale-readiness callback"
     );
-    assert_eq!(sidecar.state.borrow().read_attempt_trace.entries(), [ReadAttemptSnapshot::Ready(4)]);
+    assert_eq!(
+        sidecar.state.borrow().read_attempt_trace.entries(),
+        [ReadAttemptSnapshot::Ready(4)]
+    );
     peer.write_all(b"next")?;
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.reads, 2, "new data lost its readiness edge");
-    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tailnext");
+    assert_eq!(
+        buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }),
+        b"tailnext"
+    );
 
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())
@@ -691,8 +766,14 @@ fn buffered_short_read_preserves_readiness_for_unread_data() -> io::Result<()> {
         .buffered_io(unsafe { (*buffered_io).token })
         .expect("buffered I/O disappeared before its data callback");
 
-    for (reads, bytes, length) in [(1, b"first".as_slice(), 5), (2, b"firstsecond".as_slice(), 6)] {
-        assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    for (reads, bytes, length) in [
+        (1, b"first".as_slice(), 5),
+        (2, b"firstsecond".as_slice(), 6),
+    ] {
+        assert_eq!(
+            active.backend.host.event_loop(WaitMode::NonBlock)?,
+            LoopOutcome::Dispatched
+        );
         assert_eq!(record.reads, reads);
         assert_eq!(buffer_bytes(input), bytes);
         assert_eq!(
@@ -703,9 +784,15 @@ fn buffered_short_read_preserves_readiness_for_unread_data() -> io::Result<()> {
         assert!(record.events.is_empty());
     }
 
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle
+    );
     assert_eq!(record.reads, 2);
-    assert_eq!(sidecar.state.borrow().read_attempt_trace.entries(), [ReadAttemptSnapshot::Ready(6)]);
+    assert_eq!(
+        sidecar.state.borrow().read_attempt_trace.entries(),
+        [ReadAttemptSnapshot::Ready(6)]
+    );
     assert!(record.events.is_empty());
 
     unsafe { soma_bufferevent_free(buffered_io) };
@@ -722,16 +809,25 @@ fn short_read_confirmation_follows_data_and_defers_its_error() -> io::Result<()>
     };
     let buffered_io = unsafe {
         soma_bufferevent_new(
-            socket.as_raw_fd(), Some(record_ordered_read), None,
-            Some(record_ordered_event), (&raw mut record).cast(),
+            socket.as_raw_fd(),
+            Some(record_ordered_read),
+            None,
+            Some(record_ordered_event),
+            (&raw mut record).cast(),
         )
     };
     assert!(!buffered_io.is_null());
     assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
     assert_eq!(peer.send(b"tail")?, 4);
 
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }),
+        b"tail"
+    );
     assert_eq!(record.trace, ['D']);
     assert!(record.events.is_empty());
     assert_later_terminal_turn(&active, buffered_io, "confirmation-after-data")?;
@@ -754,16 +850,25 @@ fn short_read_confirmation_rearm_failure_keeps_the_original_error() -> io::Resul
     };
     let buffered_io = unsafe {
         soma_bufferevent_new(
-            socket.as_raw_fd(), Some(record_ordered_read), None,
-            Some(record_ordered_event), (&raw mut record).cast(),
+            socket.as_raw_fd(),
+            Some(record_ordered_read),
+            None,
+            Some(record_ordered_event),
+            (&raw mut record).cast(),
         )
     };
     assert!(!buffered_io.is_null());
     assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
     assert_eq!(peer.send(b"tail")?, 4);
 
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
+    assert_eq!(
+        buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }),
+        b"tail"
+    );
     assert_eq!(record.trace, ['D', 'E']);
     assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR]);
     assert_eq!(record.event_errno, ENOMEM);
@@ -788,8 +893,11 @@ fn short_read_data_callback_may_disable_with_unread_data() -> io::Result<()> {
     };
     let buffered_io = unsafe {
         soma_bufferevent_new(
-            socket.as_raw_fd(), Some(record_ordered_read), None,
-            Some(record_ordered_event), (&raw mut record).cast(),
+            socket.as_raw_fd(),
+            Some(record_ordered_read),
+            None,
+            Some(record_ordered_event),
+            (&raw mut record).cast(),
         )
     };
     assert!(!buffered_io.is_null());
@@ -798,18 +906,30 @@ fn short_read_data_callback_may_disable_with_unread_data() -> io::Result<()> {
     assert_eq!(peer.send(b"second")?, 6);
     let input = unsafe { soma_bufferevent_get_input(buffered_io) };
 
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(buffer_bytes(input), b"first");
     assert_eq!(record.trace, ['D']);
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle
+    );
 
     record.disable_on_data = false;
     assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(buffer_bytes(input), b"firstsecond");
     assert_eq!(record.trace, ['D', 'D']);
     assert!(record.events.is_empty());
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Idle);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Idle
+    );
 
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())
@@ -887,13 +1007,22 @@ fn buffered_read_preserves_one_shot_reset_after_data() -> io::Result<()> {
     stream.write_all(b"unread")?;
     peer.write_all(b"tail")?;
     drop(peer);
-    assert_eq!(active.backend.host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        active.backend.host.event_loop(WaitMode::NonBlock)?,
+        LoopOutcome::Dispatched
+    );
     assert_eq!(record.trace, ['D']);
-    assert_eq!(buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }), b"tail");
+    assert_eq!(
+        buffer_bytes(unsafe { soma_bufferevent_get_input(buffered_io) }),
+        b"tail"
+    );
     assert_later_terminal_turn(&active, buffered_io, "reset-after-data")?;
     assert_eq!(record.trace, ['D', 'E']);
     assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR]);
-    assert_eq!(io::Error::from_raw_os_error(record.event_errno).kind(), io::ErrorKind::ConnectionReset);
+    assert_eq!(
+        io::Error::from_raw_os_error(record.event_errno).kind(),
+        io::ErrorKind::ConnectionReset
+    );
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())
 }
@@ -925,14 +1054,20 @@ fn read_data_callback_may_free_before_pending_eof_event() -> io::Result<()> {
         LoopOutcome::Dispatched
     );
     assert_eq!(record.trace, ['D']);
-    assert!(record.events.is_empty(), "freed buffered I/O received a terminal callback");
+    assert!(
+        record.events.is_empty(),
+        "freed buffered I/O received a terminal callback"
+    );
     assert_eq!(active.backend.objects.borrow().len(), 0);
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,
         LoopOutcome::Idle
     );
     assert_eq!(record.trace, ['D']);
-    assert!(record.events.is_empty(), "freed buffered I/O received a later terminal callback");
+    assert!(
+        record.events.is_empty(),
+        "freed buffered I/O received a later terminal callback"
+    );
     Ok(())
 }
 
@@ -973,8 +1108,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_WP5_BUFFERED_PTY_EIO_CHILD 1 \
     }
 
     use crate::platform::libc_bindings::{
-        _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid,
-        write,
+        _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid, write,
     };
 
     let mut master = -1;
@@ -1070,7 +1204,10 @@ fn bounded_write_drains_large_output_in_partial_turns_and_obeys_low_watermark() 
     );
     let output = unsafe { soma_bufferevent_get_output(buffered_io) };
     assert_eq!(unsafe { soma_evbuffer_get_length(output) }, MAX_SINGLE_IO);
-    assert_eq!(record.writes, 0, "callback ran above the zero low watermark");
+    assert_eq!(
+        record.writes, 0,
+        "callback ran above the zero low watermark"
+    );
     let mut first = vec![0_u8; MAX_SINGLE_IO];
     peer.read_exact(&mut first)?;
 
@@ -1111,7 +1248,10 @@ fn eof_and_fatal_error_disable_direction_before_event_callback() -> io::Result<(
     );
     assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_EOF]);
     let token = unsafe { (*buffered_io).token };
-    let sidecar = active.backend.buffered_io(token).expect("sidecar disappeared");
+    let sidecar = active
+        .backend
+        .buffered_io(token)
+        .expect("sidecar disappeared");
     assert_eq!(sidecar.state.borrow().enabled & EV_READ, 0);
 
     sidecar.state.borrow_mut().enabled |= EV_WRITE;
@@ -1155,7 +1295,10 @@ fn callback_may_free_itself_and_free_never_closes_the_borrowed_fd() -> io::Resul
     };
     assert!(!buffered_io.is_null());
     let token = unsafe { (*buffered_io).token };
-    assert_eq!(unsafe { soma_bufferevent_write(buffered_io, c"x".as_ptr().cast(), 1) }, 0);
+    assert_eq!(
+        unsafe { soma_bufferevent_write(buffered_io, c"x".as_ptr().cast(), 1) },
+        0
+    );
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,
         LoopOutcome::Dispatched
@@ -1218,21 +1361,17 @@ fn formatting_and_move_are_atomic_and_same_token_move_is_a_noop() -> io::Result<
     let destination = unsafe { soma_evbuffer_new() };
     assert!(!source.is_null() && !destination.is_null());
     assert_eq!(
-        unsafe {
-            add_printf(
-                source,
-                c"%s:%d".as_ptr(),
-                c"value".as_ptr(),
-                7 as c_int,
-            )
-        },
+        unsafe { add_printf(source, c"%s:%d".as_ptr(), c"value".as_ptr(), 7 as c_int,) },
         7
     );
     assert_eq!(buffer_bytes(source), b"value:7");
     assert_eq!(unsafe { soma_evbuffer_add_buffer(source, source) }, 0);
     assert_eq!(buffer_bytes(source), b"value:7");
 
-    assert_eq!(unsafe { soma_evbuffer_add(destination, c"prefix-".as_ptr().cast(), 7) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(destination, c"prefix-".as_ptr().cast(), 7) },
+        0
+    );
     assert_eq!(unsafe { soma_evbuffer_add_buffer(destination, source) }, 0);
     assert_eq!(buffer_bytes(destination), b"prefix-value:7");
     assert_eq!(unsafe { soma_evbuffer_get_length(source) }, 0);
@@ -1248,7 +1387,10 @@ fn formatting_and_move_are_atomic_and_same_token_move_is_a_noop() -> io::Result<
 fn pullup_views_are_not_retained_across_mutation_or_io() -> io::Result<()> {
     let _active = ActiveBackend::new()?;
     let buffer = unsafe { soma_evbuffer_new() };
-    assert_eq!(unsafe { soma_evbuffer_add(buffer, c"abc".as_ptr().cast(), 3) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(buffer, c"abc".as_ptr().cast(), 3) },
+        0
+    );
     {
         let pointer = unsafe { soma_evbuffer_pullup(buffer, -1) };
         assert_eq!(unsafe { std::slice::from_raw_parts(pointer, 3) }, b"abc");
@@ -1264,18 +1406,27 @@ fn append_cache_does_not_retain_freed_buffers_or_cross_generations() -> io::Resu
     let active = ActiveBackend::new()?;
     let first = unsafe { soma_evbuffer_new() };
     let first_token = unsafe { (*first).token };
-    let first_buffer = active.backend.buffer(first_token).expect("buffer disappeared");
+    let first_buffer = active
+        .backend
+        .buffer(first_token)
+        .expect("buffer disappeared");
     let first_weak = Rc::downgrade(&first_buffer);
     drop(first_buffer);
 
-    assert_eq!(unsafe { soma_evbuffer_add(first, c"a".as_ptr().cast(), 1) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(first, c"a".as_ptr().cast(), 1) },
+        0
+    );
     unsafe { soma_evbuffer_free(first) };
     assert!(first_weak.upgrade().is_none());
 
     let second = unsafe { soma_evbuffer_new() };
     let second_token = unsafe { (*second).token };
     assert_ne!(first_token, second_token);
-    assert_eq!(unsafe { soma_evbuffer_add(second, c"b".as_ptr().cast(), 1) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(second, c"b".as_ptr().cast(), 1) },
+        0
+    );
     assert_eq!(buffer_bytes(second), b"b");
     unsafe { soma_evbuffer_free(second) };
     Ok(())
@@ -1341,7 +1492,10 @@ fn direct_adapters_use_explicit_dispatch_owners_and_report_pending_as_eagain() -
 
     let (sender, mut receiver) = socketpair()?;
     let output = unsafe { soma_evbuffer_new() };
-    assert_eq!(unsafe { soma_evbuffer_add(output, c"write".as_ptr().cast(), 5) }, 0);
+    assert_eq!(
+        unsafe { soma_evbuffer_add(output, c"write".as_ptr().cast(), 5) },
+        0
+    );
     let mut write_owner = event::ZERO;
     let mut write_record = DirectWriteRecord {
         buffer: output,

@@ -1,5 +1,5 @@
-use crate::environment::{self as environment, environ as Environment, EnvironmentValue};
 pub use crate::config::options::options;
+use crate::environment::{self as environment, EnvironmentValue, environ as Environment};
 
 pub use crate::config::options::options_entry;
 
@@ -11,10 +11,7 @@ unsafe extern "C" {
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -30,10 +27,8 @@ unsafe extern "C" {
     static mut cfg_nfiles: u_int;
     static mut cfg_quiet: ::core::ffi::c_int;
     unsafe fn options_create(_: *mut options) -> *mut options;
-    unsafe fn options_default(
-        _: *mut options,
-        _: *const options_table_entry,
-    ) -> *mut options_entry;
+    unsafe fn options_default(_: *mut options, _: *const options_table_entry)
+    -> *mut options_entry;
     unsafe fn options_set_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -68,18 +63,18 @@ unsafe extern "C" {
     unsafe fn log_add_level();
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::platform::libc_bindings::{
-    __errno_location, access, clock_gettime, environ, err, errx, exit, fcntl, fprintf, free,
-    getcwd, getenv, getprogname, getpwuid, getuid, lstat, mkdir, nl_langinfo, printf, realpath,
-    setlocale, stderr, stdout, strcasecmp, strcasestr, strchr, strcmp, strcspn, strerror, strncmp,
-    strrchr, strsep, strstr, tzset, BSDgetopt, BSDoptarg, BSDoptind,
-};
-pub use crate::platform::libc_bindings::{
-    __mode_t,
-    CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME,
-    O_NONBLOCK, S_IRWXU, __S_IFMT, nl_item, passwd, size_t, stat, timespec, timeval, u_int, uid_t, uint64_t,
-};
 pub use crate::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::{
+    __S_IFMT, __mode_t, CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE,
+    LC_TIME, O_NONBLOCK, S_IRWXU, nl_item, passwd, size_t, stat, timespec, timeval, u_int, uid_t,
+    uint64_t,
+};
+use crate::platform::libc_bindings::{
+    __errno_location, BSDgetopt, BSDoptarg, BSDoptind, access, clock_gettime, environ, err, errx,
+    exit, fcntl, fprintf, free, getcwd, getenv, getprogname, getpwuid, getuid, lstat, mkdir,
+    nl_langinfo, printf, realpath, setlocale, stderr, stdout, strcasecmp, strcasestr, strchr,
+    strcmp, strcspn, strerror, strncmp, strrchr, strsep, strstr, tzset,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -112,13 +107,10 @@ pub struct options_table_entry {
     pub text: *const ::core::ffi::c_char,
     pub unit: *const ::core::ffi::c_char,
 }
-pub use crate::platform::libc_bindings::{X_OK, _PATH_BSHELL};
+pub use crate::platform::libc_bindings::{_PATH_BSHELL, X_OK};
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TMUX_SOCK: [::core::ffi::c_char; 19] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 19],
-        [::core::ffi::c_char; 19],
-    >(*b"$TMUX_TMPDIR:/tmp/\0")
+    ::core::mem::transmute::<[u8; 19], [::core::ffi::c_char; 19]>(*b"$TMUX_TMPDIR:/tmp/\0")
 };
 pub const TMUX_SOCK_PERM: ::core::ffi::c_int = 7 as ::core::ffi::c_int;
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -142,17 +134,17 @@ pub static mut global_w_options: *mut options = ::core::ptr::null_mut::<options>
 #[unsafe(no_mangle)]
 pub static mut global_environ: *mut Environment = ::core::ptr::null_mut::<Environment>();
 #[unsafe(no_mangle)]
-pub static mut start_time: timeval = timeval { tv_sec: 0, tv_usec: 0 };
+pub static mut start_time: timeval = timeval {
+    tv_sec: 0,
+    tv_usec: 0,
+};
 #[unsafe(no_mangle)]
-pub static mut socket_path: *const ::core::ffi::c_char = ::core::ptr::null::<
-    ::core::ffi::c_char,
->();
+pub static mut socket_path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
 #[unsafe(no_mangle)]
 pub static mut ptm_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
-pub static mut shell_command: *const ::core::ffi::c_char = ::core::ptr::null::<
-    ::core::ffi::c_char,
->();
+pub static mut shell_command: *const ::core::ffi::c_char =
+    ::core::ptr::null::<::core::ffi::c_char>();
 static mut FIND_HOME_CACHE: *const ::core::ffi::c_char = ::core::ptr::null();
 
 #[derive(Clone, Copy)]
@@ -173,9 +165,7 @@ unsafe extern "C" fn usage(mut status: ::core::ffi::c_int) -> ! {
 }
 unsafe extern "C" fn getshell() -> *const ::core::ffi::c_char {
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     shell = getenv(b"SHELL\0".as_ptr() as *const ::core::ffi::c_char);
     if checkshell(shell) != 0 {
         return shell;
@@ -187,9 +177,7 @@ unsafe extern "C" fn getshell() -> *const ::core::ffi::c_char {
     return _PATH_BSHELL.as_ptr() as *const ::core::ffi::c_char;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn checkshell(
-    mut shell: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn checkshell(mut shell: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
     if shell.is_null() || *shell as ::core::ffi::c_int != '/' as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -201,12 +189,8 @@ pub unsafe extern "C" fn checkshell(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn areshell(
-    mut shell: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut progname: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+unsafe extern "C" fn areshell(mut shell: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
+    let mut progname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ptr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     ptr = strrchr(shell, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char;
     if !ptr.is_null() {
@@ -227,15 +211,14 @@ unsafe extern "C" fn expand_path(
     mut path: *const ::core::ffi::c_char,
     mut home: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if strncmp(path, b"~/\0".as_ptr() as *const ::core::ffi::c_char, 2 as size_t)
-        == 0 as ::core::ffi::c_int
+    if strncmp(
+        path,
+        b"~/\0".as_ptr() as *const ::core::ffi::c_char,
+        2 as size_t,
+    ) == 0 as ::core::ffi::c_int
     {
         if home.is_null() {
             return ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -287,22 +270,12 @@ unsafe extern "C" fn expand_paths(
     mut no_realpath: ::core::ffi::c_int,
 ) {
     let mut home: *const ::core::ffi::c_char = find_home();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut resolved: [::core::ffi::c_char; 4096] = [0; 4096];
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     *paths = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     *n = 0 as u_int;
@@ -323,12 +296,9 @@ unsafe extern "C" fn expand_paths(
         } else {
             if no_realpath != 0 {
                 path = expanded;
-            } else if realpath(expanded, &raw mut resolved as *mut ::core::ffi::c_char)
-                .is_null()
-            {
+            } else if realpath(expanded, &raw mut resolved as *mut ::core::ffi::c_char).is_null() {
                 log_debug(
-                    b"%s: realpath(\"%s\") failed: %s\0".as_ptr()
-                        as *const ::core::ffi::c_char,
+                    b"%s: realpath(\"%s\") failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
                     b"expand_paths\0".as_ptr() as *const ::core::ffi::c_char,
                     expanded,
                     strerror(*__errno_location()),
@@ -341,8 +311,7 @@ unsafe extern "C" fn expand_paths(
             }
             i = 0 as u_int;
             while i < *n {
-                if strcmp(path, *(*paths).offset(i as isize)) == 0 as ::core::ffi::c_int
-                {
+                if strcmp(path, *(*paths).offset(i as isize)) == 0 as ::core::ffi::c_int {
                     break;
                 }
                 i = i.wrapping_add(1);
@@ -372,15 +341,10 @@ unsafe extern "C" fn make_label(
     mut label: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut paths: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
-    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut base: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut paths: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut base: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut n: u_int = 0;
     let mut sb: stat = stat {
@@ -395,9 +359,18 @@ unsafe extern "C" fn make_label(
         st_size: 0,
         st_blksize: 0,
         st_blocks: 0,
-        st_atim: timespec { tv_sec: 0, tv_nsec: 0 },
-        st_mtim: timespec { tv_sec: 0, tv_nsec: 0 },
-        st_ctim: timespec { tv_sec: 0, tv_nsec: 0 },
+        st_atim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        st_mtim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        st_ctim: timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
         __glibc_reserved: [0; 3],
     };
     let mut uid: uid_t = 0;
@@ -433,13 +406,11 @@ unsafe extern "C" fn make_label(
         uid as ::core::ffi::c_long,
     );
     free(path as *mut ::core::ffi::c_void);
-    if mkdir(base, S_IRWXU as __mode_t) != 0 as ::core::ffi::c_int
-        && *__errno_location() != EEXIST
+    if mkdir(base, S_IRWXU as __mode_t) != 0 as ::core::ffi::c_int && *__errno_location() != EEXIST
     {
         xasprintf(
             cause,
-            b"couldn't create directory %s (%s)\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"couldn't create directory %s (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             base,
             strerror(*__errno_location()),
         );
@@ -456,13 +427,10 @@ unsafe extern "C" fn make_label(
             b"%s is not a directory\0".as_ptr() as *const ::core::ffi::c_char,
             base,
         );
-    } else if sb.st_uid != uid
-        || sb.st_mode & TMUX_SOCK_PERM as __mode_t != 0 as __mode_t
-    {
+    } else if sb.st_uid != uid || sb.st_mode & TMUX_SOCK_PERM as __mode_t != 0 as __mode_t {
         xasprintf(
             cause,
-            b"directory %s has unsafe permissions\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"directory %s has unsafe permissions\0".as_ptr() as *const ::core::ffi::c_char,
             base,
         );
     } else {
@@ -482,8 +450,7 @@ pub(crate) unsafe fn shell_argv0_name(
     shell: *const ::core::ffi::c_char,
 ) -> *const ::core::ffi::c_char {
     let slash = strrchr(shell, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char;
-    if !slash.is_null()
-        && *slash.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+    if !slash.is_null() && *slash.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
         slash.offset(1 as ::core::ffi::c_int as isize)
     } else {
@@ -496,22 +463,25 @@ pub unsafe extern "C" fn shell_argv0(
     mut shell: *const ::core::ffi::c_char,
     mut is_login: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let name = shell_argv0_name(shell);
     if is_login != 0 {
-        xasprintf(&raw mut argv0, b"-%s\0".as_ptr() as *const ::core::ffi::c_char, name);
+        xasprintf(
+            &raw mut argv0,
+            b"-%s\0".as_ptr() as *const ::core::ffi::c_char,
+            name,
+        );
     } else {
-        xasprintf(&raw mut argv0, b"%s\0".as_ptr() as *const ::core::ffi::c_char, name);
+        xasprintf(
+            &raw mut argv0,
+            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
+            name,
+        );
     }
     return argv0;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn setblocking(
-    mut fd: ::core::ffi::c_int,
-    mut state: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn setblocking(mut fd: ::core::ffi::c_int, mut state: ::core::ffi::c_int) {
     let mut mode: ::core::ffi::c_int = 0;
     mode = fcntl(fd, F_GETFL);
     if mode != -1 as ::core::ffi::c_int {
@@ -525,7 +495,10 @@ pub unsafe extern "C" fn setblocking(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn get_timer() -> uint64_t {
-    let mut ts: timespec = timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts: timespec = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     if clock_gettime(CLOCK_MONOTONIC, &raw mut ts) != 0 as ::core::ffi::c_int {
         clock_gettime(CLOCK_REALTIME, &raw mut ts);
     }
@@ -541,15 +514,9 @@ pub unsafe extern "C" fn clean_name(
     mut name: *const ::core::ffi::c_char,
     mut untrusted: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut new_name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if utf8_isvalid(name) == 0 {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -564,23 +531,23 @@ pub unsafe extern "C" fn clean_name(
         }
         cp = cp.offset(1);
     }
-    utf8_stravis(&raw mut new_name, copy, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
+    utf8_stravis(
+        &raw mut new_name,
+        copy,
+        VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
+    );
     free(copy as *mut ::core::ffi::c_void);
     return new_name;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn check_name(
-    mut name: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn check_name(mut name: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
     if utf8_isvalid(name) == 0 {
         return 0 as ::core::ffi::c_int;
     }
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sig2name(
-    mut signo: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn sig2name(mut signo: ::core::ffi::c_int) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 11] = [0; 11];
     xsnprintf(
         &raw mut s as *mut ::core::ffi::c_char,
@@ -597,10 +564,10 @@ pub unsafe extern "C" fn find_cwd() -> *const ::core::ffi::c_char {
     static mut cwd: [::core::ffi::c_char; 4096] = [0; 4096];
     let mut pwd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if getcwd(
-            &raw mut cwd as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 4096]>(),
-        )
-        .is_null()
+        &raw mut cwd as *mut ::core::ffi::c_char,
+        ::core::mem::size_of::<[::core::ffi::c_char; 4096]>(),
+    )
+    .is_null()
     {
         return ::core::ptr::null::<::core::ffi::c_char>();
     }
@@ -612,10 +579,10 @@ pub unsafe extern "C" fn find_cwd() -> *const ::core::ffi::c_char {
         return &raw mut cwd as *mut ::core::ffi::c_char;
     }
     if realpath(
-            &raw mut cwd as *mut ::core::ffi::c_char,
-            &raw mut resolved2 as *mut ::core::ffi::c_char,
-        )
-        .is_null()
+        &raw mut cwd as *mut ::core::ffi::c_char,
+        &raw mut resolved2 as *mut ::core::ffi::c_char,
+    )
+    .is_null()
     {
         return &raw mut cwd as *mut ::core::ffi::c_char;
     }
@@ -667,18 +634,11 @@ unsafe fn main_0(
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut label: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut var: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
+    let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut label: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut var: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cwd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut opt: ::core::ffi::c_int = 0;
@@ -688,16 +648,21 @@ unsafe fn main_0(
     let mut flags: uint64_t = 0 as uint64_t;
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     let mut i: u_int = 0;
-    if setlocale(LC_CTYPE, b"en_US.UTF-8\0".as_ptr() as *const ::core::ffi::c_char)
+    if setlocale(
+        LC_CTYPE,
+        b"en_US.UTF-8\0".as_ptr() as *const ::core::ffi::c_char,
+    )
+    .is_null()
+        && setlocale(
+            LC_CTYPE,
+            b"C.UTF-8\0".as_ptr() as *const ::core::ffi::c_char,
+        )
         .is_null()
-        && setlocale(LC_CTYPE, b"C.UTF-8\0".as_ptr() as *const ::core::ffi::c_char)
-            .is_null()
     {
         if setlocale(LC_CTYPE, b"\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
             errx(
                 1 as ::core::ffi::c_int,
-                b"invalid LC_ALL, LC_CTYPE or LANG\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"invalid LC_ALL, LC_CTYPE or LANG\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
         s = nl_langinfo(C2Rust_Unnamed::CODESET.0 as nl_item);
@@ -851,7 +816,10 @@ unsafe fn main_0(
         );
     }
     if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        err(1 as ::core::ffi::c_int, b"pledge\0".as_ptr() as *const ::core::ffi::c_char);
+        err(
+            1 as ::core::ffi::c_int,
+            b"pledge\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
     if !getenv(b"TMUX\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
         flags |= CLIENT_UTF8 as uint64_t;
@@ -896,12 +864,10 @@ unsafe fn main_0(
         getshell(),
     );
     s = getenv(b"VISUAL\0".as_ptr() as *const ::core::ffi::c_char);
-    if !s.is_null()
-        || {
-            s = getenv(b"EDITOR\0".as_ptr() as *const ::core::ffi::c_char);
-            !s.is_null()
-        }
-    {
+    if !s.is_null() || {
+        s = getenv(b"EDITOR\0".as_ptr() as *const ::core::ffi::c_char);
+        !s.is_null()
+    } {
         options_set_string(
             global_options,
             b"editor\0".as_ptr() as *const ::core::ffi::c_char,
@@ -909,9 +875,7 @@ unsafe fn main_0(
             b"%s\0".as_ptr() as *const ::core::ffi::c_char,
             s,
         );
-        if !(strrchr(s, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-            .is_null()
-        {
+        if !(strrchr(s, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
             s = (strrchr(s, '/' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
                 .offset(1 as ::core::ffi::c_int as isize);
         }
@@ -936,21 +900,24 @@ unsafe fn main_0(
     }
     if path.is_null() && label.is_null() {
         s = getenv(b"TMUX\0".as_ptr() as *const ::core::ffi::c_char);
-        if !s.is_null() && *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+        if !s.is_null()
+            && *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
             && *s as ::core::ffi::c_int != ',' as ::core::ffi::c_int
         {
             path = xstrdup(s);
-            *path
-                .offset(
-                    strcspn(path, b",\0".as_ptr() as *const ::core::ffi::c_char) as isize,
-                ) = '\0' as ::core::ffi::c_char;
+            *path.offset(strcspn(path, b",\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
+                '\0' as ::core::ffi::c_char;
         }
     }
     if path.is_null() {
         path = make_label(label, &raw mut cause);
         if path.is_null() {
             if !cause.is_null() {
-                fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
+                fprintf(
+                    stderr,
+                    b"%s\n\0".as_ptr() as *const ::core::ffi::c_char,
+                    cause,
+                );
                 free(cause as *mut ::core::ffi::c_void);
             }
             exit(1 as ::core::ffi::c_int);
@@ -967,14 +934,10 @@ unsafe fn main_0(
     crate::runtime::trace::probes::runtime__stopped!(|| ());
     exit(retval);
 }
-pub const TMUX_VERSION: [::core::ffi::c_char; 9] = unsafe {
-    ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"next-3.9\0")
-};
+pub const TMUX_VERSION: [::core::ffi::c_char; 9] =
+    unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"next-3.9\0") };
 pub const TMUX_CONF: [::core::ffi::c_char; 85] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 85],
-        [::core::ffi::c_char; 85],
-    >(
+    ::core::mem::transmute::<[u8; 85], [::core::ffi::c_char; 85]>(
         *b"/etc/tmux.conf:~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf\0",
     )
 };
@@ -994,11 +957,9 @@ pub fn main() {
         .chain(::core::iter::once(::core::ptr::null_mut()))
         .collect();
     unsafe {
-        ::std::process::exit(
-            main_0(
-                (args_ptrs.len() - 1) as ::core::ffi::c_int,
-                args_ptrs.as_mut_ptr() as *mut *mut ::core::ffi::c_char,
-            ) as i32,
-        )
+        ::std::process::exit(main_0(
+            (args_ptrs.len() - 1) as ::core::ffi::c_int,
+            args_ptrs.as_mut_ptr() as *mut *mut ::core::ffi::c_char,
+        ) as i32)
     }
 }

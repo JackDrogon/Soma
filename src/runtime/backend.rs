@@ -5,13 +5,13 @@
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. The name of the author may not be used to endorse or promote products
- *    derived from this software without specific prior written permission.
+ * 1. Redistributions of source code must retain the above copyright notice, this list of
+ *    conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice, this list of
+ *    conditions and the following disclaimer in the documentation and/or other materials
+ *    provided with the distribution.
+ * 3. The name of the author may not be used to endorse or promote products derived from this
+ *    software without specific prior written permission.
  *
  * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
  * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
@@ -48,8 +48,7 @@ use crate::platform::libc_bindings::{
 
 use super::buffer::Buffer;
 use super::reactor::{
-    EV_READ, EV_WRITE, EventHost, IoAttempt, IoDirection, LoopOutcome, RegistrationLease,
-    WaitMode,
+    EV_READ, EV_WRITE, EventHost, IoAttempt, IoDirection, LoopOutcome, RegistrationLease, WaitMode,
 };
 use super::slots::TokenSlots;
 use super::{
@@ -286,8 +285,8 @@ impl Backend {
         let token = self.reserve_object()?;
         let allocated = (|| {
             self.check_allocation(AllocationStage::BufferHandle)?;
-            let handle = Box::try_new(UnsafeCell::new(evbuffer { token }))
-                .map_err(|_| out_of_memory())?;
+            let handle =
+                Box::try_new(UnsafeCell::new(evbuffer { token })).map_err(|_| out_of_memory())?;
             self.check_allocation(AllocationStage::BufferSidecar)?;
             Rc::try_new(BufferSidecar {
                 handle,
@@ -498,8 +497,14 @@ impl Backend {
 
         sidecar.input.parent.set(None);
         sidecar.output.parent.set(None);
-        let input = self.objects.borrow_mut().take(unsafe { (*sidecar.input.pointer()).token });
-        let output = self.objects.borrow_mut().take(unsafe { (*sidecar.output.pointer()).token });
+        let input = self
+            .objects
+            .borrow_mut()
+            .take(unsafe { (*sidecar.input.pointer()).token });
+        let output = self
+            .objects
+            .borrow_mut()
+            .take(unsafe { (*sidecar.output.pointer()).token });
 
         self.release_owner(sidecar, BufferDirection::Input);
         self.release_owner(sidecar, BufferDirection::Output);
@@ -608,8 +613,8 @@ unsafe fn timeout_duration(timeout: *const timeval) -> io::Result<Option<Duratio
     }
     let timeout = unsafe { &*timeout };
     let micros = i128::from(timeout.tv_sec) * 1_000_000 + i128::from(timeout.tv_usec);
-    let micros = u64::try_from(micros.max(0))
-        .map_err(|_| io::Error::from_raw_os_error(EOVERFLOW))?;
+    let micros =
+        u64::try_from(micros.max(0)).map_err(|_| io::Error::from_raw_os_error(EOVERFLOW))?;
     Ok(Some(Duration::from_micros(micros)))
 }
 
@@ -671,10 +676,7 @@ fn arm_direction(
     Ok(true)
 }
 
-fn arm_empty_write_eligibility(
-    backend: &Backend,
-    sidecar: &BufferedIoSidecar,
-) -> io::Result<bool> {
+fn arm_empty_write_eligibility(backend: &Backend, sidecar: &BufferedIoSidecar) -> io::Result<bool> {
     {
         let state = sidecar.state.borrow();
         if state.enabled & EV_WRITE == 0 || sidecar.lease.borrow().is_none() {
@@ -741,11 +743,7 @@ fn reserve_and_prepare_append(
     Ok(())
 }
 
-fn append_bytes(
-    backend: &Backend,
-    buffer: &BufferSidecar,
-    bytes: &[u8],
-) -> io::Result<()> {
+fn append_bytes(backend: &Backend, buffer: &BufferSidecar, bytes: &[u8]) -> io::Result<()> {
     reserve_and_prepare_append(backend, buffer, bytes.len())?;
     buffer.bytes.borrow_mut().append_reserved(bytes);
     Ok(())
@@ -776,11 +774,7 @@ fn notify_after_input_drain(backend: &Backend, buffer: &BufferSidecar) {
     let Some((parent, BufferDirection::Input)) = parent_buffered_io(backend, buffer) else {
         return;
     };
-    drop(arm_direction(
-        backend,
-        &parent,
-        BufferDirection::Input,
-    ));
+    drop(arm_direction(backend, &parent, BufferDirection::Input));
 }
 
 fn move_buffer(
@@ -1007,9 +1001,8 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
     if length != 0 {
         // SAFETY: each successful readv initialized the next contiguous part
         // of this prefix; EOF/errors never increase length, which is <= limit.
-        let initialized = unsafe {
-            std::slice::from_raw_parts(staging.as_ptr().cast::<u8>(), length)
-        };
+        let initialized =
+            unsafe { std::slice::from_raw_parts(staging.as_ptr().cast::<u8>(), length) };
         sidecar
             .input
             .bytes
@@ -1105,9 +1098,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         if empty_write_eligibility == EmptyWriteEligibility::None {
             return;
         }
-        let attempt = backend
-            .host
-            .confirm_io_ready(&owner, IoDirection::Write);
+        let attempt = backend.host.confirm_io_ready(&owner, IoDirection::Write);
         match attempt {
             Err(error) | Ok(IoAttempt::Error(error)) => disable_after_io_failure(
                 backend,
@@ -1179,9 +1170,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
             }
         }
         IoAttempt::Error(error) if error.raw_os_error() == Some(EINTR) => {
-            if let Err(rearm_error) =
-                arm_direction(backend, &sidecar, BufferDirection::Output)
-            {
+            if let Err(rearm_error) = arm_direction(backend, &sidecar, BufferDirection::Output) {
                 disable_after_io_failure(
                     backend,
                     sidecar,
@@ -1210,14 +1199,8 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
             let remaining = sidecar.output.bytes.borrow().len();
             let low = sidecar.state.borrow().write.low;
             if remaining == 0 {
-                drop(disarm_direction(
-                    backend,
-                    &sidecar,
-                    BufferDirection::Output,
-                ));
-            } else if let Err(error) =
-                arm_direction(backend, &sidecar, BufferDirection::Output)
-            {
+                drop(disarm_direction(backend, &sidecar, BufferDirection::Output));
+            } else if let Err(error) = arm_direction(backend, &sidecar, BufferDirection::Output) {
                 disable_after_io_failure(
                     backend,
                     sidecar,
@@ -1488,7 +1471,7 @@ pub unsafe extern "C" fn soma_evbuffer_add_buffer(
 pub unsafe extern "C" fn soma_evbuffer_add_printf(
     buffer: *mut evbuffer,
     format: *const c_char,
-    mut arguments: ...,
+    mut arguments: ...
 ) -> c_int {
     unsafe { soma_evbuffer_add_vprintf(buffer, format, arguments.clone()) }
 }
@@ -1631,12 +1614,7 @@ pub unsafe extern "C" fn soma_evbuffer_read_event(
     } else {
         (amount as usize).min(MAX_SINGLE_IO)
     };
-    if buffer
-        .bytes
-        .borrow_mut()
-        .try_reserve_append(limit)
-        .is_err()
-    {
+    if buffer.bytes.borrow_mut().try_reserve_append(limit).is_err() {
         return fail(ENOMEM);
     }
 
@@ -1681,12 +1659,7 @@ pub unsafe extern "C" fn soma_evbuffer_read(
     } else {
         (amount as usize).min(MAX_SINGLE_IO)
     };
-    if buffer
-        .bytes
-        .borrow_mut()
-        .try_reserve_append(limit)
-        .is_err()
-    {
+    if buffer.bytes.borrow_mut().try_reserve_append(limit).is_err() {
         return fail(ENOMEM);
     }
 
@@ -1789,13 +1762,7 @@ pub unsafe extern "C" fn soma_bufferevent_new(
     let Some(backend) = active() else {
         return null_error(EINVAL);
     };
-    match backend.new_buffered_io(
-        fd,
-        read_callback,
-        write_callback,
-        event_callback,
-        argument,
-    ) {
+    match backend.new_buffered_io(fd, read_callback, write_callback, event_callback, argument) {
         Ok(sidecar) => sidecar.pointer(),
         Err(error) => null_error(error.raw_os_error().unwrap_or(ENOMEM)),
     }
@@ -1958,9 +1925,7 @@ pub unsafe extern "C" fn soma_bufferevent_setwatermark(
             if let Err(error) = disarm_direction(&backend, &sidecar, BufferDirection::Input) {
                 failed(error);
             }
-        } else if let Err(error) =
-            arm_direction(&backend, &sidecar, BufferDirection::Input)
-        {
+        } else if let Err(error) = arm_direction(&backend, &sidecar, BufferDirection::Input) {
             failed(error);
         }
     }

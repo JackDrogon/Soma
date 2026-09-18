@@ -306,7 +306,10 @@ impl ProbeState {
     }
 
     fn write_line(&mut self, line: &str) -> Result<(), String> {
-        let writer = self.writer.as_mut().ok_or_else(|| "probe is not armed".to_string())?;
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| "probe is not armed".to_string())?;
         writeln!(writer, "{line}").map_err(|error| format!("write resource trace: {error}"))?;
         writer
             .flush()
@@ -314,7 +317,9 @@ impl ProbeState {
     }
 
     fn write_report(&mut self) -> Result<String, String> {
-        let scenario = self.scenario.ok_or_else(|| "probe has no active scenario".to_string())?;
+        let scenario = self
+            .scenario
+            .ok_or_else(|| "probe has no active scenario".to_string())?;
         self.capture = false;
         let events = std::mem::take(&mut self.events);
         for event in events {
@@ -324,26 +329,30 @@ impl ProbeState {
             .pipe
             .before_free_queue
             .map_or_else(|| "missing".to_string(), |queue| queue.to_string());
-        let target_pane = self
-            .control
-            .target
-            .map_or_else(|| "missing".to_string(), |target| format!("%{}", target.pane));
-        let target_client_pid = self
-            .control
-            .target
-            .map_or_else(|| "missing".to_string(), |target| target.client_pid.to_string());
-        let (threshold_off_reason, threshold_off_queue, threshold_off_attached_clients) = self
-            .control
-            .threshold_off
-            .map_or(("missing", "missing".to_string(), "missing".to_string()), |(queue, clients)| {
-                ("queue_threshold", queue.to_string(), clients.to_string())
-            });
-        let (recovery_reason, recovery_queue, recovery_attached_clients) = self
-            .control
-            .recovery
-            .map_or(("missing", "missing".to_string(), "missing".to_string()), |(queue, clients)| {
-                ("queue_below_threshold", queue.to_string(), clients.to_string())
-            });
+        let target_pane = self.control.target.map_or_else(
+            || "missing".to_string(),
+            |target| format!("%{}", target.pane),
+        );
+        let target_client_pid = self.control.target.map_or_else(
+            || "missing".to_string(),
+            |target| target.client_pid.to_string(),
+        );
+        let (threshold_off_reason, threshold_off_queue, threshold_off_attached_clients) =
+            self.control.threshold_off.map_or(
+                ("missing", "missing".to_string(), "missing".to_string()),
+                |(queue, clients)| ("queue_threshold", queue.to_string(), clients.to_string()),
+            );
+        let (recovery_reason, recovery_queue, recovery_attached_clients) =
+            self.control.recovery.map_or(
+                ("missing", "missing".to_string(), "missing".to_string()),
+                |(queue, clients)| {
+                    (
+                        "queue_below_threshold",
+                        queue.to_string(),
+                        clients.to_string(),
+                    )
+                },
+            );
         let line = format!(
             "%soma-resource-probe-v1 kind=summary schema=2 scenario={} dropped={} control_target_pane={} control_target_client_pid={} control_write_line_calls={} control_flush_all_blocks_calls={} control_write_data_calls={} control_max_queue={} control_refill_8192={} control_off_at_or_above_512={} control_on_below_512_after_off={} control_threshold_off_reason={} control_threshold_off_queue={} control_threshold_off_attached_clients={} control_recovery_reason={} control_recovery_queue={} control_recovery_attached_clients={} pipe_enqueued={} pipe_consumed={} pipe_max_queue={} pipe_current_queue={} pipe_before_free_queue={} pipe_maintenance_off={}",
             scenario.name(),
@@ -386,7 +395,10 @@ pub(crate) fn is_request(line: &[u8]) -> bool {
 pub(crate) fn handle_request(line: &[u8]) -> String {
     match handle_request_inner(line) {
         Ok(response) => response,
-        Err(error) => format!("%soma-resource-probe-v1 kind=error schema=1 message={}", sanitize(&error)),
+        Err(error) => format!(
+            "%soma-resource-probe-v1 kind=error schema=1 message={}",
+            sanitize(&error)
+        ),
     }
 }
 
@@ -403,7 +415,8 @@ fn handle_request_inner(line: &[u8]) -> Result<String, String> {
             ))
         }
         [prefix, b"reset", scenario] if *prefix == REQUEST_PREFIX => {
-            let scenario = Scenario::parse(scenario).ok_or_else(|| "invalid scenario".to_string())?;
+            let scenario =
+                Scenario::parse(scenario).ok_or_else(|| "invalid scenario".to_string())?;
             if scenario == Scenario::Control {
                 return Err("control reset requires pane and client pid".to_string());
             }
@@ -416,17 +429,24 @@ fn handle_request_inner(line: &[u8]) -> Result<String, String> {
         [prefix, b"snapshot", label] if *prefix == REQUEST_PREFIX => {
             if label.is_empty()
                 || label.len() > 32
-                || !label.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+                || !label
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
             {
                 return Err("invalid snapshot label".to_string());
             }
-            let label = std::str::from_utf8(label).map_err(|_| "invalid snapshot label".to_string())?;
+            let label =
+                std::str::from_utf8(label).map_err(|_| "invalid snapshot label".to_string())?;
             let snapshot = crate::runtime::backend::resource_snapshot();
             let response = format!(
                 "%soma-resource-probe-v1 kind=resource schema=2 label={label} {}",
                 snapshot.fields()
             );
-            STATE.with(|state| state.borrow_mut().write_line(response.trim_start_matches('%')))?;
+            STATE.with(|state| {
+                state
+                    .borrow_mut()
+                    .write_line(response.trim_start_matches('%'))
+            })?;
             Ok(response)
         }
         [prefix, b"report"] if *prefix == REQUEST_PREFIX => {
@@ -441,7 +461,9 @@ fn parse_pane_id(value: &[u8]) -> Result<u32, String> {
         .strip_prefix(b"%")
         .ok_or_else(|| "control pane must use %ID form".to_string())?;
     let value = std::str::from_utf8(digits).map_err(|_| "invalid control pane".to_string())?;
-    value.parse().map_err(|_| "invalid control pane".to_string())
+    value
+        .parse()
+        .map_err(|_| "invalid control pane".to_string())
 }
 
 fn parse_positive_i32(value: &[u8], label: &str) -> Result<i32, String> {
@@ -554,16 +576,17 @@ pub(crate) fn observe_pane_maintenance(
         // A decision belongs only to the immediately following maintenance call.
         // Consume even a rejected observation so another client cannot reuse it.
         let decision = state.control.pending_target_decision.take();
-        if state.control.target.map(|target| target.pane) == Some(pane)
-            && attached_clients == 1
-        {
+        if state.control.target.map(|target| target.pane) == Some(pane) && attached_clients == 1 {
             if let Some((queue, decision_off, reason)) = decision {
                 if off
                     && decision_off
                     && reason == ControlDecisionReason::QueueThreshold
                     && queue >= 512
                 {
-                    state.control.threshold_off.get_or_insert((queue, attached_clients));
+                    state
+                        .control
+                        .threshold_off
+                        .get_or_insert((queue, attached_clients));
                     state.control.saw_off_at_or_above_512 = true;
                 }
                 if !off
@@ -572,15 +595,18 @@ pub(crate) fn observe_pane_maintenance(
                     && queue < 512
                     && state.control.threshold_off.is_some()
                 {
-                    state.control.recovery.get_or_insert((queue, attached_clients));
+                    state
+                        .control
+                        .recovery
+                        .get_or_insert((queue, attached_clients));
                     state.control.saw_on_below_512_after_off = true;
                 }
             }
         }
         let control_changed = state.control.target.map(|target| target.pane) == Some(pane)
             && state.control.last_target_maintenance != Some(off);
-        let pipe_changed = pipe_present
-            && state.pipe.last_maintenance_trace != Some((pane, pipe_queue, off));
+        let pipe_changed =
+            pipe_present && state.pipe.last_maintenance_trace != Some((pane, pipe_queue, off));
         if !control_changed && !pipe_changed {
             return;
         }
@@ -694,13 +720,7 @@ mod tests {
         });
 
         observe_control_queue(4100, "control_write_data", 0, 8192);
-        observe_control_decision(
-            7,
-            4100,
-            1024,
-            true,
-            ControlDecisionReason::QueueThreshold,
-        );
+        observe_control_decision(7, 4100, 1024, true, ControlDecisionReason::QueueThreshold);
         observe_control_decision(7, 4200, 1024, true, ControlDecisionReason::PaneOff);
         observe_pane_maintenance(7, 1, 0, false, 0, true);
         STATE.with(|state| {
@@ -710,13 +730,7 @@ mod tests {
         });
 
         observe_control_queue(4200, "control_write_data", 0, 8192);
-        observe_control_decision(
-            7,
-            4200,
-            1024,
-            true,
-            ControlDecisionReason::QueueThreshold,
-        );
+        observe_control_decision(7, 4200, 1024, true, ControlDecisionReason::QueueThreshold);
         observe_pane_maintenance(7, 2, 0, false, 0, true);
         STATE.with(|state| assert!(!state.borrow().control.saw_off_at_or_above_512));
         observe_pane_maintenance(7, 1, 0, false, 0, true);
@@ -731,14 +745,32 @@ mod tests {
             ControlDecisionReason::QueueBelowThreshold,
         );
         observe_pane_maintenance(7, 2, 0, false, 0, false);
-        observe_control_decision(7, 4100, 128, false, ControlDecisionReason::QueueBelowThreshold);
+        observe_control_decision(
+            7,
+            4100,
+            128,
+            false,
+            ControlDecisionReason::QueueBelowThreshold,
+        );
         observe_pane_maintenance(7, 1, 0, false, 0, false);
         STATE.with(|state| assert_eq!(state.borrow().control.recovery, None));
-        observe_control_decision(7, 4200, 128, false, ControlDecisionReason::QueueBelowThreshold);
+        observe_control_decision(
+            7,
+            4200,
+            128,
+            false,
+            ControlDecisionReason::QueueBelowThreshold,
+        );
         observe_pane_maintenance(8, 1, 0, false, 0, false);
         observe_pane_maintenance(7, 1, 0, false, 0, false);
         STATE.with(|state| assert_eq!(state.borrow().control.recovery, None));
-        observe_control_decision(7, 4200, 128, false, ControlDecisionReason::QueueBelowThreshold);
+        observe_control_decision(
+            7,
+            4200,
+            128,
+            false,
+            ControlDecisionReason::QueueBelowThreshold,
+        );
         observe_pane_maintenance(7, 1, 0, false, 0, false);
 
         STATE.with(|state| {
@@ -762,7 +794,8 @@ mod tests {
         );
         state.control.saw_refill_8192 = true;
         state.control.threshold_off = Some((512, 1));
-        state.control.pending_target_decision = Some((512, true, ControlDecisionReason::QueueThreshold));
+        state.control.pending_target_decision =
+            Some((512, true, ControlDecisionReason::QueueThreshold));
 
         state.clear_scenario(Scenario::Pipe, None);
 

@@ -16,7 +16,10 @@ thread_local! {
 pub(crate) fn block_signals() -> io::Result<()> {
     ORIGINAL_MASK.with(|saved| {
         if saved.get().is_some() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "bootstrap mask already saved"));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "bootstrap mask already saved",
+            ));
         }
         let mut all = sigset_t { __val: [0; 16] };
         let mut previous = sigset_t { __val: [0; 16] };

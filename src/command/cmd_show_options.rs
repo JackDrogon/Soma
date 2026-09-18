@@ -1,30 +1,29 @@
-use crate::platform::libc_bindings::free;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::free;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd::cmds;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::events::monitor::monitor_type;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-pub use crate::events::monitor::monitor_type;
-
 
 pub use crate::config::options::options_entry;
 
 pub use crate::config::options::options_array_item;
 
+pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -40,11 +39,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn format_add_tv(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-        _: *mut timeval,
-    );
+    unsafe fn format_add_tv(_: *mut format_tree, _: *const ::core::ffi::c_char, _: *mut timeval);
     unsafe fn format_expand(
         _: *mut format_tree,
         _: *const ::core::ffi::c_char,
@@ -67,9 +62,7 @@ unsafe extern "C" {
     unsafe fn options_first(_: *mut options) -> *mut options_entry;
     unsafe fn options_next(_: *mut options_entry) -> *mut options_entry;
     unsafe fn options_name(_: *mut options_entry) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_monitor_data(
-        _: *mut options_entry,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn options_get_monitor_data(_: *mut options_entry) -> *mut ::core::ffi::c_void;
     unsafe fn options_get_fire_count(_: *mut options_entry) -> u_int;
     unsafe fn options_get_fire_time(_: *mut options_entry) -> time_t;
     unsafe fn options_table_entry(_: *mut options_entry) -> *const options_table_entry;
@@ -77,15 +70,10 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> *mut options_entry;
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_key(
-        _: *mut options_array_item,
-    ) -> *const ::core::ffi::c_char;
+    unsafe fn options_array_item_key(_: *mut options_array_item) -> *const ::core::ffi::c_char;
     unsafe fn options_is_array(_: *mut options_entry) -> ::core::ffi::c_int;
     unsafe fn options_is_string(_: *mut options_entry) -> ::core::ffi::c_int;
     unsafe fn options_to_string(
@@ -216,12 +204,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -230,9 +216,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -375,38 +360,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -431,20 +384,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -507,8 +446,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -555,9 +492,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -568,9 +504,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -665,8 +599,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -802,10 +734,9 @@ pub const SHOW_OPTIONS_TEMPLATE: [::core::ffi::c_char; 202] = unsafe {
     )
 };
 pub const SHOW_HOOKS_MONITOR_TEMPLATE: [::core::ffi::c_char; 61] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 61],
-        [::core::ffi::c_char; 61],
-    >(*b"#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}\0")
+    ::core::mem::transmute::<[u8; 61], [::core::ffi::c_char; 61]>(
+        *b"#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}\0",
+    )
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_show_options_entry: cmd_entry = cmd_entry {
@@ -831,8 +762,7 @@ pub static mut cmd_show_options_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_show_options_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_show_options_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -859,8 +789,7 @@ pub static mut cmd_show_window_options_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_show_options_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_show_options_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -873,8 +802,7 @@ pub static mut cmd_show_hooks_entry: cmd_entry = cmd_entry {
         upper: 1 as ::core::ffi::c_int,
         cb: None,
     },
-    usage: b"[-Bgpw] [-F format] [-t target-pane] [hook]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: b"[-Bgpw] [-F format] [-t target-pane] [hook]\0".as_ptr() as *const ::core::ffi::c_char,
     source: cmd_entry_flag {
         flag: 0,
         r#type: cmd_find_type::CMD_FIND_PANE,
@@ -887,8 +815,7 @@ pub static mut cmd_show_hooks_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_show_options_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_show_options_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_show_options_exec(
@@ -898,34 +825,20 @@ unsafe extern "C" fn cmd_show_options_exec(
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut argument: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut array_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut argument: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut array_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut window: ::core::ffi::c_int = 0;
     let mut ambiguous: ::core::ffi::c_int = 0;
     let mut parent: ::core::ffi::c_int = 0;
     let mut print_parent: ::core::ffi::c_int = 0;
     let mut scope: ::core::ffi::c_int = 0;
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    window = (cmd_get_entry(self_0) == &raw const cmd_show_window_options_entry)
-        as ::core::ffi::c_int;
+    window =
+        (cmd_get_entry(self_0) == &raw const cmd_show_window_options_entry) as ::core::ffi::c_int;
     if args_count(args) == 0 as u_int {
-        scope = options_scope_from_flags(
-            args,
-            window,
-            target,
-            &raw mut oo,
-            &raw mut cause,
-        );
+        scope = options_scope_from_flags(args, window, target, &raw mut oo, &raw mut cause);
         if scope == OPTIONS_TABLE_NONE {
             if args_has(args, 'q' as u_char) != 0 {
                 return cmd_retval::CMD_RETURN_NORMAL;
@@ -967,21 +880,11 @@ unsafe extern "C" fn cmd_show_options_exec(
                 break '_fail;
             }
         } else {
-            scope = options_scope_from_name(
-                args,
-                window,
-                name,
-                target,
-                &raw mut oo,
-                &raw mut cause,
-            );
+            scope =
+                options_scope_from_name(args, window, name, target, &raw mut oo, &raw mut cause);
             if scope == OPTIONS_TABLE_NONE {
                 if args_has(args, 'q' as u_char) == 0 {
-                    cmdq_error(
-                        item,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        cause,
-                    );
+                    cmdq_error(item, b"%s\0".as_ptr() as *const ::core::ffi::c_char, cause);
                     free(cause as *mut ::core::ffi::c_void);
                     break '_fail;
                 }
@@ -1000,7 +903,8 @@ unsafe extern "C" fn cmd_show_options_exec(
                         cmd_show_hooks_print_monitor(self_0, item, o);
                     } else {
                         print_parent = parent;
-                        if array_key.is_null() && options_is_array(o) != 0
+                        if array_key.is_null()
+                            && options_is_array(o) != 0
                             && options_array_first(o).is_null()
                         {
                             print_parent = 0 as ::core::ffi::c_int;
@@ -1011,8 +915,7 @@ unsafe extern "C" fn cmd_show_options_exec(
                     if args_has(args, 'q' as u_char) == 0 {
                         cmdq_error(
                             item,
-                            b"invalid option: %s\0".as_ptr()
-                                as *const ::core::ffi::c_char,
+                            b"invalid option: %s\0".as_ptr() as *const ::core::ffi::c_char,
                             argument,
                         );
                         break '_fail;
@@ -1042,12 +945,8 @@ unsafe extern "C" fn cmd_show_options_print(
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tv: timeval = timeval {
         tv_sec: 0 as __time_t,
         tv_usec: 0,
@@ -1203,18 +1102,10 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut r#type: monitor_type = monitor_type::MONITOR_SESSION;
     let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
-    let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut target: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut target: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tv: timeval = timeval {
         tv_sec: 0 as __time_t,
         tv_usec: 0,
@@ -1369,9 +1260,7 @@ unsafe extern "C" fn cmd_show_options_all(
     let mut args: *mut args = cmd_get_args(self_0);
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut parent: ::core::ffi::c_int = 0;
     let mut is_user_hook: ::core::ffi::c_int = 0;
     o = options_first(oo);

@@ -1,18 +1,13 @@
-use crate::platform::libc_bindings::strtonum;
-pub use crate::terminal::grid::{
-    grid_cell, grid_default_cell, utf8_data,
-};
-pub use crate::terminal::screen::hyperlinks;
 pub use crate::app::server_client::client;
 pub use crate::mux::session::{options, session};
-pub use crate::mux::window::{
-    winlink, window_pane,
-};
+pub use crate::mux::window::{window_pane, winlink};
+use crate::platform::libc_bindings::strtonum;
+pub use crate::terminal::grid::{grid_cell, grid_default_cell, utf8_data};
+pub use crate::terminal::screen::hyperlinks;
 
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-
 
 pub use crate::config::options::options_entry;
 
@@ -39,10 +34,7 @@ unsafe extern "C" {
         _: *mut window_pane,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn options_table_entry(_: *mut options_entry) -> *const options_table_entry;
-    unsafe fn options_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
+    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_get_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -76,9 +68,7 @@ unsafe extern "C" {
 use crate::platform::libc_bindings::{
     free, memcpy, snprintf, strcasecmp, strchr, strcmp, strcspn, strlcpy, strncasecmp, strspn,
 };
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -358,10 +348,9 @@ static mut style_default: style = unsafe {
         list: style_list::STYLE_LIST_OFF,
         range_type: style_range_type::STYLE_RANGE_NONE,
         range_argument: 0 as u_int,
-        range_string: ::core::mem::transmute::<
-            [u8; 16],
-            [::core::ffi::c_char; 16],
-        >(*b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+        range_string: ::core::mem::transmute::<[u8; 16], [::core::ffi::c_char; 16]>(
+            *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        ),
         width: STYLE_WIDTH_DEFAULT,
         width_percentage: 0 as ::core::ffi::c_int,
         pad: STYLE_PAD_DEFAULT,
@@ -370,10 +359,7 @@ static mut style_default: style = unsafe {
     }
 };
 static mut style_hyperlinks: *mut hyperlinks = ::core::ptr::null_mut::<hyperlinks>();
-unsafe extern "C" fn style_set_range_string(
-    mut sy: *mut style,
-    mut s: *const ::core::ffi::c_char,
-) {
+unsafe extern "C" fn style_set_range_string(mut sy: *mut style, mut s: *const ::core::ffi::c_char) {
     strlcpy(
         &raw mut (*sy).range_string as *mut ::core::ffi::c_char,
         s,
@@ -415,17 +401,11 @@ pub unsafe extern "C" fn style_parse(
         default_type: style_default_type::STYLE_DEFAULT_BASE,
         link: 0,
     };
-    let delimiters: [::core::ffi::c_char; 4] = ::core::mem::transmute::<
-        [u8; 4],
-        [::core::ffi::c_char; 4],
-    >(*b" ,\n\0");
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let delimiters: [::core::ffi::c_char; 4] =
+        ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b" ,\n\0");
+    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut tmp: [::core::ffi::c_char; 256] = [0; 256];
-    let mut found: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut found: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: ::core::ffi::c_int = 0;
     let mut end: size_t = 0;
     let mut n: u_int = 0;
@@ -452,12 +432,8 @@ pub unsafe extern "C" fn style_parse(
             if *r#in as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
                 break;
             }
-            end = strcspn(r#in, &raw const delimiters as *const ::core::ffi::c_char)
-                as size_t;
-            if end
-                > ::core::mem::size_of::<[::core::ffi::c_char; 256]>()
-                    .wrapping_sub(1usize)
-            {
+            end = strcspn(r#in, &raw const delimiters as *const ::core::ffi::c_char) as size_t;
+            if end > ::core::mem::size_of::<[::core::ffi::c_char; 256]>().wrapping_sub(1usize) {
                 break '_error;
             }
             memcpy(
@@ -599,10 +575,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_LEFT;
                     (*sy).range_argument = 0 as u_int;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -614,10 +587,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_RIGHT;
                     (*sy).range_argument = 0 as u_int;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -638,10 +608,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_CONTROL;
                     (*sy).range_argument = n;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -652,8 +619,7 @@ pub unsafe extern "C" fn style_parse(
                         break '_error;
                     }
                     if *found as ::core::ffi::c_int != '%' as ::core::ffi::c_int
-                        || *found.offset(1isize) as ::core::ffi::c_int
-                            == '\0' as ::core::ffi::c_int
+                        || *found.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
                     {
                         break '_error;
                     }
@@ -668,10 +634,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_PANE;
                     (*sy).range_argument = n;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -692,10 +655,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_WINDOW;
                     (*sy).range_argument = n;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -706,8 +666,7 @@ pub unsafe extern "C" fn style_parse(
                         break '_error;
                     }
                     if *found as ::core::ffi::c_int != '$' as ::core::ffi::c_int
-                        || *found.offset(1isize) as ::core::ffi::c_int
-                            == '\0' as ::core::ffi::c_int
+                        || *found.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
                     {
                         break '_error;
                     }
@@ -722,10 +681,7 @@ pub unsafe extern "C" fn style_parse(
                     }
                     (*sy).range_type = style_range_type::STYLE_RANGE_SESSION;
                     (*sy).range_argument = n;
-                    style_set_range_string(
-                        sy,
-                        b"\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
                 } else if strcasecmp(
                     (&raw mut tmp as *mut ::core::ffi::c_char)
                         .offset(6 as ::core::ffi::c_int as isize),
@@ -902,8 +858,8 @@ pub unsafe extern "C" fn style_parse(
                     b"attr\0".as_ptr() as *const ::core::ffi::c_char,
                 ) == 0 as ::core::ffi::c_int
                 {
-                    (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int
-                        | GRID_ATTR_NOATTR) as u_short;
+                    (*sy).gc.attr =
+                        ((*sy).gc.attr as ::core::ffi::c_int | GRID_ATTR_NOATTR) as u_short;
                 } else {
                     value = attributes_fromstring(
                         (&raw mut tmp as *mut ::core::ffi::c_char)
@@ -912,8 +868,7 @@ pub unsafe extern "C" fn style_parse(
                     if value == -1 as ::core::ffi::c_int {
                         break '_error;
                     }
-                    (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int & !value)
-                        as u_short;
+                    (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int & !value) as u_short;
                 }
             } else if end > 6 as size_t
                 && strncasecmp(
@@ -998,16 +953,10 @@ pub unsafe extern "C" fn style_parse(
                 }
                 (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int | value) as u_short;
             }
-            r#in = r#in
-                .offset(
-                    end
-                        .wrapping_add(
-                            strspn(
-                                r#in.offset(end as isize),
-                                &raw const delimiters as *const ::core::ffi::c_char,
-                            ),
-                        ) as isize,
-                );
+            r#in = r#in.offset(end.wrapping_add(strspn(
+                r#in.offset(end as isize),
+                &raw const delimiters as *const ::core::ffi::c_char,
+            )) as isize);
             if *r#in as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
                 break;
             }
@@ -1018,15 +967,11 @@ pub unsafe extern "C" fn style_parse(
     return -1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_tostring(
-    mut sy: *mut style,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn style_tostring(mut sy: *mut style) -> *const ::core::ffi::c_char {
     let mut gc: *mut grid_cell = &raw mut (*sy).gc;
     let mut off: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut comma: *const ::core::ffi::c_char = b"\0".as_ptr()
-        as *const ::core::ffi::c_char;
-    let mut tmp: *const ::core::ffi::c_char = b"\0".as_ptr()
-        as *const ::core::ffi::c_char;
+    let mut comma: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
+    let mut tmp: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     static mut s: [::core::ffi::c_char; 2048] = [0; 2048];
     let mut b: [::core::ffi::c_char; 21] = [0; 21];
@@ -1041,15 +986,13 @@ pub unsafe extern "C" fn style_tostring(
         } else if (*sy).list.0 == style_list::STYLE_LIST_RIGHT_MARKER.0 {
             tmp = b"right-marker\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%slist=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                tmp,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%slist=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            tmp,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).range_type.0 != style_range_type::STYLE_RANGE_NONE.0 {
@@ -1090,15 +1033,13 @@ pub unsafe extern "C" fn style_tostring(
             );
             tmp = &raw mut b as *mut ::core::ffi::c_char;
         }
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%srange=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                tmp,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%srange=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            tmp,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).align.0 != style_align::STYLE_ALIGN_DEFAULT.0 {
@@ -1111,15 +1052,13 @@ pub unsafe extern "C" fn style_tostring(
         } else if (*sy).align.0 == style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 {
             tmp = b"absolute-centre\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%salign=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                tmp,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%salign=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            tmp,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).default_type.0 != style_default_type::STYLE_DEFAULT_BASE.0 {
@@ -1130,139 +1069,117 @@ pub unsafe extern "C" fn style_tostring(
         } else if (*sy).default_type.0 == style_default_type::STYLE_DEFAULT_SET.0 {
             tmp = b"set-default\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                tmp,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            tmp,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).fill != 8 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%sfill=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                colour_tostring((*sy).fill),
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%sfill=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            colour_tostring((*sy).fill),
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).dim != 0 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%sdim=%d%%\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                (*sy).dim,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%sdim=%d%%\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            (*sy).dim,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*gc).fg != 8 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%sfg=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                colour_tostring((*gc).fg),
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%sfg=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            colour_tostring((*gc).fg),
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*gc).bg != 8 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%sbg=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                colour_tostring((*gc).bg),
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%sbg=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            colour_tostring((*gc).bg),
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*gc).us != 8 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%sus=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                colour_tostring((*gc).us),
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%sus=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            colour_tostring((*gc).us),
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*gc).attr as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                attributes_tostring((*gc).attr as ::core::ffi::c_int),
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            attributes_tostring((*gc).attr as ::core::ffi::c_int),
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).width >= 0 as ::core::ffi::c_int {
         if (*sy).width_percentage != 0 {
-            off
-                += xsnprintf(
-                    (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                    ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                        .wrapping_sub(off as size_t),
-                    b"%swidth=%u%%\0".as_ptr() as *const ::core::ffi::c_char,
-                    comma,
-                    (*sy).width,
-                );
+            off += xsnprintf(
+                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+                b"%swidth=%u%%\0".as_ptr() as *const ::core::ffi::c_char,
+                comma,
+                (*sy).width,
+            );
         } else {
-            off
-                += xsnprintf(
-                    (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                    ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                        .wrapping_sub(off as size_t),
-                    b"%swidth=%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    comma,
-                    (*sy).width,
-                );
+            off += xsnprintf(
+                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+                b"%swidth=%u\0".as_ptr() as *const ::core::ffi::c_char,
+                comma,
+                (*sy).width,
+            );
         }
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if (*sy).pad >= 0 as ::core::ffi::c_int {
-        off
-            += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                    .wrapping_sub(off as size_t),
-                b"%spad=%u\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                (*sy).pad,
-            );
+        off += xsnprintf(
+            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
+            b"%spad=%u\0".as_ptr() as *const ::core::ffi::c_char,
+            comma,
+            (*sy).pad,
+        );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
     uri = style_link(sy);
     if !uri.is_null() {
         xsnprintf(
             (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>()
-                .wrapping_sub(off as size_t),
+            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
             b"%slink=%s\0".as_ptr() as *const ::core::ffi::c_char,
             comma,
             uri,
         );
         comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-        == '\0' as ::core::ffi::c_int
+    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         return b"default\0".as_ptr() as *const ::core::ffi::c_char;
     }
@@ -1317,8 +1234,8 @@ pub unsafe extern "C" fn style_add(
     if (*sy).gc.us != 8 as ::core::ffi::c_int {
         (*gc).us = (*sy).gc.us;
     }
-    (*gc).attr = ((*gc).attr as ::core::ffi::c_int | (*sy).gc.attr as ::core::ffi::c_int)
-        as u_short;
+    (*gc).attr =
+        ((*gc).attr as ::core::ffi::c_int | (*sy).gc.attr as ::core::ffi::c_int) as u_short;
     if !ft0.is_null() {
         format_free(ft0);
     }
@@ -1390,21 +1307,15 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut style: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut style: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     style_set(sb_style, &raw const grid_default_cell);
     o = options_get(
         oo,
         b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
     );
     if o.is_null() {
-        fatalx(
-            b"missing pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        fatalx(b"missing pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char);
     }
     oe = options_table_entry(o);
     style = format_single(
@@ -1415,12 +1326,8 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    if style_parse(sb_style, &raw const grid_default_cell, style)
-        != 0 as ::core::ffi::c_int
-    {
-        fatalx(
-            b"bad pane-scrollbars-style default\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+    if style_parse(sb_style, &raw const grid_default_cell, style) != 0 as ::core::ffi::c_int {
+        fatalx(b"bad pane-scrollbars-style default\0".as_ptr() as *const ::core::ffi::c_char);
     }
     s = options_get_string(
         oo,
@@ -1435,8 +1342,7 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
             ::core::ptr::null_mut::<winlink>(),
             ::core::ptr::null_mut::<window_pane>(),
         );
-        if style_parse(sb_style, &raw const grid_default_cell, expanded)
-            != 0 as ::core::ffi::c_int
+        if style_parse(sb_style, &raw const grid_default_cell, expanded) != 0 as ::core::ffi::c_int
         {
             style_parse(sb_style, &raw const grid_default_cell, style);
         }
@@ -1449,7 +1355,10 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
     if (*sb_style).pad < 0 as ::core::ffi::c_int {
         (*sb_style).pad = PANE_SCROLLBARS_DEFAULT_PADDING;
     }
-    utf8_set(&raw mut (*sb_style).gc.data, PANE_SCROLLBARS_CHARACTER as u_char);
+    utf8_set(
+        &raw mut (*sb_style).gc.data,
+        PANE_SCROLLBARS_CHARACTER as u_char,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn style_ranges_init(mut srs: *mut style_ranges) {
@@ -1461,12 +1370,10 @@ pub unsafe extern "C" fn style_ranges_free(mut srs: *mut style_ranges) {
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut sr1: *mut style_range = ::core::ptr::null_mut::<style_range>();
     sr = (*srs).tqh_first;
-    while !sr.is_null()
-        && {
-            sr1 = (*sr).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !sr.is_null() && {
+        sr1 = (*sr).entry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*sr).entry.tqe_next.is_null() {
             (*(*sr).entry.tqe_next).entry.tqe_prev = (*sr).entry.tqe_prev;
         } else {

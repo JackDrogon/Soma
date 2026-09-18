@@ -1,6 +1,6 @@
-use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 use std::cmp::Ordering;
@@ -8,15 +8,14 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub use crate::command::arguments::args;
+pub use crate::command::cmd::{cmd_retval, cmds};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -25,14 +24,9 @@ unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_print(
-        _: *const cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_list_all_have(
-        _: *mut cmd_list,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
+    -> *mut ::core::ffi::c_char;
+    unsafe fn cmd_list_all_have(_: *mut cmd_list, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn cmd_parse_from_string(
         _: *const ::core::ffi::c_char,
         _: *mut cmd_parse_input,
@@ -61,9 +55,7 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short, uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -153,12 +145,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -167,9 +157,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -312,38 +301,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -368,20 +325,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -444,8 +387,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -492,9 +433,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -505,9 +445,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -602,8 +540,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -719,9 +655,8 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb = Option<
-    unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
->;
+pub type cmdq_cb =
+    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct clients {
@@ -736,8 +671,7 @@ pub struct key_tables {
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000
-    as ::core::ffi::c_ulonglong;
+pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
 pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
@@ -759,10 +693,11 @@ unsafe extern "C" fn key_bindings_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn key_bindings_RB_NEXT(
-    mut elm: *mut key_binding,
-) -> *mut key_binding {
-    let Some(head) = (*(&raw mut KEY_BINDING_OWNER)).get(&(elm as usize)).copied() else {
+unsafe extern "C" fn key_bindings_RB_NEXT(mut elm: *mut key_binding) -> *mut key_binding {
+    let Some(head) = (*(&raw mut KEY_BINDING_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut KEY_BINDING_TREES)).get(&head) else {
@@ -898,8 +833,6 @@ unsafe fn key_bindings_tree_empty(head: *mut key_bindings) -> bool {
         .is_none_or(|tree| tree.is_empty())
 }
 
-
-
 unsafe extern "C" fn key_bindings_free(mut bd: *mut key_binding) {
     cmd_list_free((*bd).cmdlist);
     free((*bd).note as *mut ::core::ffi::c_void);
@@ -912,7 +845,10 @@ pub unsafe extern "C" fn key_bindings_get_table(
 ) -> *mut key_table {
     let mut table_find: key_table = key_table {
         name: ::core::ptr::null::<::core::ffi::c_char>(),
-        activity_time: timeval { tv_sec: 0, tv_usec: 0 },
+        activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
         key_bindings: key_bindings {
             rbh_root: ::core::ptr::null_mut::<key_binding>(),
         },
@@ -946,9 +882,7 @@ pub unsafe extern "C" fn key_bindings_first_table() -> *mut key_table {
     return key_tables_RB_MINMAX(&raw mut key_tables, RB_NEGINF);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn key_bindings_next_table(
-    mut table: *mut key_table,
-) -> *mut key_table {
+pub unsafe extern "C" fn key_bindings_next_table(mut table: *mut key_table) -> *mut key_table {
     return key_tables_RB_NEXT(table);
 }
 #[unsafe(no_mangle)]
@@ -960,23 +894,19 @@ pub unsafe extern "C" fn key_bindings_unref_table(mut table: *mut key_table) {
         return;
     }
     bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
-    while !bd.is_null()
-        && {
-            bd1 = key_bindings_RB_NEXT(bd);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !bd.is_null() && {
+        bd1 = key_bindings_RB_NEXT(bd);
+        1 as ::core::ffi::c_int != 0
+    } {
         key_bindings_RB_REMOVE(&raw mut (*table).key_bindings, bd);
         key_bindings_free(bd);
         bd = bd1;
     }
     bd = key_bindings_RB_MINMAX(&raw mut (*table).default_key_bindings, RB_NEGINF);
-    while !bd.is_null()
-        && {
-            bd1 = key_bindings_RB_NEXT(bd);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !bd.is_null() && {
+        bd1 = key_bindings_RB_NEXT(bd);
+        1 as ::core::ffi::c_int != 0
+    } {
         key_bindings_RB_REMOVE(&raw mut (*table).default_key_bindings, bd);
         key_bindings_free(bd);
         bd = bd1;
@@ -1027,9 +957,7 @@ pub unsafe extern "C" fn key_bindings_get_default(
     return key_bindings_RB_FIND(&raw mut (*table).default_key_bindings, &raw mut bd);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn key_bindings_first(
-    mut table: *mut key_table,
-) -> *mut key_binding {
+pub unsafe extern "C" fn key_bindings_first(mut table: *mut key_table) -> *mut key_binding {
     return key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
 }
 #[unsafe(no_mangle)]
@@ -1152,9 +1080,7 @@ pub unsafe extern "C" fn key_bindings_reset(
     (*bd).flags = (*dd).flags;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn key_bindings_remove_table(
-    mut name: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn key_bindings_remove_table(mut name: *const ::core::ffi::c_char) {
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     table = key_bindings_get_table(name, 0 as ::core::ffi::c_int);
@@ -1162,13 +1088,8 @@ pub unsafe extern "C" fn key_bindings_remove_table(
         key_tables_RB_REMOVE(&raw mut key_tables, table);
         c = clients.tqh_first;
         while !c.is_null() {
-            if (*c).keytable
-                == table as *mut crate::app::server_client::key_table
-            {
-                server_client_set_key_table(
-                    c,
-                    ::core::ptr::null::<::core::ffi::c_char>(),
-                );
+            if (*c).keytable == table as *mut crate::app::server_client::key_table {
+                server_client_set_key_table(c, ::core::ptr::null::<::core::ffi::c_char>());
             }
             c = (*c).entry.tqe_next;
         }
@@ -1189,12 +1110,10 @@ pub unsafe extern "C" fn key_bindings_reset_table(mut name: *const ::core::ffi::
         return;
     }
     bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
-    while !bd.is_null()
-        && {
-            bd1 = key_bindings_RB_NEXT(bd);
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !bd.is_null() && {
+        bd1 = key_bindings_RB_NEXT(bd);
+        1 as ::core::ffi::c_int != 0
+    } {
         key_bindings_reset(name, (*bd).key);
         bd = bd1;
     }
@@ -1210,8 +1129,8 @@ unsafe extern "C" fn key_bindings_init_done(
     while !table.is_null() {
         bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
         while !bd.is_null() {
-            new_bd = xcalloc(1 as size_t, ::core::mem::size_of::<key_binding>())
-                as *mut key_binding;
+            new_bd =
+                xcalloc(1 as size_t, ::core::mem::size_of::<key_binding>()) as *mut key_binding;
             (*new_bd).key = (*bd).key;
             if !(*bd).note.is_null() {
                 (*new_bd).note = xstrdup((*bd).note);
@@ -1877,10 +1796,7 @@ pub unsafe extern "C" fn key_bindings_init() {
             b"key_bindings_init_done\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 key_bindings_init_done
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                    ) -> cmd_retval,
+                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         ),
@@ -1890,7 +1806,10 @@ unsafe extern "C" fn key_bindings_read_only(
     mut item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
 ) -> cmd_retval {
-    cmdq_error(item, b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char);
+    cmdq_error(
+        item,
+        b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char,
+    );
     return cmd_retval::CMD_RETURN_ERROR;
 }
 #[unsafe(no_mangle)]
@@ -1915,10 +1834,7 @@ pub unsafe extern "C" fn key_bindings_dispatch(
             b"key_bindings_read_only\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 key_bindings_read_only
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                    ) -> cmd_retval,
+                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         );

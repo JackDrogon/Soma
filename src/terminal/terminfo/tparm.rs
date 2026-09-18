@@ -25,7 +25,7 @@
  * holders shall not be used in advertising or otherwise to promote the     *
  * sale, use or other dealings in this Software without prior written       *
  * authorization.                                                           *
- ****************************************************************************/
+ ************************************************************************** */
 
 //! Typed Rust port of ncurses 6.6 terminfo parameter expansion.
 //!
@@ -213,8 +213,8 @@ fn analyze(format: &[u8]) -> Analysis {
                         index = advance(index, 1, format.len());
                     }
                 }
-                b'+' | b'-' | b'*' | b'/' | b'm' | b'A' | b'O' | b'&' | b'|'
-                | b'^' | b'=' | b'<' | b'>' => {
+                b'+' | b'-' | b'*' | b'/' | b'm' | b'A' | b'O' | b'&' | b'|' | b'^' | b'='
+                | b'<' | b'>' => {
                     coarse_bump(level, &mut coarse_count);
                     level -= 1;
                     last_pop = -1;
@@ -294,11 +294,7 @@ fn interpret(
             match operator {
                 b'%' => reserve_push(&mut state.output, b'%')?,
                 b'd' | b'o' | b'x' | b'X' => {
-                    append_formatted_number(
-                        &mut state.output,
-                        &printf_format,
-                        stack.pop_number(),
-                    )?;
+                    append_formatted_number(&mut state.output, &printf_format, stack.pop_number())?;
                 }
                 b'c' => {
                     let value = stack.pop_number();
@@ -312,11 +308,7 @@ fn interpret(
                     stack.push(Value::Number(length));
                 }
                 b's' => {
-                    append_formatted_string(
-                        &mut state.output,
-                        &printf_format,
-                        stack.pop_string(),
-                    )?;
+                    append_formatted_string(&mut state.output, &printf_format, stack.pop_string())?;
                 }
                 b'p' => {
                     index = advance(index, 1, format.len());
@@ -342,9 +334,7 @@ fn interpret(
                             state.static_variables[(variable - b'A') as usize],
                         ));
                     } else if variable.is_ascii_lowercase() {
-                        stack.push(Value::Number(
-                            dynamic_variables[(variable - b'a') as usize],
-                        ));
+                        stack.push(Value::Number(dynamic_variables[(variable - b'a') as usize]));
                     }
                 }
                 b'\'' => {
@@ -356,9 +346,7 @@ fn interpret(
                     let mut number = 0_i32;
                     index = advance(index, 1, format.len());
                     while let digit @ b'0'..=b'9' = byte_at(format, index) {
-                        number = number
-                            .wrapping_mul(10)
-                            .wrapping_add((digit - b'0') as i32);
+                        number = number.wrapping_mul(10).wrapping_add((digit - b'0') as i32);
                         index = advance(index, 1, format.len());
                     }
                     stack.push(Value::Number(number));
@@ -380,12 +368,8 @@ fn interpret(
                         left.wrapping_rem(right)
                     }
                 }),
-                b'A' => binary(&mut stack, |left, right| {
-                    i32::from(left != 0 && right != 0)
-                }),
-                b'O' => binary(&mut stack, |left, right| {
-                    i32::from(left != 0 || right != 0)
-                }),
+                b'A' => binary(&mut stack, |left, right| i32::from(left != 0 && right != 0)),
+                b'O' => binary(&mut stack, |left, right| i32::from(left != 0 || right != 0)),
                 b'&' => binary(&mut stack, |left, right| left & right),
                 b'|' => binary(&mut stack, |left, right| left | right),
                 b'^' => binary(&mut stack, |left, right| left ^ right),
@@ -469,11 +453,7 @@ struct ParsedFormat {
     complete: bool,
 }
 
-fn parse_format(
-    input: &[u8],
-    mut index: usize,
-    mut output: Option<&mut Vec<u8>>,
-) -> ParsedFormat {
+fn parse_format(input: &[u8], mut index: usize, mut output: Option<&mut Vec<u8>>) -> ParsedFormat {
     if let Some(buffer) = output.as_deref_mut() {
         buffer.clear();
         if reserve_push(buffer, b'%').is_none() {
@@ -651,7 +631,10 @@ fn append_formatted(
     let available = output.capacity().checked_sub(old_length)?;
     // reserve includes the formatter's trailing NUL. The writer initializes at
     // least `needed` bytes before set_len exposes them as part of the Vec.
-    let written = write(unsafe { output.as_mut_ptr().add(old_length).cast() }, available);
+    let written = write(
+        unsafe { output.as_mut_ptr().add(old_length).cast() },
+        available,
+    );
     if usize::try_from(written).ok()? != needed {
         return None;
     }

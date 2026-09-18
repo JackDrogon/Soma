@@ -58,7 +58,9 @@ fn snapshot_permission_failure_prevents_runtime_checks() {
     std::fs::set_permissions(&chmod, std::fs::Permissions::from_mode(0o755))
         .expect("failed to make chmod fault executable");
     let mut paths = vec![fault_bin];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").expect("missing PATH")));
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("missing PATH"),
+    ));
     let run_root = case_root.join("run");
     let output = Command::new("/usr/bin/timeout")
         .args(["--foreground", "--kill-after=1s", "5s", "/bin/bash"])

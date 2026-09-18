@@ -1,29 +1,24 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window_pane};
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn tty_attributes(_: *mut tty, _: *const grid_cell, _: *const tty_style_ctx);
     unsafe fn tty_region_off(_: *mut tty);
     unsafe fn tty_margin_off(_: *mut tty);
     unsafe fn tty_cursor(_: *mut tty, _: u_int, _: u_int);
-    unsafe fn tty_fake_bce(
-        _: *const tty,
-        _: *const grid_cell,
-        _: u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn tty_fake_bce(_: *const tty, _: *const grid_cell, _: u_int) -> ::core::ffi::c_int;
     unsafe fn tty_repeat_space(_: *mut tty, _: u_int);
     unsafe fn tty_putcode(_: *mut tty, _: tty_code_code);
     unsafe fn tty_putcode_i(_: *mut tty, _: tty_code_code, _: ::core::ffi::c_int);
@@ -37,10 +32,8 @@ unsafe extern "C" {
         _: tty_code_code,
     ) -> ::core::ffi::c_int;
     static grid_default_cell: grid_cell;
-    unsafe fn grid_cells_look_equal(
-        _: *const grid_cell,
-        _: *const grid_cell,
-    ) -> ::core::ffi::c_int;
+    unsafe fn grid_cells_look_equal(_: *const grid_cell, _: *const grid_cell)
+    -> ::core::ffi::c_int;
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
     unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
     unsafe fn screen_select_cell(
@@ -53,9 +46,7 @@ unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 use crate::platform::libc_bindings::memcpy;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -145,12 +136,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -159,9 +148,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -304,38 +292,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -360,20 +316,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -436,8 +378,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -484,9 +424,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -497,9 +436,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -594,8 +531,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -974,7 +909,9 @@ unsafe extern "C" fn tty_draw_line_clear(
     if nx == 0 as u_int {
         return;
     }
-    if (*(*tty).client).overlay_check.is_none() && wrapped == 0 && nx >= 10 as u_int
+    if (*(*tty).client).overlay_check.is_none()
+        && wrapped == 0
+        && nx >= 10 as u_int
         && tty_fake_bce(tty, defaults, bg) == 0
     {
         if px.wrapping_add(nx) >= (*tty).sx
@@ -1212,20 +1149,11 @@ pub unsafe extern "C" fn tty_draw_line(
             }
             tty_attributes(tty, &raw mut last, style_ctx);
             log_debug(
-                b"%s: clearing %u padding cells\0".as_ptr()
-                    as *const ::core::ffi::c_char,
+                b"%s: clearing %u padding cells\0".as_ptr() as *const ::core::ffi::c_char,
                 b"tty_draw_line\0".as_ptr() as *const ::core::ffi::c_char,
                 cx,
             );
-            tty_draw_line_clear(
-                tty,
-                atx,
-                aty,
-                cx,
-                defaults,
-                bg,
-                0 as ::core::ffi::c_int,
-            );
+            tty_draw_line_clear(tty, atx, aty, cx, defaults, bg, 0 as ::core::ffi::c_int);
             if cx == ex {
                 break '_out;
             } else {
@@ -1234,13 +1162,8 @@ pub unsafe extern "C" fn tty_draw_line(
                 nx = nx.wrapping_sub(cx);
             }
         }
-        if py != 0 as u_int && atx == 0 as u_int && (*tty).cx >= (*tty).sx
-            && nx == (*tty).sx
-        {
-            gl = grid_get_line(
-                gd,
-                (*gd).hsize.wrapping_add(py).wrapping_sub(1 as u_int),
-            );
+        if py != 0 as u_int && atx == 0 as u_int && (*tty).cx >= (*tty).sx && nx == (*tty).sx {
+            gl = grid_get_line(gd, (*gd).hsize.wrapping_add(py).wrapping_sub(1 as u_int));
             if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0 {
                 wrapped = 1 as ::core::ffi::c_int;
             }
@@ -1258,8 +1181,7 @@ pub unsafe extern "C" fn tty_draw_line(
             } else {
                 if i > nx {
                     fatalx(
-                        b"position %u > width %u\0".as_ptr()
-                            as *const ::core::ffi::c_char,
+                        b"position %u > width %u\0".as_ptr() as *const ::core::ffi::c_char,
                         i,
                         nx,
                     );
@@ -1269,11 +1191,8 @@ pub unsafe extern "C" fn tty_draw_line(
                     gcp = &raw const grid_default_cell;
                 } else {
                     grid_view_get_cell(gd, px.wrapping_add(i), py, &raw mut gc);
-                    empty = tty_draw_line_get_empty(
-                        &raw mut gc,
-                        &raw mut last,
-                        nx.wrapping_sub(i),
-                    ) as ::core::ffi::c_int;
+                    empty = tty_draw_line_get_empty(&raw mut gc, &raw mut last, nx.wrapping_sub(i))
+                        as ::core::ffi::c_int;
                     if empty != 0 as ::core::ffi::c_int {
                         gcp = &raw mut gc;
                     } else {
@@ -1296,8 +1215,7 @@ pub unsafe extern "C" fn tty_draw_line(
                     next_state = tty_draw_line_state::TTY_DRAW_LINE_SAME;
                 } else if grid_cells_look_equal(gcp, &raw mut last) != 0 {
                     if (*gcp).data.size as usize
-                        > ::core::mem::size_of::<[::core::ffi::c_char; 1000]>()
-                            .wrapping_sub(len)
+                        > ::core::mem::size_of::<[::core::ffi::c_char; 1000]>().wrapping_sub(len)
                     {
                         next_state = tty_draw_line_state::TTY_DRAW_LINE_FLUSH;
                     } else {
@@ -1338,16 +1256,13 @@ pub unsafe extern "C" fn tty_draw_line(
                     && len != 0 as size_t
                 {
                     tty_attributes(tty, &raw mut last, style_ctx);
-                    if atx.wrapping_add(i).wrapping_sub(width) != 0 as u_int
-                        || wrapped == 0
-                    {
+                    if atx.wrapping_add(i).wrapping_sub(width) != 0 as u_int || wrapped == 0 {
                         tty_cursor(tty, atx.wrapping_add(i).wrapping_sub(width), aty);
                     }
                     if !(last.attr as ::core::ffi::c_int) & GRID_ATTR_CHARSET != 0 {
                         tty_putn(
                             tty,
-                            &raw mut buf as *mut ::core::ffi::c_char
-                                as *const ::core::ffi::c_void,
+                            &raw mut buf as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
                             len,
                             width,
                         );
@@ -1368,8 +1283,7 @@ pub unsafe extern "C" fn tty_draw_line(
                 memcpy(
                     (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize)
                         as *mut ::core::ffi::c_void,
-                    &raw const (*gcp).data.data as *const u_char
-                        as *const ::core::ffi::c_void,
+                    &raw const (*gcp).data.data as *const u_char as *const ::core::ffi::c_void,
                     (*gcp).data.size as size_t,
                 );
                 len = len.wrapping_add((*gcp).data.size as size_t);

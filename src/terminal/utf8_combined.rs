@@ -63,8 +63,7 @@ pub unsafe extern "C" fn utf8_has_zwj(mut ud: *const utf8_data) -> ::core::ffi::
         (&raw const (*ud).data as *const u_char)
             .offset((*ud).size as ::core::ffi::c_int as isize)
             .offset(-(3 as ::core::ffi::c_int as isize)) as *const ::core::ffi::c_void,
-        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char
-            as *const ::core::ffi::c_void,
+        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         3 as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
@@ -75,8 +74,7 @@ pub unsafe extern "C" fn utf8_is_zwj(mut ud: *const utf8_data) -> ::core::ffi::c
     }
     return (memcmp(
         &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char
-            as *const ::core::ffi::c_void,
+        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         3 as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
@@ -87,22 +85,18 @@ pub unsafe extern "C" fn utf8_is_vs(mut ud: *const utf8_data) -> ::core::ffi::c_
     }
     return (memcmp(
         &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xEF\xB8\x8F\0".as_ptr() as *const ::core::ffi::c_char
-            as *const ::core::ffi::c_void,
+        b"\xEF\xB8\x8F\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         3 as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_is_hangul_filler(
-    mut ud: *const utf8_data,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn utf8_is_hangul_filler(mut ud: *const utf8_data) -> ::core::ffi::c_int {
     if (*ud).size as ::core::ffi::c_int != 3 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
     return (memcmp(
         &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xE3\x85\xA4\0".as_ptr() as *const ::core::ffi::c_char
-            as *const ::core::ffi::c_void,
+        b"\xE3\x85\xA4\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         3 as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
@@ -140,7 +134,8 @@ pub unsafe extern "C" fn utf8_should_combine(
     if utf8_towc(add, &raw mut a).0 != utf8_state::UTF8_DONE.0 {
         return 0 as ::core::ffi::c_int;
     }
-    if a >= 0x1f1e6 as wchar_t && a <= 0x1f1ff as wchar_t
+    if a >= 0x1f1e6 as wchar_t
+        && a <= 0x1f1ff as wchar_t
         && (w >= 0x1f1e6 as wchar_t && w <= 0x1f1ff as wchar_t)
     {
         if utf8_regional_count(with) != 1 as u_int {
@@ -152,16 +147,15 @@ pub unsafe extern "C" fn utf8_should_combine(
         return 1 as ::core::ffi::c_int;
     }
     match a {
-        0x1f44b | 0x1f44c | 0x1f44d | 0x1f44e | 0x1f44f | 0x1f450 | 0x1f466 | 0x1f467
-        | 0x1f468 | 0x1f469 | 0x1f46e | 0x1f470 | 0x1f471 | 0x1f472 | 0x1f473 | 0x1f474
-        | 0x1f475 | 0x1f476 | 0x1f477 | 0x1f478 | 0x1f47c | 0x1f481 | 0x1f482 | 0x1f483
-        | 0x1f485 | 0x1f486 | 0x1f487 | 0x1f4aa | 0x1f575 | 0x1f57a | 0x1f590 | 0x1f595
-        | 0x1f596 | 0x1f645 | 0x1f646 | 0x1f647 | 0x1f64b | 0x1f64c | 0x1f64d | 0x1f64e
-        | 0x1f64f | 0x1f6b4 | 0x1f6b5 | 0x1f6b6 | 0x1f926 | 0x1f937 | 0x1f938 | 0x1f939
-        | 0x1f93d | 0x1f93e | 0x1f9b5 | 0x1f9b6 | 0x1f9b8 | 0x1f9b9 | 0x1f9cd | 0x1f9ce
-        | 0x1f9cf | 0x1f9d1 | 0x1f9d2 | 0x1f9d3 | 0x1f9d4 | 0x1f9d5 | 0x1f9d6 | 0x1f9d7
-        | 0x1f9d8 | 0x1f9d9 | 0x1f9da | 0x1f9db | 0x1f9dc | 0x1f9dd | 0x1f9de
-        | 0x1f9df => {
+        0x1f44b | 0x1f44c | 0x1f44d | 0x1f44e | 0x1f44f | 0x1f450 | 0x1f466 | 0x1f467 | 0x1f468
+        | 0x1f469 | 0x1f46e | 0x1f470 | 0x1f471 | 0x1f472 | 0x1f473 | 0x1f474 | 0x1f475
+        | 0x1f476 | 0x1f477 | 0x1f478 | 0x1f47c | 0x1f481 | 0x1f482 | 0x1f483 | 0x1f485
+        | 0x1f486 | 0x1f487 | 0x1f4aa | 0x1f575 | 0x1f57a | 0x1f590 | 0x1f595 | 0x1f596
+        | 0x1f645 | 0x1f646 | 0x1f647 | 0x1f64b | 0x1f64c | 0x1f64d | 0x1f64e | 0x1f64f
+        | 0x1f6b4 | 0x1f6b5 | 0x1f6b6 | 0x1f926 | 0x1f937 | 0x1f938 | 0x1f939 | 0x1f93d
+        | 0x1f93e | 0x1f9b5 | 0x1f9b6 | 0x1f9b8 | 0x1f9b9 | 0x1f9cd | 0x1f9ce | 0x1f9cf
+        | 0x1f9d1 | 0x1f9d2 | 0x1f9d3 | 0x1f9d4 | 0x1f9d5 | 0x1f9d6 | 0x1f9d7 | 0x1f9d8
+        | 0x1f9d9 | 0x1f9da | 0x1f9db | 0x1f9dc | 0x1f9dd | 0x1f9de | 0x1f9df => {
             if w >= 0x1f3fb as wchar_t && w <= 0x1f3ff as wchar_t {
                 return 1 as ::core::ffi::c_int;
             }
@@ -170,96 +164,70 @@ pub unsafe extern "C" fn utf8_should_combine(
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn hanguljamo_get_subclass(
-    mut s: *const u_char,
-) -> hanguljamo_subclass {
+unsafe extern "C" fn hanguljamo_get_subclass(mut s: *const u_char) -> hanguljamo_subclass {
     match *s.offset(0isize) as ::core::ffi::c_int {
-        0xe1 => {
-            match *s.offset(1isize) as ::core::ffi::c_int {
-                0x84 => {
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x80 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0x92 as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x93 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xbf as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
-                    }
+        0xe1 => match *s.offset(1isize) as ::core::ffi::c_int {
+            0x84 => {
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x92 as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG;
                 }
-                0x85 => {
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        == 0x9f as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG_FILLER;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        == 0xa0 as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG_FILLER;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x80 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0x9e as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0xa1 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xb5 as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0xb6 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xbf as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
-                    }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x93 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
                 }
-                0x86 => {
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x80 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xa7 as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0xa8 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xbf as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
-                    }
-                }
-                0x87 => {
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x80 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0x82 as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
-                    }
-                    if *s.offset(2isize) as ::core::ffi::c_int
-                        >= 0x83 as ::core::ffi::c_int
-                        && *s.offset(2isize) as ::core::ffi::c_int
-                            <= 0xbf as ::core::ffi::c_int
-                    {
-                        return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JONGSEONG;
-                    }
-                }
-                _ => {}
             }
-        }
+            0x85 => {
+                if *s.offset(2isize) as ::core::ffi::c_int == 0x9f as ::core::ffi::c_int {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG_FILLER;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int == 0xa0 as ::core::ffi::c_int {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG_FILLER;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x9e as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0xa1 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xb5 as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0xb6 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
+                }
+            }
+            0x86 => {
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xa7 as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0xa8 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
+                }
+            }
+            0x87 => {
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x82 as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
+                }
+                if *s.offset(2isize) as ::core::ffi::c_int >= 0x83 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
+                {
+                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JONGSEONG;
+                }
+            }
+            _ => {}
+        },
         0xea => {
             if *s.offset(1isize) as ::core::ffi::c_int == 0xa5 as ::core::ffi::c_int
                 && *s.offset(2isize) as ::core::ffi::c_int >= 0xa0 as ::core::ffi::c_int
@@ -277,14 +245,12 @@ unsafe extern "C" fn hanguljamo_get_subclass(
             }
             if *s.offset(1isize) as ::core::ffi::c_int == 0x9f as ::core::ffi::c_int {
                 if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int
-                        <= 0x86 as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x86 as ::core::ffi::c_int
                 {
                     return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JUNGSEONG;
                 }
                 if *s.offset(2isize) as ::core::ffi::c_int >= 0x8b as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int
-                        <= 0xbb as ::core::ffi::c_int
+                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbb as ::core::ffi::c_int
                 {
                     return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JONGSEONG;
                 }
@@ -340,8 +306,7 @@ pub unsafe extern "C" fn hanguljamo_check_state(
             s = (&raw const (*p_ud).data as *const u_char)
                 .offset((*p_ud).size as ::core::ffi::c_int as isize)
                 .offset(-(3 as ::core::ffi::c_int as isize));
-            if hanguljamo_get_class(s).0 == hanguljamo_class::HANGULJAMO_CLASS_CHOSEONG.0
-            {
+            if hanguljamo_get_class(s).0 == hanguljamo_class::HANGULJAMO_CLASS_CHOSEONG.0 {
                 return hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE;
             }
             return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;
@@ -353,9 +318,7 @@ pub unsafe extern "C" fn hanguljamo_check_state(
             s = (&raw const (*p_ud).data as *const u_char)
                 .offset((*p_ud).size as ::core::ffi::c_int as isize)
                 .offset(-(3 as ::core::ffi::c_int as isize));
-            if hanguljamo_get_class(s).0
-                == hanguljamo_class::HANGULJAMO_CLASS_JUNGSEONG.0
-            {
+            if hanguljamo_get_class(s).0 == hanguljamo_class::HANGULJAMO_CLASS_JUNGSEONG.0 {
                 return hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE;
             }
             return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;

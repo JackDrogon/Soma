@@ -1,31 +1,24 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen_write::screen_write_ctx;
-pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
+pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
-pub use crate::terminal::style::{
-    style_line_entry, style_ranges,
-};
-pub use crate::terminal::grid::{
-    grid, grid_cell, utf8_data,
-};
-pub use crate::terminal::screen::{
-    progress_bar, progress_bar_state, screen, screen_cursor_style,
-};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::screen::screen_titles;
-pub use crate::terminal::screen::screen_sel;
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-
+pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen_sel;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::style::{style_line_entry, style_ranges};
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -99,10 +92,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
-    unsafe fn window_pane_index(
-        _: *mut window_pane,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
+    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
     unsafe fn window_pane_get_pane_lines(_: *mut window_pane) -> pane_lines;
     unsafe fn window_pane_get_pane_status(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
@@ -115,12 +105,10 @@ unsafe extern "C" {
     );
     unsafe fn style_ranges_free(_: *mut style_ranges);
 }
-use crate::platform::libc_bindings::{free, memcpy};
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
-pub use crate::runtime::{bufferevent, evbuffer, event};
 pub use crate::platform::libc_bindings::bitstr_t;
+use crate::platform::libc_bindings::{free, memcpy};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
+pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -209,12 +197,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -223,9 +209,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -235,31 +220,7 @@ pub type overlay_mode_cb = Option<
     ) -> *mut screen,
 >;
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 pub type utf8_char = u_int;
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -275,9 +236,6 @@ pub struct C2Rust_Unnamed_13 {
     pub bg: u_char,
     pub data: u_char,
 }
-
-
-
 
 pub type overlay_check_cb = Option<
     unsafe extern "C" fn(
@@ -301,38 +259,6 @@ pub struct visible_range {
     pub px: u_int,
     pub nx: u_int,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -358,40 +284,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -439,9 +331,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -452,9 +343,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -462,14 +351,6 @@ pub struct window_mode {
 pub struct window_pane_offset {
     pub used: size_t,
 }
-
-
-
-
-
-
-
-
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -530,8 +411,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -623,9 +502,8 @@ pub struct C2Rust_Unnamed_34 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub type screen_write_init_ctx_cb = Option<
-    unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
->;
+pub type screen_write_init_ctx_cb =
+    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_ctx {
@@ -682,9 +560,8 @@ pub struct C2Rust_Unnamed_37 {
     pub data: *const ::core::ffi::c_char,
     pub size: size_t,
 }
-pub type tty_ctx_set_client_cb = Option<
-    unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
->;
+pub type tty_ctx_set_client_cb =
+    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
 pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -701,12 +578,10 @@ impl pane_lines {
 }
 pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CELL_NONE: ::core::ffi::c_int = 12 as ::core::ffi::c_int;
-pub const CELL_BORDERS: [::core::ffi::c_char; 14] = unsafe {
-    ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0")
-};
-pub const SIMPLE_BORDERS: [::core::ffi::c_char; 14] = unsafe {
-    ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" |-+++++++++.\0")
-};
+pub const CELL_BORDERS: [::core::ffi::c_char; 14] =
+    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0") };
+pub const SIMPLE_BORDERS: [::core::ffi::c_char; 14] =
+    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" |-+++++++++.\0") };
 pub const PANE_STATUS_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const FORMAT_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -785,19 +660,18 @@ unsafe extern "C" fn window_set_fill_cell(
         us: 0,
         link: 0,
     };
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell>(),
     );
     (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
-    utf8_set(&raw mut (*gc).data, CELL_BORDERS[CELL_NONE as usize] as u_char);
+    utf8_set(
+        &raw mut (*gc).data,
+        CELL_BORDERS[CELL_NONE as usize] as u_char,
+    );
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
@@ -856,15 +730,11 @@ pub unsafe extern "C" fn window_set_fill_cells(mut w: *mut window) {
     window_set_fill_cell(w, 1 as ::core::ffi::c_int, &raw mut (*w).inside_cell);
     window_set_fill_cell(w, 0 as ::core::ffi::c_int, &raw mut (*w).outside_cell);
 }
-unsafe extern "C" fn window_copy_fill_cell(
-    mut gc: *mut grid_cell,
-    mut fill: *const grid_cell,
-) {
+unsafe extern "C" fn window_copy_fill_cell(mut gc: *mut grid_cell, mut fill: *const grid_cell) {
     utf8_copy(&raw mut (*gc).data, &raw const (*fill).data);
-    (*gc).attr = ((*gc).attr as ::core::ffi::c_int | (*fill).attr as ::core::ffi::c_int)
-        as u_short;
-    (*gc).flags = ((*gc).flags as ::core::ffi::c_int
-        | (*fill).flags as ::core::ffi::c_int) as u_char;
+    (*gc).attr = ((*gc).attr as ::core::ffi::c_int | (*fill).attr as ::core::ffi::c_int) as u_short;
+    (*gc).flags =
+        ((*gc).flags as ::core::ffi::c_int | (*fill).flags as ::core::ffi::c_int) as u_char;
     if (*fill).fg != 8 as ::core::ffi::c_int {
         (*gc).fg = (*fill).fg;
     }
@@ -898,22 +768,17 @@ pub unsafe extern "C" fn window_get_border_cell(
     match pane_lines_0 {
         pane_lines::PANE_LINES_NUMBER => {
             if cell_type == CELL_NONE {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET)
-                    as u_short;
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
                 utf8_set(
                     &raw mut (*gc).data,
                     CELL_BORDERS[CELL_NONE as usize] as u_char,
                 );
             } else {
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                    as u_short;
-                if !wp.is_null()
-                    && window_pane_index(wp, &raw mut idx) == 0 as ::core::ffi::c_int
-                {
+                (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+                if !wp.is_null() && window_pane_index(wp, &raw mut idx) == 0 as ::core::ffi::c_int {
                     utf8_set(
                         &raw mut (*gc).data,
-                        ('0' as u_int).wrapping_add(idx.wrapping_rem(10 as u_int))
-                            as u_char,
+                        ('0' as u_int).wrapping_add(idx.wrapping_rem(10 as u_int)) as u_char,
                     );
                 } else {
                     utf8_set(&raw mut (*gc).data, '*' as u_char);
@@ -921,34 +786,34 @@ pub unsafe extern "C" fn window_get_border_cell(
             }
         }
         pane_lines::PANE_LINES_DOUBLE => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                as u_short;
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
             utf8_copy(&raw mut (*gc).data, tty_acs_double_borders(cell_type));
         }
         pane_lines::PANE_LINES_HEAVY => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                as u_short;
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
             utf8_copy(&raw mut (*gc).data, tty_acs_heavy_borders(cell_type));
         }
         pane_lines::PANE_LINES_ROUNDED => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                as u_short;
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
             utf8_copy(&raw mut (*gc).data, tty_acs_rounded_borders(cell_type));
         }
         pane_lines::PANE_LINES_SIMPLE => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                as u_short;
-            utf8_set(&raw mut (*gc).data, SIMPLE_BORDERS[cell_type as usize] as u_char);
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+            utf8_set(
+                &raw mut (*gc).data,
+                SIMPLE_BORDERS[cell_type as usize] as u_char,
+            );
         }
         pane_lines::PANE_LINES_NONE | pane_lines::PANE_LINES_SPACES => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET)
-                as u_short;
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
             utf8_set(&raw mut (*gc).data, ' ' as u_char);
         }
         _ => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET)
-                as u_short;
-            utf8_set(&raw mut (*gc).data, CELL_BORDERS[cell_type as usize] as u_char);
+            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+            utf8_set(
+                &raw mut (*gc).data,
+                CELL_BORDERS[cell_type as usize] as u_char,
+            );
         }
     };
 }
@@ -969,13 +834,9 @@ pub unsafe extern "C" fn window_pane_get_border_style(
 ) {
     let mut s: *mut session = (*c).session;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut option: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut option: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut saved: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
-    let mut flag: *mut ::core::ffi::c_int = ::core::ptr::null_mut::<
-        ::core::ffi::c_int,
-    >();
+    let mut flag: *mut ::core::ffi::c_int = ::core::ptr::null_mut::<::core::ffi::c_int>();
     if wp == (*(*(*(*c).session).curw).window).active {
         flag = &raw mut (*wp).active_border_gc_set;
         saved = &raw mut (*wp).active_border_gc;
@@ -986,13 +847,7 @@ pub unsafe extern "C" fn window_pane_get_border_style(
         option = b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char;
     }
     if *flag == 0 {
-        ft = format_create_defaults(
-            ::core::ptr::null_mut::<cmdq_item>(),
-            c,
-            s,
-            (*s).curw,
-            wp,
-        );
+        ft = format_create_defaults(::core::ptr::null_mut::<cmdq_item>(), c, s, (*s).curw, wp);
         style_apply(saved, (*wp).options, option, ft);
         format_free(ft);
         *flag = 1 as ::core::ffi::c_int;
@@ -1080,9 +935,7 @@ pub unsafe extern "C" fn window_make_pane_status(
             progress: 0,
         },
     };
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     let mut pane_lines_0: pane_lines = pane_lines::PANE_LINES_SINGLE;
     let mut pane_status: ::core::ffi::c_int = 0;

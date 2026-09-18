@@ -106,9 +106,8 @@ pub struct grid_reader {
     pub cx: u_int,
     pub cy: u_int,
 }
-pub const WHITESPACE: [::core::ffi::c_char; 3] = unsafe {
-    ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0")
-};
+pub const WHITESPACE: [::core::ffi::c_char; 3] =
+    unsafe { ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0") };
 pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
@@ -165,9 +164,13 @@ pub unsafe extern "C" fn grid_reader_cursor_right(
     } else {
         px = grid_line_limit((*gr).gd, (*gr).cy);
     }
-    if wrap != 0 && (*gr).cx >= px
+    if wrap != 0
+        && (*gr).cx >= px
         && (*gr).cy
-            < (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int)
+            < (*(*gr).gd)
+                .hsize
+                .wrapping_add((*(*gr).gd).sy)
+                .wrapping_sub(1 as u_int)
     {
         grid_reader_cursor_start_of_line(gr, 0 as ::core::ffi::c_int);
         grid_reader_cursor_down(gr);
@@ -208,17 +211,16 @@ pub unsafe extern "C" fn grid_reader_cursor_left(
         }
         (*gr).cx = (*gr).cx.wrapping_sub(1);
     }
-    if (*gr).cx == 0 as u_int && (*gr).cy > 0 as u_int
+    if (*gr).cx == 0 as u_int
+        && (*gr).cy > 0 as u_int
         && (wrap != 0
             || (*grid_get_line((*gr).gd, (*gr).cy.wrapping_sub(1 as u_int))).flags
-                as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0)
+                as ::core::ffi::c_int
+                & GRID_LINE_WRAPPED
+                != 0)
     {
         grid_reader_cursor_up(gr);
-        grid_reader_cursor_end_of_line(
-            gr,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
+        grid_reader_cursor_end_of_line(gr, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     } else if (*gr).cx > 0 as u_int {
         (*gr).cx = (*gr).cx.wrapping_sub(1);
     }
@@ -239,7 +241,11 @@ pub unsafe extern "C" fn grid_reader_cursor_down(mut gr: *mut grid_reader) {
         us: 0,
         link: 0,
     };
-    if (*gr).cy < (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int)
+    if (*gr).cy
+        < (*(*gr).gd)
+            .hsize
+            .wrapping_add((*(*gr).gd).sy)
+            .wrapping_sub(1 as u_int)
     {
         (*gr).cy = (*gr).cy.wrapping_add(1);
     }
@@ -286,7 +292,9 @@ pub unsafe extern "C" fn grid_reader_cursor_start_of_line(
     if wrap != 0 {
         while (*gr).cy > 0 as u_int
             && (*grid_get_line((*gr).gd, (*gr).cy.wrapping_sub(1 as u_int))).flags
-                as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0
+                as ::core::ffi::c_int
+                & GRID_LINE_WRAPPED
+                != 0
         {
             (*gr).cy = (*gr).cy.wrapping_sub(1);
         }
@@ -301,10 +309,13 @@ pub unsafe extern "C" fn grid_reader_cursor_end_of_line(
 ) {
     let mut yy: u_int = 0;
     if wrap != 0 {
-        yy = (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int);
+        yy = (*(*gr).gd)
+            .hsize
+            .wrapping_add((*(*gr).gd).sy)
+            .wrapping_sub(1 as u_int);
         while (*gr).cy < yy
-            && (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int
-                & GRID_LINE_WRAPPED != 0
+            && (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED
+                != 0
         {
             (*gr).cy = (*gr).cy.wrapping_add(1);
         }
@@ -326,8 +337,7 @@ unsafe extern "C" fn grid_reader_handle_wrap(
         }
         grid_reader_cursor_start_of_line(gr, 0 as ::core::ffi::c_int);
         grid_reader_cursor_down(gr);
-        if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int
-            & GRID_LINE_WRAPPED != 0
+        if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0
         {
             *xx = (*(*gr).gd).sx.wrapping_sub(1 as u_int);
         } else {
@@ -351,14 +361,15 @@ pub unsafe extern "C" fn grid_reader_cursor_next_word(
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
     let mut width: u_int = 0;
-    if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int
-        & GRID_LINE_WRAPPED != 0
-    {
+    if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0 {
         xx = (*(*gr).gd).sx.wrapping_sub(1 as u_int);
     } else {
         xx = grid_reader_line_length(gr);
     }
-    yy = (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int);
+    yy = (*(*gr).gd)
+        .hsize
+        .wrapping_add((*(*gr).gd).sy)
+        .wrapping_sub(1 as u_int);
     if grid_reader_handle_wrap(gr, &raw mut xx, &raw mut yy) == 0 {
         return;
     }
@@ -385,12 +396,10 @@ pub unsafe extern "C" fn grid_reader_cursor_next_word(
             }
         }
     }
-    while grid_reader_handle_wrap(gr, &raw mut xx, &raw mut yy) != 0
-        && {
-            width = grid_reader_in_set(gr, WHITESPACE.as_ptr()) as u_int;
-            width != 0
-        }
-    {
+    while grid_reader_handle_wrap(gr, &raw mut xx, &raw mut yy) != 0 && {
+        width = grid_reader_in_set(gr, WHITESPACE.as_ptr()) as u_int;
+        width != 0
+    } {
         (*gr).cx = (*gr).cx.wrapping_add(width);
     }
 }
@@ -401,14 +410,15 @@ pub unsafe extern "C" fn grid_reader_cursor_next_word_end(
 ) {
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
-    if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int
-        & GRID_LINE_WRAPPED != 0
-    {
+    if (*grid_get_line((*gr).gd, (*gr).cy)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0 {
         xx = (*(*gr).gd).sx.wrapping_sub(1 as u_int);
     } else {
         xx = grid_reader_line_length(gr);
     }
-    yy = (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int);
+    yy = (*(*gr).gd)
+        .hsize
+        .wrapping_add((*(*gr).gd).sy)
+        .wrapping_sub(1 as u_int);
     while grid_reader_handle_wrap(gr, &raw mut xx, &raw mut yy) != 0 {
         if grid_reader_in_set(gr, WHITESPACE.as_ptr()) != 0 {
             (*gr).cx = (*gr).cx.wrapping_add(1);
@@ -455,8 +465,7 @@ pub unsafe extern "C" fn grid_reader_cursor_previous_word(
                 if grid_reader_in_set(gr, WHITESPACE.as_ptr()) != 0 {
                     continue;
                 }
-                word_is_letters = (grid_reader_in_set(gr, separators) == 0)
-                    as ::core::ffi::c_int;
+                word_is_letters = (grid_reader_in_set(gr, separators) == 0) as ::core::ffi::c_int;
                 break;
             } else {
                 if (*gr).cy == 0 as u_int {
@@ -483,8 +492,7 @@ pub unsafe extern "C" fn grid_reader_cursor_previous_word(
             }
         }
     } else {
-        word_is_letters = (grid_reader_in_set(gr, separators) == 0)
-            as ::core::ffi::c_int;
+        word_is_letters = (grid_reader_in_set(gr, separators) == 0) as ::core::ffi::c_int;
     }
     loop {
         oldx = (*gr).cx as ::core::ffi::c_int;
@@ -492,16 +500,14 @@ pub unsafe extern "C" fn grid_reader_cursor_previous_word(
         if (*gr).cx == 0 as u_int {
             if (*gr).cy == 0 as u_int
                 || !((*grid_get_line((*gr).gd, (*gr).cy.wrapping_sub(1 as u_int))).flags
-                    as ::core::ffi::c_int) & GRID_LINE_WRAPPED != 0
+                    as ::core::ffi::c_int)
+                    & GRID_LINE_WRAPPED
+                    != 0
             {
                 break;
             }
             grid_reader_cursor_up(gr);
-            grid_reader_cursor_end_of_line(
-                gr,
-                0 as ::core::ffi::c_int,
-                1 as ::core::ffi::c_int,
-            );
+            grid_reader_cursor_end_of_line(gr, 0 as ::core::ffi::c_int, 1 as ::core::ffi::c_int);
         }
         if (*gr).cx > 0 as u_int {
             (*gr).cx = (*gr).cx.wrapping_sub(1);
@@ -562,7 +568,10 @@ pub unsafe extern "C" fn grid_reader_cursor_jump(
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
     px = (*gr).cx;
-    yy = (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int);
+    yy = (*(*gr).gd)
+        .hsize
+        .wrapping_add((*(*gr).gd).sy)
+        .wrapping_sub(1 as u_int);
     py = (*gr).cy;
     while py <= yy {
         xx = grid_line_length((*gr).gd, py);
@@ -576,8 +585,7 @@ pub unsafe extern "C" fn grid_reader_cursor_jump(
             px = px.wrapping_add(1);
         }
         if py == yy
-            || (*grid_get_line((*gr).gd, py)).flags as ::core::ffi::c_int
-                & GRID_LINE_WRAPPED == 0
+            || (*grid_get_line((*gr).gd, py)).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0
         {
             return 0 as ::core::ffi::c_int;
         }
@@ -627,8 +635,9 @@ pub unsafe extern "C" fn grid_reader_cursor_jump_back(
             px = px.wrapping_sub(1);
         }
         if py == 1 as u_int
-            || (*grid_get_line((*gr).gd, py.wrapping_sub(2 as u_int))).flags
-                as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0
+            || (*grid_get_line((*gr).gd, py.wrapping_sub(2 as u_int))).flags as ::core::ffi::c_int
+                & GRID_LINE_WRAPPED
+                == 0
         {
             return 0 as ::core::ffi::c_int;
         }
@@ -638,9 +647,7 @@ pub unsafe extern "C" fn grid_reader_cursor_jump_back(
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(
-    mut gr: *mut grid_reader,
-) {
+pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(mut gr: *mut grid_reader) {
     let mut gc: grid_cell = grid_cell {
         data: utf8_data {
             data: [0; 32],
@@ -661,7 +668,10 @@ pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(
     let mut yy: u_int = 0;
     let mut oldx: u_int = 0;
     let mut oldy: u_int = 0;
-    yy = (*(*gr).gd).hsize.wrapping_add((*(*gr).gd).sy).wrapping_sub(1 as u_int);
+    yy = (*(*gr).gd)
+        .hsize
+        .wrapping_add((*(*gr).gd).sy)
+        .wrapping_sub(1 as u_int);
     oldx = (*gr).cx;
     oldy = (*gr).cy;
     grid_reader_cursor_start_of_line(gr, 1 as ::core::ffi::c_int);
@@ -683,9 +693,7 @@ pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(
             }
             px = px.wrapping_add(1);
         }
-        if !((*grid_get_line((*gr).gd, py)).flags as ::core::ffi::c_int)
-            & GRID_LINE_WRAPPED != 0
-        {
+        if !((*grid_get_line((*gr).gd, py)).flags as ::core::ffi::c_int) & GRID_LINE_WRAPPED != 0 {
             break;
         }
         py = py.wrapping_add(1);

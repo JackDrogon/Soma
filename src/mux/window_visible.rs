@@ -1,19 +1,18 @@
-pub use crate::command::arguments::args;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-pub use crate::command::cmd::cmds;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::session::session;
 pub use crate::mux::window::visible_range;
 pub use crate::mux::window::visible_ranges;
+pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -24,9 +23,7 @@ unsafe extern "C" {
     unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::memcpy;
-pub use crate::platform::libc_bindings::{
-    size_t, timeval, u_char, u_int, u_short,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -116,12 +113,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -130,9 +125,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -262,44 +256,6 @@ pub type overlay_check_cb = Option<
     ) -> *mut visible_ranges,
 >;
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -324,20 +280,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -400,8 +342,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -448,9 +388,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -461,9 +400,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -558,8 +495,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -684,9 +619,7 @@ pub unsafe extern "C" fn window_position_is_visible(
     i = 0 as u_int;
     while i < (*r).used {
         ri = (*r).ranges.offset(i as isize);
-        if (*ri).nx != 0 as u_int && px >= (*ri).px
-            && px < (*ri).px.wrapping_add((*ri).nx)
-        {
+        if (*ri).nx != 0 as u_int && px >= (*ri).px && px < (*ri).px.wrapping_add((*ri).nx) {
             return 1 as ::core::ffi::c_int;
         }
         i = i.wrapping_add(1);
@@ -736,10 +669,8 @@ pub unsafe extern "C" fn window_visible_ranges(
                     return r;
                 }
                 if sr.ranges.is_null() {
-                    sr.ranges = xcalloc(
-                        1 as size_t,
-                        ::core::mem::size_of::<visible_range>(),
-                    ) as *mut visible_range;
+                    sr.ranges = xcalloc(1 as size_t, ::core::mem::size_of::<visible_range>())
+                        as *mut visible_range;
                 }
                 (*sr.ranges.offset(0isize)).px = px as u_int;
                 (*sr.ranges.offset(0isize)).nx = width;
@@ -766,8 +697,7 @@ pub unsafe extern "C" fn window_visible_ranges(
                         found_self = 1 as ::core::ffi::c_int;
                     } else {
                         if window_pane_is_floating(wp) != 0
-                            && window_pane_get_pane_lines(wp).0
-                                == pane_lines::PANE_LINES_NONE.0
+                            && window_pane_get_pane_lines(wp).0 == pane_lines::PANE_LINES_NONE.0
                         {
                             no_border = 1 as ::core::ffi::c_int;
                         } else {
@@ -785,14 +715,13 @@ pub unsafe extern "C" fn window_visible_ranges(
                             };
                             bb = (*wp).yoff + (*wp).sy as ::core::ffi::c_int;
                         }
-                        if !(found_self == 0 || window_pane_is_visible(wp) == 0
-                            || py < tb || py > bb)
+                        if !(found_self == 0
+                            || window_pane_is_visible(wp) == 0
+                            || py < tb
+                            || py > bb)
                         {
-                            if !(window_pane_is_floating(wp) == 0
-                                && (py == tb || py == bb))
-                            {
-                                sb_w = (*wp).scrollbar_style.width
-                                    + (*wp).scrollbar_style.pad;
+                            if !(window_pane_is_floating(wp) == 0 && (py == tb || py == bb)) {
+                                sb_w = (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
                                 if window_pane_scrollbar_reserve(wp) != 0 {
                                     sb_pos = (*w).sb_pos;
                                 } else {
@@ -822,30 +751,37 @@ pub unsafe extern "C" fn window_visible_ranges(
                                             if sb_pos == PANE_SCROLLBARS_LEFT {
                                                 rb = (*wp).xoff + (*wp).sx as ::core::ffi::c_int;
                                             } else {
-                                                rb = (*wp).xoff + (*wp).sx as ::core::ffi::c_int + sb_w;
+                                                rb = (*wp).xoff
+                                                    + (*wp).sx as ::core::ffi::c_int
+                                                    + sb_w;
                                             }
                                         }
                                         if lb < 0 as ::core::ffi::c_int {
                                             lb = 0 as ::core::ffi::c_int;
                                         }
                                         if rb >= 0 as ::core::ffi::c_int {
-                                            if no_border != 0 && rb >= (*w).sx as ::core::ffi::c_int {
-                                                rb = (*w).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+                                            if no_border != 0 && rb >= (*w).sx as ::core::ffi::c_int
+                                            {
+                                                rb = (*w).sx.wrapping_sub(1 as u_int)
+                                                    as ::core::ffi::c_int;
                                             } else if no_border == 0
                                                 && rb > (*w).sx as ::core::ffi::c_int
                                             {
-                                                rb = (*w).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+                                                rb = (*w).sx.wrapping_sub(1 as u_int)
+                                                    as ::core::ffi::c_int;
                                             }
                                             if lb <= rb {
                                                 sx = (*ri).px as ::core::ffi::c_int;
                                                 ex = (sx as u_int)
                                                     .wrapping_add((*ri).nx)
-                                                    .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+                                                    .wrapping_sub(1 as u_int)
+                                                    as ::core::ffi::c_int;
                                                 if lb > sx && lb <= ex && rb > ex {
                                                     (*ri).nx = (lb - sx) as u_int;
                                                 } else if rb >= sx && rb <= ex && lb <= sx {
                                                     (*ri).nx = (ex - rb) as u_int;
-                                                    (*ri).px = (rb + 1 as ::core::ffi::c_int) as u_int;
+                                                    (*ri).px =
+                                                        (rb + 1 as ::core::ffi::c_int) as u_int;
                                                 } else if lb > sx && rb <= ex {
                                                     server_client_ensure_ranges(
                                                         r,
@@ -854,18 +790,25 @@ pub unsafe extern "C" fn window_visible_ranges(
                                                     s = (*r).used;
                                                     while s > i {
                                                         memcpy(
-                                                            (*r).ranges.offset(s as isize) as *mut ::core::ffi::c_void,
-                                                            (*r).ranges.offset(s.wrapping_sub(1 as u_int) as isize)
+                                                            (*r).ranges.offset(s as isize)
+                                                                as *mut ::core::ffi::c_void,
+                                                            (*r).ranges
+                                                                .offset(s.wrapping_sub(1 as u_int)
+                                                                    as isize)
                                                                 as *const ::core::ffi::c_void,
                                                             ::core::mem::size_of::<visible_range>(),
                                                         );
                                                         s = s.wrapping_sub(1);
                                                     }
                                                     ri = (*r).ranges.offset(i as isize);
-                                                    (*(*r).ranges.offset(i.wrapping_add(1 as u_int) as isize))
-                                                        .px = (rb + 1 as ::core::ffi::c_int) as u_int;
-                                                    (*(*r).ranges.offset(i.wrapping_add(1 as u_int) as isize))
-                                                        .nx = (ex - rb) as u_int;
+                                                    (*(*r).ranges.offset(
+                                                        i.wrapping_add(1 as u_int) as isize,
+                                                    ))
+                                                    .px = (rb + 1 as ::core::ffi::c_int) as u_int;
+                                                    (*(*r).ranges.offset(
+                                                        i.wrapping_add(1 as u_int) as isize,
+                                                    ))
+                                                    .nx = (ex - rb) as u_int;
                                                     (*ri).nx = (lb - sx) as u_int;
                                                     (*r).used = (*r).used.wrapping_add(1);
                                                 } else if lb <= sx && rb > ex {
@@ -879,8 +822,7 @@ pub unsafe extern "C" fn window_visible_ranges(
                             }
                         }
                     }
-                    wp = *(*((*wp).zentry.tqe_prev as *mut window_panes_zindex))
-                        .tqh_last;
+                    wp = *(*((*wp).zentry.tqe_prev as *mut window_panes_zindex)).tqh_last;
                 }
                 return r;
             }
@@ -888,8 +830,8 @@ pub unsafe extern "C" fn window_visible_ranges(
     }
     if r.is_null() {
         if sr.ranges.is_null() {
-            sr.ranges = xcalloc(1 as size_t, ::core::mem::size_of::<visible_range>())
-                as *mut visible_range;
+            sr.ranges =
+                xcalloc(1 as size_t, ::core::mem::size_of::<visible_range>()) as *mut visible_range;
         }
         sr.size = 1 as u_int;
         sr.used = 0 as u_int;

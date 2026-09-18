@@ -1,19 +1,16 @@
-pub use crate::command::arguments::{
-    args, args_parse, args_type, args_value,
-};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::arguments::{args, args_parse, args_type, args_value};
 pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::format::format_tree;
+pub use crate::mux::session::session;
+pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
-pub use crate::config::options::options;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
-pub use crate::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::mux::session::session;
-
 
 pub use crate::config::options::options_entry;
 
@@ -22,10 +19,7 @@ pub use crate::config::options::options_array_item;
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -158,11 +152,8 @@ unsafe extern "C" {
     static cmd_unlink_window_entry: cmd_entry;
     static cmd_wait_for_entry: cmd_entry;
 }
+pub use crate::platform::libc_bindings::{SIZE_MAX, size_t, timeval, u_char, u_int, u_short};
 use crate::platform::libc_bindings::{free, strchr, strcmp, strlcat, strlcpy, strlen, strncmp};
-pub use crate::platform::libc_bindings::{
-    size_t, SIZE_MAX,
-    timeval, u_char, u_int, u_short,
-};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -252,12 +243,10 @@ pub type client_file_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub type overlay_resize_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
-pub type overlay_free_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_resize_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
+pub type overlay_free_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_key_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -266,9 +255,8 @@ pub type overlay_key_cb = Option<
     ) -> ::core::ffi::c_int,
 >;
 pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb = Option<
-    unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
->;
+pub type overlay_draw_cb =
+    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
     unsafe extern "C" fn(
         *mut client,
@@ -411,38 +399,6 @@ pub struct visible_range {
     pub nx: u_int,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -467,20 +423,6 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -543,8 +485,6 @@ impl style_align {
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
 }
 
-
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_mode_entry {
@@ -591,9 +531,8 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub key_table: Option<
-        unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char,
-    >,
+    pub key_table:
+        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
     pub command: Option<
         unsafe extern "C" fn(
             *mut window_mode_entry,
@@ -604,9 +543,7 @@ pub struct window_mode {
             *mut mouse_event,
         ) -> (),
     >,
-    pub formats: Option<
-        unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> (),
-    >,
+    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
     pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
 }
 #[derive(Copy, Clone)]
@@ -701,8 +638,6 @@ pub struct window_panes {
     pub tqh_first: *mut window_pane,
     pub tqh_last: *mut *mut window_pane,
 }
-
-
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -982,9 +917,7 @@ pub unsafe extern "C" fn cmd_log_argv(
     mut fmt: *const ::core::ffi::c_char,
     mut c2rust_args: ...
 ) {
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ap: ::core::ffi::VaList;
     let mut i: ::core::ffi::c_int = 0;
     ap = c2rust_args.clone();
@@ -1007,9 +940,8 @@ pub unsafe extern "C" fn cmd_prepend_argv(
     mut argv: *mut *mut *mut ::core::ffi::c_char,
     mut arg: *const ::core::ffi::c_char,
 ) {
-    let mut new_argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
+    let mut new_argv: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut i: ::core::ffi::c_int = 0;
     new_argv = xreallocarray(
         NULL,
@@ -1019,8 +951,7 @@ pub unsafe extern "C" fn cmd_prepend_argv(
     *new_argv.offset(0isize) = xstrdup(arg);
     i = 0 as ::core::ffi::c_int;
     while i < *argc {
-        *new_argv.offset((1 as ::core::ffi::c_int + i) as isize) = *(*argv)
-            .offset(i as isize);
+        *new_argv.offset((1 as ::core::ffi::c_int + i) as isize) = *(*argv).offset(i as isize);
         i += 1;
     }
     free(*argv as *mut ::core::ffi::c_void);
@@ -1088,8 +1019,10 @@ pub unsafe extern "C" fn cmd_unpack_argv(
     if argc < 0 as ::core::ffi::c_int || argc > 1000 as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
-    *argv = xcalloc(argc as size_t, ::core::mem::size_of::<*mut ::core::ffi::c_char>())
-        as *mut *mut ::core::ffi::c_char;
+    *argv = xcalloc(
+        argc as size_t,
+        ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
+    ) as *mut *mut ::core::ffi::c_char;
     *buf.offset(len.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
     i = 0 as ::core::ffi::c_int;
     while i < argc {
@@ -1116,9 +1049,8 @@ pub unsafe extern "C" fn cmd_copy_argv(
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
 ) -> *mut *mut ::core::ffi::c_char {
-    let mut new_argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        *mut ::core::ffi::c_char,
-    >();
+    let mut new_argv: *mut *mut ::core::ffi::c_char =
+        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut i: ::core::ffi::c_int = 0;
     if argc == 0 as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
@@ -1157,9 +1089,7 @@ pub unsafe extern "C" fn cmd_stringify_argv(
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0 as size_t;
     let mut i: ::core::ffi::c_int = 0;
@@ -1227,9 +1157,7 @@ pub unsafe extern "C" fn cmd_get_alias(
     let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut wanted: size_t = 0;
     let mut n: size_t = 0;
-    let mut equals: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut equals: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     o = options_get_only(
         global_options,
         b"command-alias\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1266,9 +1194,7 @@ pub unsafe extern "C" fn cmd_find(
     r#loop = &raw mut cmd_table as *mut *const cmd_entry;
     while !(*r#loop).is_null() {
         entry = *r#loop;
-        if !(*entry).alias.is_null()
-            && strcmp((*entry).alias, name) == 0 as ::core::ffi::c_int
-        {
+        if !(*entry).alias.is_null() && strcmp((*entry).alias, name) == 0 as ::core::ffi::c_int {
             ambiguous = 0 as ::core::ffi::c_int;
             found = entry;
             break;
@@ -1310,12 +1236,11 @@ pub unsafe extern "C" fn cmd_find(
             }
             r#loop = r#loop.offset(1);
         }
-        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(2 as size_t)] = '\0'
-            as ::core::ffi::c_char;
+        s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(2 as size_t)] =
+            '\0' as ::core::ffi::c_char;
         xasprintf(
             cause,
-            b"ambiguous command: %s, could be: %s\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            b"ambiguous command: %s, could be: %s\0".as_ptr() as *const ::core::ffi::c_char,
             name,
             &raw mut s as *mut ::core::ffi::c_char,
         );
@@ -1344,13 +1269,12 @@ pub unsafe extern "C" fn cmd_parse(
     let mut entry: *const cmd_entry = ::core::ptr::null::<cmd_entry>();
     let mut cmd: *mut cmd = ::core::ptr::null_mut::<cmd>();
     let mut args: *mut args = ::core::ptr::null_mut::<args>();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    if count == 0 as u_int
-        || (*values.offset(0isize)).r#type.0 != args_type::ARGS_STRING.0
-    {
-        xasprintf(cause, b"no command\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    if count == 0 as u_int || (*values.offset(0isize)).r#type.0 != args_type::ARGS_STRING.0 {
+        xasprintf(
+            cause,
+            b"no command\0".as_ptr() as *const ::core::ffi::c_char,
+        );
         return ::core::ptr::null_mut::<cmd>();
     }
     entry = cmd_find((*values.offset(0isize)).c2rust_unnamed.string, cause);
@@ -1411,9 +1335,7 @@ pub unsafe extern "C" fn cmd_copy(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_print(mut cmd: *mut cmd) -> *mut ::core::ffi::c_char {
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     s = args_print((*cmd).args);
     if *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -1451,10 +1373,7 @@ pub unsafe extern "C" fn cmd_list_append(mut cmdlist: *mut cmd_list, mut cmd: *m
     (*(*cmdlist).list).tqh_last = &raw mut (*cmd).qentry.tqe_next;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_list_append_all(
-    mut cmdlist: *mut cmd_list,
-    mut from: *mut cmd_list,
-) {
+pub unsafe extern "C" fn cmd_list_append_all(mut cmdlist: *mut cmd_list, mut from: *mut cmd_list) {
     let mut cmd: *mut cmd = ::core::ptr::null_mut::<cmd>();
     cmd = (*(*from).list).tqh_first;
     while !cmd.is_null() {
@@ -1470,10 +1389,7 @@ pub unsafe extern "C" fn cmd_list_append_all(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_list_move(
-    mut cmdlist: *mut cmd_list,
-    mut from: *mut cmd_list,
-) {
+pub unsafe extern "C" fn cmd_list_move(mut cmdlist: *mut cmd_list, mut from: *mut cmd_list) {
     if !(*(*from).list).tqh_first.is_null() {
         *(*(*cmdlist).list).tqh_last = (*(*from).list).tqh_first;
         (*(*(*from).list).tqh_first).qentry.tqe_prev = (*(*cmdlist).list).tqh_last;
@@ -1494,12 +1410,10 @@ pub unsafe extern "C" fn cmd_list_free(mut cmdlist: *mut cmd_list) {
         return;
     }
     cmd = (*(*cmdlist).list).tqh_first;
-    while !cmd.is_null()
-        && {
-            cmd1 = (*cmd).qentry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        }
-    {
+    while !cmd.is_null() && {
+        cmd1 = (*cmd).qentry.tqe_next;
+        1 as ::core::ffi::c_int != 0
+    } {
         if !(*cmd).qentry.tqe_next.is_null() {
             (*(*cmd).qentry.tqe_next).qentry.tqe_prev = (*cmd).qentry.tqe_prev;
         } else {
@@ -1559,16 +1473,10 @@ pub unsafe extern "C" fn cmd_list_print(
 ) -> *mut ::core::ffi::c_char {
     let mut cmd: *mut cmd = ::core::ptr::null_mut::<cmd>();
     let mut next: *mut cmd = ::core::ptr::null_mut::<cmd>();
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
-    let mut this: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut this: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
-    let mut separator: *const ::core::ffi::c_char = ::core::ptr::null::<
-        ::core::ffi::c_char,
-    >();
+    let mut separator: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut escaped: ::core::ffi::c_int = flags & CMD_LIST_PRINT_ESCAPED;
     let mut no_groups: ::core::ffi::c_int = flags & CMD_LIST_PRINT_NO_GROUPS;
     let mut single_separator: *const ::core::ffi::c_char = if escaped != 0 {
@@ -1701,12 +1609,10 @@ pub unsafe extern "C" fn cmd_mouse_window(
     if (*m).valid == 0 {
         return ::core::ptr::null_mut::<winlink>();
     }
-    if (*m).s == -1 as ::core::ffi::c_int
-        || {
-            s = session_find_by_id((*m).s as u_int);
-            s.is_null()
-        }
-    {
+    if (*m).s == -1 as ::core::ffi::c_int || {
+        s = session_find_by_id((*m).s as u_int);
+        s.is_null()
+    } {
         return ::core::ptr::null_mut::<winlink>();
     }
     if (*m).w == -1 as ::core::ffi::c_int {
@@ -1761,22 +1667,16 @@ pub unsafe extern "C" fn cmd_template_replace(
     mut idx: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
     let mut ch: ::core::ffi::c_char = 0;
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ptr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let dquote: [::core::ffi::c_char; 6] = ::core::mem::transmute::<
-        [u8; 6],
-        [::core::ffi::c_char; 6],
-    >(*b"\"\\$;~\0");
+    let dquote: [::core::ffi::c_char; 6] =
+        ::core::mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"\"\\$;~\0");
     let mut replaced: ::core::ffi::c_int = 0;
     let mut len: size_t = 0;
     let mut slen: size_t = 0;
     let mut quote: C2Rust_Unnamed_38 = C2Rust_Unnamed_38::NQ;
-    if (strchr(template, '%' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-        .is_null()
-    {
+    if (strchr(template, '%' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
         return xstrdup(template);
     }
     buf = xmalloc(1 as size_t) as *mut ::core::ffi::c_char;
@@ -1821,14 +1721,11 @@ pub unsafe extern "C" fn cmd_template_replace(
                                 .wrapping_sub(slen.wrapping_mul(4 as size_t))
                                 .wrapping_sub(1 as size_t)
                     {
-                        fatalx(
-                            b"argument too long\0".as_ptr() as *const ::core::ffi::c_char,
-                        );
+                        fatalx(b"argument too long\0".as_ptr() as *const ::core::ffi::c_char);
                     }
                     buf = xrealloc(
                         buf as *mut ::core::ffi::c_void,
-                        len
-                            .wrapping_add(slen.wrapping_mul(4 as size_t))
+                        len.wrapping_add(slen.wrapping_mul(4 as size_t))
                             .wrapping_add(1 as size_t),
                     ) as *mut ::core::ffi::c_char;
                     cp = s;
@@ -1838,32 +1735,28 @@ pub unsafe extern "C" fn cmd_template_replace(
                         {
                             let c2rust_fresh5 = len;
                             len = len.wrapping_add(1);
-                            *buf.offset(c2rust_fresh5 as isize) = '\''
-                                as ::core::ffi::c_char;
+                            *buf.offset(c2rust_fresh5 as isize) = '\'' as ::core::ffi::c_char;
                             let c2rust_fresh6 = len;
                             len = len.wrapping_add(1);
-                            *buf.offset(c2rust_fresh6 as isize) = '\\'
-                                as ::core::ffi::c_char;
+                            *buf.offset(c2rust_fresh6 as isize) = '\\' as ::core::ffi::c_char;
                             let c2rust_fresh7 = len;
                             len = len.wrapping_add(1);
-                            *buf.offset(c2rust_fresh7 as isize) = '\''
-                                as ::core::ffi::c_char;
+                            *buf.offset(c2rust_fresh7 as isize) = '\'' as ::core::ffi::c_char;
                             let c2rust_fresh8 = len;
                             len = len.wrapping_add(1);
-                            *buf.offset(c2rust_fresh8 as isize) = '\''
-                                as ::core::ffi::c_char;
+                            *buf.offset(c2rust_fresh8 as isize) = '\'' as ::core::ffi::c_char;
                         } else {
                             if quote.0 == C2Rust_Unnamed_38::DQ.0
                                 && !(strchr(
                                     &raw const dquote as *const ::core::ffi::c_char,
                                     *cp as ::core::ffi::c_int,
-                                ) as *const ::core::ffi::c_char)
+                                )
+                                    as *const ::core::ffi::c_char)
                                     .is_null()
                             {
                                 let c2rust_fresh9 = len;
                                 len = len.wrapping_add(1);
-                                *buf.offset(c2rust_fresh9 as isize) = '\\'
-                                    as ::core::ffi::c_char;
+                                *buf.offset(c2rust_fresh9 as isize) = '\\' as ::core::ffi::c_char;
                             }
                             let c2rust_fresh10 = len;
                             len = len.wrapping_add(1);
@@ -1880,8 +1773,10 @@ pub unsafe extern "C" fn cmd_template_replace(
         if len > (SIZE_MAX as size_t).wrapping_sub(2 as size_t) {
             fatalx(b"argument too long\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        buf = xrealloc(buf as *mut ::core::ffi::c_void, len.wrapping_add(2 as size_t))
-            as *mut ::core::ffi::c_char;
+        buf = xrealloc(
+            buf as *mut ::core::ffi::c_void,
+            len.wrapping_add(2 as size_t),
+        ) as *mut ::core::ffi::c_char;
         let c2rust_fresh11 = len;
         len = len.wrapping_add(1);
         *buf.offset(c2rust_fresh11 as isize) = ch;

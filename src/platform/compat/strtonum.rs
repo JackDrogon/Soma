@@ -1,7 +1,5 @@
 use crate::platform::libc_bindings::{__errno_location, strtoll};
-pub use crate::platform::libc_bindings::{
-    EINVAL, ERANGE, LLONG_MAX, LLONG_MIN,
-};
+pub use crate::platform::libc_bindings::{EINVAL, ERANGE, LLONG_MAX, LLONG_MIN};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct errval {
@@ -19,9 +17,7 @@ pub unsafe extern "C" fn strtonum(
     mut errstrp: *mut *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
     let mut ll: ::core::ffi::c_longlong = 0 as ::core::ffi::c_longlong;
-    let mut ep: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<
-        ::core::ffi::c_char,
-    >();
+    let mut ep: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut error: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut ev: [errval; 4] = [
         errval {
