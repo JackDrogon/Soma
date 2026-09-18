@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-const SPAWN: &str = include_str!("../src/spawn.rs");
+const SPAWN: &str = include_str!("../src/mux/spawn.rs");
 
 fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start = source
@@ -32,7 +32,9 @@ fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
         "unsafe extern \"C\" fn spawn_editor_free",
     );
 
-    assert!(SPAWN.contains("#[path = \"process_spawn_pane.rs\"]\nmod process_spawn_pane;"));
+    assert!(SPAWN.contains(
+        "use crate::src::process::pane::{pane_child_exec, PaneSpawnData};"
+    ));
     assert_order(
         pane,
         &[
@@ -124,11 +126,11 @@ fn pane_post_fork_branch_is_only_the_private_trampoline() {
 
 #[test]
 fn pane_trampoline_is_pod_only_and_keeps_the_fixed_child_order() {
-    let helper_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process_spawn_pane.rs");
+    let helper_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/pane.rs");
     let helper = fs::read_to_string(helper_path).expect("missing private pane spawn helper");
     let trampoline = section(
         &helper,
-        "pub(super) unsafe fn pane_child_exec",
+        "pub(crate) unsafe fn pane_child_exec",
         "\n}",
     );
 

@@ -10,7 +10,7 @@ use core::ffi::c_int;
 use signal_hook_registry::{SigId, register, unregister};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use crate::libc_bindings::{
+use crate::src::platform::libc_bindings::{
     SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
 };
 

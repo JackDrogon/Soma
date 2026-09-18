@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use core::ffi::{c_int, c_short, c_void};
 
-use crate::libc_bindings::{__errno_location, EBADF, fcntl, free};
-use crate::src::compat::freezero::freezero;
-use crate::src::input::{input_ctx, input_free, input_init, input_pending, input_reset};
-use crate::src::job::{C2Rust_Unnamed_37, job as TmuxJob, job_transfer, joblist, pid_t};
-use crate::src::monitor::{
+use crate::src::platform::libc_bindings::{__errno_location, EBADF, fcntl, free};
+use crate::src::platform::compat::freezero::freezero;
+use crate::src::terminal::input::{input_ctx, input_free, input_init, input_pending, input_reset};
+use crate::src::process::job::{C2Rust_Unnamed_37, job as TmuxJob, job_transfer, joblist, pid_t};
+use crate::src::events::monitor::{
     monitor_add, monitor_create_session, monitor_destroy, monitor_remove, monitor_type,
 };
-use crate::src::proc::{msgtype, proc_add_peer, proc_remove_peer, proc_send, proc_start};
-use crate::src::xmalloc::{xcalloc, xstrdup};
+use crate::src::process::proc::{msgtype, proc_add_peer, proc_remove_peer, proc_send, proc_start};
+use crate::src::platform::xmalloc::{xcalloc, xstrdup};
 
 use super::*;
 
@@ -352,7 +352,7 @@ unsafe fn job_transfer_replaces_watcher_without_transferring_fd_ownership(
 
 unsafe fn proc_peer_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
     unsafe {
-        crate::src::tmux::socket_path = c"/tmp/work/sockets/wp9-owner.sock".as_ptr();
+        crate::src::app::tmux::socket_path = c"/tmp/work/sockets/wp9-owner.sock".as_ptr();
     }
 
     for cycle in 0..CYCLES {
@@ -418,7 +418,7 @@ unsafe fn proc_peer_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
         unsafe { soma_event_del(&raw mut (*peer).event) };
         active().expect("Tokio backend disappeared").host.fail_next_capacity_for_test();
         assert_eq!(unsafe { soma_event_add(&raw mut (*peer).event, std::ptr::null()) }, -1);
-        assert_eq!(unsafe { *__errno_location() }, crate::libc_bindings::ENOMEM);
+        assert_eq!(unsafe { *__errno_location() }, crate::src::platform::libc_bindings::ENOMEM);
         assert_eq!(unsafe { soma_event_pending(&raw const (*peer).event, EV_WRITE, std::ptr::null_mut()) }, 0);
         assert_eq!(unsafe { proc_send(peer, msgtype::MSG_COMMAND, -1, std::ptr::null(), 0) }, 0);
         assert_eq!(

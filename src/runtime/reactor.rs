@@ -46,7 +46,7 @@ use tokio::io::Interest;
 use tokio::runtime::Runtime;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use crate::libc_bindings::{
+use crate::src::platform::libc_bindings::{
     __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, SIGHUP, SIGCHLD,
     SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, iovec, poll, pollfd, readv, write,
 };
@@ -1114,9 +1114,9 @@ impl EventHost {
             Ok(class) => class,
             Err(error) => {
                 #[cfg(feature = "usdt-probes")]
-                crate::trace::probes::fd__register!(|| (
+                crate::runtime::trace::probes::fd__register!(|| (
                     fd,
-                    crate::trace::FD_UNKNOWN,
+                    crate::runtime::trace::FD_UNKNOWN,
                     error.raw_os_error().unwrap_or(0),
                 ));
                 return Err(error);
@@ -1133,16 +1133,16 @@ impl EventHost {
             }),
         };
         #[cfg(feature = "usdt-probes")]
-        crate::trace::probes::fd__register!(|| (
+        crate::runtime::trace::probes::fd__register!(|| (
             fd,
             match class {
-                FdClass::Pollable => crate::trace::FD_POLLABLE,
+                FdClass::Pollable => crate::runtime::trace::FD_POLLABLE,
                 FdClass::Immediate(ImmediateKind::RegularFile) => {
-                    crate::trace::FD_REGULAR_FILE
+                    crate::runtime::trace::FD_REGULAR_FILE
                 }
-                FdClass::Immediate(ImmediateKind::Null) => crate::trace::FD_NULL,
-                FdClass::Immediate(ImmediateKind::Full) => crate::trace::FD_FULL,
-                FdClass::Immediate(ImmediateKind::Zero) => crate::trace::FD_ZERO,
+                FdClass::Immediate(ImmediateKind::Null) => crate::runtime::trace::FD_NULL,
+                FdClass::Immediate(ImmediateKind::Full) => crate::runtime::trace::FD_FULL,
+                FdClass::Immediate(ImmediateKind::Zero) => crate::runtime::trace::FD_ZERO,
             },
             source
                 .as_ref()
@@ -1530,16 +1530,16 @@ impl EventHost {
         }
 
         #[cfg(feature = "usdt-probes")]
-        crate::trace::probes::wait__start!(|| match mode {
-            WaitMode::Block => crate::trace::WAIT_BLOCK,
-            WaitMode::NonBlock => crate::trace::WAIT_NONBLOCK,
+        crate::runtime::trace::probes::wait__start!(|| match mode {
+            WaitMode::Block => crate::runtime::trace::WAIT_BLOCK,
+            WaitMode::NonBlock => crate::runtime::trace::WAIT_NONBLOCK,
         });
         let wait_result = self.runtime.block_on(wait_batch(&self.core, mode));
         #[cfg(feature = "usdt-probes")]
-        crate::trace::probes::wait__done!(|| if wait_result.is_ok() {
-            crate::trace::WAIT_COMPLETED
+        crate::runtime::trace::probes::wait__done!(|| if wait_result.is_ok() {
+            crate::runtime::trace::WAIT_COMPLETED
         } else {
-            crate::trace::WAIT_ERROR
+            crate::runtime::trace::WAIT_ERROR
         });
         let result = match wait_result {
             Ok(()) => self.dispatch_ready(),
@@ -1583,14 +1583,14 @@ impl EventHost {
                         unsafe { *__errno_location() = errno };
                     }
                     #[cfg(feature = "usdt-probes")]
-                    crate::trace::probes::dispatch__start!(|| (
-                        crate::trace::pack_token(token),
+                    crate::runtime::trace::probes::dispatch__start!(|| (
+                        crate::runtime::trace::pack_token(token),
                         dispatch.fd,
                         dispatch.mask,
                     ));
                     unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
                     #[cfg(feature = "usdt-probes")]
-                    crate::trace::probes::dispatch__done!(|| crate::trace::pack_token(token));
+                    crate::runtime::trace::probes::dispatch__done!(|| crate::runtime::trace::pack_token(token));
                 }
                 self.finish_dispatch(token, dispatch);
             }
@@ -1766,14 +1766,14 @@ impl EventHost {
             dispatch.mask = snapshot.3;
             if let Some(callback) = dispatch.callback {
                 #[cfg(feature = "usdt-probes")]
-                crate::trace::probes::dispatch__start!(|| (
-                    crate::trace::pack_token(token),
+                crate::runtime::trace::probes::dispatch__start!(|| (
+                    crate::runtime::trace::pack_token(token),
                     dispatch.fd,
                     dispatch.mask,
                 ));
                 unsafe { callback(dispatch.fd, dispatch.mask, dispatch.argument) };
                 #[cfg(feature = "usdt-probes")]
-                crate::trace::probes::dispatch__done!(|| crate::trace::pack_token(token));
+                crate::runtime::trace::probes::dispatch__done!(|| crate::runtime::trace::pack_token(token));
             }
         }
         self.finish_dispatch(token, dispatch);

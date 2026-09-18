@@ -13,6 +13,8 @@ pub(crate) mod probe;
 pub(crate) mod reactor;
 mod signal;
 mod slots;
+#[cfg(feature = "usdt-probes")]
+pub(crate) mod trace;
 
 pub(super) type EventCallback =
     Option<unsafe extern "C" fn(c_int, c_short, *mut c_void)>;

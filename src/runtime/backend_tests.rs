@@ -717,7 +717,7 @@ fn short_read_confirmation_follows_data_and_defers_its_error() -> io::Result<()>
     let active = ActiveBackend::new()?;
     let (socket, peer) = datagrampair()?;
     let mut record = OrderedReadRecord {
-        readiness_error: Some(crate::libc_bindings::EIO),
+        readiness_error: Some(crate::src::platform::libc_bindings::EIO),
         ..OrderedReadRecord::default()
     };
     let buffered_io = unsafe {
@@ -737,7 +737,7 @@ fn short_read_confirmation_follows_data_and_defers_its_error() -> io::Result<()>
     assert_later_terminal_turn(&active, buffered_io, "confirmation-after-data")?;
     assert_eq!(record.trace, ['D', 'E']);
     assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR]);
-    assert_eq!(record.event_errno, crate::libc_bindings::EIO);
+    assert_eq!(record.event_errno, crate::src::platform::libc_bindings::EIO);
 
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())
@@ -748,7 +748,7 @@ fn short_read_confirmation_rearm_failure_keeps_the_original_error() -> io::Resul
     let active = ActiveBackend::new()?;
     let (socket, peer) = datagrampair()?;
     let mut record = OrderedReadRecord {
-        readiness_error: Some(crate::libc_bindings::EIO),
+        readiness_error: Some(crate::src::platform::libc_bindings::EIO),
         fail_terminal_rearm: true,
         ..OrderedReadRecord::default()
     };
@@ -772,7 +772,7 @@ fn short_read_confirmation_rearm_failure_keeps_the_original_error() -> io::Resul
     assert_later_terminal_turn(&active, buffered_io, "confirmation-rearm-failure")?;
     assert_eq!(record.trace, ['D', 'E', 'E']);
     assert_eq!(record.events, [BEV_EVENT_READING | BEV_EVENT_ERROR; 2]);
-    assert_eq!(record.event_errno, crate::libc_bindings::EIO);
+    assert_eq!(record.event_errno, crate::src::platform::libc_bindings::EIO);
 
     unsafe { soma_bufferevent_free(buffered_io) };
     Ok(())
@@ -972,7 +972,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_WP5_BUFFERED_PTY_EIO_CHILD 1 \
         return Ok(());
     }
 
-    use crate::libc_bindings::{
+    use crate::src::platform::libc_bindings::{
         _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid,
         write,
     };

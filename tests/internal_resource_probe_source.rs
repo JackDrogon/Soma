@@ -3,11 +3,11 @@ const RUNTIME: &str = include_str!("../src/runtime/mod.rs");
 const PROBE: &str = include_str!("../src/runtime/probe.rs");
 const BACKEND: &str = include_str!("../src/runtime/backend.rs");
 const REACTOR: &str = include_str!("../src/runtime/reactor.rs");
-const CONTROL: &str = include_str!("../src/control.rs");
-const WINDOW: &str = include_str!("../src/window.rs");
-const SERVER_CLIENT: &str = include_str!("../src/server_client.rs");
-const SERVER_FN: &str = include_str!("../src/server_fn.rs");
-const PIPE_PANE: &str = include_str!("../src/cmd_pipe_pane.rs");
+const CONTROL: &str = include_str!("../src/control/mod.rs");
+const WINDOW: &str = include_str!("../src/mux/window.rs");
+const SERVER_CLIENT: &str = include_str!("../src/app/server_client.rs");
+const SERVER_FN: &str = include_str!("../src/app/server_fn.rs");
+const PIPE_PANE: &str = include_str!("../src/command/cmd_pipe_pane.rs");
 
 fn cfg_guarded(source: &str, needle: &str) -> bool {
     let offset = source.find(needle).unwrap_or_else(|| panic!("missing source hook: {needle}"));

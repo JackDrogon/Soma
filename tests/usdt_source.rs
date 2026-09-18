@@ -1,8 +1,8 @@
-const TRACE: &str = include_str!("../src/trace.rs");
-const JOB: &str = include_str!("../src/job.rs");
-const PROCESS_SPAWN: &str = include_str!("../src/process_spawn.rs");
-const PROCESS_SPAWN_PANE: &str = include_str!("../src/process_spawn_pane.rs");
-const SERVER: &str = include_str!("../src/server.rs");
+const TRACE: &str = include_str!("../src/runtime/trace.rs");
+const JOB: &str = include_str!("../src/process/job.rs");
+const PROCESS_SPAWN: &str = include_str!("../src/process/mod.rs");
+const PROCESS_SPAWN_PANE: &str = include_str!("../src/process/pane.rs");
+const SERVER: &str = include_str!("../src/app/server.rs");
 const SIGNAL: &str = include_str!("../src/runtime/signal.rs");
 
 fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
@@ -50,12 +50,12 @@ fn provider_keeps_the_stable_scalar_contract() {
 #[test]
 fn child_trampolines_and_signal_handler_have_no_probes() {
     for (path, source) in [
-        ("src/process_spawn.rs", PROCESS_SPAWN),
-        ("src/process_spawn_pane.rs", PROCESS_SPAWN_PANE),
+        ("src/process/mod.rs", PROCESS_SPAWN),
+        ("src/process/pane.rs", PROCESS_SPAWN_PANE),
         ("src/runtime/signal.rs", SIGNAL),
     ] {
         assert!(
-            !source.contains("crate::trace"),
+            !source.contains("crate::runtime::trace"),
             "USDT call must not enter {path}",
         );
     }
@@ -73,12 +73,12 @@ fn server_runtime_probes_bracket_backend_and_signal_initialization() {
         &[
             "proc_fork_and_daemon(&raw mut fd)",
             "proc_clear_signals(client, 0",
-            "crate::trace::probes::runtime__start!",
+            "crate::runtime::trace::probes::runtime__start!",
             "crate::runtime::backend::start()",
             "proc_prepare_signals(",
-            "proc_activate_signals(server_proc as *mut crate::src::proc::tmuxproc)",
+            "proc_activate_signals(server_proc as *mut crate::src::process::proc::tmuxproc)",
             "crate::runtime::bootstrap::restore_signals()",
-            "crate::trace::probes::runtime__ready!",
+            "crate::runtime::trace::probes::runtime__ready!",
             "server_create_socket(",
             "server_add_accept(",
         ],
@@ -96,7 +96,7 @@ fn failed_job_fork_snapshots_errno_before_the_lazy_probe() {
         failure_probe,
         &[
             "let spawn_error = *__errno_location();",
-            "crate::trace::probes::spawn__parent!",
+            "crate::runtime::trace::probes::spawn__parent!",
             "spawn_error",
         ],
     );

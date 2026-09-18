@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::libc_bindings::{
+use crate::src::platform::libc_bindings::{
     SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIG_BLOCK, SIG_SETMASK, getpid,
     kill, sigemptyset, sigfillset, sigprocmask, sigset_t,
 };

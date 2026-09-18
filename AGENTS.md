@@ -3,11 +3,12 @@
 ## 项目与当前阶段
 
 Soma 是一个终端复用器，长期方向是 AI 辅助的工作流。
-工程以固定 tmux 基线的 C2Rust 翻译为基础，正在进行已授权的 Tokio 事件后端迁移。
+工程以固定 tmux 基线的 C2Rust 翻译为基础；Tokio 事件后端与 Rust terminfo 迁移已完成，
+当前进入已授权的 Rust 惯用化迁移阶段。
 AI 集成属于后续工作，不是当前任务的隐含要求。
 
 - 用 Rust 实现复用器，而不是把 tmux 二进制当作运行时引擎的包装层。
-- 翻译与迁移保留 tmux 的用户可见语义，不借迁移进行无关 Rust 化重构。
+- 迁移保留 tmux 的用户可见语义；Rust 惯用化只按已批准计划逐域实施，不借此夹带无关功能或行为变化。
 - 核心必须在没有 AI 模型、服务或网络连接的情况下仍可独立使用。
 - 不要加入投机性的 AI 抽象、插件框架或模型提供方依赖。
 - AI 方向不构成收集或上传终端内容、命令或 session 数据的授权。
@@ -18,8 +19,10 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 - 开发方法、绑定约束与迁移边界遵循[开发指南](docs/devguide.md)。
 - 测试入口及已授权的定向同步适配见 [tests/README.md](tests/README.md)；不得扩大例外。
 - 用户可见行为差异以 [DIFF.md](DIFF.md) 为准。
-- 当前迁移任务按[计划](_ref/progress/tokio-migration/plan.md)执行；阶段进度、验收结果和证据
-  只查[主题记录](_ref/progress/tokio-migration/README.md)，不在本文件复制。
+- 当前 Rust 惯用化按[计划](plans/rust-idiom-migration.md)执行；阶段进度、验收结果和证据
+  只查[主题记录](_ref/progress/rust-idiom-migration/README.md)，不在本文件复制。
+- Tokio 与 terminfo 的历史验收分别保留在 `_ref/progress/tokio-migration/` 和
+  `_ref/progress/ncurses-removal/`，不因后续重构改写。
 
 ## 基线与参考边界
 
@@ -77,8 +80,12 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 
 ## Rust 与终端工程
 
-- 不把 idiomatic Rust、safe Rust 或全面 RAII 改造作为 C2Rust 翻译的门槛。
-  生成代码保留原始结构；手写运行时与已授权迁移按开发指南整理资源边界，不做无关重构。
+- 首次 C2Rust 翻译的门槛只要求保行为；该阶段已经结束。当前按迁移计划把生成代码聚合为私有领域模块，
+  依次收敛内部 self-FFI、重复类型、表示与所有权，不永久保留原始物理结构。
+- 模块归组不等于完成 Rust 化。一个领域只有在表示私有、类型唯一、调用经过 Rust 路径、
+  被替换实现和过渡桥已删除后，才能标记为已转换。
+- 不要求一次消除全部 `unsafe` 或全面 RAII。仍由 calloc/free 管理的对象不得嵌入需 Drop 的字段；
+  unsafe/FFI 必须随着领域迁移收敛到有明确不变量的边界。
 - 根 `unused_must_use = "deny"` 保留；生成模块命名空间按已复现的 C 表达式
   丢弃值告警使用 `warn`，不会为消除这些告警改写原始生成模块。其他手写代码仍为 deny。
 - 写地道的 Rust，对 client、session、PTY、socket 和子进程有明确的所有权。

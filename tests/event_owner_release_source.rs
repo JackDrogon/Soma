@@ -1,17 +1,17 @@
-const PROC: &str = include_str!("../src/proc.rs");
-const INPUT: &str = include_str!("../src/input.rs");
-const WINDOW: &str = include_str!("../src/window.rs");
-const SESSION: &str = include_str!("../src/session.rs");
-const STATUS: &str = include_str!("../src/status.rs");
-const TTY: &str = include_str!("../src/tty.rs");
-const MONITOR: &str = include_str!("../src/monitor.rs");
-const WINDOW_COPY: &str = include_str!("../src/window_copy.rs");
-const WINDOW_CLOCK: &str = include_str!("../src/window_clock.rs");
-const WINDOW_PANES: &str = include_str!("../src/window_panes.rs");
-const CMD_RUN_SHELL: &str = include_str!("../src/cmd_run_shell.rs");
-const SERVER_CLIENT: &str = include_str!("../src/server_client.rs");
-const SERVER: &str = include_str!("../src/server.rs");
-const TMUX: &str = include_str!("../src/tmux.rs");
+const PROC: &str = include_str!("../src/process/proc.rs");
+const INPUT: &str = include_str!("../src/terminal/input.rs");
+const WINDOW: &str = include_str!("../src/mux/window.rs");
+const SESSION: &str = include_str!("../src/mux/session.rs");
+const STATUS: &str = include_str!("../src/ui/status.rs");
+const TTY: &str = include_str!("../src/terminal/tty.rs");
+const MONITOR: &str = include_str!("../src/events/monitor.rs");
+const WINDOW_COPY: &str = include_str!("../src/ui/window_copy.rs");
+const WINDOW_CLOCK: &str = include_str!("../src/ui/window_clock.rs");
+const WINDOW_PANES: &str = include_str!("../src/ui/window_panes.rs");
+const CMD_RUN_SHELL: &str = include_str!("../src/command/cmd_run_shell.rs");
+const SERVER_CLIENT: &str = include_str!("../src/app/server_client.rs");
+const SERVER: &str = include_str!("../src/app/server.rs");
+const TMUX: &str = include_str!("../src/app/tmux.rs");
 
 fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     source

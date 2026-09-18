@@ -5,7 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
 use super::*;
-use crate::libc_bindings::{F_GETFL, F_SETFL, O_NONBLOCK, close, dup2, fcntl};
+use crate::src::platform::libc_bindings::{F_GETFL, F_SETFL, O_NONBLOCK, close, dup2, fcntl};
 use crate::runtime::event;
 
 fn socketpair() -> io::Result<(UnixStream, UnixStream)> {
@@ -76,7 +76,7 @@ fn retained_registration_reserves_owner_slots_across_disarm_and_release() -> io:
     let injected = host
         .arm(&subscriber, None)
         .expect_err("another subscriber consumed retained binding capacity");
-    assert_eq!(injected.raw_os_error(), Some(crate::libc_bindings::ENOMEM));
+    assert_eq!(injected.raw_os_error(), Some(crate::src::platform::libc_bindings::ENOMEM));
     host.release(&mut subscriber);
 
     host.release(&mut read_owner);

@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use core::ffi::{VaList, c_char, c_int, c_short, c_uchar, c_uint, c_void};
 
-use crate::libc_bindings::{
+use crate::src::platform::libc_bindings::{
     __errno_location, EAGAIN, EINTR, EINVAL, ENOMEM, EOVERFLOW, iovec, readv, size_t, ssize_t,
     timeval, write as libc_write,
 };
@@ -954,10 +954,10 @@ fn process_buffered_read(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
                 }
             };
             #[cfg(feature = "usdt-probes")]
-            crate::trace::probes::buffer__read!(|| {
-                let (result, errno) = crate::trace::io_result(&result);
+            crate::runtime::trace::probes::buffer__read!(|| {
+                let (result, errno) = crate::runtime::trace::io_result(&result);
                 (
-                    crate::trace::pack_token(owner.token),
+                    crate::runtime::trace::pack_token(owner.token),
                     fd.as_raw_fd(),
                     result,
                     errno,
@@ -1141,10 +1141,10 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
         let mut writer = fd;
         let result = writer.write(&staging[..staged]);
         #[cfg(feature = "usdt-probes")]
-        crate::trace::probes::buffer__write!(|| {
-            let (result, errno) = crate::trace::io_result(&result);
+        crate::runtime::trace::probes::buffer__write!(|| {
+            let (result, errno) = crate::runtime::trace::io_result(&result);
             (
-                crate::trace::pack_token(owner.token),
+                crate::runtime::trace::pack_token(owner.token),
                 fd.as_raw_fd(),
                 result,
                 errno,

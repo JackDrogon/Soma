@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
-use crate::libc_bindings::{
+use crate::src::platform::libc_bindings::{
     _exit, EBADF, F_GETFL, fcntl, forkpty, waitpid,
 };
 

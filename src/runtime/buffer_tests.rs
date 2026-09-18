@@ -226,7 +226,7 @@ fn raw_line_ownership_can_be_released_with_c_free() {
     assert_eq!(length, 3);
     assert_eq!(unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) }, &[0xff, 0, 0x80]);
     assert_eq!(unsafe { *pointer.add(length) }, 0);
-    unsafe { crate::libc_bindings::free(pointer.cast()) };
+    unsafe { crate::src::platform::libc_bindings::free(pointer.cast()) };
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn variadic_conversion_error_preserves_existing_bytes_and_libc_errno() {
 
     let mut buffer = Buffer::new();
     buffer.append(b"seed").expect("seed append failed");
-    unsafe { *crate::libc_bindings::__errno_location() = 0 };
+    unsafe { *crate::src::platform::libc_bindings::__errno_location() = 0 };
 
     let result = unsafe {
         append_printf(
@@ -572,6 +572,6 @@ fn variadic_conversion_error_preserves_existing_bytes_and_libc_errno() {
     };
 
     assert_eq!(result, -1);
-    assert_eq!(unsafe { *crate::libc_bindings::__errno_location() }, LINUX_EILSEQ);
+    assert_eq!(unsafe { *crate::src::platform::libc_bindings::__errno_location() }, LINUX_EILSEQ);
     assert_eq!(logical_bytes(&buffer), b"seed");
 }

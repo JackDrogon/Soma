@@ -1,0 +1,13 @@
+pub mod fdforkpty;
+pub mod freezero;
+pub mod getdtablecount;
+pub mod getopt_long;
+pub mod getpeereid;
+pub mod getprogname;
+pub mod htonll;
+pub mod ntohll;
+pub mod recallocarray;
+pub mod setproctitle;
+pub mod strtonum;
+pub mod unvis;
+pub mod vis;

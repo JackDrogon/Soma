@@ -1,7 +1,7 @@
-const CLIENT: &str = include_str!("../src/client.rs");
-const PROC: &str = include_str!("../src/proc.rs");
-const SERVER: &str = include_str!("../src/server.rs");
-const TMUX: &str = include_str!("../src/tmux.rs");
+const CLIENT: &str = include_str!("../src/app/client.rs");
+const PROC: &str = include_str!("../src/process/proc.rs");
+const SERVER: &str = include_str!("../src/app/server.rs");
+const TMUX: &str = include_str!("../src/app/tmux.rs");
 
 fn function<'a>(source: &'a str, signature: &str) -> &'a str {
     let start = source
@@ -137,7 +137,7 @@ fn client_and_server_keep_tokio_bootstrap_and_error_order() {
             "client_flags =",
             "client_connect(socket_path, client_flags)",
             "crate::runtime::backend::start()",
-            "proc_activate_signals(client_proc as *mut crate::src::proc::tmuxproc)",
+            "proc_activate_signals(client_proc as *mut crate::src::process::proc::tmuxproc)",
             "client_signal(SIGCHLD)",
             "crate::runtime::bootstrap::restore_signals()",
             "proc_add_peer(",
@@ -169,7 +169,7 @@ fn client_and_server_keep_tokio_bootstrap_and_error_order() {
             "server_proc = proc_start(",
             "proc_set_original_signal_mask(",
             "proc_prepare_signals(",
-            "proc_activate_signals(server_proc as *mut crate::src::proc::tmuxproc)",
+            "proc_activate_signals(server_proc as *mut crate::src::process::proc::tmuxproc)",
             "server_signal(SIGCHLD)",
             "crate::runtime::bootstrap::restore_signals()",
             "tty_create_log()",
@@ -209,7 +209,7 @@ fn self_exec_restores_the_saved_mask_without_changing_exec_failure_flow() {
             "shell_argv0(",
             "setenv(",
             "proc_clear_signals(client_proc, 1",
-            "proc_restore_signal_mask(client_proc as *mut crate::src::proc::tmuxproc)",
+            "proc_restore_signal_mask(client_proc as *mut crate::src::process::proc::tmuxproc)",
             "setblocking(STDIN_FILENO",
             "setblocking(STDOUT_FILENO",
             "setblocking(STDERR_FILENO",

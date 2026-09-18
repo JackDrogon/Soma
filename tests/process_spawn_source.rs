@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-const CMD_PIPE_PANE: &str = include_str!("../src/cmd_pipe_pane.rs");
-const JOB: &str = include_str!("../src/job.rs");
+const CMD_PIPE_PANE: &str = include_str!("../src/command/cmd_pipe_pane.rs");
+const JOB: &str = include_str!("../src/process/job.rs");
 const LIB: &str = include_str!("../src/lib.rs");
-const PROC: &str = include_str!("../src/proc.rs");
-const TMUX: &str = include_str!("../src/tmux.rs");
+const PROC: &str = include_str!("../src/process/proc.rs");
+const TMUX: &str = include_str!("../src/app/tmux.rs");
 
 fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start = source.find(start).unwrap_or_else(|| panic!("missing start marker: {start}"));
@@ -92,7 +92,7 @@ fn parent_prepares_spawn_data_and_keeps_existing_cleanup_stages() {
 
 #[test]
 fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
-    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process_spawn.rs");
+    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/mod.rs");
     let spawn = fs::read_to_string(&spawn_path).expect("missing private process_spawn module");
     let trampoline = section(
         &spawn,
@@ -126,8 +126,9 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
     assert!(spawn.contains("sa_mask: __sigset_t { __val: [0; 16] }"));
     assert!(spawn.contains("sa_flags: SA_RESTART"));
     assert!(spawn.contains("sa_handler: SIG_DFL"));
-    assert!(LIB.contains("mod process_spawn;"));
-    assert!(!LIB.contains("pub mod process_spawn;"));
+    assert_eq!(LIB.matches("pub mod process;").count(), 1);
+    assert!(!LIB.contains("pub mod job;"));
+    assert!(!LIB.contains("pub mod proc;"));
 
     for required in [
         "reset_dispositions()",
@@ -253,7 +254,7 @@ fn job_post_fork_branch_is_only_the_private_trampoline() {
 
 #[test]
 fn shell_argv0_name_selection_is_shared_without_changing_the_c_wrapper() {
-    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process_spawn.rs");
+    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/mod.rs");
     let spawn = fs::read_to_string(&spawn_path).expect("missing private process_spawn module");
     let lookup = section(
         TMUX,
@@ -281,7 +282,7 @@ fn shell_argv0_name_selection_is_shared_without_changing_the_c_wrapper() {
 
 #[test]
 fn job_trampoline_is_all_syscalls_and_keeps_the_original_order() {
-    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process_spawn.rs");
+    let spawn_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/process/mod.rs");
     let spawn = fs::read_to_string(&spawn_path).expect("missing private process_spawn module");
     let trampoline = section(
         &spawn,

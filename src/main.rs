@@ -1,3 +1,3 @@
 fn main() {
-    ::soma::src::tmux::main()
+    ::soma::run()
 }
