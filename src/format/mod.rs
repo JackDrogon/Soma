@@ -3,40 +3,40 @@ pub mod fuzzy;
 pub mod json;
 pub mod regsub;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, __xpg_basename, bsearch, ctime_r, dirname, fabs, fmod, fnmatch, free, gethostname, getpid,
     getpwuid, getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp,
     strchr, strcmp, strcspn, strftime, strlcat, strlen, strtonum, strstr, strtod, time,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::tty::tty;
-use crate::src::environment::{self as environment, environ, EnvironmentValue};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::tty::tty;
+use crate::environment::{self as environment, environ, EnvironmentValue};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::src::terminal::screen::{progress_bar_state, screen_cursor_style};
-pub use crate::src::terminal::grid::grid;
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::mux::window::layout_cell;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlinks, window, window_pane};
+pub use crate::terminal::screen::{progress_bar_state, screen_cursor_style};
+pub use crate::terminal::grid::grid;
+pub use crate::mux::window::window_mode_entry;
+pub use crate::terminal::screen::screen;
+pub use crate::mux::window::layout_cell;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
-pub use crate::src::process::job::job;
+pub use crate::process::job::job;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -226,16 +226,16 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_term_has_name(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
     unsafe fn tty_term_number(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: tty_code_code,
     ) -> ::core::ffi::c_int;
     unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn tty_feature_present(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
     unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -410,12 +410,12 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, passwd, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval, tm, u_char, u_int, u_short,
     uid_t, uint64_t, CTypeMask as C2Rust_Unnamed,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1480,7 +1480,7 @@ impl C2Rust_Unnamed_44 {
 pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
 pub type job_complete_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
 pub type job_update_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub use crate::src::platform::libc_bindings::{FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB};
+pub use crate::platform::libc_bindings::{FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB};
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 static mut format_jobs: format_job_tree = format_job_tree {
     rbh_root: ::core::ptr::null_mut::<format_job>(),
@@ -3475,8 +3475,8 @@ unsafe extern "C" fn format_cb_client_cell_width(
 unsafe extern "C" fn format_cb_client_colours(
     mut ft: *mut format_tree,
 ) -> *mut ::core::ffi::c_void {
-    let mut term: *mut crate::src::terminal::tty::tty_term =
-        ::core::ptr::null_mut::<crate::src::terminal::tty::tty_term>();
+    let mut term: *mut crate::terminal::tty::tty_term =
+        ::core::ptr::null_mut::<crate::terminal::tty::tty_term>();
     let mut colours: u_int = 0;
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
         return NULL;
@@ -3731,15 +3731,15 @@ unsafe extern "C" fn format_cb_client_theme(
 ) -> *mut ::core::ffi::c_void {
     if !(*ft).c.is_null() {
         match (*(*ft).c).theme {
-            crate::src::app::server_client::client_theme::THEME_DARK => {
+            crate::app::server_client::client_theme::THEME_DARK => {
                 return xstrdup(b"dark\0".as_ptr() as *const ::core::ffi::c_char)
                     as *mut ::core::ffi::c_void;
             }
-            crate::src::app::server_client::client_theme::THEME_LIGHT => {
+            crate::app::server_client::client_theme::THEME_LIGHT => {
                 return xstrdup(b"light\0".as_ptr() as *const ::core::ffi::c_char)
                     as *mut ::core::ffi::c_void;
             }
-            crate::src::app::server_client::client_theme::THEME_UNKNOWN => return NULL,
+            crate::app::server_client::client_theme::THEME_UNKNOWN => return NULL,
             _ => {}
         }
     }
@@ -12759,7 +12759,7 @@ pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const LAYOUT_CUSTOM_OLD_FORMAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

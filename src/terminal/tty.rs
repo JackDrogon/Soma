@@ -1,37 +1,37 @@
-use crate::src::platform::libc_bindings::__b64_ntop;
+use crate::platform::libc_bindings::__b64_ntop;
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::grid::{
     grid_cell,
     utf8_data,
 };
-use crate::src::terminal::grid::{grid_cells_equal, grid_default_cell};
-pub use crate::src::terminal::screen::{
+use crate::terminal::grid::{grid_cells_equal, grid_default_cell};
+pub use crate::terminal::screen::{
     hyperlinks, progress_bar, screen, screen_cursor_style,
 };
-use crate::src::terminal::screen::screen_mode_to_string;
-pub use crate::src::app::server_client::{
+use crate::terminal::screen::screen_mode_to_string;
+pub use crate::app::server_client::{
     client, client_theme, clients, mouse_event,
 };
-use crate::src::app::server_client::{
+use crate::app::server_client::{
     server_client_ensure_ranges, server_client_lost, server_client_ranges_is_empty,
 };
-pub use crate::src::mux::session::{options, session};
-use crate::src::ui::status::status_line_size;
-pub use crate::src::terminal::style::{
+pub use crate::mux::session::{options, session};
+use crate::ui::status::status_line_size;
+pub use crate::terminal::style::{
     format_tree, style,
 };
-use crate::src::terminal::style::style_add;
-pub use crate::src::mux::window::{
+use crate::terminal::style::style_add;
+pub use crate::mux::window::{
     colour_palette, visible_range,
     visible_ranges, winlink, window, window_pane,
 };
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::tty_keys::tty_key;
-pub use crate::src::terminal::tty_term::tty_code;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::tty_keys::tty_key;
+pub use crate::terminal::tty_term::tty_code;
 
 
 unsafe extern "C" {
@@ -213,11 +213,11 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp,
     strerror, strlen, strncmp, tcflush, tcgetattr, tcsetattr, time, usleep, write,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, __useconds_t, cc_t,
     EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT, EINTR, FD_CLOEXEC, F_SETFD, ICANON,
     ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP, IXOFF, IXON, OCRNL,
@@ -766,7 +766,7 @@ impl tty_code_code {
     pub const TTYC_VPA: Self = Self(232);
     pub const TTYC_XT: Self = Self(233);
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const EV_PERSIST: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;

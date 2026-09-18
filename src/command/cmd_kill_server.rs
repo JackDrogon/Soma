@@ -1,15 +1,15 @@
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd, cmd_retval};
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
 }
-use crate::src::platform::libc_bindings::{getpid, kill};
-pub use crate::src::platform::libc_bindings::SIGTERM;
+use crate::platform::libc_bindings::{getpid, kill};
+pub use crate::platform::libc_bindings::SIGTERM;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {

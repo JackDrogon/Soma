@@ -1,8 +1,8 @@
 unsafe extern "C" {
     unsafe fn utf8_towc(_: *const utf8_data, _: *mut wchar_t) -> utf8_state;
 }
-use crate::src::platform::libc_bindings::memcmp;
-pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
+use crate::platform::libc_bindings::memcmp;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct utf8_data {

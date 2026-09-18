@@ -1,29 +1,29 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::ui::prompt::{
+pub use crate::command::arguments::args;
+pub use crate::ui::prompt::{
     prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{grid_cell, utf8_data};
-pub use crate::src::terminal::screen::{screen, screen_cursor_style};
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::ui::prompt::prompt;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::grid::{grid_cell, utf8_data};
+pub use crate::terminal::screen::{screen, screen_cursor_style};
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlinks, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::ui::prompt::prompt;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -153,7 +153,7 @@ unsafe extern "C" {
     ) -> *mut bitstr_t;
     static grid_default_cell: grid_cell;
     unsafe fn grid_get_cell(
-        _: *mut crate::src::terminal::grid::grid,
+        _: *mut crate::terminal::grid::grid,
         _: u_int,
         _: u_int,
         _: *mut grid_cell,
@@ -186,13 +186,13 @@ unsafe extern "C" {
         _: *mut format_tree,
     );
 }
-use crate::src::platform::libc_bindings::{free, memset, qsort, toupper};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memset, qsort, toupper};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);

@@ -1,5 +1,5 @@
-pub use crate::src::platform::libc_bindings::{size_t, ssize_t, u_char};
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char};
+pub use crate::platform::libc_bindings::{
     UNVIS_END, UNVIS_NOCHAR, UNVIS_SYNBAD, UNVIS_VALID, UNVIS_VALIDPUSH,
 };
 pub const S_GROUND: ::core::ffi::c_int = 0 as ::core::ffi::c_int;

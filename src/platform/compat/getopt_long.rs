@@ -1,6 +1,6 @@
-use crate::src::platform::libc_bindings::{getenv, strchr, strlen, strncmp, warnx};
-pub use crate::src::platform::libc_bindings::size_t;
-pub use crate::src::platform::libc_bindings::{no_argument, option, optional_argument, required_argument};
+use crate::platform::libc_bindings::{getenv, strchr, strlen, strncmp, warnx};
+pub use crate::platform::libc_bindings::size_t;
+pub use crate::platform::libc_bindings::{no_argument, option, optional_argument, required_argument};
 #[unsafe(no_mangle)]
 pub static mut BSDopterr: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

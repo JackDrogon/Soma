@@ -1,28 +1,28 @@
 pub mod notify;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, close, free, memcpy, memset, poll, strcmp, strlen,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::{cmd_retval, cmds};
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlinks, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::command::cmd_queue::cmdq_state;
-pub use crate::src::events::monitor::{monitor_set, monitor_type};
+pub use crate::command::cmd_queue::cmdq_state;
+pub use crate::events::monitor::{monitor_set, monitor_type};
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_new"]
@@ -171,7 +171,7 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     nfds_t, pollfd, size_t, ssize_t,
     timeval, u_char, u_int, u_short, uint64_t,
 };
@@ -964,10 +964,10 @@ pub struct monitor_change {
 pub type monitor_cb = Option<
     unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> (),
 >;
-pub use crate::src::platform::libc_bindings::{EAGAIN, EINTR, INFTIM, POLLIN, SIZE_MAX};
+pub use crate::platform::libc_bindings::{EAGAIN, EINTR, INFTIM, POLLIN, SIZE_MAX};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

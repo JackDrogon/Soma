@@ -1,29 +1,29 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::{tty, tty_ctx};
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::input::input_ctx;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{colour_palette, winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
-pub use crate::src::terminal::screen::screen_titles;
-pub use crate::src::terminal::screen::screen_sel;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::{tty, tty_ctx};
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::input::input_ctx;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{colour_palette, winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::screen_sel;
+pub use crate::mux::session::session;
 
-pub use crate::src::environment::environ;
+pub use crate::environment::environ;
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::process::job::job;
+pub use crate::process::job::job;
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_get_length"]
@@ -94,7 +94,7 @@ unsafe extern "C" {
     unsafe fn server_client_set_overlay(
         _: *mut client,
         _: u_int,
-        _: crate::src::app::server_client::overlay_check_cb,
+        _: crate::app::server_client::overlay_check_cb,
         _: overlay_mode_cb,
         _: overlay_draw_cb,
         _: overlay_key_cb,
@@ -191,13 +191,13 @@ unsafe extern "C" {
     unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
     unsafe fn hyperlinks_free(_: *mut hyperlinks);
 }
-use crate::src::platform::libc_bindings::{free, memcpy};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy};
+pub use crate::platform::libc_bindings::{
     size_t, ssize_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -3007,8 +3007,8 @@ impl C2Rust_Unnamed_40 {
     pub const TOP: Self = Self(3);
     pub const BOTTOM: Self = Self(4);
 }
-pub use crate::src::platform::libc_bindings::SIGHUP;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::SIGHUP;
+pub use crate::platform::libc_bindings::NULL;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000
@@ -3214,11 +3214,11 @@ unsafe extern "C" fn popup_check_cb(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-) -> *mut crate::src::mux::window::visible_ranges {
+) -> *mut crate::mux::window::visible_ranges {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut r: *mut visible_ranges = &raw mut (*pd).r;
     server_client_overlay_range((*pd).px, (*pd).py, (*pd).sx, (*pd).sy, px, py, nx, r);
-    return r as *mut crate::src::mux::window::visible_ranges;
+    return r as *mut crate::mux::window::visible_ranges;
 }
 unsafe extern "C" fn popup_draw_cb(
     mut c: *mut client,
@@ -3231,11 +3231,11 @@ unsafe extern "C" fn popup_draw_cb(
         path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         titles: ::core::ptr::null_mut::<screen_titles>(),
         ntitles: 0,
-        grid: ::core::ptr::null_mut::<crate::src::terminal::grid::grid>(),
+        grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
         cx: 0,
         cy: 0,
-        cstyle: crate::src::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        default_cstyle: crate::src::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
+        cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
+        default_cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
         ccolour: 0,
         default_ccolour: 0,
         rupper: 0,
@@ -3244,9 +3244,9 @@ unsafe extern "C" fn popup_draw_cb(
         default_mode: 0,
         saved_cx: 0,
         saved_cy: 0,
-        saved_grid: ::core::ptr::null_mut::<crate::src::terminal::grid::grid>(),
-        saved_cell: crate::src::terminal::grid::grid_cell {
-            data: crate::src::terminal::grid::utf8_data {
+        saved_grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
+        saved_cell: crate::terminal::grid::grid_cell {
+            data: crate::terminal::grid::utf8_data {
                 data: [0; 32],
                 have: 0,
                 size: 0,
@@ -3264,8 +3264,8 @@ unsafe extern "C" fn popup_draw_cb(
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
         hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
-        progress_bar: crate::src::terminal::screen::progress_bar {
-            state: crate::src::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
+        progress_bar: crate::terminal::screen::progress_bar {
+            state: crate::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
         },
     };
@@ -3390,7 +3390,7 @@ unsafe extern "C" fn popup_draw_cb(
                 u_int,
                 u_int,
                 u_int,
-            ) -> *mut crate::src::mux::window::visible_ranges,
+            ) -> *mut crate::mux::window::visible_ranges,
     );
     (*c).overlay_data = pd as *mut ::core::ffi::c_void;
 }
@@ -3713,7 +3713,7 @@ unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
                 u_int,
                 u_int,
                 u_int,
-            ) -> *mut crate::src::mux::window::visible_ranges,
+            ) -> *mut crate::mux::window::visible_ranges,
     );
     (*c).overlay_data = pd as *mut ::core::ffi::c_void;
     evbuffer_drain(evb, size);
@@ -4038,7 +4038,7 @@ pub unsafe extern "C" fn popup_display(
                     u_int,
                     u_int,
                     u_int,
-                ) -> *mut crate::src::mux::window::visible_ranges,
+                ) -> *mut crate::mux::window::visible_ranges,
         ),
         Some(
             popup_mode_cb

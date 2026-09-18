@@ -1,20 +1,20 @@
-use crate::src::platform::libc_bindings::strtonum;
-pub use crate::src::terminal::grid::{
+use crate::platform::libc_bindings::strtonum;
+pub use crate::terminal::grid::{
     grid_cell, grid_default_cell, utf8_data,
 };
-pub use crate::src::terminal::screen::hyperlinks;
-pub use crate::src::app::server_client::client;
-pub use crate::src::mux::session::{options, session};
-pub use crate::src::mux::window::{
+pub use crate::terminal::screen::hyperlinks;
+pub use crate::app::server_client::client;
+pub use crate::mux::session::{options, session};
+pub use crate::mux::window::{
     winlink, window_pane,
 };
 
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::cmds;
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
 unsafe extern "C" {
     unsafe fn xsnprintf(
@@ -73,10 +73,10 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn hyperlinks_init() -> *mut hyperlinks;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     free, memcpy, snprintf, strcasecmp, strchr, strcmp, strcspn, strlcpy, strncasecmp, strspn,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,7 +294,7 @@ pub struct options_table_entry {
     pub text: *const ::core::ffi::c_char,
     pub unit: *const ::core::ffi::c_char,
 }
-pub use crate::src::platform::libc_bindings::UINT_MAX;
+pub use crate::platform::libc_bindings::UINT_MAX;
 pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
 pub const STYLE_WIDTH_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const STYLE_PAD_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

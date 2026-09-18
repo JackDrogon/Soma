@@ -1,11 +1,11 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
@@ -21,7 +21,7 @@ unsafe extern "C" {
     unsafe fn key_bindings_remove_table(_: *const ::core::ffi::c_char);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     timeval, u_char, u_int,
 };
 pub type key_code = ::core::ffi::c_ulonglong;

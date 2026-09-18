@@ -1,25 +1,25 @@
-use crate::src::platform::libc_bindings::free;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
+use crate::platform::libc_bindings::free;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::mux::window::layout_cell;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::window::layout_cell;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
@@ -50,7 +50,7 @@ unsafe extern "C" {
     unsafe fn layout_set_next(_: *mut window) -> u_int;
     unsafe fn layout_set_previous(_: *mut window) -> u_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };

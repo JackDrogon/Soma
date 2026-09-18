@@ -5,8 +5,8 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
 }
-use crate::src::platform::libc_bindings::{memcpy, regcomp, regexec, regfree, strlen};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{memcpy, regcomp, regexec, regfree, strlen};
+pub use crate::platform::libc_bindings::{
     re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, u_int,
 };
 unsafe extern "C" fn regsub_copy(

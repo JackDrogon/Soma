@@ -1,50 +1,50 @@
-use crate::src::platform::libc_bindings::strtonum;
-pub use crate::src::command::cmd_find::cmd_find_state;
-use crate::src::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
-use crate::src::mux::session::session_has;
-pub use crate::src::mux::session::{options, session};
-pub use crate::src::terminal::grid::{
+use crate::platform::libc_bindings::strtonum;
+pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
+use crate::mux::session::session_has;
+pub use crate::mux::session::{options, session};
+pub use crate::terminal::grid::{
     grid, grid_cell,
     utf8_data,
 };
-use crate::src::terminal::grid::grid_cells_look_equal;
-pub use crate::src::terminal::screen::{
+use crate::terminal::grid::grid_cells_look_equal;
+pub use crate::terminal::screen::{
     hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
-use crate::src::terminal::screen::{
+use crate::terminal::screen::{
     screen_free, screen_init, screen_resize, screen_set_default_cursor, screen_set_title,
 };
-pub use crate::src::app::server_client::{
+pub use crate::app::server_client::{
     client, client_file, client_file_cb, client_theme, clients, mouse_event, prompt,
 };
-use crate::src::app::server_client::server_client_unref;
-use crate::src::ui::status::status_at_line;
-pub use crate::src::terminal::style::{
+use crate::app::server_client::server_client_unref;
+use crate::ui::status::status_at_line;
+pub use crate::terminal::style::{
     format_tree, style, style_align, style_default_type, style_line_entry, style_list,
     style_range, style_range_type, style_ranges,
 };
-use crate::src::terminal::style::{
+use crate::terminal::style::{
     style_ranges_free, style_ranges_get_range, style_ranges_init,
     style_set_scrollbar_style_from_option,
 };
-use crate::src::terminal::tty::{tty_default_colours, tty_update_window_offset};
+use crate::terminal::tty::{tty_default_colours, tty_update_window_offset};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use crate::runtime::backend::soma_event_release as event_release;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::ui::prompt::{
+pub use crate::command::arguments::args;
+pub use crate::ui::prompt::{
     prompt_create_data, prompt_key_result, prompt_result, prompt_type,
 };
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_ctx;
-pub use crate::src::mux::spawn::spawn_editor_state;
-pub use crate::src::ui::menu::menu_data;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_ctx;
+pub use crate::mux::spawn::spawn_editor_state;
+pub use crate::ui::menu::menu_data;
 
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -269,17 +269,17 @@ unsafe extern "C" {
     unsafe fn menu_resize(_: *mut menu_data, _: *mut window);
     unsafe fn spawn_editor_finish(_: *mut window_pane);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, close, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset,
     regcomp, regexec, regfree, strcasecmp, strlen,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t,
     FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX, pid_t, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval, u_char, u_int, uint64_t, winsize,
 };
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -2896,7 +2896,7 @@ pub struct window_pane_input_data {
     pub wp: u_int,
     pub file: *mut client_file,
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;

@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::ntohl;
-pub use crate::src::platform::libc_bindings::{uint32_t, uint64_t};
+use crate::platform::libc_bindings::ntohl;
+pub use crate::platform::libc_bindings::{uint32_t, uint64_t};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ntohll(mut v: uint64_t) -> uint64_t {
     let mut b: uint32_t = 0;

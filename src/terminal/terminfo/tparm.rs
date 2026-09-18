@@ -38,7 +38,7 @@ use std::cell::RefCell;
 use std::ffi::c_char;
 use std::ptr;
 
-use crate::src::platform::libc_bindings::snprintf;
+use crate::platform::libc_bindings::snprintf;
 
 const PARAM_COUNT: usize = 9;
 const STACK_SIZE: usize = 20;

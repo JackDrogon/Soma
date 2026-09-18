@@ -1,17 +1,17 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
 unsafe extern "C" {
@@ -80,14 +80,14 @@ unsafe extern "C" {
     );
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, __xpg_basename, free, gettimeofday, memcpy, strchr, strcmp, strcspn,
     strlen, strncmp,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, timeval, u_char, u_int, u_short,
 };
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -719,7 +719,7 @@ pub struct C2Rust_Unnamed_35 {
     pub le_next: *mut tty_term,
     pub le_prev: *mut *mut tty_term,
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const NAME_INTERVAL: ::core::ffi::c_int = 500000 as ::core::ffi::c_int;
 pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;

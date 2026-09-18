@@ -1,22 +1,22 @@
-use crate::src::platform::libc_bindings::{__errno_location, fclose, fopen, free, memset, strerror};
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
+use crate::platform::libc_bindings::{__errno_location, fclose, fopen, free, memset, strerror};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::{cmd_retval, cmds};
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::window::window_mode_entry;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -72,12 +72,12 @@ unsafe extern "C" {
     unsafe fn window_pane_set_mode(
         _: *mut window_pane,
         _: *mut window_pane,
-        _: *const crate::src::mux::window::window_mode,
+        _: *const crate::mux::window::window_mode,
         _: *mut cmdq_item,
         _: *mut cmd_find_state,
         _: *mut args,
     ) -> ::core::ffi::c_int;
-    static window_view_mode: crate::src::mux::window::window_mode;
+    static window_view_mode: crate::mux::window::window_mode;
     unsafe fn window_copy_add(
         _: *mut window_pane,
         _: ::core::ffi::c_int,
@@ -92,7 +92,7 @@ unsafe extern "C" {
     ) -> *mut session;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     FILE, size_t,
     timeval, u_char, u_int, u_short, uint64_t,
 };
@@ -750,7 +750,7 @@ pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
-pub use crate::src::platform::libc_bindings::ENOENT;
+pub use crate::platform::libc_bindings::ENOENT;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;

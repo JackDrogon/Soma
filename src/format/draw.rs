@@ -1,26 +1,26 @@
-use crate::src::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
+use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
-pub use crate::src::terminal::screen::screen_titles;
-pub use crate::src::terminal::screen::screen_sel;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::screen_sel;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -78,11 +78,11 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> u_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1724,11 +1724,11 @@ pub unsafe extern "C" fn format_draw(
         path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         titles: ::core::ptr::null_mut::<screen_titles>(),
         ntitles: 0,
-        grid: ::core::ptr::null_mut::<crate::src::terminal::grid::grid>(),
+        grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
         cx: 0,
         cy: 0,
-        cstyle: crate::src::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        default_cstyle: crate::src::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
+        cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
+        default_cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
         ccolour: 0,
         default_ccolour: 0,
         rupper: 0,
@@ -1737,9 +1737,9 @@ pub unsafe extern "C" fn format_draw(
         default_mode: 0,
         saved_cx: 0,
         saved_cy: 0,
-        saved_grid: ::core::ptr::null_mut::<crate::src::terminal::grid::grid>(),
-        saved_cell: crate::src::terminal::grid::grid_cell {
-            data: crate::src::terminal::grid::utf8_data {
+        saved_grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
+        saved_cell: crate::terminal::grid::grid_cell {
+            data: crate::terminal::grid::utf8_data {
                 data: [0; 32],
                 have: 0,
                 size: 0,
@@ -1757,8 +1757,8 @@ pub unsafe extern "C" fn format_draw(
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
         hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
-        progress_bar: crate::src::terminal::screen::progress_bar {
-            state: crate::src::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
+        progress_bar: crate::terminal::screen::progress_bar {
+            state: crate::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
         },
     }; 8];

@@ -1,36 +1,36 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
     strchr, strcmp, strlen, strncmp, strpbrk, strsep, strtonum, strstr, strtol, time,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::{tty, tty_ctx};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::{tty, tty_ctx};
 use crate::runtime::backend::soma_event_release as event_release;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::app::server_client::client_theme;
-pub use crate::src::mux::window::window_pane_offset;
-pub use crate::src::terminal::screen::{screen, screen_cursor_style};
-pub use crate::src::terminal::grid::{
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::app::server_client::client_theme;
+pub use crate::mux::window::window_pane_offset;
+pub use crate::terminal::screen::{screen, screen_cursor_style};
+pub use crate::terminal::grid::{
     grid, grid_cell, grid_line, osc133_data, utf8_data,
 };
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -353,12 +353,12 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> u_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, time_t,
     timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1444,7 +1444,7 @@ impl input_csi_type {
     pub const INPUT_CSI_WINOPS: Self = Self(39);
     pub const INPUT_CSI_XDA: Self = Self(40);
 }
-pub use crate::src::platform::libc_bindings::INT_MAX;
+pub use crate::platform::libc_bindings::INT_MAX;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const MODE_KCURSOR: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;

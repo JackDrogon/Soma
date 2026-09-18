@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::getsockopt;
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::getsockopt;
+pub use crate::platform::libc_bindings::{
     gid_t, socklen_t, ucred, uid_t,
     SOL_SOCKET, SO_PEERCRED,
 };

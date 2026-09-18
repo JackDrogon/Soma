@@ -1,4 +1,4 @@
-use crate::src::platform::libc_bindings::{__errno_location, getpid, memset};
+use crate::platform::libc_bindings::{__errno_location, getpid, memset};
 use crate::runtime::event;
 unsafe extern "C" {
     pub type ibufqueue;
@@ -74,7 +74,7 @@ unsafe extern "C" {
     unsafe fn ibufq_pop(bufq: *mut ibufqueue) -> *mut ibuf;
     unsafe fn ibufq_push(_: *mut ibufqueue, _: *mut ibuf);
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     iovec, pid_t, size_t, ssize_t, uint32_t, uint64_t, EBADMSG, EINVAL, ERANGE, NULL,
     UINT32_MAX,
 };

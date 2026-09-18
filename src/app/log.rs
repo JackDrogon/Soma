@@ -7,19 +7,19 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, exit, fclose, fflush, fopen, fprintf, free, getpid, gettimeofday,
     setvbuf, snprintf, stravis, strerror, vasprintf,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     FILE, size_t, timeval,
 };
 pub type event_log_cb = Option<
     unsafe extern "C" fn(::core::ffi::c_int, *const ::core::ffi::c_char) -> (),
 >;
-pub use crate::src::platform::libc_bindings::_IOLBF;
-pub use crate::src::platform::libc_bindings::NULL;
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+pub use crate::platform::libc_bindings::_IOLBF;
+pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 static mut log_file: *mut FILE = ::core::ptr::null_mut::<FILE>();
 static mut log_level: ::core::ffi::c_int = 0;
 unsafe extern "C" fn log_event_cb(

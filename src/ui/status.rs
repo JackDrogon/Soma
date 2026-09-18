@@ -1,48 +1,48 @@
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::src::ui::prompt::{
+pub use crate::ui::prompt::{
     prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
 };
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::grid::{
     grid, grid_cell,
     utf8_data,
 };
-use crate::src::terminal::grid::{grid_cells_equal, grid_compare};
-pub use crate::src::terminal::screen::{
+use crate::terminal::grid::{grid_cells_equal, grid_compare};
+pub use crate::terminal::screen::{
     hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-use crate::src::terminal::screen::{screen_free, screen_init, screen_resize};
-pub use crate::src::app::server_client::{
+pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen::{screen_free, screen_init, screen_resize};
+pub use crate::app::server_client::{
     client, clients, mouse_event, prompt,
 };
-use crate::src::app::server_client::server_client_clear_overlay;
-pub use crate::src::mux::session::{options, session};
-pub use crate::src::terminal::style::{
+use crate::app::server_client::server_client_clear_overlay;
+pub use crate::mux::session::{options, session};
+pub use crate::terminal::style::{
     format_tree, style, style_align, style_line_entry,
     style_range, style_ranges,
 };
-use crate::src::terminal::style::{
+use crate::terminal::style::{
     style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
-pub use crate::src::terminal::tty::{
+pub use crate::terminal::tty::{
     tty, tty_ctx,
 };
-pub use crate::src::mux::window::{
+pub use crate::mux::window::{
     winlink, window_pane,
 };
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd_retval, cmds};
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd_retval, cmds};
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -188,13 +188,13 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t,
     timeval, u_char, u_int, uint64_t,
 };
 pub use crate::runtime::event;
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);

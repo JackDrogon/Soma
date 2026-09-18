@@ -1,36 +1,36 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::ui::prompt::prompt_draw_data;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::mux::window::layout_type;
-pub use crate::src::terminal::style::style;
-pub use crate::src::mux::window::colour_palette;
-pub use crate::src::terminal::screen::{
+pub use crate::command::arguments::args;
+pub use crate::ui::prompt::prompt_draw_data;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::window::layout_type;
+pub use crate::terminal::style::style;
+pub use crate::mux::window::colour_palette;
+pub use crate::terminal::screen::{
     progress_bar, progress_bar_state, screen, screen_cursor_style,
 };
-pub use crate::src::terminal::grid::{
+pub use crate::terminal::grid::{
     grid, grid_cell, utf8_data,
 };
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::ui::menu::menu_data;
-pub use crate::src::ui::prompt::prompt;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
-pub use crate::src::terminal::screen::screen_titles;
-pub use crate::src::terminal::screen::screen_sel;
-pub use crate::src::mux::session::session;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::ui::menu::menu_data;
+pub use crate::ui::prompt::prompt;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::screen_sel;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -82,7 +82,7 @@ unsafe extern "C" {
     unsafe fn tty_sync_start(_: *mut tty);
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_term_has(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: tty_code_code,
     ) -> ::core::ffi::c_int;
     static mut marked_pane: cmd_find_state;
@@ -162,13 +162,13 @@ unsafe extern "C" {
         _: *mut format_tree,
     ) -> *mut style;
 }
-use crate::src::platform::libc_bindings::{free, memcpy, memset, strlcat, strlen};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy, memset, strlcat, strlen};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1165,7 +1165,7 @@ pub struct redraw_build_ctx {
     pub ind: ::core::ffi::c_int,
     pub cells: *mut redraw_build_cell,
 }
-pub use crate::src::platform::libc_bindings::SIZE_MAX;
+pub use crate::platform::libc_bindings::SIZE_MAX;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_CURSOR_BLINKING: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;

@@ -188,7 +188,7 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
         let mut output = vec![0; MAX_ENTRY_SIZE];
         // Reuse Soma's existing libresolv decoder. Both buffers remain owned for the call.
         let length = unsafe {
-            crate::src::platform::libc_bindings::__b64_pton(input.as_ptr(), output.as_mut_ptr(), output.len())
+            crate::platform::libc_bindings::__b64_pton(input.as_ptr(), output.as_mut_ptr(), output.len())
         };
         let length = usize::try_from(length).ok()?;
         output.truncate(length);
@@ -301,7 +301,7 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
             // This Linux ncurses configuration uses literal first-byte directories, not hex.
             let path = Path::new(root).join(OsStr::from_bytes(&name[..1])).join(OsStr::from_bytes(name));
             let Ok(file) = OpenOptions::new().read(true)
-                .custom_flags(crate::src::platform::libc_bindings::O_NONBLOCK).open(path) else { continue };
+                .custom_flags(crate::platform::libc_bindings::O_NONBLOCK).open(path) else { continue };
             if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
                 continue;
             }

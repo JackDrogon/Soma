@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::forkpty;
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::forkpty;
+pub use crate::platform::libc_bindings::{
     pid_t, termios, winsize, INT_MAX,
 };
 #[unsafe(no_mangle)]

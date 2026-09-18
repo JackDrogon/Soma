@@ -1,7 +1,7 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, calloc, explicit_bzero, free, getpagesize, malloc, memcpy, memset,
 };
-pub use crate::src::platform::libc_bindings::{size_t, EINVAL, ENOMEM, NULL, SIZE_MAX};
+pub use crate::platform::libc_bindings::{size_t, EINVAL, ENOMEM, NULL, SIZE_MAX};
 pub const MUL_NO_OVERFLOW: size_t = (1 as ::core::ffi::c_int as size_t)
     << ::core::mem::size_of::<size_t>().wrapping_mul(4usize);
 #[unsafe(no_mangle)]

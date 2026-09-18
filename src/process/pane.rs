@@ -2,11 +2,11 @@
 
 use core::ffi::{c_char, c_int};
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     _exit, closefrom, execl, execvp, tcgetattr, tcsetattr, cc_t, tcflag_t, termios, IUTF8,
     STDERR_FILENO, STDIN_FILENO, TCSANOW, VERASE,
 };
-use crate::src::process::{ChildArgv, ChildCString, ChildEnvp, ExecSignalState};
+use crate::process::{ChildArgv, ChildCString, ChildEnvp, ExecSignalState};
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneSpawnData {
@@ -86,7 +86,7 @@ mod tests {
 
     use core::ffi::c_int;
 
-    use crate::src::platform::libc_bindings::{
+    use crate::platform::libc_bindings::{
         __sighandler_t, __sigset_t, chmod, fcntl, getpid, intptr_t, kill, libc_sigaction,
         sigaction, sigaction_handler, sigemptyset, sigprocmask,
         sigset_t, waitpid, EAGAIN, EBADF, ECHILD, EIO, F_GETFL, F_SETFL, IUTF8,
@@ -94,22 +94,22 @@ mod tests {
         SIGPIPE, SIGQUIT, SIG_SETMASK, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1,
         SIGUSR2, SIGWINCH, VERASE, WNOHANG, winsize,
     };
-    use crate::src::process::{
+    use crate::process::{
         ChildArgv, ChildCString, ChildEnvp, ExecSignalState, PreparedArgv,
         PreparedEnvironment, PreparedShellArgv0, PwdMode,
         clear_preparation_allocation_failure, fail_preparation_allocation_at,
         preparation_allocation_count,
     };
-    use crate::src::process::tests::{
+    use crate::process::tests::{
         ALLOCATOR_FAILURE, CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild,
         SignalMaskGuard, assert_parent_environment_unchanged, last_errno,
         fork_allocator_trap_state, parent_environment_snapshot, set_environment_entry,
     };
-    use crate::src::environment::{environ_create, environ_free};
+    use crate::environment::{environ_create, environ_free};
 
     use super::{PaneSpawnData, pane_child_exec};
 
-    const CHILD_TEST: &str = "src::process::pane::tests::pane_contract_child";
+    const CHILD_TEST: &str = "process::pane::tests::pane_contract_child";
     const EXPECTED_RESET_SIGNALS: [c_int; 11] = [
         SIGPIPE, SIGTSTP, SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1,
         SIGUSR2, SIGWINCH,
@@ -195,7 +195,7 @@ mod tests {
     }
 
     unsafe fn inherited_environment() -> ChildEnvp {
-        ChildEnvp::from_raw_for_test(crate::src::platform::libc_bindings::environ)
+        ChildEnvp::from_raw_for_test(crate::platform::libc_bindings::environ)
     }
 
     unsafe fn base_spawn(environment: ChildEnvp) -> PaneSpawnData {
@@ -236,7 +236,7 @@ mod tests {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        let pid = crate::src::platform::compat::fdforkpty::fdforkpty(
+        let pid = crate::platform::compat::fdforkpty::fdforkpty(
             -1,
             &raw mut master,
             std::ptr::null_mut(),
@@ -250,9 +250,9 @@ mod tests {
                     spawn.signal_state.reset_dispositions();
                     spawn.signal_state.restore_mask();
                     if kill(getpid(), SIGPIPE) == -1 {
-                        crate::src::platform::libc_bindings::_exit(81);
+                        crate::platform::libc_bindings::_exit(81);
                     }
-                    crate::src::platform::libc_bindings::_exit(82);
+                    crate::platform::libc_bindings::_exit(82);
                 }
             }
         }
@@ -408,7 +408,7 @@ mod tests {
     fn termios_and_signal_exec() {
         unsafe {
             install_ignored_signal_fixture();
-            assert_eq!(crate::src::platform::libc_bindings::setenv(c"SOMA_PANE_EXEC_PROBE".as_ptr(), c"1".as_ptr(), 1), 0);
+            assert_eq!(crate::platform::libc_bindings::setenv(c"SOMA_PANE_EXEC_PROBE".as_ptr(), c"1".as_ptr(), 1), 0);
             let executable = std::env::current_exe().expect("missing probe executable");
             let executable = CString::new(executable.as_os_str().as_bytes())
                 .expect("probe executable path contains NUL");
@@ -478,9 +478,9 @@ mod tests {
 
     fn verify_exec_probe() {
         unsafe {
-            let mut now = std::mem::zeroed::<crate::src::platform::libc_bindings::termios>();
-            assert_eq!(crate::src::platform::libc_bindings::tcgetattr(0, &raw mut now), 0);
-            assert_ne!(now.c_iflag & IUTF8 as crate::src::platform::libc_bindings::tcflag_t, 0);
+            let mut now = std::mem::zeroed::<crate::platform::libc_bindings::termios>();
+            assert_eq!(crate::platform::libc_bindings::tcgetattr(0, &raw mut now), 0);
+            assert_ne!(now.c_iflag & IUTF8 as crate::platform::libc_bindings::tcflag_t, 0);
             for (index, value) in now.c_cc.into_iter().enumerate() {
                 let expected = if index == VERASE as usize { 0x7f } else { 0 };
                 assert_eq!(value, expected, "unexpected c_cc[{index}]");

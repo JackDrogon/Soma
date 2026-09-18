@@ -1,21 +1,21 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::window_pane;
-pub use crate::src::process::proc::tmuxpeer;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::window_pane;
+pub use crate::process::proc::tmuxpeer;
 
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::{args_parse, args_parse_type};
-pub use crate::src::mux::window::window_mode;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::{args_parse, args_parse_type};
+pub use crate::mux::window::window_mode;
 
 unsafe extern "C" {
     unsafe fn paste_is_empty() -> ::core::ffi::c_int;
@@ -42,7 +42,7 @@ unsafe extern "C" {
     static window_client_mode: window_mode;
     static window_customize_mode: window_mode;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};

@@ -1,12 +1,12 @@
 use std::process::Command;
 
-use crate::src::app::log::{log_add_level, log_open};
+use crate::app::log::{log_add_level, log_open};
 
 use super::{free, input_calloc, input_ctx, input_free, input_init, INPUT_CTX_ALIGNMENT};
 
 const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
 const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
-    "src::terminal::input::input_allocation_tests::input_ctx_allocation_failure_child";
+    "terminal::input::input_allocation_tests::input_ctx_allocation_failure_child";
 
 #[test]
 fn input_ctx_allocation_is_aligned_and_zeroed() {

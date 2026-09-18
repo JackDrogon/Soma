@@ -1,4 +1,4 @@
-use crate::src::platform::libc_bindings::{free, strcmp, strlen};
+use crate::platform::libc_bindings::{free, strcmp, strlen};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -16,7 +16,7 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> size_t;
 }
-pub use crate::src::platform::libc_bindings::{size_t, u_int};
+pub use crate::platform::libc_bindings::{size_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hyperlinks {
@@ -78,7 +78,7 @@ pub struct hyperlinks_list {
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
 pub const MAX_HYPERLINKS: ::core::ffi::c_int = 5000 as ::core::ffi::c_int;
 pub const MAX_HYPERLINK_URI: ::core::ffi::c_int = 1024 as ::core::ffi::c_int;
 static mut hyperlinks_next_external_id: ::core::ffi::c_longlong = 1

@@ -9,8 +9,8 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
 }
-use crate::src::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, readlink, tcgetpgrp};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, readlink, tcgetpgrp};
+pub use crate::platform::libc_bindings::{
     FILE, EOF, MAXPATHLEN, TIOCGSID, pid_t, size_t, ssize_t,
 };
 #[unsafe(no_mangle)]

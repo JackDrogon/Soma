@@ -1,28 +1,28 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{grid_cell, utf8_data};
-pub use crate::src::terminal::screen::{screen, screen_cursor_style};
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::grid::{grid_cell, utf8_data};
+pub use crate::terminal::screen::{screen, screen_cursor_style};
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
 
-pub use crate::src::command::cmd::cmd_entry;
+pub use crate::command::cmd::cmd_entry;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -140,10 +140,10 @@ unsafe extern "C" {
     );
     unsafe fn style_set(_: *mut style, _: *const grid_cell);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     free, memcpy, memmove, memset, qsort, strchr, strcmp, strlcat, strlen, strncmp,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
@@ -3051,7 +3051,7 @@ pub struct prompt_layout {
     pub input_offset: u_int,
     pub input_width: u_int,
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000
@@ -3932,13 +3932,13 @@ pub unsafe extern "C" fn prompt_draw(
         ::core::ffi::c_char,
     >();
     if (*pr).flags & PROMPT_COMMANDMODE != 0 {
-        (*s).default_cstyle = crate::src::terminal::screen::screen_cursor_style(
+        (*s).default_cstyle = crate::terminal::screen::screen_cursor_style(
             (*pr).command_cstyle.0,
         );
         (*s).default_mode = (*pr).command_cmode;
         (*s).default_ccolour = (*pr).command_ccolour;
     } else {
-        (*s).default_cstyle = crate::src::terminal::screen::screen_cursor_style((*pr).cstyle.0);
+        (*s).default_cstyle = crate::terminal::screen::screen_cursor_style((*pr).cstyle.0);
         (*s).default_mode = (*pr).cmode;
         (*s).default_ccolour = (*pr).ccolour;
     }

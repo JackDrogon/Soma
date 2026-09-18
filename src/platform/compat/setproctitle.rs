@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
-pub use crate::src::platform::libc_bindings::PR_SET_NAME;
+use crate::platform::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
+pub use crate::platform::libc_bindings::PR_SET_NAME;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setproctitle(
     mut fmt: *const ::core::ffi::c_char,

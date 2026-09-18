@@ -1,29 +1,29 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     close, fork, free, ioctl, kill, killpg, memset, shutdown, sigfillset,
     sigprocmask, socketpair, strlcpy,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-use crate::src::process::{
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+use crate::process::{
     ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment,
     JobEnvironmentCandidates, JobSpawnData, PreparedArgv, PreparedCString, PreparedEnvironment,
     PreparedEnvironmentVariant, PwdMode, job_child_exec,
 };
-use crate::src::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
-use crate::src::environment::{environ, environ_copy, environ_free};
+use crate::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
+use crate::environment::{environ, environ_copy, environ_free};
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
 unsafe extern "C" {
@@ -88,7 +88,7 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     pid_t,
     sigset_t, size_t, termios, timeval, u_char, u_int, u_short, winsize, __socket_type, SocketShutdown as C2Rust_Unnamed,
 };
@@ -762,11 +762,11 @@ impl C2Rust_Unnamed_37 {
 pub struct joblist {
     pub lh_first: *mut job,
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     AF_UNIX, PF_UNSPEC, SIGCONT, SIGTERM, SIGTTIN, SIGTTOU,
     SIG_BLOCK, SIG_SETMASK, TIOCSWINSZ,
 };
-pub use crate::src::platform::libc_bindings::_PATH_BSHELL;
+pub use crate::platform::libc_bindings::_PATH_BSHELL;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

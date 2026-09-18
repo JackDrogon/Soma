@@ -12,23 +12,23 @@ use std::time::{Duration, Instant};
 
 use core::ffi::c_int;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, __sighandler_t, __sigset_t, _exit, fcntl, fork, getpid, intptr_t, kill,
     libc_sigaction, sigaction, sigaction_handler, sigfillset, sigprocmask, sigset_t, waitpid,
     ECHILD, FD_CLOEXEC, F_SETFD, SA_RESTART, SIGHUP, SIG_BLOCK, SIGCHLD, SIGCONT, SIG_DFL,
     SIGINT, SIGPIPE, SIGQUIT, SIG_SETMASK, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1,
     SIGUSR2, SIGWINCH, WNOHANG, WUNTRACED,
 };
-use crate::src::process::{
+use crate::process::{
     ChildEnvp, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, PwdMode,
     clear_preparation_allocation_failure, fail_preparation_allocation_at,
     pipe_pane_child_exec,
 };
-use crate::src::environment::{
+use crate::environment::{
     ENVIRON_HIDDEN, environ as TmuxEnvironment, environ_clear, environ_create, environ_free,
     environ_set,
 };
-use crate::src::process::job::{
+use crate::process::job::{
     JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_get_event, job_get_status,
     job_run, job_transfer,
 };
@@ -38,7 +38,7 @@ use crate::runtime::backend::{
     soma_event_loop as test_event_loop,
 };
 
-const CHILD_TEST: &str = "src::process::tests::process_spawn_contract_child";
+const CHILD_TEST: &str = "process::tests::process_spawn_contract_child";
 pub(crate) const CHILD_DEADLINE: Duration = Duration::from_secs(2);
 const SIGKILL: c_int = 9;
 const SIGSTOP: c_int = 19;
@@ -922,7 +922,7 @@ unsafe fn environment_entries(view: ChildEnvp) -> Vec<Vec<u8>> {
 }
 
 pub(crate) unsafe fn parent_environment_snapshot() -> (*mut *mut std::ffi::c_char, Vec<Vec<u8>>) {
-    let pointer = crate::src::platform::libc_bindings::environ;
+    let pointer = crate::platform::libc_bindings::environ;
     let entries = environment_entries(ChildEnvp::from_raw_for_test(pointer));
     (pointer, entries)
 }
@@ -930,7 +930,7 @@ pub(crate) unsafe fn parent_environment_snapshot() -> (*mut *mut std::ffi::c_cha
 pub(crate) unsafe fn assert_parent_environment_unchanged(
     before: (*mut *mut std::ffi::c_char, Vec<Vec<u8>>),
 ) {
-    let after_pointer = crate::src::platform::libc_bindings::environ;
+    let after_pointer = crate::platform::libc_bindings::environ;
     assert_eq!(after_pointer, before.0, "parent environ pointer changed");
     assert_eq!(
         environment_entries(ChildEnvp::from_raw_for_test(after_pointer)),
@@ -957,7 +957,7 @@ pub(crate) unsafe fn set_environment_entry(
 
 fn job_preparation_contracts() {
     unsafe {
-        let before_pointer = crate::src::platform::libc_bindings::environ;
+        let before_pointer = crate::platform::libc_bindings::environ;
         let before_entries = environment_entries(ChildEnvp::from_raw_for_test(before_pointer));
         let environment = environ_create();
         set_environment_entry(environment, b"ZED", Some(b"last"), 0);
@@ -1083,7 +1083,7 @@ fn job_preparation_contracts() {
             .any(|entry| entry == b"PWD=/unused"));
         clear_preparation_allocation_failure();
 
-        let after_pointer = crate::src::platform::libc_bindings::environ;
+        let after_pointer = crate::platform::libc_bindings::environ;
         assert_eq!(after_pointer, before_pointer);
         assert_eq!(
             environment_entries(ChildEnvp::from_raw_for_test(after_pointer)),
@@ -1101,14 +1101,14 @@ unsafe fn initialize_job_globals() -> *mut TmuxEnvironment {
     crate::runtime::bootstrap::restore_signals()
         .expect("failed to restore signals after Tokio test backend start");
     let environment = environ_create();
-    crate::src::app::tmux::global_environ = environment;
-    crate::src::app::tmux::socket_path = c"/tmp/wp3-job-test".as_ptr();
-    crate::src::config::cfg::cfg_finished = 0;
+    crate::app::tmux::global_environ = environment;
+    crate::app::tmux::socket_path = c"/tmp/wp3-job-test".as_ptr();
+    crate::config::cfg::cfg_finished = 0;
     environment
 }
 
 unsafe fn release_job_globals(environment: *mut TmuxEnvironment) {
-    crate::src::app::tmux::global_environ = std::ptr::null_mut();
+    crate::app::tmux::global_environ = std::ptr::null_mut();
     environ_free(environment);
     crate::runtime::backend::shutdown();
 }
@@ -1169,7 +1169,7 @@ unsafe fn transferred_job_output(job: *mut TmuxJob) -> (Vec<u8>, c_int) {
     let fd = job_transfer(job, &raw mut pid, std::ptr::null_mut(), 0);
     let mut child = OwnedChild::new(pid);
     let mut stream = UnixStream::from_raw_fd(fd);
-    crate::src::app::tmux::setblocking(stream.as_raw_fd(), 1);
+    crate::app::tmux::setblocking(stream.as_raw_fd(), 1);
     stream.set_read_timeout(Some(CHILD_DEADLINE)).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
     let mut output = Vec::new();
@@ -1259,7 +1259,7 @@ unsafe fn start_preparation_failure_job(cwd: &CStr) -> *mut TmuxJob {
 
 fn job_unselected_environment_oom_is_ignored() {
     unsafe {
-        assert_eq!(crate::src::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
+        assert_eq!(crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
         let global = initialize_job_globals();
         let job = start_preparation_failure_job(c"/definitely-missing-wp3-job-cwd");
         assert!(!job.is_null(), "parent reported an unselected prep failure");
@@ -1279,7 +1279,7 @@ unsafe extern "C" fn record_job_completion(job: *mut TmuxJob) {
 
 fn job_selected_environment_oom_is_asynchronous() {
     unsafe {
-        assert_eq!(crate::src::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
+        assert_eq!(crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1), 0);
         let global = initialize_job_globals();
         JOB_COMPLETED.store(false, Ordering::SeqCst);
         JOB_COMPLETION_STATUS.store(0, Ordering::SeqCst);

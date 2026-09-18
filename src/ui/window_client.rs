@@ -1,28 +1,28 @@
-pub use crate::src::ui::sort::{sort_criteria, sort_order};
-pub use crate::src::ui::menu::{box_lines, menu_item};
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::ui::sort::{sort_criteria, sort_order};
+pub use crate::ui::menu::{box_lines, menu_item};
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::window::window_mode_entry;
+pub use crate::terminal::screen::screen;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
 
-pub use crate::src::ui::mode_tree::mode_tree_data;
+pub use crate::ui::mode_tree::mode_tree_data;
 
-pub use crate::src::ui::mode_tree::mode_tree_item;
+pub use crate::ui::mode_tree::mode_tree_item;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -193,8 +193,8 @@ unsafe extern "C" {
         _: *mut format_tree,
     );
 }
-use crate::src::platform::libc_bindings::{free, memcpy};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };

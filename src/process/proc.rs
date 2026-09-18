@@ -1,4 +1,4 @@
-pub use crate::src::ipc::imsg::{ibuf as imsg_ibuf, imsg, imsg_hdr};
+pub use crate::ipc::imsg::{ibuf as imsg_ibuf, imsg, imsg_hdr};
 
 unsafe extern "C" {
     pub type msgbuf;
@@ -61,12 +61,12 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
     setproctitle, sigemptyset, sigprocmask, socketpair, uname,
 };
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __sighandler_t, __sigset_t, gid_t, pid_t, sigaction,
     sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, timeval,
     AF_UNIX, PF_UNSPEC, SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGPIPE,

@@ -1,17 +1,17 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
 unsafe extern "C" {
@@ -33,7 +33,7 @@ unsafe extern "C" {
     unsafe fn tty_update_mode(_: *mut tty, _: ::core::ffi::c_int, _: *mut screen);
     unsafe fn tty_check_codeset(_: *mut tty, _: *const grid_cell) -> *const grid_cell;
     unsafe fn tty_term_has(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: tty_code_code,
     ) -> ::core::ffi::c_int;
     static grid_default_cell: grid_cell;
@@ -52,8 +52,8 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::memcpy;
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::memcpy;
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};

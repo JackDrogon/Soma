@@ -1,4 +1,4 @@
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     INT_MAX, SHRT_MAX, UINT_MAX, USHRT_MAX, u_int,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2122,7 +2122,7 @@ pub struct options_name_map {
     pub from: *const ::core::ffi::c_char,
     pub to: *const ::core::ffi::c_char,
 }
-pub use crate::src::platform::libc_bindings::{_PATH_BSHELL, _PATH_VI};
+pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_VI};
 pub const ALERT_ANY: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const ALERT_OTHER: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
 pub const VISUAL_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;

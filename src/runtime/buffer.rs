@@ -37,7 +37,7 @@ use std::ptr::NonNull;
 
 use core::ffi::{VaList, c_char, c_int, c_void};
 
-use crate::src::platform::libc_bindings::{free, malloc, vsnprintf};
+use crate::platform::libc_bindings::{free, malloc, vsnprintf};
 
 use super::evbuffer_eol_style;
 

@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::io;
 
-use crate::src::platform::libc_bindings::{SIG_BLOCK, SIG_SETMASK, sigfillset, sigprocmask, sigset_t};
+use crate::platform::libc_bindings::{SIG_BLOCK, SIG_SETMASK, sigfillset, sigprocmask, sigset_t};
 
 thread_local! {
     static ORIGINAL_MASK: Cell<Option<sigset_t>> = const { Cell::new(None) };

@@ -7,7 +7,7 @@ use std::time::Duration;
 use core::ffi::{c_int, c_short, c_void};
 
 use super::*;
-use crate::src::platform::libc_bindings::{EAGAIN, EINVAL, iovec, readv};
+use crate::platform::libc_bindings::{EAGAIN, EINVAL, iovec, readv};
 use crate::runtime::event;
 
 #[derive(Default)]
@@ -926,7 +926,7 @@ fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io:
     unsafe {
         host.initialize(
             &mut signal,
-            crate::src::platform::libc_bindings::SIGUSR1,
+            crate::platform::libc_bindings::SIGUSR1,
             EV_SIGNAL | EV_PERSIST,
             Some(record_callback),
             (&raw mut record).cast(),
@@ -968,7 +968,7 @@ fn counted_delivery_batches_merge_as_usize_and_reject_stale_generations() -> io:
         .borrow_mut()
         .queue_counted_delivery(signal.token, current_revision, usize::MAX)
         .expect_err("queued delivery count overflow was accepted");
-    assert_eq!(overflow.raw_os_error(), Some(crate::src::platform::libc_bindings::EOVERFLOW));
+    assert_eq!(overflow.raw_os_error(), Some(crate::platform::libc_bindings::EOVERFLOW));
     host.disarm(&signal)?;
 
     host.activate(&signal, EV_SIGNAL, -1)?;
@@ -1333,7 +1333,7 @@ fn pty_tail_precedes_eio_child() -> io::Result<()> {
     use std::fs::File;
     use std::os::fd::FromRawFd;
 
-    use crate::src::platform::libc_bindings::{
+    use crate::platform::libc_bindings::{
         _exit, EIO, F_GETFL, F_SETFL, O_NONBLOCK, STDOUT_FILENO, fcntl, forkpty, waitpid,
         write,
     };
@@ -1538,7 +1538,7 @@ fn disarm_keeps_initialization_and_failures_roll_back() -> io::Result<()> {
     let error = host
         .arm(&watched, Some(Duration::from_secs(1)))
         .expect_err("capacity injection did not fail");
-    assert_eq!(error.raw_os_error(), Some(crate::src::platform::libc_bindings::ENOMEM));
+    assert_eq!(error.raw_os_error(), Some(crate::platform::libc_bindings::ENOMEM));
     assert_eq!(host.pending(&watched, EV_READ), EV_READ);
     assert_eq!(host.pending(&watched, EV_TIMEOUT), 0);
 
@@ -1573,7 +1573,7 @@ fn disarm_keeps_initialization_and_failures_roll_back() -> io::Result<()> {
         unsafe { host.initialize(&mut failed, -1, 0, None, std::ptr::null_mut()) }
             .expect_err("new slot injection did not fail")
             .raw_os_error(),
-        Some(crate::src::platform::libc_bindings::ENOMEM)
+        Some(crate::platform::libc_bindings::ENOMEM)
     );
     assert_eq!(failed.token, event::ZERO.token);
 
@@ -1713,7 +1713,7 @@ fn exact_fd_reuse_child() -> io::Result<()> {
         return Ok(());
     }
 
-    use crate::src::platform::libc_bindings::{F_GETFL, close, dup2, fcntl};
+    use crate::platform::libc_bindings::{F_GETFL, close, dup2, fcntl};
 
     let host = EventHost::new()?;
     let (old_reader, mut old_writer) = socketpair()?;
@@ -2209,7 +2209,7 @@ unsafe extern "C" fn record_auto_rearm_failure(
     argument: *mut c_void,
 ) {
     let state = unsafe { &mut *argument.cast::<AutoRearmFailureState>() };
-    let callback_errno = unsafe { *crate::src::platform::libc_bindings::__errno_location() };
+    let callback_errno = unsafe { *crate::platform::libc_bindings::__errno_location() };
     let host = unsafe { &*state.host };
     let owner = unsafe { &*state.owner };
     state.observations.push((
@@ -2218,7 +2218,7 @@ unsafe extern "C" fn record_auto_rearm_failure(
         callback_errno,
     ));
     if let Some(errno) = state.callback_errno {
-        unsafe { *crate::src::platform::libc_bindings::__errno_location() = errno };
+        unsafe { *crate::platform::libc_bindings::__errno_location() = errno };
     }
 }
 
@@ -2272,10 +2272,10 @@ fn assert_auto_rearm_failure_errno(
         .revision;
     host.activate(&watched, EV_READ, 1)?;
     host.fail_next_capacity_for_test();
-    unsafe { *crate::src::platform::libc_bindings::__errno_location() = 0 };
+    unsafe { *crate::platform::libc_bindings::__errno_location() = 0 };
 
     assert_eq!(host.event_loop(WaitMode::NonBlock)?, LoopOutcome::Dispatched);
-    let first_loop_errno = unsafe { *crate::src::platform::libc_bindings::__errno_location() };
+    let first_loop_errno = unsafe { *crate::platform::libc_bindings::__errno_location() };
     assert_eq!(state.observations, [(EV_READ, 0, ENOMEM)]);
     assert_eq!(first_loop_errno, expected_loop_errno);
     assert_eq!(host.pending(&watched, EV_READ | EV_TIMEOUT), 0);
@@ -2403,7 +2403,7 @@ fn inflight_signal_timeout_rearm_preserves_mask_and_remaining_calls() -> io::Res
 
 #[test]
 fn first_fd_subscriber_capacity_failure_rolls_back_and_keeps_fd_open() -> io::Result<()> {
-    use crate::src::platform::libc_bindings::{F_GETFL, fcntl};
+    use crate::platform::libc_bindings::{F_GETFL, fcntl};
 
     let host = EventHost::new()?;
     let (reader, _writer) = socketpair()?;
@@ -2422,7 +2422,7 @@ fn first_fd_subscriber_capacity_failure_rolls_back_and_keeps_fd_open() -> io::Re
     let error = host
         .arm(&watched, None)
         .expect_err("first subscriber capacity failure was not injected");
-    assert_eq!(error.raw_os_error(), Some(crate::src::platform::libc_bindings::ENOMEM));
+    assert_eq!(error.raw_os_error(), Some(crate::platform::libc_bindings::ENOMEM));
     assert_eq!(host.pending(&watched, EV_READ), 0);
     assert_eq!(host.live_counts(), (1, 0, 0));
     assert_ne!(unsafe { fcntl(fd, F_GETFL) }, -1, "failed arm closed borrowed FD");
@@ -2490,7 +2490,7 @@ unsafe extern "C" fn gateway_and_reuse_fd_in_callback(
     _: c_short,
     argument: *mut c_void,
 ) {
-    use crate::src::platform::libc_bindings::dup2;
+    use crate::platform::libc_bindings::dup2;
 
     let state = unsafe { &mut *argument.cast::<CallbackFdReuseState>() };
     state.calls += 1;
@@ -2545,7 +2545,7 @@ fn callback_exact_fd_reuse_runs_in_private_process() {
 
 #[test]
 fn callback_exact_fd_reuse_child() -> io::Result<()> {
-    use crate::src::platform::libc_bindings::{F_GETFL, fcntl};
+    use crate::platform::libc_bindings::{F_GETFL, fcntl};
 
     if std::env::var_os("SOMA_WP4_CALLBACK_FD_REUSE_CHILD").is_none() {
         return Ok(());
@@ -2645,7 +2645,7 @@ fn blocking_signal_without_explicit_role_installation_is_rejected() -> io::Resul
 
 #[test]
 fn release_and_shutdown_clear_host_state_without_closing_borrowed_fds() -> io::Result<()> {
-    use crate::src::platform::libc_bindings::{F_GETFL, fcntl};
+    use crate::platform::libc_bindings::{F_GETFL, fcntl};
 
     let host = EventHost::new_paused_for_test()?;
     let (first_reader, _first_writer) = socketpair()?;

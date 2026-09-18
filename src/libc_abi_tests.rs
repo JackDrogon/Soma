@@ -1,6 +1,6 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __sighandler_t, bitstr_t, cc_t, cmsghdr, gid_t, glob_t, group, in6_addr, in_addr,
     intptr_t, iovec, msghdr, passwd, pollfd, regex_t, regmatch_t, sigaction, siginfo_t,
     sigset_t, size_t, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage, sockaddr_un,
@@ -130,7 +130,7 @@ fn rust_abi() -> String {
     abi_line!(
         output,
         "termios",
-            crate::src::platform::libc_bindings::termios,
+            crate::platform::libc_bindings::termios,
         c_iflag,
         c_oflag,
         c_cflag,
@@ -256,20 +256,20 @@ fn rust_abi() -> String {
     abi_line!(output, "uid_t", uid_t);
     abi_line!(output, "gid_t", gid_t);
     abi_line!(output, "bitstr_t", bitstr_t);
-    abi_line!(output, "option", crate::src::platform::libc_bindings::option, name, has_arg, flag, val);
+    abi_line!(output, "option", crate::platform::libc_bindings::option, name, has_arg, flag, val);
     writeln!(
         &mut output,
         "option_arguments {} {} {}",
-        crate::src::platform::libc_bindings::no_argument,
-        crate::src::platform::libc_bindings::required_argument,
-        crate::src::platform::libc_bindings::optional_argument,
+        crate::platform::libc_bindings::no_argument,
+        crate::platform::libc_bindings::required_argument,
+        crate::platform::libc_bindings::optional_argument,
     )
     .unwrap();
     writeln!(
         &mut output,
         "poll_write_flags {} {}",
-        crate::src::platform::libc_bindings::POLLOUT,
-        crate::src::platform::libc_bindings::POLLNVAL,
+        crate::platform::libc_bindings::POLLOUT,
+        crate::platform::libc_bindings::POLLNVAL,
     )
     .unwrap();
     writeln!(

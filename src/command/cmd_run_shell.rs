@@ -1,33 +1,33 @@
-use crate::src::platform::libc_bindings::{free, memcpy, strtod, toupper};
-pub use crate::src::app::server_client::{client, key_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
+use crate::platform::libc_bindings::{free, memcpy, strtod, toupper};
+pub use crate::app::server_client::{client, key_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
 use crate::runtime::backend::soma_event_release as event_release;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::mux::window::window_mode_entry;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
-pub use crate::src::environment::environ;
+pub use crate::environment::environ;
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
-pub use crate::src::process::job::job;
+pub use crate::process::job::job;
 
-pub use crate::src::command::arguments::args_command_state;
+pub use crate::command::arguments::args_command_state;
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::{args_parse, args_parse_type};
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::{args_parse, args_parse_type};
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -166,12 +166,12 @@ unsafe extern "C" {
     unsafe fn window_pane_set_mode(
         _: *mut window_pane,
         _: *mut window_pane,
-        _: *const crate::src::mux::window::window_mode,
+        _: *const crate::mux::window::window_mode,
         _: *mut cmdq_item,
         _: *mut cmd_find_state,
         _: *mut args,
     ) -> ::core::ffi::c_int;
-    static window_view_mode: crate::src::mux::window::window_mode;
+    static window_view_mode: crate::mux::window::window_mode;
     unsafe fn window_copy_add(
         _: *mut window_pane,
         _: ::core::ffi::c_int,
@@ -181,7 +181,7 @@ unsafe extern "C" {
     unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
 };
 pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};

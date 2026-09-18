@@ -1,27 +1,27 @@
-use crate::src::platform::libc_bindings::strtonum;
+use crate::platform::libc_bindings::strtonum;
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::src::command::cmd_find::cmd_find_state;
-use crate::src::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
-use crate::src::environment::{environ, environ_free};
-pub use crate::src::terminal::grid::grid;
-use crate::src::terminal::grid::grid_collect_history;
-pub use crate::src::app::server_client::tmuxpeer;
-use crate::src::ui::status::status_update_cache;
-use crate::src::terminal::tty::tty_update_window_offset;
-use crate::src::mux::window::{
+pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
+use crate::environment::{environ, environ_free};
+pub use crate::terminal::grid::grid;
+use crate::terminal::grid::grid_collect_history;
+pub use crate::app::server_client::tmuxpeer;
+use crate::ui::status::status_update_cache;
+use crate::terminal::tty::tty_update_window_offset;
+use crate::mux::window::{
     winlink_add, winlink_clear_flags, winlink_find_by_index, winlink_find_by_window,
     winlink_find_by_window_id, winlink_next, winlink_previous, winlink_remove,
     winlink_set_window, winlink_stack_push, winlink_stack_remove, winlinks_empty, winlinks_move,
     winlinks_RB_MINMAX, winlinks_RB_NEXT, window_update_activity, window_update_focus,
 };
-pub use crate::src::mux::window::{
+pub use crate::mux::window::{
     winlink, winlink_stack, winlinks, window,
     window_pane,
 };
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -115,11 +115,11 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
+use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, size_t, termios, timeval, u_int,
 };
 pub use crate::runtime::event;
@@ -310,8 +310,8 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub use crate::src::platform::libc_bindings::UINT_MAX;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UINT_MAX;
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;

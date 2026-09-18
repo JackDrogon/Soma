@@ -1,28 +1,28 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, free, getc, getpwnam, getpwuid, getuid, malloc, memcpy, memset, sscanf,
     strchr, strcmp, strlen, ungetc, wctomb,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-use crate::src::environment::{self as environment, environ, EnvironmentValue};
-pub use crate::src::platform::libc_bindings::{
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+use crate::environment::{self as environment, environ, EnvironmentValue};
+pub use crate::platform::libc_bindings::{
     passwd, size_t, timeval, u_char, u_int, u_short, wchar_t, EOF, FILE, SIZE_MAX, UINT_MAX,
 };
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::cmd;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::cmd;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;

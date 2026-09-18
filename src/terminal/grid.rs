@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::{free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen};
-pub use crate::src::terminal::screen::{hyperlinks, screen};
+use crate::platform::libc_bindings::{free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen};
+pub use crate::terminal::screen::{hyperlinks, screen};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -48,7 +48,7 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __time_t, size_t, time_t, timeval, u_char,
     u_int, u_short,
 };
@@ -152,8 +152,8 @@ pub struct C2Rust_Unnamed_1 {
     pub mask: u_int,
     pub code: u_int,
 }
-pub use crate::src::platform::libc_bindings::UINT_MAX;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UINT_MAX;
+pub use crate::platform::libc_bindings::NULL;
 pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_RGB: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;

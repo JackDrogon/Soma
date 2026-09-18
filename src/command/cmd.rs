@@ -1,23 +1,23 @@
-pub use crate::src::command::arguments::{
+pub use crate::command::arguments::{
     args, args_parse, args_type, args_value,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlinks, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlinks, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -158,8 +158,8 @@ unsafe extern "C" {
     static cmd_unlink_window_entry: cmd_entry;
     static cmd_wait_for_entry: cmd_entry;
 }
-use crate::src::platform::libc_bindings::{free, strchr, strcmp, strlcat, strlcpy, strlen, strncmp};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, strchr, strcmp, strlcat, strlcpy, strlen, strncmp};
+pub use crate::platform::libc_bindings::{
     size_t, SIZE_MAX,
     timeval, u_char, u_int, u_short,
 };
@@ -875,7 +875,7 @@ impl C2Rust_Unnamed_38 {
     pub const SQ: Self = Self(1);
     pub const DQ: Self = Self(2);
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const CMD_LIST_PRINT_ESCAPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_LIST_PRINT_NO_GROUPS: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

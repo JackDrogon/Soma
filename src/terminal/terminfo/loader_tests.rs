@@ -155,7 +155,7 @@ fn inline_base64_and_32_bit_numbers_remain_supported() {
     let bytes = entry.to_bytes().unwrap();
     let mut encoded = vec![0; bytes.len().div_ceil(3) * 4 + 1];
     let length = unsafe {
-        crate::src::platform::libc_bindings::__b64_ntop(bytes.as_ptr(), bytes.len(), encoded.as_mut_ptr().cast(), encoded.len())
+        crate::platform::libc_bindings::__b64_ntop(bytes.as_ptr(), bytes.len(), encoded.as_mut_ptr().cast(), encoded.len())
     };
     assert!(length > 0);
     encoded.truncate(length as usize);

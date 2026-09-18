@@ -1,24 +1,24 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlink_stack, winlinks, window, window_pane};
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlink_stack, winlinks, window, window_pane};
+pub use crate::terminal::screen::screen;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
     #[link_name = "soma_bufferevent_free"]
@@ -94,7 +94,7 @@ unsafe extern "C" {
     unsafe fn tty_raw(_: *mut tty, _: *const ::core::ffi::c_char);
     unsafe fn tty_stop_tty(_: *mut tty);
     unsafe fn tty_term_string(
-        _: *mut crate::src::terminal::tty::tty_term,
+        _: *mut crate::terminal::tty::tty_term,
         _: tty_code_code,
     ) -> *const ::core::ffi::c_char;
     unsafe fn cmd_find_from_pane(
@@ -180,8 +180,8 @@ unsafe extern "C" {
     unsafe fn session_group_count(_: *mut session_group) -> u_int;
     unsafe fn session_renumber_windows(_: *mut session);
 }
-use crate::src::platform::libc_bindings::{close, free, gettimeofday, memcpy, strlen};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{close, free, gettimeofday, memcpy, strlen};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint32_t, uint64_t,
 };
@@ -1182,7 +1182,7 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
 pub const MAX_IMSGSIZE: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;

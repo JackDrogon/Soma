@@ -1,7 +1,7 @@
 use std::io;
 use std::os::fd::AsRawFd;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __cmsg_nxthdr, __errno_location, abort, calloc, close, free, freezero, htonl, htonll, htons,
     malloc, memcpy, memmove, memset, ntohl, ntohll, ntohs, readv, realloc, recvmsg, sendmsg,
     strlcpy, strndup, writev,
@@ -9,13 +9,13 @@ use crate::src::platform::libc_bindings::{
 use crate::runtime::event;
 use crate::runtime::reactor::{IoAttempt, IoDirection};
 use crate::runtime::backend::try_io_event;
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     caddr_t, cmsghdr, iovec, msghdr, size_t, ssize_t,
     EAGAIN, EBADMSG, EINTR, EINVAL, EMSGSIZE, ENOBUFS, EOVERFLOW, ERANGE, IOV_MAX, NULL,
     SIZE_MAX, SOL_SOCKET, UINT16_MAX, UINT32_MAX, UINT8_MAX,
 };
-pub use crate::src::platform::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
-pub use crate::src::platform::libc_bindings::{uint16_t, uint32_t, uint64_t, uint8_t};
+pub use crate::platform::libc_bindings::SocketControlMessage as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::{uint16_t, uint32_t, uint64_t, uint8_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {

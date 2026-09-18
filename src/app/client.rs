@@ -1,34 +1,34 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, close,
     closefrom, connect, dup, environ, execl, fflush, flock, fprintf, free, getenv, getpid, getppid,
     intptr_t, isatty, kill, libc_sigaction as sigaction, memcpy, memset, open, printf, setenv, sigemptyset,
     stderr, stdout, strerror, strlcpy, strlen, strsignal, system, tcgetattr, tcsetattr, ttyname,
     socket, unlink, waitpid,
 };
-use crate::src::process::proc::{
+use crate::process::proc::{
     proc_activate_signals, proc_prepare_signals, proc_restore_signal_mask,
     proc_set_original_signal_mask,
 };
-use crate::src::environment::{environ, environ_free};
-pub use crate::src::ipc::imsg::imsg;
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::app::server_client::{
+use crate::environment::{environ, environ_free};
+pub use crate::ipc::imsg::imsg;
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::app::server_client::{
     client, client_file, client_file_cb, client_files,
     mouse_event,
 };
-pub use crate::src::mux::session::session;
-pub use crate::src::mux::window::{
+pub use crate::mux::session::session;
+pub use crate::mux::window::{
     winlink, window_pane,
 };
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::process::proc::tmuxpeer;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::process::proc::tmuxpeer;
 
-pub use crate::src::process::proc::tmuxproc;
+pub use crate::process::proc::tmuxproc;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -142,7 +142,7 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, pid_t, sa_family_t,
     sigaction, sigaction_handler as C2Rust_Unnamed_10, size_t, sockaddr, sockaddr_un,
     socklen_t, ssize_t, tcflag_t, termios,
@@ -412,13 +412,13 @@ impl C2Rust_Unnamed_50 {
     pub const CLIENT_EXIT_SERVER_EXITED: Self = Self(7);
     pub const CLIENT_EXIT_MESSAGE_PROVIDED: Self = Self(8);
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, EINVAL, ENAMETOOLONG, ENOENT, HUPCL,
     ICRNL, IXANY, LOCK_EX, LOCK_NB, ONLCR, OPOST, O_CREAT, O_WRONLY,
     SA_RESTART, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGWINCH, SIG_DFL, STDERR_FILENO,
     STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY, WNOHANG,
 };
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
 pub const MAX_IMSGSIZE: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
@@ -737,12 +737,12 @@ pub unsafe extern "C" fn client_main(
     }
     client_proc = proc_start(b"client\0".as_ptr() as *const ::core::ffi::c_char);
     proc_set_original_signal_mask(
-        client_proc as *mut crate::src::process::proc::tmuxproc,
+        client_proc as *mut crate::process::proc::tmuxproc,
         crate::runtime::bootstrap::original_mask()
             .expect("Tokio client created outside bootstrap signal guard"),
     );
     proc_prepare_signals(
-        client_proc as *mut crate::src::process::proc::tmuxproc,
+        client_proc as *mut crate::process::proc::tmuxproc,
         Some(client_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
     client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
@@ -782,7 +782,7 @@ pub unsafe extern "C" fn client_main(
             fatal(b"starting Tokio client backend failed\0".as_ptr()
                 as *const ::core::ffi::c_char);
         }
-        proc_activate_signals(client_proc as *mut crate::src::process::proc::tmuxproc);
+        proc_activate_signals(client_proc as *mut crate::process::proc::tmuxproc);
         client_signal(SIGCHLD);
         if let Err(error) = crate::runtime::bootstrap::restore_signals() {
             *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
@@ -1121,7 +1121,7 @@ unsafe extern "C" fn client_exec(
         1 as ::core::ffi::c_int,
     );
     proc_clear_signals(client_proc, 1 as ::core::ffi::c_int);
-    proc_restore_signal_mask(client_proc as *mut crate::src::process::proc::tmuxproc);
+    proc_restore_signal_mask(client_proc as *mut crate::process::proc::tmuxproc);
     setblocking(STDIN_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDOUT_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDERR_FILENO, 1 as ::core::ffi::c_int);

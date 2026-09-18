@@ -1,25 +1,25 @@
-use crate::src::platform::libc_bindings::{strnvis, strtonum, strunvis};
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-use crate::src::environment::{self as environment, EnvironmentValue};
-use crate::src::terminal::terminfo::tparm::{expand, Param};
+use crate::platform::libc_bindings::{strnvis, strtonum, strunvis};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+use crate::environment::{self as environment, EnvironmentValue};
+use crate::terminal::terminfo::tparm::{expand, Param};
 use std::ffi::{CStr, CString};
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -57,10 +57,10 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     fnmatch, free, memset, strcasecmp, strchr, strcmp, strcspn, strlen, strncmp, strstr,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
 #[derive(Copy, Clone)]
@@ -980,8 +980,8 @@ pub struct tty_term_code_entry {
     pub r#type: tty_code_type,
     pub name: *const ::core::ffi::c_char,
 }
-pub use crate::src::platform::libc_bindings::INT_MAX;
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+pub use crate::platform::libc_bindings::INT_MAX;
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TERM_NOAM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const TERM_DECSLRM: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const TERM_DECFRA: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
@@ -2504,13 +2504,13 @@ pub unsafe extern "C" fn tty_term_read_list(
     mut ncaps: *mut u_int,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let database = match crate::src::terminal::terminfo::load(CStr::from_ptr(name)) {
+    let database = match crate::terminal::terminfo::load(CStr::from_ptr(name)) {
         Ok(database) => database,
         Err(error) => {
             let message = match error {
-                crate::src::terminal::terminfo::LoadError::Hardcopy => c"can't use hardcopy terminal: %s",
-                crate::src::terminal::terminfo::LoadError::Missing => c"missing or unsuitable terminal: %s",
-                crate::src::terminal::terminfo::LoadError::NoDatabase => c"can't find terminfo database",
+                crate::terminal::terminfo::LoadError::Hardcopy => c"can't use hardcopy terminal: %s",
+                crate::terminal::terminfo::LoadError::Missing => c"missing or unsuitable terminal: %s",
+                crate::terminal::terminfo::LoadError::NoDatabase => c"can't find terminfo database",
             };
             xasprintf(cause, message.as_ptr(), name);
             return -1;

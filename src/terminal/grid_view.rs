@@ -1,7 +1,7 @@
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
-pub use crate::src::terminal::screen::screen_titles;
-pub use crate::src::terminal::screen::screen_sel;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::screen_sel;
 
 unsafe extern "C" {
     unsafe fn grid_collect_history(_: *mut grid, _: ::core::ffi::c_int);
@@ -39,8 +39,8 @@ unsafe extern "C" {
         _: *mut screen,
     ) -> *mut ::core::ffi::c_char;
 }
-pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, u_short};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {

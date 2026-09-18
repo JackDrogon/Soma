@@ -1,4 +1,4 @@
-use crate::src::platform::libc_bindings::{strcasecmp, strchr, strcspn, strlen, strncasecmp, strspn};
+use crate::platform::libc_bindings::{strcasecmp, strchr, strcspn, strlen, strncasecmp, strspn};
 
 unsafe extern "C" {
     unsafe fn xsnprintf(
@@ -8,7 +8,7 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{size_t, u_int};
+pub use crate::platform::libc_bindings::{size_t, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed {

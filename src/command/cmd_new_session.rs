@@ -1,30 +1,30 @@
-use crate::src::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
-pub use crate::src::command::cmd_find::cmd_find_state;
-use crate::src::command::cmd_find::cmd_find_from_session;
-use crate::src::environment::{environ, environ_create, environ_put};
-pub use crate::src::mux::session::{
+use crate::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
+pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_from_session;
+use crate::environment::{environ, environ_create, environ_put};
+pub use crate::mux::session::{
     options, session, session_create, session_destroy, session_find, session_group,
     session_group_add, session_group_contains, session_group_find, session_group_new,
     session_group_synchronize_to, session_select, tmuxpeer,
 };
-pub use crate::src::app::server_client::client;
-use crate::src::app::server_client::{
+pub use crate::app::server_client::client;
+use crate::app::server_client::{
     server_client_check_nested, server_client_get_cwd, server_client_open,
     server_client_set_flags, server_client_set_key_table, server_client_set_session,
 };
-use crate::src::mux::window::winlinks_RB_MINMAX;
-pub use crate::src::mux::window::{layout_cell, winlink, window, window_pane};
+use crate::mux::window::winlinks_RB_MINMAX;
+pub use crate::mux::window::{layout_cell, winlink, window, window_pane};
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -111,7 +111,7 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut winlink;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, termios, termios_input_speed as C2Rust_Unnamed_0,
     termios_output_speed as C2Rust_Unnamed, u_char, u_int,
     uint64_t, USHRT_MAX,

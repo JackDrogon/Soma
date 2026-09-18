@@ -1,25 +1,25 @@
-use crate::src::platform::libc_bindings::{getuid, strcmp, strcspn};
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-use crate::src::environment::environ;
+use crate::platform::libc_bindings::{getuid, strcmp, strcspn};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+use crate::environment::environ;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::{cmd, cmd_retval};
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
@@ -80,7 +80,7 @@ unsafe extern "C" {
         _: *mut winlink,
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short, uid_t, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
@@ -857,7 +857,7 @@ unsafe extern "C" fn cmd_switch_client_exec(
         }
         (*table).references = (*table).references.wrapping_add(1);
         key_bindings_unref_table((*tc).keytable as *mut key_table);
-        (*tc).keytable = table as *mut crate::src::app::server_client::key_table;
+        (*tc).keytable = table as *mut crate::app::server_client::key_table;
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));

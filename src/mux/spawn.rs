@@ -1,30 +1,30 @@
-use crate::src::process::pane::{pane_child_exec, PaneSpawnData};
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::tty::tty;
-use crate::src::process::{
+use crate::process::pane::{pane_child_exec, PaneSpawnData};
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::tty::tty;
+use crate::process::{
     ChildArgv, ChildCString, ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment,
     PreparedShellArgv0, PwdMode,
 };
-use crate::src::environment::{self as environment, environ, EnvironmentValue};
+use crate::environment::{self as environment, environ, EnvironmentValue};
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::input::input_ctx;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, winlink_stack, winlinks, window, window_pane};
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::mux::window::layout_cell;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::input::input_ctx;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, winlink_stack, winlinks, window, window_pane};
+pub use crate::terminal::screen::screen;
+pub use crate::mux::window::layout_cell;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
     #[link_name = "soma_bufferevent_free"]
@@ -209,11 +209,11 @@ unsafe extern "C" {
     unsafe fn session_group_synchronize_from(_: *mut session);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, chdir, close, fclose, fdopen, fopen, fread, free, fseeko, ftello, fwrite,
     getcwd, malloc, memset, mkstemp, sigfillset, sigprocmask, strerror, unlink,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     FILE, __off_t,
     cc_t, off_t, pid_t, sigset_t, size_t, termios, SEEK_END, SEEK_SET, SIGHUP, SIG_BLOCK, SIG_SETMASK, SIZE_MAX, timeval, u_char, u_int, u_short, uint64_t, uintmax_t,
     winsize,
@@ -875,8 +875,8 @@ pub struct spawn_context {
     pub cwd: *const ::core::ffi::c_char,
     pub flags: ::core::ffi::c_int,
 }
-pub use crate::src::platform::libc_bindings::{_PATH_BSHELL, _PATH_DEFPATH, _PATH_TMP};
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_DEFPATH, _PATH_TMP};
+pub use crate::platform::libc_bindings::NULL;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_CRLF: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
 pub const PANE_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;

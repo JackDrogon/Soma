@@ -1,29 +1,29 @@
-pub use crate::src::ui::sort::{sort_criteria, sort_order};
-pub use crate::src::ui::menu::menu_item;
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window_pane};
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::mux::spawn::spawn_editor_state;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::ui::sort::{sort_criteria, sort_order};
+pub use crate::ui::menu::menu_item;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window_pane};
+pub use crate::mux::window::window_mode_entry;
+pub use crate::terminal::screen::screen;
+pub use crate::mux::spawn::spawn_editor_state;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::ui::mode_tree::mode_tree_data;
+pub use crate::ui::mode_tree::mode_tree_data;
 
-pub use crate::src::ui::mode_tree::mode_tree_item;
+pub use crate::ui::mode_tree::mode_tree_item;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -190,8 +190,8 @@ unsafe extern "C" {
     unsafe fn spawn_cancel_editor(_: *mut spawn_editor_state);
     unsafe fn spawn_get_editor_pid(_: *mut spawn_editor_state) -> pid_t;
 }
-use crate::src::platform::libc_bindings::{free, memcpy, strcasestr, strlen, strstr, tolower};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy, strcasestr, strlen, strstr, tolower};
+pub use crate::platform::libc_bindings::{
     pid_t, size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };
@@ -3074,7 +3074,7 @@ pub type spawn_finish_edit_cb = Option<
         *mut ::core::ffi::c_void,
     ) -> (),
 >;
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, VIS_TAB};
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, VIS_TAB};
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const WINDOW_BUFFER_DEFAULT_COMMAND: [::core::ffi::c_char; 24] = unsafe {
@@ -3885,7 +3885,7 @@ unsafe extern "C" fn window_buffer_edit_close_cb(
     wp = window_pane_find_by_id((*ed).wp_id);
     if !wp.is_null() {
         wme = (*wp).modes.tqh_first;
-        if !wme.is_null() && (*wme).mode == &raw const window_buffer_mode as *const crate::src::mux::window::window_mode {
+        if !wme.is_null() && (*wme).mode == &raw const window_buffer_mode as *const crate::mux::window::window_mode {
             data = (*wme).data as *mut window_buffer_modedata;
             if std::ptr::addr_eq((*data).editor, (*ed).editor) {
                 (*data).editor = ::core::ptr::null_mut::<spawn_editor_state>();
@@ -3917,7 +3917,7 @@ unsafe extern "C" fn window_buffer_edit_close_cb(
     wp = window_pane_find_by_id((*ed).wp_id);
     if !wp.is_null() {
         wme = (*wp).modes.tqh_first;
-        if !wme.is_null() && (*wme).mode == &raw const window_buffer_mode as *const crate::src::mux::window::window_mode {
+        if !wme.is_null() && (*wme).mode == &raw const window_buffer_mode as *const crate::mux::window::window_mode {
             data = (*wme).data as *mut window_buffer_modedata;
             mode_tree_build((*data).data);
             mode_tree_draw((*data).data);

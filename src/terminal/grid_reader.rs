@@ -1,4 +1,4 @@
-use crate::src::platform::libc_bindings::memcmp;
+use crate::platform::libc_bindings::memcmp;
 
 unsafe extern "C" {
     unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
@@ -12,7 +12,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, u_short};
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {

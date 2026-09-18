@@ -7,20 +7,20 @@ mod tests;
 use core::ffi::{c_char, c_int};
 use std::ffi::CStr;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __pid_t, __sigset_t, _PATH_BSHELL, _PATH_DEVNULL, _exit, chdir, close, closefrom, dup2,
     environ as libc_environ, execl, execvp, open, setpgid, sigaction, sigaction_handler,
     sigprocmask, sigset_t, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL, SIG_SETMASK, STDERR_FILENO,
     STDIN_FILENO, STDOUT_FILENO,
 };
-use crate::src::environment::{
+use crate::environment::{
     environ, visit_entries, EnvironmentEntryView, EnvironmentValue,
 };
-use crate::src::process::proc::{
+use crate::process::proc::{
     reset_signal_dispositions, PROC_SIGNAL_DEFAULTS_AFTER_BACKEND,
     PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND,
 };
-use crate::src::app::tmux::shell_argv0_name;
+use crate::app::tmux::shell_argv0_name;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};

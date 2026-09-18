@@ -1,19 +1,19 @@
-use crate::src::platform::libc_bindings::strtonum;
-use crate::src::environment::{self as environment, EnvironmentValue};
-pub use crate::src::app::server_client::{
+use crate::platform::libc_bindings::strtonum;
+use crate::environment::{self as environment, EnvironmentValue};
+pub use crate::app::server_client::{
     client,
     key_event, mouse_event,
 };
-use crate::src::app::server_client::clients as client_tree;
-pub use crate::src::mux::session::session;
-use crate::src::mux::session::sessions as session_tree;
-pub use crate::src::mux::window::{
+use crate::app::server_client::clients as client_tree;
+pub use crate::mux::session::session;
+use crate::mux::session::sessions as session_tree;
+pub use crate::mux::window::{
     winlink, winlinks, window,
     window_pane, window_pane_tree,
 };
 
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::cmds;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::cmds;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -100,8 +100,8 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{free, fnmatch, memset, strchr, strcmp, strlcat, strlen, strncmp};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, fnmatch, memset, strchr, strcmp, strlcat, strlen, strncmp};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_int, INT_MAX, _PATH_DEV,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]

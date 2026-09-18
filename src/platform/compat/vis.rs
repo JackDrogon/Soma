@@ -1,7 +1,7 @@
-use crate::src::platform::libc_bindings::{__ctype_b_loc, __errno_location, calloc, memcpy, realloc, strlen};
-pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int, UCHAR_MAX};
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{__ctype_b_loc, __errno_location, calloc, memcpy, realloc, strlen};
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, UCHAR_MAX};
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::{
     VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP,
     VIS_TAB,
 };

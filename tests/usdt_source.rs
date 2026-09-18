@@ -76,7 +76,7 @@ fn server_runtime_probes_bracket_backend_and_signal_initialization() {
             "crate::runtime::trace::probes::runtime__start!",
             "crate::runtime::backend::start()",
             "proc_prepare_signals(",
-            "proc_activate_signals(server_proc as *mut crate::src::process::proc::tmuxproc)",
+            "proc_activate_signals(server_proc as *mut crate::process::proc::tmuxproc)",
             "crate::runtime::bootstrap::restore_signals()",
             "crate::runtime::trace::probes::runtime__ready!",
             "server_create_socket(",

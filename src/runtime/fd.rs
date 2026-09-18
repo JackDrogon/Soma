@@ -4,7 +4,7 @@ use std::os::fd::RawFd;
 
 use core::ffi::c_uint;
 
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __S_IFMT, S_IFCHR, S_IFREG, fstat, gnu_dev_major, gnu_dev_minor, stat,
 };
 

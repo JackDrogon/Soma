@@ -2,10 +2,10 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     calloc, malloc, memcpy, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     INT_MAX, SIZE_MAX, size_t,
 };
 #[unsafe(no_mangle)]

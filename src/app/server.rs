@@ -1,22 +1,22 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen::screen;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::mux::session::session;
+pub use crate::command::arguments::args;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen::screen;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::process::proc::tmuxproc;
+pub use crate::process::proc::tmuxproc;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -120,15 +120,15 @@ unsafe extern "C" {
     unsafe fn server_acl_init();
     unsafe fn server_acl_join(_: *mut client) -> ::core::ffi::c_int;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, accept, bind, chmod, close, exit, fprintf, free, gettimeofday, kill,
     killpg, libc_stat as stat, listen, malloc_trim, memset, stderr, socket, strlcpy, strerror,
     strsignal, time, umask, unlink, waitpid,
 };
-use crate::src::process::proc::{
+use crate::process::proc::{
     proc_activate_signals, proc_prepare_signals, proc_set_original_signal_mask,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG,
     __SOCKADDR_ARG, __mode_t, __suseconds_t, __time_t, mode_t, pid_t,
     sa_family_t, size_t, sockaddr, sockaddr_storage, sockaddr_un, socklen_t, stat, time_t, timespec, timeval, u_char, u_int,
@@ -809,8 +809,8 @@ pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
-pub use crate::src::platform::libc_bindings::ACCESSPERMS;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::ACCESSPERMS;
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -1015,15 +1015,15 @@ pub unsafe extern "C" fn server_start(
     }
     server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
     proc_set_original_signal_mask(
-        server_proc as *mut crate::src::process::proc::tmuxproc,
+        server_proc as *mut crate::process::proc::tmuxproc,
         crate::runtime::bootstrap::original_mask()
             .expect("Tokio server created outside bootstrap signal guard"),
     );
     proc_prepare_signals(
-        server_proc as *mut crate::src::process::proc::tmuxproc,
+        server_proc as *mut crate::process::proc::tmuxproc,
         Some(server_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
     );
-    proc_activate_signals(server_proc as *mut crate::src::process::proc::tmuxproc);
+    proc_activate_signals(server_proc as *mut crate::process::proc::tmuxproc);
     server_signal(SIGCHLD);
     if let Err(error) = crate::runtime::bootstrap::restore_signals() {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
@@ -1176,7 +1176,7 @@ unsafe extern "C" fn server_send_exit() {
             server_client_lost(c);
         } else {
             (*c).flags |= CLIENT_EXIT as uint64_t;
-            (*c).exit_type = crate::src::app::server_client::C2Rust_Unnamed_34::CLIENT_EXIT_SHUTDOWN;
+            (*c).exit_type = crate::app::server_client::C2Rust_Unnamed_34::CLIENT_EXIT_SHUTDOWN;
         }
         (*c).session = ::core::ptr::null_mut::<session>();
         c = c1;

@@ -1,5 +1,5 @@
-pub use crate::src::config::options::options;
-pub use crate::src::ui::prompt::prompt_type;
+pub use crate::config::options::options;
+pub use crate::ui::prompt::prompt_type;
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -28,11 +28,11 @@ unsafe extern "C" {
     unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, fclose, fopen, fputc, fputs, free, getline, memmove, strcmp, strerror,
     strsep,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     FILE, size_t, ssize_t, u_int,
 };
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;

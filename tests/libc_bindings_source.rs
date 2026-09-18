@@ -331,7 +331,7 @@ fn libc_type_aliases(
 ) -> BTreeMap<String, String> {
     let mut aliases = BTreeMap::new();
     for statement in source.split(';') {
-        let Some((_, tail)) = statement.rsplit_once("crate::src::platform::libc_bindings::") else {
+        let Some((_, tail)) = statement.rsplit_once("crate::platform::libc_bindings::") else {
             continue;
         };
         let tail = tail.trim();
@@ -629,9 +629,9 @@ unsafe extern "C" {
 pub struct FILE { private: u8 }
 pub type bitstr_t = core::ffi::c_uchar;
 pub const EINVAL: core::ffi::c_int = 22;
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 impl C2Rust_Unnamed { pub const _ISalpha: Self = Self(1); }
-pub use crate::src::platform::libc_bindings::termios_input_speed as C2Rust_Unnamed_3;
+pub use crate::platform::libc_bindings::termios_input_speed as C2Rust_Unnamed_3;
 pub union C2Rust_Unnamed_3 { pub __ispeed: u32, pub c_ispeed: u32 }
 "#;
     assert_eq!(
@@ -665,8 +665,8 @@ fn lexical_audit_allows_reexports_compat_definitions_and_nonlibc_items() {
     };
 
     let legitimate = r#"
-use crate::src::platform::libc_bindings::{malloc, FILE, EINVAL};
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::libc_bindings::{malloc, FILE, EINVAL};
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 #[unsafe(no_mangle)]
 pub static mut BSDoptarg: *mut core::ffi::c_char = core::ptr::null_mut();
 #[unsafe(no_mangle)]
@@ -701,6 +701,6 @@ fn cargo_dependency_audit_catches_direct_and_renamed_libc_dependencies() {
     assert!(contains_direct_libc_reference("use ::libc::malloc;"));
     assert!(contains_direct_libc_reference("libc::free(pointer);"));
     assert!(!contains_direct_libc_reference(
-        "use crate::src::platform::libc_bindings::{malloc, free};"
+        "use crate::platform::libc_bindings::{malloc, free};"
     ));
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use core::ffi::{c_int, c_short, c_void};
 
 use super::*;
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     EOVERFLOW, SIGHUP, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
     SIG_SETMASK, getpid, kill, sigemptyset, sigprocmask, sigset_t,
 };

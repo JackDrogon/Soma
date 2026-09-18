@@ -16,26 +16,36 @@ mod runtime;
 
 #[cfg(test)]
 mod libc_abi_tests;
-// Preserve C2Rust's discarded C expressions without weakening handwritten code.
+
+// Preserve C2Rust's discarded C expressions without weakening handwritten runtime.
 #[warn(unused_must_use)]
-#[path = "."]
-mod src {
-pub mod app;
-pub mod mux;
-pub mod config;
-pub mod command;
-pub mod control;
-pub mod environment;
-pub mod events;
-pub mod format;
-pub mod ipc;
-pub mod platform;
-pub mod process;
-pub mod terminal;
-pub mod ui;
-} // mod src
+mod app;
+#[warn(unused_must_use)]
+mod mux;
+#[warn(unused_must_use)]
+mod config;
+#[warn(unused_must_use)]
+mod command;
+#[warn(unused_must_use)]
+mod control;
+#[warn(unused_must_use)]
+mod environment;
+#[warn(unused_must_use)]
+mod events;
+#[warn(unused_must_use)]
+mod format;
+#[warn(unused_must_use)]
+mod ipc;
+#[warn(unused_must_use)]
+mod platform;
+#[warn(unused_must_use)]
+mod process;
+#[warn(unused_must_use)]
+mod terminal;
+#[warn(unused_must_use)]
+mod ui;
 
 /// Starts Soma using the process arguments and exit semantics of the `tmux` binary.
 pub fn run() {
-    src::app::tmux::main()
+    app::tmux::main()
 }

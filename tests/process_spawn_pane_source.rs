@@ -33,7 +33,7 @@ fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
     );
 
     assert!(SPAWN.contains(
-        "use crate::src::process::pane::{pane_child_exec, PaneSpawnData};"
+        "use crate::process::pane::{pane_child_exec, PaneSpawnData};"
     ));
     assert_order(
         pane,

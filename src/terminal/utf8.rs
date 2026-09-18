@@ -1,12 +1,12 @@
-use crate::src::platform::libc_bindings::{strtonum, vis};
+use crate::platform::libc_bindings::{strtonum, vis};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::config::options::options_array_item;
+pub use crate::config::options::options_array_item;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -32,14 +32,14 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, __ctype_get_mb_cur_max, __errno_location, free, mbtowc, memcmp, memcpy,
     memset, strchr, strlen, strncmp, strtoull, wctomb, wcwidth,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     size_t, ssize_t, u_char, u_int, u_short, wchar_t,
 };
-pub use crate::src::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_cell {
@@ -191,13 +191,13 @@ pub struct utf8_data_tree {
 pub struct utf8_index_tree {
     pub rbh_root: *mut utf8_item,
 }
-pub use crate::src::platform::libc_bindings::{ERANGE, WCHAR_MAX};
-pub use crate::src::platform::libc_bindings::ULLONG_MAX;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
+pub use crate::platform::libc_bindings::ULLONG_MAX;
+pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub use crate::src::platform::libc_bindings::VIS_DQ;
+pub use crate::platform::libc_bindings::VIS_DQ;
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 static mut UTF8_WIDTH_CACHE: BTreeMap<wchar_t, *mut utf8_width_item> = BTreeMap::new();
 static mut UTF8_BY_DATA: BTreeMap<Utf8DataKey, *mut utf8_item> = BTreeMap::new();

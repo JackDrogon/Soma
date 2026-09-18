@@ -126,7 +126,7 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
     assert!(spawn.contains("sa_mask: __sigset_t { __val: [0; 16] }"));
     assert!(spawn.contains("sa_flags: SA_RESTART"));
     assert!(spawn.contains("sa_handler: SIG_DFL"));
-    assert_eq!(LIB.matches("pub mod process;").count(), 1);
+    assert_eq!(LIB.matches("mod process;").count(), 1);
     assert!(!LIB.contains("pub mod job;"));
     assert!(!LIB.contains("pub mod proc;"));
 

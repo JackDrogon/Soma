@@ -1,11 +1,11 @@
-pub use crate::src::command::arguments::args;
-pub use crate::src::ui::prompt::prompt_type;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd, cmd_retval};
+pub use crate::command::arguments::args;
+pub use crate::ui::prompt::prompt_type;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd, cmd_retval};
 
-pub use crate::src::command::cmd::cmd_entry;
-pub use crate::src::command::cmd::{cmd_entry_flag, cmd_find_type};
-pub use crate::src::command::arguments::args_parse;
+pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::arguments::args_parse;
 
 unsafe extern "C" {
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
@@ -20,7 +20,7 @@ unsafe extern "C" {
     unsafe fn prompt_history_get(_: prompt_type, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn prompt_history_clear(_: prompt_type);
 }
-pub use crate::src::platform::libc_bindings::{u_char, u_int};
+pub use crate::platform::libc_bindings::{u_char, u_int};
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

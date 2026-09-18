@@ -1,36 +1,36 @@
 use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::src::ui::prompt::prompt_key_result;
-pub use crate::src::command::cmd_find::cmd_find_state;
-use crate::src::environment::{self as environment, environ, EnvironmentValue};
-pub use crate::src::ipc::imsg::imsg;
-pub use crate::src::terminal::screen::{
+pub use crate::ui::prompt::prompt_key_result;
+pub use crate::command::cmd_find::cmd_find_state;
+use crate::environment::{self as environment, environ, EnvironmentValue};
+pub use crate::ipc::imsg::imsg;
+pub use crate::terminal::screen::{
     progress_bar, screen,
 };
-use crate::src::terminal::screen::screen_mode_to_string;
-pub use crate::src::mux::session::{options, session};
-use crate::src::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
-pub use crate::src::ui::status::status_line;
-pub use crate::src::terminal::style::{
+use crate::terminal::screen::screen_mode_to_string;
+pub use crate::mux::session::{options, session};
+use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
+pub use crate::ui::status::status_line;
+pub use crate::terminal::style::{
     format_tree,
     style_range, style_range_type,
 };
-pub use crate::src::terminal::tty::{tty, tty_term};
-use crate::src::terminal::tty::{
+pub use crate::terminal::tty::{tty, tty_term};
+use crate::terminal::tty::{
     tty_close, tty_cursor, tty_free, tty_init, tty_invalidate, tty_margin_off, tty_open,
     tty_region_off, tty_repeat_requests, tty_reset, tty_resize, tty_send_requests,
     tty_set_path, tty_set_progress_bar, tty_set_title, tty_start_tty, tty_stop_tty, tty_sync_end,
     tty_update_client_offset, tty_update_mode, tty_window_offset,
 };
-use crate::src::ui::status::{
+use crate::ui::status::{
     status_at_line, status_free, status_get_range, status_init, status_line_size,
     status_message_clear, status_prompt_clear, status_prompt_cursor, status_timer_start,
 };
-pub use crate::src::mux::window::{
+pub use crate::mux::window::{
     menu_data,
     visible_range, visible_ranges, winlink, window, window_mode,
     window_mode_entry, window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, windows,
 };
-use crate::src::mux::window::{
+use crate::mux::window::{
     all_window_panes, window_get_active_at, window_pane_clear_resizes,
     window_pane_contains, window_pane_find_by_id, window_pane_get_new_data,
     window_pane_get_pane_status, window_pane_has_prompt, window_pane_is_floating,
@@ -44,24 +44,24 @@ use crate::src::mux::window::{
     windows_RB_NEXT, winlink_find_by_index,
 };
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::{cmd_retval, cmds};
-pub use crate::src::command::cmd_queue::cmdq_list;
-pub use crate::src::format::format_job_tree;
-pub use crate::src::control::control_state;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::ui::screen_redraw::redraw_scene;
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::ui::prompt::prompt;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::command::cmd_queue::cmdq_list;
+pub use crate::format::format_job_tree;
+pub use crate::control::control_state;
+pub use crate::terminal::input::input_request;
+pub use crate::ui::screen_redraw::redraw_scene;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::ui::prompt::prompt;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
-pub use crate::src::events::payload::event_payload;
+pub use crate::events::payload::event_payload;
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
-pub use crate::src::process::proc::tmuxproc;
+pub use crate::process::proc::tmuxproc;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -445,11 +445,11 @@ unsafe extern "C" {
         _: *mut key_event,
     ) -> ::core::ffi::c_int;
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     access, close, free, gettimeofday, isatty, memcpy, sscanf, strchr, strcmp, strlcat, strlen,
     strsep, ttyname,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int,
     uint32_t, uint64_t,
 };
@@ -3215,15 +3215,15 @@ pub struct clients {
     pub tqh_first: *mut client,
     pub tqh_last: *mut *mut client,
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
-pub use crate::src::platform::libc_bindings::{X_OK, _PATH_BSHELL, _PATH_TTY};
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::{X_OK, _PATH_BSHELL, _PATH_TTY};
+pub use crate::platform::libc_bindings::NULL;
 pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
 pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;

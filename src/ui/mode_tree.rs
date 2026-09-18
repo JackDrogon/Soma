@@ -1,31 +1,31 @@
-pub use crate::src::ui::sort::{sort_criteria, sort_order};
-pub use crate::src::ui::menu::{box_lines, menu, menu_item};
-pub use crate::src::command::arguments::args;
-pub use crate::src::ui::prompt::{
+pub use crate::ui::sort::{sort_criteria, sort_order};
+pub use crate::ui::menu::{box_lines, menu, menu_item};
+pub use crate::command::arguments::args;
+pub use crate::ui::prompt::{
     prompt_create_data, prompt_draw_data, prompt_key_result, prompt_result, prompt_type,
 };
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::grid::{grid_cell, utf8_data};
-pub use crate::src::terminal::screen::{screen, screen_cursor_style};
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::{cmd_retval, cmds};
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::ui::prompt::prompt;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::mux::session::session;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::grid::{grid_cell, utf8_data};
+pub use crate::terminal::screen::{screen, screen_cursor_style};
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::tty;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::process::proc::tmuxpeer;
+pub use crate::ui::prompt::prompt;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::session::session;
 
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::command::cmd_queue::cmdq_state;
+pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -205,8 +205,8 @@ unsafe extern "C" {
         _: *mut format_tree,
     );
 }
-use crate::src::platform::libc_bindings::{free, memcpy, memset, strcasestr, strlen, strstr, tolower, toupper};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{free, memcpy, memset, strcasestr, strlen, strstr, tolower, toupper};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
     uint64_t,
 };
@@ -3183,8 +3183,8 @@ impl mode_tree_preview {
     pub const MODE_TREE_PREVIEW_NORMAL: Self = Self(1);
     pub const MODE_TREE_PREVIEW_BIG: Self = Self(2);
 }
-pub use crate::src::platform::libc_bindings::NULL;
-pub use crate::src::platform::libc_bindings::UINT64_MAX;
+pub use crate::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UINT64_MAX;
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000
     as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000

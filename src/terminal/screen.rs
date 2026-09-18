@@ -1,25 +1,25 @@
-pub use crate::src::terminal::grid::{
+pub use crate::terminal::grid::{
     grid, grid_adjust_lines, grid_check_is_clear, grid_clear_lines, grid_create, grid_destroy,
     grid_duplicate_lines, grid_empty_line, grid_cell, grid_cell_entry, grid_line,
     grid_reflow, grid_unwrap_position, grid_wrap_position, utf8_char, utf8_data,
 };
-pub use crate::src::app::server_client::{
+pub use crate::app::server_client::{
     client,
     mouse_event,
 };
-pub use crate::src::mux::session::{options, session};
-pub use crate::src::terminal::style::format_tree;
-pub use crate::src::terminal::tty::tty;
-pub use crate::src::mux::window::{
+pub use crate::mux::session::{options, session};
+pub use crate::terminal::style::format_tree;
+pub use crate::terminal::tty::tty;
+pub use crate::mux::window::{
     winlink, window, window_pane,
 };
-use crate::src::terminal::style::style_apply;
+use crate::terminal::style::style_apply;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
 
 
 unsafe extern "C" {
@@ -56,11 +56,11 @@ unsafe extern "C" {
     unsafe fn hyperlinks_reset(_: *mut hyperlinks);
     unsafe fn hyperlinks_free(_: *mut hyperlinks);
 }
-use crate::src::platform::libc_bindings::{calloc, free, memcpy, snprintf, strlcat, strlen};
-pub use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{calloc, free, memcpy, snprintf, strlcat, strlen};
+pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short,
 };
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -323,7 +323,7 @@ pub struct cmd_list {
     pub group: u_int,
     pub list: *mut cmds,
 }
-pub use crate::src::platform::libc_bindings::UINT_MAX;
+pub use crate::platform::libc_bindings::UINT_MAX;
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;

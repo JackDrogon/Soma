@@ -1,4 +1,4 @@
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __ctype_b_loc, __errno_location, free, strcmp, strlen, strncmp, strtoll,
 };
 use std::cmp::Ordering;
@@ -52,7 +52,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     int64_t, size_t, ssize_t, u_char, CTypeMask as C2Rust_Unnamed,
 };
 #[derive(Copy, Clone)]
@@ -144,7 +144,7 @@ impl json_token_type {
     pub const TOK_VALUE: Self = Self(7);
     pub const TOK_EOF: Self = Self(8);
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;

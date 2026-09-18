@@ -1,5 +1,5 @@
-use crate::src::platform::libc_bindings::{calloc, free, memcmp, memcpy, memset, strchr, strlen, tolower};
-use crate::src::terminal::style::{
+use crate::platform::libc_bindings::{calloc, free, memcmp, memcpy, memset, strchr, strlen, tolower};
+use crate::terminal::style::{
     grid_cell, style, style_align, style_default_type, style_list, style_parse, style_range_type,
     style_set, utf8_data,
 };
@@ -24,8 +24,8 @@ unsafe extern "C" {
     unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
 }
-pub use crate::src::platform::libc_bindings::{size_t, u_char, u_int};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct utf8_state(pub ::core::ffi::c_uint);
@@ -52,7 +52,7 @@ pub struct fuzzy_term {
     pub text: *const ::core::ffi::c_char,
     pub len: size_t,
 }
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::NULL;
 pub const FUZZY_BONUS_EXACT: ::core::ffi::c_int = 1000 as ::core::ffi::c_int;
 pub const FUZZY_BONUS_PREFIX: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
 pub const FUZZY_BONUS_SUFFIX: ::core::ffi::c_int = 100 as ::core::ffi::c_int;

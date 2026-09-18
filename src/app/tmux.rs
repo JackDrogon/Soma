@@ -1,7 +1,7 @@
-use crate::src::environment::{self as environment, environ as Environment, EnvironmentValue};
-pub use crate::src::config::options::options;
+use crate::environment::{self as environment, environ as Environment, EnvironmentValue};
+pub use crate::config::options::options;
 
-pub use crate::src::config::options::options_entry;
+pub use crate::config::options::options_entry;
 
 unsafe extern "C" {
     unsafe fn getptmfd() -> ::core::ffi::c_int;
@@ -68,18 +68,18 @@ unsafe extern "C" {
     unsafe fn log_add_level();
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     __errno_location, access, clock_gettime, environ, err, errx, exit, fcntl, fprintf, free,
     getcwd, getenv, getprogname, getpwuid, getuid, lstat, mkdir, nl_langinfo, printf, realpath,
     setlocale, stderr, stdout, strcasecmp, strcasestr, strchr, strcmp, strcspn, strerror, strncmp,
     strrchr, strsep, strstr, tzset, BSDgetopt, BSDoptarg, BSDoptind,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __mode_t,
     CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME,
     O_NONBLOCK, S_IRWXU, __S_IFMT, nl_item, passwd, size_t, stat, timespec, timeval, u_int, uid_t, uint64_t,
 };
-pub use crate::src::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
+pub use crate::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -112,8 +112,8 @@ pub struct options_table_entry {
     pub text: *const ::core::ffi::c_char,
     pub unit: *const ::core::ffi::c_char,
 }
-pub use crate::src::platform::libc_bindings::{X_OK, _PATH_BSHELL};
-pub use crate::src::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+pub use crate::platform::libc_bindings::{X_OK, _PATH_BSHELL};
+pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TMUX_SOCK: [::core::ffi::c_char; 19] = unsafe {
     ::core::mem::transmute::<
         [u8; 19],

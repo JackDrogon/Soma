@@ -1,38 +1,38 @@
-use crate::src::platform::libc_bindings::strtonum;
-pub use crate::src::app::server_client::{client, key_event, mouse_event};
-pub use crate::src::command::cmd_find::cmd_find_state;
-pub use crate::src::terminal::screen_write::screen_write_ctx;
-pub use crate::src::terminal::tty::{tty, tty_ctx};
+use crate::platform::libc_bindings::strtonum;
+pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::tty::{tty, tty_ctx};
 use crate::runtime::backend::soma_event_release as event_release;
 
-pub use crate::src::command::arguments::args;
-pub use crate::src::command::cmd_queue::cmdq_item;
-pub use crate::src::format::format_tree;
-pub use crate::src::config::options::options;
-pub use crate::src::command::cmd::cmds;
-pub use crate::src::terminal::input::input_request;
-pub use crate::src::terminal::input::input_ctx;
-pub use crate::src::terminal::tty_term::tty_code;
-pub use crate::src::mux::window::{winlink, window, window_pane};
-pub use crate::src::terminal::grid::{
+pub use crate::command::arguments::args;
+pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::format::format_tree;
+pub use crate::config::options::options;
+pub use crate::command::cmd::cmds;
+pub use crate::terminal::input::input_request;
+pub use crate::terminal::input::input_ctx;
+pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{winlink, window, window_pane};
+pub use crate::terminal::grid::{
     grid, grid_cell, grid_cell_entry, grid_line, utf8_data,
 };
-pub use crate::src::mux::window::window_mode_entry;
-pub use crate::src::terminal::screen::{
+pub use crate::mux::window::window_mode_entry;
+pub use crate::terminal::screen::{
     progress_bar, progress_bar_state, screen, screen_cursor_style,
 };
-pub use crate::src::process::proc::tmuxpeer;
-pub use crate::src::terminal::hyperlinks::hyperlinks;
-pub use crate::src::terminal::screen_write::screen_write_cline;
-pub use crate::src::terminal::screen::screen_titles;
-pub use crate::src::terminal::screen::screen_sel;
-pub use crate::src::mux::session::session;
+pub use crate::process::proc::tmuxpeer;
+pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::screen_write::screen_write_cline;
+pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::screen_sel;
+pub use crate::mux::session::session;
 
-pub use crate::src::environment::environ;
+pub use crate::environment::environ;
 
-pub use crate::src::terminal::screen_write::screen_write_citem;
+pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::src::process::job::job;
+pub use crate::process::job::job;
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -406,17 +406,17 @@ unsafe extern "C" {
     unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
     unsafe fn hyperlinks_free(_: *mut hyperlinks);
 }
-use crate::src::platform::libc_bindings::{
+use crate::platform::libc_bindings::{
     abs, free, llabs, memcmp, memcpy, memmove, memset, regcomp, regexec, regfree, strcasecmp,
     strchr, strcmp, strcspn, strlen, strncmp, tolower, vasprintf,
 };
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, re_dfa_t, regex_t,
     regmatch_t, size_t, ssize_t, time_t,
     timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-pub use crate::src::platform::libc_bindings::bitstr_t;
+pub use crate::platform::libc_bindings::bitstr_t;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -1272,11 +1272,11 @@ impl window_copy_line_numbers {
     pub const WINDOW_COPY_LINE_NUMBERS_RELATIVE: Self = Self(3);
     pub const WINDOW_COPY_LINE_NUMBERS_HYBRID: Self = Self(4);
 }
-pub use crate::src::platform::libc_bindings::{
+pub use crate::platform::libc_bindings::{
     INT_MAX, REG_EXTENDED, REG_ICASE, REG_NOTBOL, UINT_MAX,
 };
-pub use crate::src::platform::libc_bindings::UCHAR_MAX;
-pub use crate::src::platform::libc_bindings::NULL;
+pub use crate::platform::libc_bindings::UCHAR_MAX;
+pub use crate::platform::libc_bindings::NULL;
 pub const WHITESPACE: [::core::ffi::c_char; 3] = unsafe {
     ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0")
 };
@@ -9030,7 +9030,7 @@ pub unsafe extern "C" fn window_copy_set_line_numbers(
     mut enabled: ::core::ffi::c_int,
 ) {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
-    if wme.is_null() || (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode {
+    if wme.is_null() || (*wme).mode != &raw const window_copy_mode as *const crate::mux::window::window_mode {
         return;
     }
     window_copy_set_line_numbers1(wme, enabled, 0 as ::core::ffi::c_int);
@@ -11528,8 +11528,8 @@ unsafe extern "C" fn window_copy_move_mouse(mut m: *mut mouse_event) {
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
-        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::mux::window::window_mode
     {
         return;
     }
@@ -11573,8 +11573,8 @@ pub unsafe extern "C" fn window_copy_start_drag(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
-        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::mux::window::window_mode
     {
         return;
     }
@@ -11683,8 +11683,8 @@ unsafe extern "C" fn window_copy_drag_update(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
-        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::mux::window::window_mode
     {
         return;
     }
@@ -11741,8 +11741,8 @@ unsafe extern "C" fn window_copy_drag_release(
     if wme.is_null() {
         return;
     }
-    if (*wme).mode != &raw const window_copy_mode as *const crate::src::mux::window::window_mode
-        && (*wme).mode != &raw const window_view_mode as *const crate::src::mux::window::window_mode
+    if (*wme).mode != &raw const window_copy_mode as *const crate::mux::window::window_mode
+        && (*wme).mode != &raw const window_view_mode as *const crate::mux::window::window_mode
     {
         return;
     }
