@@ -838,7 +838,7 @@ unsafe extern "C" fn sort_session_cmp(
     let mut result: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     match (*sort_crit).order {
         sort_order::SORT_INDEX => {
-            result = (*sa).id.wrapping_sub((*sb).id) as ::core::ffi::c_int;
+            result = (*sa).id.get().wrapping_sub((*sb).id.get()) as ::core::ffi::c_int;
         }
         sort_order::SORT_CREATION => {
             if if (*sa).creation_time.tv_sec == (*sb).creation_time.tv_sec {
@@ -907,7 +907,7 @@ unsafe extern "C" fn sort_pane_cmp(
             result = (*a).active_point.wrapping_sub((*b).active_point) as ::core::ffi::c_int;
         }
         sort_order::SORT_CREATION => {
-            result = (*a).id.wrapping_sub((*b).id) as ::core::ffi::c_int;
+            result = (*a).id.get().wrapping_sub((*b).id.get()) as ::core::ffi::c_int;
         }
         sort_order::SORT_SIZE => {
             result = (*a)

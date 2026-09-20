@@ -10,7 +10,7 @@ usage() {
     cat >&2 <<'EOF'
 usage: tests/e2e/run-pty.sh [--binary PATH] [--ld-library-path PATH] [--run-root PATH]
 
-Runs the 32-fact real-PTY lifecycle check in a private bwrap sandbox.
+  Runs the 41-fact real-PTY lifecycle check in a private bwrap sandbox.
 The binary defaults to target/debug/tmux. Evidence is retained under _ref/tmp.
 EOF
 }

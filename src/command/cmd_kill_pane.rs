@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -43,7 +44,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn server_redraw_window(_: *mut window);
     unsafe fn server_kill_pane(_: *mut window_pane);
     unsafe fn server_unzoom_window(_: *mut window);
@@ -651,11 +651,19 @@ pub static mut cmd_kill_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(cmd_kill_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_kill_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_kill_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -669,7 +677,7 @@ unsafe extern "C" fn cmd_kill_pane_exec(
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if args_has(args, 'a' as u_char) != 0 {
-        return cmd_kill_pane_all(item, filter);
+        return cmd_kill_pane_all(item, filter, io);
     }
     if wp.is_null() {
         cmdq_error(
@@ -684,6 +692,7 @@ unsafe extern "C" fn cmd_kill_pane_exec(
 unsafe extern "C" fn cmd_kill_pane_all(
     mut item: *mut cmdq_item,
     mut filter: *const ::core::ffi::c_char,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut s: *mut session = (*target).s;

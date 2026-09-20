@@ -1,7 +1,9 @@
+use std::future::{Future, poll_fn};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::Command;
+use std::task::Poll;
 use std::time::Duration;
 
 use core::ffi::{c_int, c_short, c_void};
@@ -1736,6 +1738,164 @@ fn wait_batch_advances_cold_fd_while_hot_fd_remains_ready() -> io::Result<()> {
 
     host.release(&mut hot_owner);
     host.release(&mut cold_owner);
+    Ok(())
+}
+
+#[test]
+fn canceling_outer_wait_preserves_queued_activation_and_revision() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let mut record = CallbackRecord::default();
+    let mut owner = event::ZERO;
+    // SAFETY: callback storage outlives the queued activation and explicit release.
+    unsafe {
+        host.initialize(
+            &mut owner,
+            -1,
+            0,
+            Some(record_callback),
+            (&raw mut record).cast(),
+        )
+    }?;
+    host.activate(&owner, EV_TIMEOUT, 1)?;
+    let revision = host
+        .core
+        .borrow()
+        .event(owner.token)
+        .expect("queued owner disappeared")
+        .revision;
+
+    host.runtime.as_ref().unwrap().block_on(async {
+        let mut wait = Box::pin(host.wait_for_progress(WaitMode::NonBlock));
+        poll_fn(|context| {
+            assert!(wait.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(wait);
+    });
+
+    let core = host.core.borrow();
+    let event = core.event(owner.token)?;
+    assert_eq!(event.revision, revision);
+    assert_eq!(event.queued_mask, EV_TIMEOUT);
+    assert!(core.ready.contains(&owner.token));
+    drop(core);
+    assert_eq!(host.dispatch_ready_bounded(1)?, LoopOutcome::Dispatched);
+    assert_eq!(
+        (record.calls, record.masks.as_slice()),
+        (1, [EV_TIMEOUT].as_slice())
+    );
+    host.release(&mut owner);
+    Ok(())
+}
+
+struct HotActivationRecord {
+    host: *const EventHost,
+    owner: *const event,
+    trace: *mut Vec<char>,
+}
+
+unsafe extern "C" fn reactivate_hot_legacy(_: c_int, _: c_short, argument: *mut c_void) {
+    let record = unsafe { &mut *argument.cast::<HotActivationRecord>() };
+    unsafe { (*record.trace).push('H') };
+    let host = unsafe { &*record.host };
+    let owner = unsafe { &*record.owner };
+    host.activate(owner, EV_TIMEOUT, 1)
+        .expect("hot legacy reactivation failed");
+}
+
+#[test]
+fn hot_native_fixture_does_not_starve_bounded_legacy_dispatch() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let mut trace = Vec::new();
+    let mut masks = Vec::new();
+    let mut hot = event::ZERO;
+    let mut cold = event::ZERO;
+    let mut hot_record = HotActivationRecord {
+        host: &raw const host,
+        owner: std::ptr::null(),
+        trace: &raw mut trace,
+    };
+    let mut cold_record = OrderedCallback {
+        trace: &raw mut trace,
+        name: 'C',
+        masks: &raw mut masks,
+    };
+    // SAFETY: owners and callback records outlive all bounded dispatch turns.
+    unsafe {
+        host.initialize(
+            &mut hot,
+            -1,
+            0,
+            Some(reactivate_hot_legacy),
+            (&raw mut hot_record).cast(),
+        )?;
+        host.initialize(
+            &mut cold,
+            -1,
+            0,
+            Some(ordered_callback),
+            (&raw mut cold_record).cast(),
+        )?;
+    }
+    hot_record.owner = &raw const hot;
+    host.activate(&hot, EV_TIMEOUT, 1)?;
+    host.activate(&cold, EV_TIMEOUT, 1)?;
+
+    for _ in 0..2 {
+        host.runtime.as_ref().unwrap().block_on(async {
+            std::future::ready(()).await;
+            host.wait_for_progress(WaitMode::NonBlock).await
+        })?;
+        assert_eq!(host.dispatch_ready_bounded(1)?, LoopOutcome::Dispatched);
+    }
+    assert_eq!(trace, ['H', 'C']);
+
+    host.release(&mut hot);
+    host.release(&mut cold);
+    Ok(())
+}
+
+#[test]
+fn counted_legacy_dispatch_yields_at_the_turn_quantum_without_losing_calls() -> io::Result<()> {
+    let host = EventHost::new()?;
+    let mut signal_record = CallbackRecord::default();
+    let mut marker_record = CallbackRecord::default();
+    let mut signal = event::ZERO;
+    let mut marker = event::ZERO;
+    // SAFETY: callback records outlive all queued calls and explicit release.
+    unsafe {
+        host.initialize(
+            &mut signal,
+            10,
+            EV_SIGNAL | EV_PERSIST,
+            Some(record_callback),
+            (&raw mut signal_record).cast(),
+        )?;
+        host.initialize(
+            &mut marker,
+            -1,
+            0,
+            Some(record_callback),
+            (&raw mut marker_record).cast(),
+        )?;
+    }
+    host.arm(&signal, None)?;
+    host.activate(&signal, EV_SIGNAL, 70)?;
+    host.activate(&marker, EV_TIMEOUT, 1)?;
+
+    assert_eq!(host.dispatch_ready_bounded(64)?, LoopOutcome::Dispatched);
+    assert_eq!((signal_record.calls, marker_record.calls), (64, 0));
+    assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
+
+    assert_eq!(host.dispatch_ready_bounded(1)?, LoopOutcome::Dispatched);
+    assert_eq!((signal_record.calls, marker_record.calls), (64, 1));
+    assert_eq!(host.dispatch_ready_bounded(6)?, LoopOutcome::Dispatched);
+    assert_eq!((signal_record.calls, marker_record.calls), (70, 1));
+    assert_eq!(host.pending(&signal, EV_SIGNAL), EV_SIGNAL);
+
+    host.release(&mut signal);
+    host.release(&mut marker);
     Ok(())
 }
 

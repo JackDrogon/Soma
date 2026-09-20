@@ -1,24 +1,18 @@
 #![deny(unused_must_use)]
 
-use core::ffi::{c_char, c_int};
-
 use crate::platform::libc_bindings::{
-    _exit, IUTF8, STDERR_FILENO, STDIN_FILENO, TCSANOW, VERASE, cc_t, closefrom, execl, execvp,
-    tcflag_t, tcgetattr, tcsetattr, termios,
+    _exit, IUTF8, STDERR_FILENO, STDIN_FILENO, TCSANOW, VERASE, cc_t, closefrom, tcflag_t,
+    tcgetattr, tcsetattr, termios,
 };
-use crate::process::{ChildArgv, ChildCString, ChildEnvp, ExecSignalState};
+use crate::process::ExecSignalState;
+use crate::process::exec::ChildExec;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneSpawnData {
-    pub(crate) argc: c_int,
-    pub(crate) argv: ChildArgv,
-    pub(crate) argv0: ChildCString,
-    pub(crate) command: *const c_char,
-    pub(crate) shell: *const c_char,
+    pub(crate) exec: ChildExec,
     pub(crate) session_cc: Option<[cc_t; 32]>,
     pub(crate) backspace: cc_t,
     pub(crate) signal_state: ExecSignalState,
-    pub(crate) environment: ChildEnvp,
 }
 
 // Every pointer borrows storage held by spawn_pane across fdforkpty. The child
@@ -41,36 +35,7 @@ pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData) -> ! {
     spawn.signal_state.reset_dispositions();
     closefrom(STDERR_FILENO + 1);
     spawn.signal_state.restore_mask();
-    if !spawn.environment.install() {
-        _exit(1);
-    }
-
-    if spawn.argc != 0 && spawn.argc != 1 {
-        if spawn.argv.prep_failed() {
-            _exit(1);
-        }
-        let argv = spawn.argv.pointers();
-        execvp(*argv, argv);
-        _exit(1);
-    }
-    if spawn.argv0.prep_failed() {
-        _exit(1);
-    }
-    if spawn.argc == 1 {
-        execl(
-            spawn.shell,
-            spawn.argv0.pointer(),
-            c"-c".as_ptr(),
-            spawn.command,
-            ::core::ptr::null_mut::<c_char>(),
-        );
-        _exit(1);
-    }
-    execl(
-        spawn.shell,
-        spawn.argv0.pointer(),
-        ::core::ptr::null_mut::<c_char>(),
-    );
+    spawn.exec.exec_in_child();
     _exit(1);
 }
 
@@ -88,21 +53,22 @@ mod tests {
 
     use crate::environment::{environ_create, environ_free};
     use crate::platform::libc_bindings::{
-        __sighandler_t, __sigset_t, EAGAIN, EBADF, ECHILD, EIO, F_GETFL, F_SETFL, IUTF8,
-        O_NONBLOCK, SA_RESTART, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE,
-        SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, VERASE, WNOHANG,
-        chmod, fcntl, getpid, intptr_t, kill, libc_sigaction, sigaction, sigaction_handler,
-        sigemptyset, sigprocmask, sigset_t, waitpid, winsize,
+        __sighandler_t, __sigset_t, _PATH_BSHELL, EAGAIN, EBADF, ECHILD, EIO, F_GETFL, F_SETFL,
+        IUTF8, O_NONBLOCK, SA_RESTART, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT,
+        SIGPIPE, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, VERASE,
+        WNOHANG, chmod, fcntl, getpid, intptr_t, kill, libc_sigaction, sigaction,
+        sigaction_handler, sigemptyset, sigprocmask, sigset_t, waitpid, winsize,
     };
+    use crate::process::exec::{ChildExec, PreparedExec};
     use crate::process::tests::{
         ALLOCATOR_FAILURE, CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
         assert_parent_environment_unchanged, fork_allocator_trap_state, last_errno,
         parent_environment_snapshot, set_environment_entry,
     };
     use crate::process::{
-        ChildArgv, ChildCString, ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment,
-        PreparedShellArgv0, PwdMode, clear_preparation_allocation_failure,
-        fail_preparation_allocation_at, preparation_allocation_count,
+        ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, PwdMode,
+        clear_preparation_allocation_failure, fail_preparation_allocation_at,
+        preparation_allocation_count,
     };
 
     use super::{PaneSpawnData, pane_child_exec};
@@ -201,21 +167,16 @@ mod tests {
         }
     }
 
-    unsafe fn inherited_environment() -> ChildEnvp {
+    unsafe fn inherited_environment() -> ChildEnvp<'static> {
         ChildEnvp::from_raw_for_test(crate::platform::libc_bindings::environ)
     }
 
-    unsafe fn base_spawn(environment: ChildEnvp) -> PaneSpawnData {
+    unsafe fn base_spawn(exec: ChildExec) -> PaneSpawnData {
         PaneSpawnData {
-            argc: 1,
-            argv: ChildArgv::failed(),
-            argv0: ChildCString::borrowed(c"sh".as_ptr()),
-            command: c"exit 0".as_ptr(),
-            shell: c"/bin/sh".as_ptr(),
+            exec,
             session_cc: None,
             backspace: 0x7f,
             signal_state: ExecSignalState::prepare(sigset_t { __val: [0; 16] }),
-            environment,
         }
     }
 
@@ -339,11 +300,19 @@ mod tests {
                 CStr::from_ptr(argv0.child_view().pointer()).to_bytes(),
                 format!("-wp3-pane-login-shell-{}", getpid()).as_bytes()
             );
-            let mut spawn = base_spawn(inherited_environment());
-            spawn.argc = 0;
-            spawn.argv0 = argv0.child_view();
-            spawn.command = std::ptr::null();
-            spawn.shell = path_c.as_ptr();
+            let mut raw = [argv0.child_view().pointer().cast_mut()];
+            let argv = PreparedArgv::prepare(1, raw.as_mut_ptr()).unwrap();
+            let environment = inherited_environment();
+            let prepared_path =
+                PreparedExec::prepare_path_for(path_c.as_c_str(), environment).unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
             let result = run_in_pty(spawn);
             std::fs::remove_file(path).expect("failed to remove login-shell probe");
             assert_eq!(exit_code(result.status), Some(0));
@@ -358,9 +327,24 @@ mod tests {
                 .expect("raw command contains NUL");
             let argv0 = PreparedShellArgv0::prepare(c"/bin/sh".as_ptr(), false)
                 .expect("failed to prepare command argv0");
-            let mut spawn = base_spawn(inherited_environment());
-            spawn.argv0 = argv0.child_view();
-            spawn.command = command.as_ptr();
+            let mut raw = [
+                argv0.child_view().pointer().cast_mut(),
+                c"-c".as_ptr().cast_mut(),
+                command.as_ptr().cast_mut(),
+            ];
+            let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
+            let environment = inherited_environment();
+            let prepared_path =
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment)
+                    .unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
             let result = run_in_pty(spawn);
             assert_eq!(exit_code(result.status), Some(0));
             assert_eq!(result.output, b"argc-one-raw-\xff");
@@ -380,9 +364,26 @@ mod tests {
                 .expect("pane environment variant preparation failed");
             let argv0 = PreparedShellArgv0::prepare(c"/bin/sh".as_ptr(), false)
                 .expect("failed to prepare command argv0");
-            let mut spawn = base_spawn(selected_environment.child_view());
-            spawn.argv0 = argv0.child_view();
-            spawn.command = c"printf '%s' \"$PANE_PREPARED_RAW\"".as_ptr();
+            let mut raw = [
+                argv0.child_view().pointer().cast_mut(),
+                c"-c".as_ptr().cast_mut(),
+                c"printf '%s' \"$PANE_PREPARED_RAW\"".as_ptr().cast_mut(),
+            ];
+            let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
+            let environment_view = selected_environment.child_view();
+            let prepared_path = PreparedExec::prepare_path_for(
+                CStr::from_ptr(c"/bin/sh".as_ptr()),
+                environment_view,
+            )
+            .unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment_view,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
 
             let result = run_in_pty(spawn);
 
@@ -408,12 +409,18 @@ mod tests {
                 .collect::<Vec<_>>();
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr())
                 .expect("failed to prepare many argv");
-            let mut spawn = base_spawn(inherited_environment());
-            spawn.argc = raw.len() as c_int;
-            spawn.argv = argv.child_view();
-            spawn.argv0 = ChildCString::borrowed(std::ptr::null());
-            spawn.command = std::ptr::null();
-            spawn.shell = std::ptr::null();
+            let environment = inherited_environment();
+            let prepared_path =
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment)
+                    .unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
             let result = run_in_pty(spawn);
             assert_eq!(exit_code(result.status), Some(0));
             assert_eq!(result.output, b"argc-many-raw-\xfe");
@@ -448,12 +455,16 @@ mod tests {
                 .collect::<Vec<_>>();
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr())
                 .expect("failed to prepare probe argv");
-            let mut spawn = base_spawn(inherited_environment());
-            spawn.argc = raw.len() as c_int;
-            spawn.argv = argv.child_view();
-            spawn.argv0 = ChildCString::borrowed(std::ptr::null());
-            spawn.command = std::ptr::null();
-            spawn.shell = std::ptr::null();
+            let environment = inherited_environment();
+            let prepared_path = PreparedExec::prepare_path(argv.child_view(), environment).unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let mut spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
             spawn.session_cc = Some([0; 32]);
             spawn.backspace = 0x7f;
             let mut empty_mask = sigset_t { __val: [0; 16] };
@@ -480,7 +491,7 @@ mod tests {
     fn sigpipe_is_reset_before_exec() {
         unsafe {
             install_ignored_signal_fixture();
-            let spawn = base_spawn(inherited_environment());
+            let spawn = base_spawn(ChildExec::failed());
             let (mut child, _pty) = fork_in_pty(spawn, PaneChildAction::ProbeSigpipe, |_, _| {});
             let status = child.wait_exited();
             assert_eq!(
@@ -579,12 +590,7 @@ mod tests {
                 "selected environment OOM was not injected"
             );
             assert_eq!(environment_allocations, 1);
-            let environment_failure = base_spawn(
-                selected_environment
-                    .as_ref()
-                    .map(|prepared| prepared.child_view())
-                    .unwrap_or_else(ChildEnvp::failed),
-            );
+            let environment_failure = base_spawn(ChildExec::failed());
             assert_async_exit_one(environment_failure);
 
             let arguments = [
@@ -601,15 +607,7 @@ mod tests {
             clear_preparation_allocation_failure();
             assert!(prepared_argv.is_none(), "argv OOM was not injected");
             assert_eq!(argv_allocations, 1);
-            let mut argv_failure = base_spawn(inherited_environment());
-            argv_failure.argc = raw.len() as c_int;
-            argv_failure.argv = prepared_argv
-                .as_ref()
-                .map(PreparedArgv::child_view)
-                .unwrap_or_else(ChildArgv::failed);
-            argv_failure.argv0 = ChildCString::borrowed(std::ptr::null());
-            argv_failure.command = std::ptr::null();
-            argv_failure.shell = std::ptr::null();
+            let argv_failure = base_spawn(ChildExec::failed());
             assert_async_exit_one(argv_failure);
 
             fail_preparation_allocation_at(0);
@@ -621,11 +619,7 @@ mod tests {
                 "command argv0 OOM was not injected"
             );
             assert_eq!(argv0_allocations, 1);
-            let mut single_argv0_failure = base_spawn(inherited_environment());
-            single_argv0_failure.argv0 = prepared_argv0
-                .as_ref()
-                .map(PreparedShellArgv0::child_view)
-                .unwrap_or_else(|| ChildCString::failed(c"/bin/sh".as_ptr()));
+            let single_argv0_failure = base_spawn(ChildExec::failed());
             assert_async_exit_one(single_argv0_failure);
 
             fail_preparation_allocation_at(0);
@@ -637,13 +631,7 @@ mod tests {
                 "login argv0 OOM was not injected"
             );
             assert_eq!(login_argv0_allocations, 1);
-            let mut login_argv0_failure = base_spawn(inherited_environment());
-            login_argv0_failure.argc = 0;
-            login_argv0_failure.argv0 = prepared_login_argv0
-                .as_ref()
-                .map(PreparedShellArgv0::child_view)
-                .unwrap_or_else(|| ChildCString::failed(c"/bin/sh".as_ptr()));
-            login_argv0_failure.command = std::ptr::null();
+            let login_argv0_failure = base_spawn(ChildExec::failed());
             assert_async_exit_one(login_argv0_failure);
 
             assert_parent_environment_unchanged(parent_environment);
@@ -655,9 +643,24 @@ mod tests {
         unsafe {
             let argv0 = PreparedShellArgv0::prepare(c"/bin/sh".as_ptr(), false)
                 .expect("failed to prepare cleanup-control argv0");
-            let mut spawn = base_spawn(inherited_environment());
-            spawn.argv0 = argv0.child_view();
-            spawn.command = c"read release".as_ptr();
+            let mut raw = [
+                argv0.child_view().pointer().cast_mut(),
+                c"-c".as_ptr().cast_mut(),
+                c"read release".as_ptr().cast_mut(),
+            ];
+            let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
+            let environment = inherited_environment();
+            let prepared_path =
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment)
+                    .unwrap();
+            let prepared_exec = PreparedExec::prepare(
+                argv.child_view(),
+                environment,
+                &prepared_path,
+                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+            )
+            .unwrap();
+            let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
             let original_mask = current_signal_mask();
             let original_allocator_state = fork_allocator_trap_state();
 

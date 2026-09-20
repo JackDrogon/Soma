@@ -1,5 +1,6 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::platform::libc_bindings::{__errno_location, fclose, fopen, free, memset, strerror};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
@@ -51,11 +52,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_state(_: *mut cmdq_item) -> *mut cmdq_state;
     unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
-    unsafe fn cmdq_get_callback1(
-        _: *const ::core::ffi::c_char,
-        _: cmdq_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut cmdq_item;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
@@ -669,8 +665,6 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct clients {
@@ -700,6 +694,7 @@ pub static mut cfg_nfiles: u_int = 0;
 unsafe extern "C" fn cfg_client_done(
     _item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     if cfg_finished == 0 {
         return cmd_retval::CMD_RETURN_WAIT;
@@ -709,6 +704,7 @@ unsafe extern "C" fn cfg_client_done(
 unsafe extern "C" fn cfg_done(
     _item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     if cfg_finished != 0 {
         return cmd_retval::CMD_RETURN_NORMAL;
@@ -733,7 +729,11 @@ pub unsafe extern "C" fn start_cfg() {
             b"cfg_client_done\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 cfg_client_done
-                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                    as unsafe extern "C" fn(
+                        *mut cmdq_item,
+                        *mut ::core::ffi::c_void,
+                        &mut crate::app::driver::IoContext<'_>,
+                    ) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         );
@@ -760,7 +760,11 @@ pub unsafe extern "C" fn start_cfg() {
             b"cfg_done\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 cfg_done
-                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                    as unsafe extern "C" fn(
+                        *mut cmdq_item,
+                        *mut ::core::ffi::c_void,
+                        &mut crate::app::driver::IoContext<'_>,
+                    ) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         ),

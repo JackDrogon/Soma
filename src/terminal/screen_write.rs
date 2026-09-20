@@ -1032,7 +1032,7 @@ unsafe extern "C" fn screen_write_set_client_cb(
         log_debug(
             b"%s: adding %%%u to deferred redraw\0".as_ptr() as *const ::core::ffi::c_char,
             b"screen_write_set_client_cb\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
         (*wp).flags |= PANE_REDRAW | PANE_REDRAWSCROLLBAR;
         return -1 as ::core::ffi::c_int;
@@ -1316,7 +1316,7 @@ pub unsafe extern "C" fn screen_write_start_pane(
             b"screen_write_start_pane\0".as_ptr() as *const ::core::ffi::c_char,
             (*(*(*ctx).s).grid).sx,
             (*(*(*ctx).s).grid).sy,
-            (*wp).id,
+            (*wp).id.get(),
             (*wp).xoff,
             (*wp).yoff,
         );
@@ -2351,7 +2351,7 @@ unsafe extern "C" fn screen_write_sync_callback(
     log_debug(
         b"%s: %%%u sync timer expired\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_sync_callback\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
     event_del(&raw mut (*wp).sync_timer);
     if (*wp).base.mode & MODE_SYNC != 0 {
@@ -2389,7 +2389,7 @@ pub unsafe extern "C" fn screen_write_start_sync(mut wp: *mut window_pane) {
     log_debug(
         b"%s: %%%u started sync mode\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_start_sync\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
 }
 #[unsafe(no_mangle)]
@@ -2405,7 +2405,7 @@ pub unsafe extern "C" fn screen_write_stop_sync(mut wp: *mut window_pane) {
     log_debug(
         b"%s: %%%u stopped sync mode\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_stop_sync\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
 }
 #[unsafe(no_mangle)]
@@ -2737,7 +2737,7 @@ unsafe extern "C" fn screen_write_flush_dirty(mut wp: *mut window_pane) {
     log_debug(
         b"%s: %%%u had %u dirty lines\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_flush_dirty\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         lines,
     );
     screen_write_stop(&raw mut ctx);

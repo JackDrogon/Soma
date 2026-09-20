@@ -4,31 +4,34 @@ use crate::platform::libc_bindings::strtonum;
 use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::{tty, tty_ctx};
+use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::args;
+use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::{cmdq_append, cmdq_get_callback1};
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::window_mode_entry;
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::grid::{grid, grid_cell, grid_cell_entry, grid_line, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::input::input_ctx;
 pub use crate::terminal::input::input_request;
+use crate::terminal::input::{input_free, input_init, input_parse_screen};
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::tty_term::tty_code;
 
-pub use crate::environment::environ;
-
 pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::process::job::job;
+use crate::process::job::{job_run, job_write};
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -130,22 +133,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn job_run(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut environ,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: job_update_cb,
-        _: job_complete_cb,
-        _: job_free_cb,
-        _: *mut ::core::ffi::c_void,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut job;
-    unsafe fn job_get_event(_: *mut job) -> *mut bufferevent;
     unsafe fn tty_window_offset(
         _: *mut tty,
         _: *mut u_int,
@@ -185,21 +172,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: *const ::core::ffi::c_char,
         ...
-    );
-    unsafe fn input_init(
-        _: *mut window_pane,
-        _: *mut bufferevent,
-        _: *mut colour_palette,
-        _: *mut client,
-    ) -> *mut input_ctx;
-    unsafe fn input_free(_: *mut input_ctx);
-    unsafe fn input_parse_screen(
-        _: *mut input_ctx,
-        _: *mut screen,
-        _: screen_write_init_ctx_cb,
-        _: *mut ::core::ffi::c_void,
-        _: *const u_char,
-        _: size_t,
     );
     static grid_default_cell: grid_cell;
     unsafe fn grid_free_lines(_: *mut grid, _: u_int, _: u_int);
@@ -674,14 +646,6 @@ impl client_theme {
     pub const THEME_UNKNOWN: Self = Self(0);
     pub const THEME_LIGHT: Self = Self(1);
     pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1227,6 +1191,19 @@ pub static mut window_view_mode: window_mode = window_mode {
         window_copy_get_screen as unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen,
     ),
 };
+
+pub(crate) unsafe fn window_copy_input_ctx(wme: *mut window_mode_entry) -> *mut input_ctx {
+    let mode = (*wme).mode.cast::<::core::ffi::c_void>();
+    if mode != (&raw const window_copy_mode).cast() && mode != (&raw const window_view_mode).cast()
+    {
+        return ::core::ptr::null_mut();
+    }
+    let data = (*wme).data.cast::<window_copy_mode_data>();
+    if data.is_null() {
+        return ::core::ptr::null_mut();
+    }
+    (*data).ictx
+}
 pub const WINDOW_COPY_SEARCH_TIMEOUT: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const WINDOW_COPY_SEARCH_ALL_TIMEOUT: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
 pub const WINDOW_COPY_SEARCH_MAX_LINE: ::core::ffi::c_int = 2000 as ::core::ffi::c_int;
@@ -9417,7 +9394,6 @@ unsafe extern "C" fn window_copy_pipe_run(
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_void {
     let mut buf: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    let mut job: *mut job = ::core::ptr::null_mut::<job>();
     buf = window_copy_get_selection(wme, len);
     if cmd.is_null() || *cmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         cmd = options_get_string(
@@ -9426,26 +9402,60 @@ unsafe extern "C" fn window_copy_pipe_run(
         );
     }
     if !cmd.is_null() && *cmd as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        job = job_run(
-            cmd,
-            0 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            ::core::ptr::null_mut::<environ>(),
-            s,
-            ::core::ptr::null::<::core::ffi::c_char>(),
-            None,
-            None,
-            None,
-            NULL,
-            JOB_NOWAIT,
-            -1 as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
+        // window_copy_get_selection returns NULL with *len == 0 when nothing is
+        // selected; upstream still starts the job and writes nothing to it.
+        let bytes = if buf.is_null() {
+            Vec::new()
+        } else {
+            ::core::slice::from_raw_parts(buf.cast::<u8>(), *len).to_vec()
+        };
+        let start = Box::new(CopyJobStart {
+            command: CStr::from_ptr(cmd).to_owned(),
+            bytes,
+            session: s,
+        });
+        let item = cmdq_get_callback1(
+            b"window_copy_job_start\0".as_ptr().cast(),
+            Some(window_copy_job_start),
+            Box::into_raw(start).cast(),
         );
-        if !job.is_null() {
-            bufferevent_write(job_get_event(job), buf, *len);
-        }
+        cmdq_append(::core::ptr::null_mut(), item);
     }
     return buf;
+}
+
+struct CopyJobStart {
+    command: CString,
+    bytes: Vec<u8>,
+    session: *mut session,
+}
+
+unsafe extern "C" fn window_copy_job_start(
+    _item: *mut cmdq_item,
+    data: *mut ::core::ffi::c_void,
+    io: &mut crate::app::driver::IoContext<'_>,
+) -> cmd_retval {
+    let start = Box::from_raw(data.cast::<CopyJobStart>());
+    let job = job_run(
+        io,
+        start.command.as_ptr(),
+        0,
+        ::core::ptr::null_mut(),
+        ::core::ptr::null_mut(),
+        start.session,
+        ::core::ptr::null(),
+        None,
+        None,
+        None,
+        NULL,
+        JOB_NOWAIT,
+        -1,
+        -1,
+    );
+    if !job.is_null() {
+        let _ = job_write(job, &start.bytes);
+    }
+    cmd_retval::CMD_RETURN_NORMAL
 }
 unsafe extern "C" fn window_copy_pipe(
     mut wme: *mut window_mode_entry,

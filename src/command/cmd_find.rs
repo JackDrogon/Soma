@@ -333,7 +333,7 @@ unsafe extern "C" fn cmd_find_inside_pane(mut c: *mut client) -> *mut window_pan
         log_debug(
             b"%s: got pane %%%u (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             b"cmd_find_inside_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
             &raw mut (*wp).tty as *mut ::core::ffi::c_char,
         );
     }
@@ -452,7 +452,7 @@ unsafe extern "C" fn cmd_find_best_session_with_window(
     log_debug(
         b"%s: window is @%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"cmd_find_best_session_with_window\0".as_ptr() as *const ::core::ffi::c_char,
-        (*(*fs).w).id,
+        (*(*fs).w).id.get(),
     );
     ssize = 0 as u_int;
     s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
@@ -487,7 +487,7 @@ unsafe extern "C" fn cmd_find_best_winlink_with_window(
     log_debug(
         b"%s: window is @%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"cmd_find_best_winlink_with_window\0".as_ptr() as *const ::core::ffi::c_char,
-        (*(*fs).w).id,
+        (*(*fs).w).id.get(),
     );
     wl = ::core::ptr::null_mut::<winlink>();
     if !(*(*fs).s).curw.is_null() && (*(*(*fs).s).curw).window == (*fs).w {
@@ -1022,7 +1022,7 @@ unsafe extern "C" fn cmd_find_log_state(
         log_debug(
             b"%s: s=$%u %s\0".as_ptr() as *const ::core::ffi::c_char,
             prefix,
-            (*(*fs).s).id,
+            (*(*fs).s).id.get(),
             (*(*fs).s).name,
         );
     } else {
@@ -1037,7 +1037,7 @@ unsafe extern "C" fn cmd_find_log_state(
             prefix,
             (*(*fs).wl).idx,
             ((*(*fs).wl).window == (*fs).w) as ::core::ffi::c_int,
-            (*(*fs).w).id,
+            (*(*fs).w).id.get(),
             (*(*fs).w).name,
         );
     } else {
@@ -1050,7 +1050,7 @@ unsafe extern "C" fn cmd_find_log_state(
         log_debug(
             b"%s: wp=%%%u\0".as_ptr() as *const ::core::ffi::c_char,
             prefix,
-            (*(*fs).wp).id,
+            (*(*fs).wp).id.get(),
         );
     } else {
         log_debug(

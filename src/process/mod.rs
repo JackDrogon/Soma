@@ -1,20 +1,23 @@
+pub(crate) mod exec;
 pub mod job;
+pub(crate) mod job_driver;
 pub(crate) mod pane;
 pub mod proc;
 #[cfg(test)]
 mod tests;
 
 use core::ffi::{c_char, c_int};
+use core::marker::PhantomData;
 use std::ffi::CStr;
 
 use crate::app::tmux::shell_argv0_name;
 use crate::environment::{EnvironmentEntryView, EnvironmentValue, environ, visit_entries};
 use crate::platform::libc_bindings::{
-    __pid_t, __sigset_t, _PATH_BSHELL, _PATH_DEVNULL, _exit, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL,
-    SIG_SETMASK, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, chdir, close, closefrom, dup2,
-    environ as libc_environ, execl, execvp, open, setpgid, sigaction, sigaction_handler,
-    sigprocmask, sigset_t,
+    __pid_t, __sigset_t, _PATH_DEVNULL, _exit, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL, SIG_SETMASK,
+    STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, chdir, close, closefrom, dup2,
+    environ as libc_environ, open, setpgid, sigaction, sigaction_handler, sigprocmask, sigset_t,
 };
+use crate::process::exec::ChildExec;
 use crate::process::proc::{
     PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND,
     reset_signal_dispositions,
@@ -52,6 +55,13 @@ fn try_reserve<T>(items: &mut Vec<T>, additional: usize) -> Result<(), Preparati
     if additional == 0 {
         return Ok(());
     }
+    preparation_allocation_point()?;
+    items
+        .try_reserve_exact(additional)
+        .map_err(|_| PreparationError)
+}
+
+pub(crate) fn preparation_allocation_point() -> Result<(), PreparationError> {
     #[cfg(test)]
     {
         let index = PREPARATION_ALLOCATION_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -59,9 +69,7 @@ fn try_reserve<T>(items: &mut Vec<T>, additional: usize) -> Result<(), Preparati
             return Err(PreparationError);
         }
     }
-    items
-        .try_reserve_exact(additional)
-        .map_err(|_| PreparationError)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -178,16 +186,18 @@ impl PreparedShellArgv0 {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ChildArgv {
+pub(crate) struct ChildArgv<'a> {
     pointers: *const *mut c_char,
     prep_failed: bool,
+    storage: PhantomData<&'a [*mut c_char]>,
 }
 
-impl ChildArgv {
+impl<'a> ChildArgv<'a> {
     pub(crate) fn failed() -> Self {
         Self {
             pointers: ::core::ptr::null(),
             prep_failed: true,
+            storage: PhantomData,
         }
     }
 
@@ -222,34 +232,42 @@ impl PreparedArgv {
         Ok(Self { pointers })
     }
 
-    pub(crate) fn child_view(&self) -> ChildArgv {
+    pub(crate) fn child_view(&self) -> ChildArgv<'_> {
         ChildArgv {
             pointers: self.pointers.as_ptr(),
             prep_failed: false,
+            storage: PhantomData,
         }
     }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ChildEnvp {
+pub(crate) struct ChildEnvp<'a> {
     pointers: *mut *mut c_char,
     prep_failed: bool,
+    storage: PhantomData<&'a [*mut c_char]>,
 }
 
-impl ChildEnvp {
+impl<'a> ChildEnvp<'a> {
     pub(crate) fn failed() -> Self {
         Self {
             pointers: ::core::ptr::null_mut(),
             prep_failed: true,
+            storage: PhantomData,
+        }
+    }
+
+    pub(crate) fn borrowed(pointers: *mut *mut c_char) -> Self {
+        Self {
+            pointers,
+            prep_failed: false,
+            storage: PhantomData,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn from_raw_for_test(pointers: *mut *mut c_char) -> Self {
-        Self {
-            pointers,
-            prep_failed: false,
-        }
+        Self::borrowed(pointers)
     }
 
     pub(crate) fn pointers(self) -> *mut *mut c_char {
@@ -258,6 +276,14 @@ impl ChildEnvp {
 
     pub(crate) fn prep_failed(self) -> bool {
         self.prep_failed
+    }
+
+    fn reborrow(&self) -> ChildEnvp<'_> {
+        ChildEnvp {
+            pointers: self.pointers,
+            prep_failed: self.prep_failed,
+            storage: PhantomData,
+        }
     }
 
     pub(crate) unsafe fn install(self) -> bool {
@@ -283,7 +309,7 @@ pub(crate) struct PreparedEnvironment {
 pub(crate) struct PreparedEnvironmentVariant {
     backing: Vec<u8>,
     pointers: Vec<*mut c_char>,
-    view: ChildEnvp,
+    borrowed_pointers: *mut *mut c_char,
 }
 
 // Environment views can borrow PreparedEnvironment storage. PWD variants also
@@ -355,10 +381,11 @@ impl PreparedEnvironment {
         Ok(Self { bytes, pointers })
     }
 
-    pub(crate) fn child_view(&self) -> ChildEnvp {
+    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
         ChildEnvp {
             pointers: self.pointers.as_ptr().cast_mut(),
             prep_failed: false,
+            storage: PhantomData,
         }
     }
 
@@ -370,7 +397,7 @@ impl PreparedEnvironment {
             PwdMode::Preserve => Ok(PreparedEnvironmentVariant {
                 backing: Vec::new(),
                 pointers: Vec::new(),
-                view: self.child_view(),
+                borrowed_pointers: self.pointers.as_ptr().cast_mut(),
             }),
             PwdMode::Set(value) => prepare_environment_variant(
                 self.child_view(),
@@ -383,15 +410,29 @@ impl PreparedEnvironment {
 }
 
 impl PreparedEnvironmentVariant {
-    pub(crate) fn child_view(&self) -> ChildEnvp {
-        self.view
+    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
+        let pointers = if self.pointers.is_empty() {
+            self.borrowed_pointers
+        } else {
+            self.pointers.as_ptr().cast_mut()
+        };
+        ChildEnvp {
+            pointers,
+            prep_failed: false,
+            storage: PhantomData,
+        }
     }
 
     pub(crate) unsafe fn job_default_shell_variant(
         &self,
         shell: *const c_char,
-    ) -> Result<Self, PreparationError> {
-        prepare_environment_variant(self.view, b"SHELL", shell, MissingVariablePosition::End)
+    ) -> Result<PreparedEnvironmentVariant, PreparationError> {
+        prepare_environment_variant(
+            self.child_view(),
+            b"SHELL",
+            shell,
+            MissingVariablePosition::End,
+        )
     }
 }
 
@@ -410,7 +451,7 @@ unsafe fn environment_entry_is_exported(entry: EnvironmentEntryView) -> bool {
 }
 
 unsafe fn prepare_environment_variant(
-    source: ChildEnvp,
+    source: ChildEnvp<'_>,
     name: &[u8],
     value: *const c_char,
     missing_position: MissingVariablePosition,
@@ -466,14 +507,10 @@ unsafe fn prepare_environment_variant(
         pointers.push(replacement);
     }
     pointers.push(::core::ptr::null_mut());
-    let view = ChildEnvp {
-        pointers: pointers.as_mut_ptr(),
-        prep_failed: false,
-    };
     Ok(PreparedEnvironmentVariant {
         backing,
         pointers,
-        view,
+        borrowed_pointers: ::core::ptr::null_mut(),
     })
 }
 
@@ -509,19 +546,17 @@ unsafe fn environment_name<'a>(pointer: *const c_char) -> &'a [u8] {
 
 #[derive(Clone, Copy)]
 pub(crate) struct JobEnvironment {
-    base: ChildEnvp,
-    late_shell: ChildEnvp,
+    exec: ChildExec,
 }
 
 impl JobEnvironment {
-    pub(crate) fn new(base: ChildEnvp, late_shell: ChildEnvp) -> Self {
-        Self { base, late_shell }
+    pub(crate) fn new(exec: ChildExec) -> Self {
+        Self { exec }
     }
 
     pub(crate) fn failed() -> Self {
         Self {
-            base: ChildEnvp::failed(),
-            late_shell: ChildEnvp::failed(),
+            exec: ChildExec::failed(),
         }
     }
 }
@@ -537,10 +572,6 @@ pub(crate) struct JobEnvironmentCandidates {
 // Raw views in this data borrow parent-side preparation owners kept alive
 // through fork. The child must terminate with exec or _exit, never via Drop.
 pub(crate) struct JobSpawnData {
-    command: *const c_char,
-    shell: *const c_char,
-    argv0: ChildCString,
-    argv: ChildArgv,
     signal_state: ExecSignalState,
     parent_fd: c_int,
     child_fd: c_int,
@@ -549,15 +580,10 @@ pub(crate) struct JobSpawnData {
     cwd: *const c_char,
     home: ChildCString,
     environments: JobEnvironmentCandidates,
-    use_late_shell: bool,
 }
 
 impl JobSpawnData {
     pub(crate) fn prepare(
-        command: *const c_char,
-        shell: *const c_char,
-        argv0: ChildCString,
-        argv: ChildArgv,
         signal_state: ExecSignalState,
         socket_fds: [c_int; 2],
         pty: bool,
@@ -565,13 +591,8 @@ impl JobSpawnData {
         cwd: *const c_char,
         home: ChildCString,
         environments: JobEnvironmentCandidates,
-        use_late_shell: bool,
     ) -> Self {
         Self {
-            command,
-            shell,
-            argv0,
-            argv,
             signal_state,
             parent_fd: socket_fds[0],
             child_fd: socket_fds[1],
@@ -580,7 +601,6 @@ impl JobSpawnData {
             cwd,
             home,
             environments,
-            use_late_shell,
         }
     }
 }
@@ -611,10 +631,6 @@ pub(crate) unsafe fn job_child_exec(spawn: &JobSpawnData) -> ! {
             _exit(1);
         }
     }
-    if !environment.base.install() {
-        _exit(1);
-    }
-
     if !spawn.pty {
         let mut do_close = true;
         if dup2(spawn.child_fd, STDIN_FILENO) == -1 {
@@ -646,32 +662,12 @@ pub(crate) unsafe fn job_child_exec(spawn: &JobSpawnData) -> ! {
     }
     closefrom(STDERR_FILENO + 1);
 
-    if !spawn.command.is_null() {
-        if spawn.use_late_shell && !environment.late_shell.install() {
-            _exit(1);
-        }
-        if spawn.argv0.prep_failed() {
-            _exit(1);
-        }
-        execl(
-            spawn.shell,
-            spawn.argv0.pointer(),
-            c"-c".as_ptr(),
-            spawn.command,
-            ::core::ptr::null_mut::<c_char>(),
-        );
-    } else {
-        if spawn.argv.prep_failed() {
-            _exit(1);
-        }
-        let argv = spawn.argv.pointers();
-        execvp(*argv, argv);
-    }
+    environment.exec.exec_in_child();
     _exit(1);
 }
 
 pub(crate) struct PipePaneSpawnData {
-    command: *const c_char,
+    exec: ChildExec,
     signal_state: ExecSignalState,
     parent_pipe_fd: c_int,
     child_pipe_fd: c_int,
@@ -681,14 +677,14 @@ pub(crate) struct PipePaneSpawnData {
 
 impl PipePaneSpawnData {
     pub(crate) fn prepare(
-        command: *const c_char,
+        exec: ChildExec,
         old_mask: sigset_t,
         pipe_fds: [c_int; 2],
         pipe_to_stdin: bool,
         pipe_from_stdout: bool,
     ) -> Self {
         Self {
-            command,
+            exec,
             signal_state: ExecSignalState::prepare(old_mask),
             parent_pipe_fd: pipe_fds[0],
             child_pipe_fd: pipe_fds[1],
@@ -737,12 +733,6 @@ pub(crate) unsafe fn pipe_pane_child_exec(spawn: &PipePaneSpawnData) -> ! {
     }
     closefrom(STDERR_FILENO + 1);
 
-    execl(
-        _PATH_BSHELL.as_ptr(),
-        c"sh".as_ptr(),
-        c"-c".as_ptr(),
-        spawn.command,
-        ::core::ptr::null_mut::<c_char>(),
-    );
+    spawn.exec.exec_in_child();
     _exit(1);
 }

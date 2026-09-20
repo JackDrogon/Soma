@@ -400,6 +400,23 @@ class Check:
             client_session=fields[1],
         )
 
+    def client_tty(self, client):
+        output = (
+            self.run_tmux(
+                "client-tty",
+                "list-clients",
+                "-F",
+                "#{client_pid}\t#{client_tty}",
+            )
+            .decode("utf-8", "strict")
+            .splitlines()
+        )
+        for line in output:
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[0] == str(client.process.pid):
+                return fields[1]
+        raise CheckFailure(f"client tty not found for pid {client.process.pid}")
+
     def spawn_attached(self, label, target, rows=24, columns=80):
         client = AttachedClient(self, label, target, rows, columns)
         self.clients.append(client)
@@ -719,6 +736,72 @@ def run_lifecycle(check):
         after=jsonable_termios(restored),
     )
     check.assert_identity("identity-survives-normal-detach", target, original)
+
+    suspended = check.spawn_attached("suspend-resume", target)
+    check.wait_attached(suspended, session_name)
+    suspended.wait_raw()
+    suspended_tty = check.client_tty(suspended)
+    sigtstp_mask = 1 << (signal.SIGTSTP - 1)
+    before_suspend_status = Path(f"/proc/{suspended.process.pid}/status").read_text(
+        encoding="utf-8"
+    )
+    before_sigign = int(
+        next(
+            line.split()[1]
+            for line in before_suspend_status.splitlines()
+            if line.startswith("SigIgn:")
+        ),
+        16,
+    )
+    if before_sigign & sigtstp_mask == 0:
+        raise CheckFailure("attached client did not ignore SIGTSTP before suspend")
+    check.run_tmux("suspend-client", "suspend-client", "-t", suspended_tty)
+
+    def stopped_after_restore():
+        status = Path(f"/proc/{suspended.process.pid}/status").read_text(
+            encoding="utf-8"
+        )
+        state = next(
+            (line.split()[1] for line in status.splitlines() if line.startswith("State:")),
+            None,
+        )
+        sigign = int(
+            next(
+                line.split()[1]
+                for line in status.splitlines()
+                if line.startswith("SigIgn:")
+            ),
+            16,
+        )
+        current = termios.tcgetattr(suspended.slave_fd)
+        observed = {
+            "process_state": state,
+            "sigtstp_ignored": bool(sigign & sigtstp_mask),
+            "termios": jsonable_termios(current),
+        }
+        return sigign & sigtstp_mask == 0 and current == suspended.before, observed
+
+    suspended_observed = check.poll(
+        "suspend notification followed restore join", stopped_after_restore
+    )
+    check.fact(
+        "suspend-restores-termios-before-client-stop",
+        True,
+        observed=suspended_observed,
+    )
+    suspended.send_signal(signal.SIGCONT)
+    check.wait_attached(suspended, session_name)
+    suspended.wait_raw()
+    suspended.write(b"\x02d", "actual-C-b-d-after-resume")
+    status, restored = suspended.wait_exit()
+    check.fact("suspend-resume-detach-exit-status", status == 0, exit_status=status)
+    check.fact(
+        "suspend-resume-complete-termios-restored",
+        restored == suspended.before,
+        before=jsonable_termios(suspended.before),
+        after=jsonable_termios(restored),
+    )
+    check.assert_identity("identity-survives-suspend-resume", target, original)
 
     reattach = check.spawn_attached("reattach", target, rows=26, columns=84)
     check.wait_attached(reattach, session_name)

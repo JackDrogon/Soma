@@ -652,12 +652,18 @@ pub static mut cmd_swap_window_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_swap_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_swap_window_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_swap_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut source: *mut cmd_find_state = cmdq_get_source(item);
@@ -697,11 +703,13 @@ unsafe extern "C" fn cmd_swap_window_exec(
     }
     *(*wl_src).wentry.tqe_prev = (*wl_src).wentry.tqe_next;
     (*wl_dst).window = w_src;
+    (*wl_dst).window_key = (*w_src).key;
     (*wl_dst).wentry.tqe_next = ::core::ptr::null_mut::<winlink>();
     (*wl_dst).wentry.tqe_prev = (*w_src).winlinks.tqh_last as *mut *mut winlink;
     *(*w_src).winlinks.tqh_last = wl_dst as *mut winlink;
     (*w_src).winlinks.tqh_last = &raw mut (*wl_dst).wentry.tqe_next as *mut *mut winlink;
     (*wl_src).window = w_dst;
+    (*wl_src).window_key = (*w_dst).key;
     (*wl_src).wentry.tqe_next = ::core::ptr::null_mut::<winlink>();
     (*wl_src).wentry.tqe_prev = (*w_dst).winlinks.tqh_last as *mut *mut winlink;
     *(*w_dst).winlinks.tqh_last = wl_src as *mut winlink;

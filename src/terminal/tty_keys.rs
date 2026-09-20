@@ -1,8 +1,11 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_handle_key, server_client_update_theme_colours};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::__b64_pton;
+use crate::runtime::deadline::DeadlineKind;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
+use crate::terminal::tty::{tty_arm_deadline, tty_cancel_deadline};
 
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -12,7 +15,8 @@ pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
+use crate::terminal::input::input_request_reply;
+pub use crate::terminal::input::{input_request, input_request_type};
 pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::config::options::options_entry;
@@ -20,38 +24,6 @@ pub use crate::config::options::options_entry;
 pub use crate::config::options::options_array_item;
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_pending"]
-    unsafe fn event_pending(
-        ev: *const event,
-        events: ::core::ffi::c_short,
-        tv: *mut timeval,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_initialized"]
-    unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_drain"]
-    unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -85,13 +57,6 @@ unsafe extern "C" {
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn server_client_handle_key(_: *mut client, _: *mut key_event) -> ::core::ffi::c_int;
-    unsafe fn server_client_update_theme_colours(_: *mut client);
-    unsafe fn input_request_reply(
-        _: *mut client,
-        _: input_request_type,
-        _: *mut ::core::ffi::c_void,
-    );
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn colour_parseX11(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn window_update_focus(_: *mut window);
@@ -109,8 +74,7 @@ use crate::platform::libc_bindings::{
     strtoul,
 };
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, cc_t, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
-    wchar_t,
+    cc_t, size_t, timeval, u_char, u_int, u_short, uint64_t, wchar_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3057,14 +3021,6 @@ impl utf8_state {
     pub const UTF8_DONE: Self = Self(1);
     pub const UTF8_ERROR: Self = Self(2);
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct input_request_type(pub ::core::ffi::c_uint);
-impl input_request_type {
-    pub const INPUT_REQUEST_PALETTE: Self = Self(0);
-    pub const INPUT_REQUEST_CLIPBOARD: Self = Self(1);
-    pub const INPUT_REQUEST_QUEUE: Self = Self(2);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_request_palette_data {
@@ -4662,6 +4618,17 @@ unsafe extern "C" fn tty_keys_winsz(
     );
     return -1 as ::core::ffi::c_int;
 }
+
+pub(crate) unsafe fn tty_keys_feed(
+    tty: *mut tty,
+    bytes: &[u8],
+) -> Result<(), std::collections::TryReserveError> {
+    (*(*tty).input).try_reserve(bytes.len())?;
+    (*(*tty).input).extend_from_slice(bytes);
+    while tty_keys_next(tty) != 0 {}
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int {
     enum C2Rust_Block {
@@ -4671,10 +4638,6 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
     }
     let mut c2rust_current_block: C2Rust_Block;
     let mut c: *mut client = (*tty).client;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut size: size_t = 0;
@@ -4706,8 +4669,8 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         sgr_b: 0,
     };
     let mut event: *mut key_event = ::core::ptr::null_mut::<key_event>();
-    buf = evbuffer_pullup((*tty).r#in, -1 as ssize_t) as *const ::core::ffi::c_char;
-    len = evbuffer_get_length((*tty).r#in as *const evbuffer);
+    buf = (*(*tty).input).as_ptr().cast();
+    len = (*(*tty).input).len();
     if len == 0 as size_t {
         return 0 as ::core::ffi::c_int;
     }
@@ -4841,7 +4804,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     buf,
                     key,
                 );
-                evbuffer_drain((*tty).r#in, size);
+                (*(*tty).input).drain(..size);
                 return 1 as ::core::ffi::c_int;
             }
             1 => {
@@ -4885,13 +4848,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     buf,
                 );
                 if (*tty).flags & TTY_TIMER != 0 {
-                    if event_initialized(&raw mut (*tty).key_timer as *const event) != 0
-                        && event_pending(
-                            &raw mut (*tty).key_timer as *const event,
-                            EV_TIMEOUT as ::core::ffi::c_short,
-                            ::core::ptr::null_mut::<timeval>(),
-                        ) == 0
-                    {
+                    if (*(*tty).native).key_expired {
                         expired = 1 as ::core::ffi::c_int;
                         c2rust_current_block = C2Rust_Block::first_key;
                     } else {
@@ -4931,28 +4888,11 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                             delay = 500 as ::core::ffi::c_int;
                         }
                     }
-                    tv.tv_sec = (delay / 1000 as ::core::ffi::c_int) as __time_t;
-                    tv.tv_usec = ((delay % 1000 as ::core::ffi::c_int) as ::core::ffi::c_long
-                        * 1000 as ::core::ffi::c_long)
-                        as __suseconds_t;
-                    if event_initialized(&raw mut (*tty).key_timer as *const event) != 0 {
-                        event_del(&raw mut (*tty).key_timer);
-                    }
-                    event_set(
-                        &raw mut (*tty).key_timer,
-                        -1 as ::core::ffi::c_int,
-                        0 as ::core::ffi::c_short,
-                        Some(
-                            tty_keys_callback
-                                as unsafe extern "C" fn(
-                                    ::core::ffi::c_int,
-                                    ::core::ffi::c_short,
-                                    *mut ::core::ffi::c_void,
-                                ) -> (),
-                        ),
-                        tty as *mut ::core::ffi::c_void,
+                    tty_arm_deadline(
+                        tty,
+                        DeadlineKind::TtyKey,
+                        std::time::Duration::from_millis(delay as u64),
                     );
-                    event_add(&raw mut (*tty).key_timer, &raw mut tv);
                     (*tty).flags |= TTY_TIMER;
                     return 0 as ::core::ffi::c_int;
                 }
@@ -4965,9 +4905,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     buf,
                     key,
                 );
-                if event_initialized(&raw mut (*tty).key_timer as *const event) != 0 {
-                    event_del(&raw mut (*tty).key_timer);
-                }
+                tty_cancel_deadline(tty, DeadlineKind::TtyKey);
                 (*tty).flags &= !TTY_TIMER;
                 if key == C2Rust_Unnamed_37::KEYC_FOCUS_OUT.0 as key_code {
                     (*c).flags &= !CLIENT_FOCUSED as uint64_t;
@@ -5005,7 +4943,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                         free(event as *mut ::core::ffi::c_void);
                     }
                 }
-                evbuffer_drain((*tty).r#in, size);
+                (*(*tty).input).drain(..size);
                 return 1 as ::core::ffi::c_int;
             }
             C2Rust_Block::first_key => {
@@ -5061,7 +4999,11 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     key =
                         (' ' as ::core::ffi::c_ulonglong | KEYC_CTRL | key & KEYC_META) as key_code;
                 }
-                bspace = (*tty).tio.c_cc[VERASE as usize];
+                bspace = (*tty)
+                    .tio
+                    .as_ref()
+                    .map(|termios| termios.control_chars[VERASE as usize])
+                    .unwrap_or(_POSIX_VDISABLE as cc_t);
                 if bspace as ::core::ffi::c_int != _POSIX_VDISABLE {
                     if key == bspace as key_code {
                         log_debug(
@@ -5096,16 +5038,6 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                 c2rust_current_block = C2Rust_Block::complete_key;
             }
         }
-    }
-}
-unsafe extern "C" fn tty_keys_callback(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut tty: *mut tty = data as *mut tty;
-    if (*tty).flags & TTY_TIMER != 0 {
-        while tty_keys_next(tty) != 0 {}
     }
 }
 unsafe extern "C" fn tty_keys_extended_key(
@@ -5195,7 +5127,11 @@ unsafe extern "C" fn tty_keys_extended_key(
         return -1 as ::core::ffi::c_int;
     }
     *size = end.wrapping_add(1 as size_t);
-    bspace = (*tty).tio.c_cc[VERASE as usize];
+    bspace = (*tty)
+        .tio
+        .as_ref()
+        .map(|termios| termios.control_chars[VERASE as usize])
+        .unwrap_or(_POSIX_VDISABLE as cc_t);
     if bspace as ::core::ffi::c_int != _POSIX_VDISABLE && number == bspace as u_int {
         nkey = C2Rust_Unnamed_37::KEYC_BSPACE.0 as key_code;
     } else {
@@ -5553,7 +5489,7 @@ unsafe extern "C" fn tty_keys_clipboard(
             outlen as size_t,
         );
         out = ::core::ptr::null_mut::<::core::ffi::c_char>();
-        event_del(&raw mut (*tty).clipboard_timer);
+        tty_cancel_deadline(tty, DeadlineKind::TtyClipboard);
         (*tty).flags &= !TTY_OSC52QUERY;
     }
     free(out as *mut ::core::ffi::c_void);

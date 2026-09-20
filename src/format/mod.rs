@@ -4,6 +4,10 @@ pub mod json;
 pub mod regsub;
 
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{
+    server_client_get_cwd, server_client_get_flags, server_client_get_key_table,
+    server_client_unref,
+};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::{self as environment, EnvironmentValue, environ};
 use crate::platform::libc_bindings::{
@@ -38,6 +42,9 @@ pub use crate::config::options::options_entry;
 pub use crate::config::options::options_array_item;
 
 pub use crate::process::job::job;
+use crate::process::job::{
+    JobHandle, job_free, job_get_data, job_run, job_take_lines, job_take_output,
+};
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -179,24 +186,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn job_run(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut environ,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: job_update_cb,
-        _: job_complete_cb,
-        _: job_free_cb,
-        _: *mut ::core::ffi::c_void,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut job;
-    unsafe fn job_free(_: *mut job);
-    unsafe fn job_get_data(_: *mut job) -> *mut ::core::ffi::c_void;
-    unsafe fn job_get_event(_: *mut job) -> *mut bufferevent;
     unsafe fn tty_window_offset(
         _: *mut tty,
         _: *mut u_int,
@@ -245,10 +234,6 @@ unsafe extern "C" {
     static mut clients: clients;
     static mut marked_pane: cmd_find_state;
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
-    unsafe fn server_client_get_key_table(_: *mut client) -> *const ::core::ffi::c_char;
-    unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
-    unsafe fn server_client_get_flags(_: *mut client) -> *const ::core::ffi::c_char;
     unsafe fn server_status_client(_: *mut client);
     unsafe fn status_get_range(_: *mut client, _: u_int, _: u_int) -> *mut style_range;
     unsafe fn colour_force_rgb(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
@@ -967,8 +952,9 @@ pub struct format_job {
     pub last: time_t,
     pub out: *mut ::core::ffi::c_char,
     pub updated: ::core::ffi::c_int,
-    pub job: *mut job,
+    pub job: JobHandle,
     pub status: ::core::ffi::c_int,
+    pub pending: ::core::ffi::c_int,
     pub entry: C2Rust_Unnamed_39,
 }
 #[derive(Copy, Clone)]
@@ -1722,19 +1708,15 @@ unsafe extern "C" fn format_copy_state(
     (*to).flags = (*from).flags | flags;
     (*to).start_time = (*from).start_time;
 }
-unsafe extern "C" fn format_job_update(mut job: *mut job) {
+unsafe fn format_job_update(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut fj: *mut format_job = job_get_data(job) as *mut format_job;
-    let mut evb: *mut evbuffer = bufferevent_get_input(job_get_event(job));
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut t: time_t = 0;
-    loop {
-        next = evbuffer_readline(evb);
-        if next.is_null() {
-            break;
-        }
+    for next in job_take_lines(job) {
         free(line as *mut ::core::ffi::c_void);
-        line = next;
+        line = xmalloc(next.len().wrapping_add(1)) as *mut ::core::ffi::c_char;
+        memcpy(line.cast(), next.as_ptr().cast(), next.len());
+        *line.add(next.len()) = 0;
     }
     if line.is_null() {
         return;
@@ -1757,29 +1739,16 @@ unsafe extern "C" fn format_job_update(mut job: *mut job) {
         (*fj).last = t;
     }
 }
-unsafe extern "C" fn format_job_complete(mut job: *mut job) {
+unsafe fn format_job_complete(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut fj: *mut format_job = job_get_data(job) as *mut format_job;
-    let mut evb: *mut evbuffer = bufferevent_get_input(job_get_event(job));
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut len: size_t = 0;
-    (*fj).job = ::core::ptr::null_mut::<job>();
-    buf = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    line = evbuffer_readline(evb);
-    if line.is_null() {
-        len = evbuffer_get_length(evb as *const evbuffer);
-        buf = xmalloc(len.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
-        if len != 0 as size_t {
-            memcpy(
-                buf as *mut ::core::ffi::c_void,
-                evbuffer_pullup(evb, -1 as ssize_t) as *const ::core::ffi::c_void,
-                len,
-            );
-        }
-        *buf.offset(len as isize) = '\0' as ::core::ffi::c_char;
-    } else {
-        buf = line;
+    (*fj).job = JobHandle::NULL;
+    let output = job_take_output(job);
+    buf = xmalloc(output.len().wrapping_add(1)) as *mut ::core::ffi::c_char;
+    if !output.is_empty() {
+        memcpy(buf.cast(), output.as_ptr().cast(), output.len());
     }
+    *buf.add(output.len()) = 0;
     log_debug(
         b"%s: %p %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"format_job_complete\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1800,6 +1769,63 @@ unsafe extern "C" fn format_job_complete(mut job: *mut job) {
         (*fj).status = 0 as ::core::ffi::c_int;
     }
 }
+
+// Format expansion runs without an IoContext (status redraw, hooks, ...), so
+// `#()` job starts are recorded here and drained by the server loop, like
+// cmd_run_shell. They must not ride the cmdq: a waiting item would block them.
+static mut PENDING_JOB_STARTS: Vec<*mut format_job> = Vec::new();
+
+pub(crate) unsafe fn format_job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
+    let pending = ::core::mem::take(&mut *(&raw mut PENDING_JOB_STARTS));
+    for fj in pending {
+        format_job_start(fj, &mut driver.io_context());
+    }
+}
+
+unsafe fn format_job_start(fj: *mut format_job, io: &mut crate::app::driver::IoContext<'_>) {
+    if !(*fj).job.is_null() {
+        job_free((*fj).job.get());
+        return;
+    }
+    (*fj).pending = 0;
+    (*fj).job = JobHandle::new(job_run(
+        io,
+        (*fj).expanded,
+        0,
+        ::core::ptr::null_mut(),
+        ::core::ptr::null_mut(),
+        ::core::ptr::null_mut(),
+        server_client_get_cwd((*fj).client, ::core::ptr::null_mut()),
+        Some(format_job_update),
+        Some(format_job_complete),
+        Some(format_job_closed),
+        fj.cast(),
+        JOB_NOWAIT,
+        -1,
+        -1,
+    ));
+    if (*fj).job.is_null() {
+        free((*fj).out.cast());
+        xasprintf(
+            &raw mut (*fj).out,
+            b"<'%s' didn't start>\0".as_ptr().cast(),
+            (*fj).cmd,
+        );
+    }
+}
+
+unsafe extern "C" fn format_job_closed(data: *mut ::core::ffi::c_void) {
+    let fj = data.cast::<format_job>();
+    (*fj).job = JobHandle::NULL;
+    if (*fj).pending != 2 {
+        return;
+    }
+    free((*fj).expanded.cast_mut().cast());
+    free((*fj).cmd.cast_mut().cast());
+    free((*fj).out.cast());
+    free(fj.cast());
+}
+
 unsafe extern "C" fn format_job_get(
     mut es: *mut format_expand_state,
     mut cmd: *const ::core::ffi::c_char,
@@ -1814,8 +1840,9 @@ unsafe extern "C" fn format_job_get(
         last: 0,
         out: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         updated: 0,
-        job: ::core::ptr::null_mut::<job>(),
+        job: JobHandle::NULL,
         status: 0,
+        pending: 0,
         entry: C2Rust_Unnamed_39 {
             rbe_left: ::core::ptr::null_mut::<format_job>(),
             rbe_right: ::core::ptr::null_mut::<format_job>(),
@@ -1882,32 +1909,10 @@ unsafe extern "C" fn format_job_get(
         force = (*ft).flags & FORMAT_FORCE;
     }
     t = time(::core::ptr::null_mut::<time_t>());
-    if force != 0 && !(*fj).job.is_null() {
-        job_free((*fj).job);
-    }
     if force != 0 || (*fj).job.is_null() && (*fj).last != t {
-        (*fj).job = job_run(
-            expanded,
-            0 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            ::core::ptr::null_mut::<environ>(),
-            ::core::ptr::null_mut::<session>(),
-            server_client_get_cwd((*ft).client, ::core::ptr::null_mut::<session>()),
-            Some(format_job_update as unsafe extern "C" fn(*mut job) -> ()),
-            Some(format_job_complete as unsafe extern "C" fn(*mut job) -> ()),
-            None,
-            fj as *mut ::core::ffi::c_void,
-            JOB_NOWAIT,
-            -1 as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
-        );
-        if (*fj).job.is_null() {
-            free((*fj).out as *mut ::core::ffi::c_void);
-            xasprintf(
-                &raw mut (*fj).out,
-                b"<'%s' didn't start>\0".as_ptr() as *const ::core::ffi::c_char,
-                (*fj).cmd,
-            );
+        if (*fj).pending == 0 {
+            (*fj).pending = 1;
+            (*(&raw mut PENDING_JOB_STARTS)).push(fj);
         }
         (*fj).last = t;
         (*fj).updated = 0 as ::core::ffi::c_int;
@@ -1948,8 +1953,14 @@ unsafe extern "C" fn format_job_tidy(
                 (*fj).cmd,
             );
             if !(*fj).job.is_null() {
-                job_free((*fj).job);
+                // The job's free callback (format_job_closed) releases fj once
+                // the job is finalized; pending == 2 marks that hand-off.
+                (*fj).pending = 2;
+                job_free((*fj).job.get());
+                fj = fj1;
+                continue;
             }
+            (*(&raw mut PENDING_JOB_STARTS)).retain(|queued| *queued != fj);
             free((*fj).expanded as *mut ::core::ffi::c_void);
             free((*fj).cmd as *mut ::core::ffi::c_void);
             free((*fj).out as *mut ::core::ffi::c_void);
@@ -3722,8 +3733,10 @@ unsafe extern "C" fn format_cb_mouse_pane(mut ft: *mut format_tree) -> *mut ::co
             ::core::ptr::null_mut::<*mut winlink>(),
         );
         if !wp.is_null() {
-            return format_printf(b"%%%u\0".as_ptr() as *const ::core::ffi::c_char, (*wp).id)
-                as *mut ::core::ffi::c_void;
+            return format_printf(
+                b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
+                (*wp).id.get(),
+            ) as *mut ::core::ffi::c_void;
         }
         return NULL;
     }
@@ -4207,7 +4220,7 @@ unsafe extern "C" fn format_cb_pane_id(mut ft: *mut format_tree) -> *mut ::core:
     if !(*ft).wp.is_null() {
         return format_printf(
             b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).id,
+            (*(*ft).wp).id.get(),
         ) as *mut ::core::ffi::c_void;
     }
     return NULL;
@@ -4774,7 +4787,7 @@ unsafe extern "C" fn format_cb_session_id(mut ft: *mut format_tree) -> *mut ::co
     if !(*ft).s.is_null() {
         return format_printf(
             b"$%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).s).id,
+            (*(*ft).s).id.get(),
         ) as *mut ::core::ffi::c_void;
     }
     return NULL;
@@ -4991,7 +5004,7 @@ unsafe extern "C" fn format_cb_window_id(mut ft: *mut format_tree) -> *mut ::cor
     if !(*ft).w.is_null() {
         return format_printf(
             b"@%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).id,
+            (*(*ft).w).id.get(),
         ) as *mut ::core::ffi::c_void;
     }
     return NULL;
@@ -5090,7 +5103,7 @@ unsafe extern "C" fn format_cb_window_modal_pane(
     if !(*ft).w.is_null() && !(*(*ft).w).modal.is_null() {
         return format_printf(
             b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).w).modal).id,
+            (*(*(*ft).w).modal).id.get(),
         ) as *mut ::core::ffi::c_void;
     }
     return NULL;
@@ -8576,7 +8589,7 @@ unsafe extern "C" fn format_loop_sessions(
             es,
             b"format_loop_sessions\0".as_ptr() as *const ::core::ffi::c_char,
             b"session loop: $%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).id,
+            (*s).id.get(),
         );
         if !active.is_null()
             && !(*ft).c.is_null()
@@ -8797,7 +8810,7 @@ unsafe extern "C" fn format_loop_windows(
             b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char,
             b"window loop: %u @%u\0".as_ptr() as *const ::core::ffi::c_char,
             (*wl).idx,
-            (*w).id,
+            (*w).id.get(),
         );
         if !active.is_null() && wl == (*s).curw {
             r#use = active;
@@ -8807,7 +8820,7 @@ unsafe extern "C" fn format_loop_windows(
         nft = format_create(
             c,
             item,
-            (FORMAT_WINDOW | (*w).id) as ::core::ffi::c_int,
+            (FORMAT_WINDOW | (*w).id.get()) as ::core::ffi::c_int,
             (*ft).flags,
         ) as *mut format_tree;
         format_add(
@@ -8966,7 +8979,7 @@ unsafe extern "C" fn format_loop_panes(
             es,
             b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char,
             b"pane loop: %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
         if !active.is_null() && wp == (*(*ft).w).active {
             r#use = active;
@@ -8976,7 +8989,7 @@ unsafe extern "C" fn format_loop_panes(
         nft = format_create(
             c,
             item,
-            (FORMAT_PANE | (*wp).id) as ::core::ffi::c_int,
+            (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
             (*ft).flags,
         ) as *mut format_tree;
         format_add(
@@ -10604,7 +10617,7 @@ unsafe extern "C" fn format_replace(
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
                             b"search '%s' pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
                             new,
-                            (*wp).id,
+                            (*wp).id.get(),
                         );
                         value = format_search(search, wp, new);
                     }
@@ -11556,7 +11569,7 @@ pub unsafe extern "C" fn format_defaults(
         log_debug(
             b"%s: s=$%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"format_defaults\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).id,
+            (*s).id.get(),
         );
     } else {
         log_debug(
@@ -11580,7 +11593,7 @@ pub unsafe extern "C" fn format_defaults(
         log_debug(
             b"%s: wp=%%%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"format_defaults\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
     } else {
         log_debug(

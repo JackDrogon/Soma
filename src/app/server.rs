@@ -1,8 +1,14 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::server_client_create;
+pub use crate::app::server_client::{CLIENT_DEAD, client, key_event, mouse_event};
+use crate::app::server_client::{
+    server_client_create_connection, server_client_dispatch_tty, server_client_loop,
+    server_client_lost,
+};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::cmdq_next;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
@@ -12,10 +18,31 @@ pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 pub use crate::terminal::tty_term::tty_code;
+use std::os::fd::FromRawFd;
+use std::os::unix::net::UnixListener as StdUnixListener;
+use tokio::net::UnixListener;
+use tokio::sync::watch;
 
 pub use crate::config::options::options_entry;
 
+use crate::app::driver::{RoleDriver, run_role};
+use crate::app::endpoint::endpoint_dispatch;
+use crate::app::file::file_fire_pending_done;
+use crate::command::cmd_run_shell::cmd_run_shell_dispatch;
+use crate::control::control_dispatch;
+use crate::format::format_job_dispatch;
+use crate::ipc::transport::run_listener;
+use crate::process::job::{job_check_died, job_dispatch, job_kill_all, job_still_running};
 pub use crate::process::proc::tmuxproc;
+use crate::process::proc::{
+    proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_prepare_signals,
+    proc_set_original_signal_mask, proc_shutdown, proc_start, proc_toggle_log,
+};
+use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
+use crate::runtime::identity::ResourceId;
+use crate::runtime::io::{
+    IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
+};
 
 unsafe extern "C" {
     #[link_name = "soma_event_add"]
@@ -55,11 +82,6 @@ unsafe extern "C" {
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
-    unsafe fn proc_start(_: *const ::core::ffi::c_char) -> *mut tmuxproc;
-    unsafe fn proc_loop(_: *mut tmuxproc, _: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>);
-    unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
-    unsafe fn proc_toggle_log(_: *mut tmuxproc);
-    unsafe fn proc_fork_and_daemon(_: *mut ::core::ffi::c_int) -> pid_t;
     unsafe fn format_tidy_jobs();
     unsafe fn hooks_build_events();
     unsafe fn options_get_number(
@@ -71,18 +93,11 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_longlong,
     ) -> *mut options_entry;
-    unsafe fn job_check_died(_: pid_t, _: ::core::ffi::c_int);
-    unsafe fn job_kill_all();
-    unsafe fn job_still_running() -> ::core::ffi::c_int;
     unsafe fn tty_create_log();
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmdq_next(_: *mut client) -> u_int;
     unsafe fn cmd_wait_for_flush();
     unsafe fn key_bindings_init();
-    unsafe fn server_client_create(_: ::core::ffi::c_int) -> *mut client;
-    unsafe fn server_client_lost(_: *mut client);
-    unsafe fn server_client_loop();
     unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn prompt_save_history();
     unsafe fn input_key_build();
@@ -114,20 +129,16 @@ unsafe extern "C" {
     unsafe fn server_acl_join(_: *mut client) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG, __SOCKADDR_ARG, __mode_t, __socket_type, __suseconds_t, __time_t,
-    AF_UNIX, EAGAIN, ECHILD, ECONNABORTED, EINTR, EINVAL, EMFILE, ENAMETOOLONG, ENFILE, S_IRGRP,
-    S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT,
-    SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t, pid_t,
-    sa_family_t, size_t, sockaddr, sockaddr_storage, sockaddr_un, socklen_t, stat, time_t,
-    timespec, timeval, u_char, u_int, u_short, uint64_t,
+    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, __time_t, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG,
+    S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT,
+    SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t,
+    pid_t, sa_family_t, size_t, sockaddr, sockaddr_un, socklen_t, stat, time_t, timespec, timeval,
+    u_char, u_int, u_short, uint64_t,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, accept, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg,
+    __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg,
     libc_stat as stat, listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal,
     time, umask, unlink, waitpid,
-};
-use crate::process::proc::{
-    proc_activate_signals, proc_prepare_signals, proc_set_original_signal_mask,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -767,7 +778,6 @@ pub static mut server_proc: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
 static mut server_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 static mut server_client_flags: uint64_t = 0;
 static mut server_exit: ::core::ffi::c_int = 0;
-static mut server_ev_accept: event = event::ZERO;
 static mut server_ev_tidy: event = event::ZERO;
 #[unsafe(no_mangle)]
 pub static mut marked_pane: cmd_find_state = cmd_find_state {
@@ -780,6 +790,133 @@ pub static mut marked_pane: cmd_find_state = cmd_find_state {
     idx: 0,
 };
 static mut message_next: u_int = 0;
+
+struct ServerListenerState {
+    active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
+    retired: Vec<ResourceId>,
+}
+
+impl ServerListenerState {
+    fn empty() -> Self {
+        Self {
+            active: None,
+            retired: Vec::new(),
+        }
+    }
+
+    unsafe fn install(&mut self, fd: core::ffi::c_int, driver: &mut RoleDriver) {
+        let listener = StdUnixListener::from_raw_fd(fd);
+        listener
+            .set_nonblocking(true)
+            .unwrap_or_else(|_| fatal(b"set listener nonblocking\0".as_ptr().cast()));
+        let listener = UnixListener::from_std(listener)
+            .unwrap_or_else(|_| fatal(b"register server listener\0".as_ptr().cast()));
+        let (resource, source, lease, accepted, data) = {
+            let mut io = driver.io_context();
+            let resource = io
+                .resources_mut()
+                .try_register(UnregisteredResource::Listener(listener), ModelLink::Role)
+                .unwrap_or_else(|_| fatal(b"register listener root\0".as_ptr().cast()));
+            let source = io
+                .resources()
+                .source(resource)
+                .expect("listener has no epoch");
+            let lease = io
+                .resources()
+                .try_lease_transport(resource)
+                .unwrap_or_else(|_| fatal(b"lease listener root\0".as_ptr().cast()));
+            (
+                resource,
+                source,
+                lease,
+                io.accepted_input(),
+                io.data_entry(),
+            )
+        };
+        let (cancel, cancel_receiver) = watch::channel(false);
+        driver
+            .try_spawn_io_task(
+                TaskMetadata::new(source, IoTaskKind::ListenerAccept),
+                run_listener(
+                    source,
+                    lease,
+                    accepted,
+                    cancel_receiver,
+                    ResourceFlowProducer::new(source, data),
+                ),
+            )
+            .unwrap_or_else(|_| fatal(b"spawn listener task\0".as_ptr().cast()));
+        if let Some((old_resource, _, old_cancel)) = self.active.replace((resource, source, cancel))
+        {
+            old_cancel.send_replace(true);
+            let mut io = driver.io_context();
+            let _ = io
+                .resources_mut()
+                .begin_quiesce(old_resource, QuiesceIntent::Close);
+            self.retired.push(old_resource);
+        }
+        server_fd = 0;
+    }
+
+    unsafe fn drive(&mut self, driver: &mut RoleDriver) {
+        if let Some((resource, _, _)) = self.active.as_ref()
+            && matches!(
+                driver.io_context().resources().lifecycle(*resource),
+                Ok(ResourceLifecycle::Faulted(_))
+            )
+        {
+            fatal(b"server listener task failed\0".as_ptr().cast());
+        }
+        if server_fd == -2 {
+            let fd = server_create_socket(server_client_flags, core::ptr::null_mut());
+            if fd != -1 {
+                self.install(fd, driver);
+                server_update_socket();
+            } else {
+                server_fd = 0;
+            }
+        }
+        let active_source = self.active.as_ref().map(|(_, source, _)| *source);
+        let mut accepted_count = 0;
+        while accepted_count < crate::app::driver::PEER_DISPATCH_QUANTUM {
+            let Some(accepted) = driver.take_accepted() else {
+                break;
+            };
+            if Some(accepted.source) != active_source || server_exit != 0 {
+                accepted_count += 1;
+                continue;
+            }
+            let c = server_client_create_connection(accepted.connection, driver);
+            if server_acl_join(c) == 0 {
+                (*c).exit_message =
+                    xstrdup(b"access not allowed\0".as_ptr() as *const core::ffi::c_char);
+                (*c).retval = 1;
+                (*c).flags |= CLIENT_EXIT as uint64_t;
+            }
+            accepted_count += 1;
+        }
+        self.retired.retain(|resource| {
+            !matches!(
+                driver
+                    .io_context()
+                    .resources_mut()
+                    .finish_quiesce(*resource),
+                Ok(crate::runtime::io::QuiesceOutcome::Closed)
+            )
+        });
+    }
+
+    fn cancel(&mut self, driver: &mut RoleDriver) {
+        if let Some((resource, _, cancel)) = self.active.take() {
+            cancel.send_replace(true);
+            let _ = driver
+                .io_context()
+                .resources_mut()
+                .begin_quiesce(resource, QuiesceIntent::Close);
+            self.retired.push(resource);
+        }
+    }
+}
 #[unsafe(no_mangle)]
 pub static mut message_log: message_list = message_list {
     tqh_first: ::core::ptr::null_mut::<message_entry>(),
@@ -927,25 +1064,35 @@ pub unsafe extern "C" fn server_start(
     mut lockfile: *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut fd: ::core::ffi::c_int = 0;
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut tv: timeval = timeval {
-        tv_sec: 3600 as __time_t,
-        tv_usec: 0,
-    };
     if !flags & CLIENT_NOFORK as uint64_t != 0 {
         if proc_fork_and_daemon(&raw mut fd) != 0 as ::core::ffi::c_int {
             return fd;
         }
     }
     proc_clear_signals(client, 0 as ::core::ffi::c_int);
-    server_client_flags = flags;
+    if let Err(error) = run_role(|| server_role_main(fd, flags, lockfd, lockfile)) {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"creating Tokio server runtime failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    exit(0 as ::core::ffi::c_int);
+}
+
+async unsafe fn server_role_main(
+    fd: ::core::ffi::c_int,
+    flags: uint64_t,
+    lockfd: ::core::ffi::c_int,
+    lockfile: *mut ::core::ffi::c_char,
+) {
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_SERVER);
-    if let Err(error) = crate::runtime::backend::start() {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
-        fatal(b"starting Tokio server backend failed\0".as_ptr() as *const ::core::ffi::c_char);
-    }
+    let mut driver = match RoleDriver::start() {
+        Ok(driver) => driver,
+        Err(error) => {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"starting Tokio server backend failed\0".as_ptr() as *const ::core::ffi::c_char);
+        }
+    };
+    server_client_flags = flags;
     server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
     proc_set_original_signal_mask(
         server_proc as *mut crate::process::proc::tmuxproc,
@@ -954,10 +1101,9 @@ pub unsafe extern "C" fn server_start(
     );
     proc_prepare_signals(
         server_proc as *mut crate::process::proc::tmuxproc,
-        Some(server_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
+        Some(server_signal),
     );
-    proc_activate_signals(server_proc as *mut crate::process::proc::tmuxproc);
-    server_signal(SIGCHLD);
+    server_signal(SIGCHLD, &mut driver.io_context());
     if let Err(error) = crate::runtime::bootstrap::restore_signals() {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
         fatal(b"restoring Tokio server signals failed\0".as_ptr() as *const ::core::ffi::c_char);
@@ -983,19 +1129,24 @@ pub unsafe extern "C" fn server_start(
     message_log.tqh_first = ::core::ptr::null_mut::<message_entry>();
     message_log.tqh_last = &raw mut message_log.tqh_first;
     gettimeofday(&raw mut start_time, NULL);
-    server_fd = server_create_socket(flags, &raw mut cause);
-    if server_fd != -1 as ::core::ffi::c_int {
+
+    let mut cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let listener_fd = server_create_socket(flags, &raw mut cause);
+    let mut listener = ServerListenerState::empty();
+    if listener_fd != -1 as ::core::ffi::c_int {
+        listener.install(listener_fd, &mut driver);
         server_update_socket();
     }
-    if !flags & CLIENT_NOFORK as uint64_t != 0 {
-        c = server_client_create(fd);
+    let c = if !flags & CLIENT_NOFORK as uint64_t != 0 {
+        server_client_create(fd, &mut driver)
     } else {
         options_set_number(
             global_options,
             b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char,
             0 as ::core::ffi::c_longlong,
         );
-    }
+        ::core::ptr::null_mut()
+    };
     if lockfd >= 0 as ::core::ffi::c_int {
         unlink(lockfile);
         free(lockfile as *mut ::core::ffi::c_void);
@@ -1015,6 +1166,11 @@ pub unsafe extern "C" fn server_start(
             exit(1 as ::core::ffi::c_int);
         }
     }
+
+    let mut tv = timeval {
+        tv_sec: 3600 as __time_t,
+        tv_usec: 0,
+    };
     event_set(
         &raw mut server_ev_tidy,
         -1 as ::core::ffi::c_int,
@@ -1031,30 +1187,53 @@ pub unsafe extern "C" fn server_start(
     );
     event_add(&raw mut server_ev_tidy, &raw mut tv);
     server_acl_init();
-    server_add_accept(0 as ::core::ffi::c_int);
-    proc_loop(
-        server_proc,
-        Some(server_loop as unsafe extern "C" fn() -> ::core::ffi::c_int),
-    );
-    job_kill_all();
+    if let Err(error) = proc_loop(server_proc, &mut driver, |driver| {
+        listener.drive(driver);
+        server_loop(driver)
+    })
+    .await
+    {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"Tokio server role loop failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    listener.cancel(&mut driver);
+    if let Err(error) = proc_shutdown(server_proc, &mut driver).await {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"flushing Tokio server role failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    job_kill_all(&mut driver.io_context());
     prompt_save_history();
+    if let Err(error) = driver.shutdown().await {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"joining Tokio server tasks failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    crate::process::proc::proc_free(server_proc);
+    server_proc = core::ptr::null_mut();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stop!(|| ());
     crate::runtime::backend::shutdown();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stopped!(|| ());
-    exit(0 as ::core::ffi::c_int);
 }
-unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {
+unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut items: u_int = 0;
     current_time = time(::core::ptr::null_mut::<time_t>());
+    server_client_dispatch_tty(driver);
+    job_dispatch(driver);
+    endpoint_dispatch(driver);
+    crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
+    cmd_run_shell_dispatch(driver);
+    format_job_dispatch(driver);
+    file_fire_pending_done();
     loop {
-        items = cmdq_next(::core::ptr::null_mut::<client>());
+        items = cmdq_next(::core::ptr::null_mut::<client>(), &mut driver.io_context());
         c = clients.tqh_first;
         while !c.is_null() {
-            if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0 {
-                items = items.wrapping_add(cmdq_next(c));
+            if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0
+                && (*c).flags & CLIENT_DEAD as uint64_t == 0
+            {
+                items = items.wrapping_add(cmdq_next(c, &mut driver.io_context()));
             }
             c = (*c).entry.tqe_next;
         }
@@ -1062,7 +1241,15 @@ unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {
             break;
         }
     }
-    server_client_loop();
+    server_client_loop(driver);
+    crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
+    crate::control::control_lifecycle_dispatch(&mut driver.io_context());
+    control_dispatch();
+    // Commands and lifecycle completions may enqueue file callbacks after the
+    // initial drain; their cmdq continuations need another core turn.
+    if file_fire_pending_done() {
+        driver.io_context().request_core_turn();
+    }
     if options_get_number(
         global_options,
         b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1091,7 +1278,7 @@ unsafe extern "C" fn server_loop() -> ::core::ffi::c_int {
     if !clients.tqh_first.is_null() {
         return 0 as ::core::ffi::c_int;
     }
-    if job_still_running() != 0 {
+    if job_still_running(&driver.io_context()) != 0 {
         return 0 as ::core::ffi::c_int;
     }
     return 1 as ::core::ffi::c_int;
@@ -1193,102 +1380,7 @@ pub unsafe extern "C" fn server_update_socket() {
         chmod(socket_path, mode as __mode_t);
     }
 }
-unsafe extern "C" fn server_accept(
-    mut fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
-    _data: *mut ::core::ffi::c_void,
-) {
-    let mut sa: sockaddr_storage = sockaddr_storage {
-        ss_family: 0,
-        __ss_padding: [0; 118],
-        __ss_align: 0,
-    };
-    let mut slen: socklen_t = ::core::mem::size_of::<sockaddr_storage>() as socklen_t;
-    let mut newfd: ::core::ffi::c_int = 0;
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    server_add_accept(0 as ::core::ffi::c_int);
-    if events as ::core::ffi::c_int & EV_READ == 0 {
-        return;
-    }
-    newfd = accept(
-        fd,
-        __SOCKADDR_ARG {
-            __sockaddr__: &raw mut sa as *mut sockaddr,
-        },
-        &raw mut slen,
-    );
-    if newfd == -1 as ::core::ffi::c_int {
-        if *__errno_location() == EAGAIN
-            || *__errno_location() == EINTR
-            || *__errno_location() == ECONNABORTED
-        {
-            return;
-        }
-        if *__errno_location() == ENFILE || *__errno_location() == EMFILE {
-            server_add_accept(1 as ::core::ffi::c_int);
-            return;
-        }
-        fatal(b"accept failed\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    if server_exit != 0 {
-        close(newfd);
-        return;
-    }
-    c = server_client_create(newfd);
-    if server_acl_join(c) == 0 {
-        (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
-        (*c).retval = 1 as ::core::ffi::c_int;
-        (*c).flags |= CLIENT_EXIT as uint64_t;
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_add_accept(mut timeout: ::core::ffi::c_int) {
-    let mut tv: timeval = timeval {
-        tv_sec: timeout as __time_t,
-        tv_usec: 0 as __suseconds_t,
-    };
-    if server_fd == -1 as ::core::ffi::c_int {
-        return;
-    }
-    if event_initialized(&raw mut server_ev_accept as *const event) != 0 {
-        event_del(&raw mut server_ev_accept);
-    }
-    if timeout == 0 as ::core::ffi::c_int {
-        event_set(
-            &raw mut server_ev_accept,
-            server_fd,
-            EV_READ as ::core::ffi::c_short,
-            Some(
-                server_accept
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            NULL,
-        );
-        event_add(&raw mut server_ev_accept, ::core::ptr::null::<timeval>());
-    } else {
-        event_set(
-            &raw mut server_ev_accept,
-            server_fd,
-            EV_TIMEOUT as ::core::ffi::c_short,
-            Some(
-                server_accept
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            NULL,
-        );
-        event_add(&raw mut server_ev_accept, &raw mut tv);
-    };
-}
-unsafe extern "C" fn server_signal(mut sig: ::core::ffi::c_int) {
-    let mut fd: ::core::ffi::c_int = 0;
+unsafe fn server_signal(mut sig: ::core::ffi::c_int, io: &mut crate::app::driver::IoContext<'_>) {
     log_debug(
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"server_signal\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1300,20 +1392,10 @@ unsafe extern "C" fn server_signal(mut sig: ::core::ffi::c_int) {
             server_send_exit();
         }
         SIGCHLD => {
-            server_child_signal();
+            server_child_signal(io);
         }
         SIGUSR1 => {
-            event_del(&raw mut server_ev_accept);
-            fd = server_create_socket(
-                server_client_flags,
-                ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            );
-            if fd != -1 as ::core::ffi::c_int {
-                close(server_fd);
-                server_fd = fd;
-                server_update_socket();
-            }
-            server_add_accept(0 as ::core::ffi::c_int);
+            server_fd = -2;
         }
         SIGUSR2 => {
             proc_toggle_log(server_proc);
@@ -1321,7 +1403,7 @@ unsafe extern "C" fn server_signal(mut sig: ::core::ffi::c_int) {
         _ => {}
     };
 }
-unsafe extern "C" fn server_child_signal() {
+unsafe fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
     let mut status: ::core::ffi::c_int = 0;
     let mut pid: pid_t = 0;
     loop {
@@ -1337,18 +1419,22 @@ unsafe extern "C" fn server_child_signal() {
             _ => {}
         }
         if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
-            server_child_stopped(pid, status);
+            server_child_stopped(pid, status, io);
         } else if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
             || ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
                 as ::core::ffi::c_schar as ::core::ffi::c_int
                 >> 1 as ::core::ffi::c_int
                 > 0 as ::core::ffi::c_int
         {
-            server_child_exited(pid, status);
+            server_child_exited(pid, status, io);
         }
     }
 }
-unsafe extern "C" fn server_child_exited(mut pid: pid_t, mut status: ::core::ffi::c_int) {
+unsafe fn server_child_exited(
+    mut pid: pid_t,
+    mut status: ::core::ffi::c_int,
+    io: &mut crate::app::driver::IoContext<'_>,
+) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut w1: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -1364,7 +1450,7 @@ unsafe extern "C" fn server_child_exited(mut pid: pid_t, mut status: ::core::ffi
                 (*wp).flags |= PANE_STATUSREADY;
                 log_debug(
                     b"%%%u exited\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
                 (*wp).flags |= PANE_EXITED;
                 window_pane_wait_finish(wp);
@@ -1379,9 +1465,13 @@ unsafe extern "C" fn server_child_exited(mut pid: pid_t, mut status: ::core::ffi
         }
         w = w1;
     }
-    job_check_died(pid, status);
+    job_check_died(io, pid, status);
 }
-unsafe extern "C" fn server_child_stopped(mut pid: pid_t, mut status: ::core::ffi::c_int) {
+unsafe fn server_child_stopped(
+    mut pid: pid_t,
+    mut status: ::core::ffi::c_int,
+    io: &mut crate::app::driver::IoContext<'_>,
+) {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     if (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTIN
@@ -1402,7 +1492,7 @@ unsafe extern "C" fn server_child_stopped(mut pid: pid_t, mut status: ::core::ff
         }
         w = windows_RB_NEXT(w);
     }
-    job_check_died(pid, status);
+    job_check_died(io, pid, status);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_add_message(

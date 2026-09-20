@@ -3,9 +3,11 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static int
@@ -14,6 +16,52 @@ fault_enabled(const char *name)
 	const char *selected = getenv("BOOTSTRAP_FAULT");
 
 	return (selected != NULL && strcmp(selected, name) == 0);
+}
+
+static int
+fault_timing_is(const char *timing)
+{
+	const char *selected = getenv("BOOTSTRAP_FAULT_TIMING");
+
+	return (selected != NULL && strcmp(selected, timing) == 0);
+}
+
+static void
+wait_for_fault_sync(void)
+{
+	const char *path = getenv("BOOTSTRAP_FAULT_SYNC");
+	char byte;
+	int fd;
+
+	if (path == NULL || *path == '\0')
+		return;
+	do
+		fd = open(path, O_RDONLY);
+	while (fd == -1 && errno == EINTR);
+	if (fd == -1)
+		return;
+	while (read(fd, &byte, 1) == -1 && errno == EINTR)
+		/* nothing */;
+	(void)close(fd);
+}
+
+static void
+signal_fault_sync(void)
+{
+	const char *path = getenv("BOOTSTRAP_FAULT_SYNC");
+	int fd, saved_errno = errno;
+
+	if (path == NULL || *path == '\0')
+		return;
+	do
+		fd = open(path, O_WRONLY);
+	while (fd == -1 && errno == EINTR);
+	if (fd != -1) {
+		while (write(fd, "x", 1) == -1 && errno == EINTR)
+			/* nothing */;
+		(void)close(fd);
+	}
+	errno = saved_errno;
 }
 
 static void
@@ -45,6 +93,8 @@ daemon(int nochdir, int noclose)
 	} resolved;
 
 	if (fault_enabled("daemon")) {
+		if (fault_timing_is("after-write"))
+			wait_for_fault_sync();
 		record_fault("daemon");
 		errno = EIO;
 		return (-1);
@@ -55,6 +105,41 @@ daemon(int nochdir, int noclose)
 		return (-1);
 	}
 	return (resolved.function(nochdir, noclose));
+}
+
+ssize_t
+sendmsg(int socket, const struct msghdr *message, int flags)
+{
+	typedef ssize_t (*sendmsg_function)(int, const struct msghdr *, int);
+	static int waited_for_daemon_eof;
+	struct pollfd event = { .fd = socket, .events = POLLIN | POLLHUP };
+	union {
+		void *object;
+		sendmsg_function function;
+	} resolved;
+	ssize_t result;
+
+	resolved.object = dlsym(RTLD_NEXT, "sendmsg");
+	if (resolved.object == NULL) {
+		errno = ENOSYS;
+		return (-1);
+	}
+	if (fault_enabled("daemon") && fault_timing_is("before-write") &&
+	    !waited_for_daemon_eof) {
+		waited_for_daemon_eof = 1;
+		do
+			result = poll(&event, 1, -1);
+		while (result == -1 && errno == EINTR);
+		if (result == -1)
+			return (-1);
+	}
+	result = resolved.function(socket, message, flags);
+	if (fault_enabled("daemon") && fault_timing_is("after-write") &&
+	    !waited_for_daemon_eof) {
+		waited_for_daemon_eof = 1;
+		signal_fault_sync();
+	}
+	return (result);
 }
 
 int

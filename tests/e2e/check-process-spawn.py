@@ -184,7 +184,7 @@ class SpawnCheck:
         for assignment in extra_environment:
             arguments.extend((b"-e", assignment))
         arguments.extend(command)
-        env = {b"PATH": client_path} if client_path else None
+        env = {b"PATH": client_path} if client_path is not None else None
         self.run_tmux(label, *arguments, env=env)
         report = self.parse_report(label, self.wait_for_file(label, output))
         self.assert_equal(f"{label}-argv", report["argv"], expected_argv)
@@ -203,6 +203,39 @@ class SpawnCheck:
         job_cwd.mkdir()
         requested.symlink_to(actual, target_is_directory=True)
         (cwd_root / "not-a-directory").write_text("fixture\n", encoding="ascii")
+
+        path_root = work / "exec-path"
+        selected_bin = path_root / "selected-bin"
+        denied_bin = path_root / "denied-bin"
+        empty_cwd = path_root / "empty-cwd"
+        relative_cwd = path_root / "relative-cwd"
+        relative_bin = relative_cwd / "relative-bin"
+        for directory in (selected_bin, denied_bin, empty_cwd, relative_bin):
+            directory.mkdir(parents=True)
+
+        def install_probe(directory, name, source, mode=0o755, shebang=True):
+            prefix = b"#!/bin/sh\n" if shebang else b""
+            program = directory / name
+            program.write_bytes(
+                prefix
+                + b"EXEC_SOURCE="
+                + source
+                + b" exec /tmp/work/bin/exec-probe \"$@\"\n"
+            )
+            program.chmod(mode)
+            return program
+
+        install_probe(selected_bin, "path-choice", b"selected")
+        install_probe(denied_bin, "permission-probe", b"denied", mode=0o644)
+        install_probe(selected_bin, "permission-probe", b"eacces-continued")
+        install_probe(selected_bin, "enoexec-probe", b"enoexec", shebang=False)
+        install_probe(empty_cwd, "empty-probe", b"empty")
+        install_probe(relative_bin, "relative-probe", b"relative")
+        raw_argv0 = b"raw-argv0-\xff"
+        os.symlink(
+            b"/tmp/work/bin/exec-probe",
+            os.fsencode(selected_bin) + b"/" + raw_argv0,
+        )
 
         self.server_owned = True
         self.run_tmux(
@@ -232,8 +265,58 @@ class SpawnCheck:
             [b"exec-probe", b"plain", b"raw-argv-\xff"], os.fsencode(actual), os.fsencode(requested),
             extra_environment=(b"RAW_ENV=raw-env-\xff",), client_path=client_path,
         )
-        self.assert_equal("pane-direct-client-PATH", direct["env"]["PATH"], client_path)
+        self.assert_equal("pane-direct-selected-PATH", direct["env"]["PATH"], client_path)
         self.assert_equal("pane-direct-raw-env", direct["env"]["RAW_ENV"], b"raw-env-\xff")
+
+        path_cases = (
+            (
+                "pane-selected-path", actual, b"path-choice", b"selected-path",
+                os.fsencode(selected_bin), b"selected",
+            ),
+            (
+                "pane-empty-path", empty_cwd, b"empty-probe", b"empty-path",
+                b"", b"empty",
+            ),
+            (
+                "pane-relative-path", relative_cwd, b"relative-probe", b"relative-path",
+                b"relative-bin", b"relative",
+            ),
+            (
+                "pane-eacces-continue", actual, b"permission-probe", b"eacces",
+                os.fsencode(denied_bin) + b":" + os.fsencode(selected_bin),
+                b"eacces-continued",
+            ),
+            (
+                "pane-enoexec-fallback", actual, b"enoexec-probe", b"enoexec",
+                os.fsencode(selected_bin), b"enoexec",
+            ),
+        )
+        for label, path_cwd, program, argument, selected, expected_source in path_cases:
+            report = self.pane_case(
+                label,
+                label.encode(),
+                os.fsencode(path_cwd),
+                (program, argument),
+                [b"/tmp/work/bin/exec-probe", argument],
+                os.fsencode(path_cwd),
+                os.fsencode(path_cwd),
+                client_path=selected,
+            )
+            self.assert_equal(f"{label}-selected-PATH", report["env"]["PATH"], selected)
+            self.assert_equal(f"{label}-source", report["env"]["EXEC_SOURCE"], expected_source)
+
+        raw_argv0_report = self.pane_case(
+            "pane-raw-argv0",
+            b"pane-raw-argv0",
+            os.fsencode(actual),
+            (raw_argv0, b"raw-argument-\xfe"),
+            [raw_argv0, b"raw-argument-\xfe"],
+            os.fsencode(actual),
+            os.fsencode(actual),
+            extra_environment=(b"RAW_ENV=raw-env-\xfd",),
+            client_path=os.fsencode(selected_bin),
+        )
+        self.assert_equal("pane-raw-argv0-env", raw_argv0_report["env"]["RAW_ENV"], b"raw-env-\xfd")
 
         for label, requested_cwd in (
             ("pane-missing-cwd", cwd_root / "missing"),

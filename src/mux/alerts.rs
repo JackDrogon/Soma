@@ -938,7 +938,7 @@ unsafe extern "C" fn alerts_timer(
     let mut w: *mut window = arg as *mut window;
     log_debug(
         b"@%u alerts timer expired\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
     );
     alerts_queue(w, WINDOW_SILENCE);
 }
@@ -958,7 +958,7 @@ unsafe extern "C" fn alerts_callback(
         alerts = alerts_check_all(w);
         log_debug(
             b"@%u alerts check, alerts %#x\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
             alerts,
         );
         (*w).alerts_queued = 0 as ::core::ffi::c_int;
@@ -1083,7 +1083,7 @@ unsafe extern "C" fn alerts_reset(mut w: *mut window) {
     ) as __time_t;
     log_debug(
         b"@%u alerts timer reset %u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         tv.tv_sec as u_int,
     );
     if tv.tv_sec != 0 as __time_t {
@@ -1097,7 +1097,7 @@ pub unsafe extern "C" fn alerts_queue(mut w: *mut window, mut flags: ::core::ffi
         (*w).flags |= flags;
         log_debug(
             b"@%u alerts flags added %#x\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
             flags,
         );
     }
@@ -1113,7 +1113,7 @@ pub unsafe extern "C" fn alerts_queue(mut w: *mut window, mut flags: ::core::ffi
         if alerts_fired == 0 {
             log_debug(
                 b"alerts check queued (by @%u)\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id,
+                (*w).id.get(),
             );
             event_once(
                 -1 as ::core::ffi::c_int,

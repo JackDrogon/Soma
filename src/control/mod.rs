@@ -1,7 +1,10 @@
 pub mod notify;
 
+use crate::app::server_client::clients;
+use crate::app::server_client::server_client_control_closed;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::platform::libc_bindings::{
     __errno_location, close, free, memcpy, memset, poll, strcmp, strlen,
 };
@@ -14,7 +17,9 @@ pub use crate::command::arguments::args;
 pub use crate::command::cmd::{cmd_retval, cmds};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
+use crate::mux::PaneId;
 pub use crate::mux::session::session;
+use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
@@ -22,6 +27,19 @@ pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::command::cmd_queue::cmdq_state;
 pub use crate::events::monitor::{monitor_set, monitor_type};
+
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+use crate::app::driver::{CoreStep, IoContext};
+use crate::app::endpoint::{
+    EndpointCloseError, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
+};
+use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
+use crate::runtime::fd::{FdClass, classify};
+use crate::runtime::flow::ResourceEpoch;
+use crate::runtime::io::ModelLink;
 
 unsafe extern "C" {
     #[link_name = "soma_evbuffer_new"]
@@ -56,48 +74,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_bufferevent_free"]
-    unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[link_name = "soma_bufferevent_get_input"]
-    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_get_output"]
-    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_write_buffer"]
-    unsafe fn bufferevent_write_buffer(
-        bufev: *mut bufferevent,
-        buf: *mut evbuffer,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_enable"]
-    unsafe fn bufferevent_enable(
-        bufev: *mut bufferevent,
-        event: ::core::ffi::c_short,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_disable"]
-    unsafe fn bufferevent_disable(
-        bufev: *mut bufferevent,
-        event: ::core::ffi::c_short,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_setwatermark"]
-    unsafe fn bufferevent_setwatermark(
-        bufev: *mut bufferevent,
-        events: ::core::ffi::c_short,
-        lowmark: size_t,
-        highmark: size_t,
-    );
-    #[link_name = "soma_bufferevent_new"]
-    unsafe fn bufferevent_new(
-        fd: ::core::ffi::c_int,
-        readcb: bufferevent_data_cb,
-        writecb: bufferevent_data_cb,
-        errorcb: bufferevent_event_cb,
-        cbarg: *mut ::core::ffi::c_void,
-    ) -> *mut bufferevent;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
@@ -110,7 +86,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
     unsafe fn cmd_parse_and_append(
         _: *const ::core::ffi::c_char,
@@ -126,15 +101,9 @@ unsafe extern "C" {
     ) -> *mut cmdq_state;
     unsafe fn cmdq_free_state(_: *mut cmdq_state);
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_get_callback1(
-        _: *const ::core::ffi::c_char,
-        _: cmdq_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_guard(_: *mut cmdq_item, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_get_new_data(
         _: *mut window_pane,
         _: *mut window_pane_offset,
@@ -166,9 +135,7 @@ unsafe extern "C" {
 pub use crate::platform::libc_bindings::{
     nfds_t, pollfd, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
 };
-pub use crate::runtime::{
-    bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, evbuffer_eol_style, event,
-};
+pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -752,11 +719,25 @@ pub struct control_state {
     pub pending_count: u_int,
     pub all_blocks: C2Rust_Unnamed_37,
     pub queued_reply_bytes: size_t,
-    pub read_event: *mut bufferevent,
-    pub write_event: *mut bufferevent,
+    // Native endpoints (WP7). With CLIENT_CONTROLCONTROL both handles are the
+    // same endpoint. Encoding of pending pane output is demand driven: it runs
+    // when output is queued while nothing is in flight, and on write progress.
+    pub read_endpoint: EndpointHandle,
+    pub write_endpoint: EndpointHandle,
+    write_immediate: *mut ::core::ffi::c_void,
+    pub encode_requested: ::core::ffi::c_int,
+    read_ready: ::core::ffi::c_int,
+    read_eof_pending: ::core::ffi::c_int,
+    pub lifecycle: ::core::ffi::c_int,
+    pub close_failure_reported: ::core::ffi::c_int,
     pub subs: *mut monitor_set,
     pub guard_depth: ::core::ffi::c_int,
     pub deferred: C2Rust_Unnamed_35,
+}
+
+struct ImmediateControlOutput {
+    file: File,
+    failed: bool,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -884,8 +865,6 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct monitor_change {
@@ -1109,7 +1088,7 @@ unsafe extern "C" fn control_get_pane(
 ) -> *mut control_pane {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: control_pane = control_pane {
-        pane: (*wp).id,
+        pane: (*wp).id.get(),
         offset: window_pane_offset { used: 0 },
         queued: window_pane_offset { used: 0 },
         flags: 0,
@@ -1142,7 +1121,7 @@ unsafe extern "C" fn control_add_pane(
         return cp;
     }
     cp = xcalloc(1 as size_t, ::core::mem::size_of::<control_pane>()) as *mut control_pane;
-    (*cp).pane = (*wp).id;
+    (*cp).pane = (*wp).id.get();
     control_panes_RB_INSERT(&raw mut (*cs).panes, cp);
     memcpy(
         &raw mut (*cp).offset as *mut ::core::ffi::c_void,
@@ -1253,7 +1232,7 @@ unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u_int) ->
     if (*c).session.is_null() {
         return ::core::ptr::null_mut::<window_pane>();
     }
-    wp = window_pane_find_by_id(pane);
+    wp = window_pane_find_by_id(PaneId::new(pane));
     if wp.is_null() {
         return ::core::ptr::null_mut::<window_pane>();
     }
@@ -1290,13 +1269,12 @@ pub unsafe extern "C" fn control_pane_offset(
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
     #[cfg(soma_internal_resource_probe)]
-    let probe_queue =
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
+    let probe_queue = control_write_queue(cs);
     if (*c).flags & CLIENT_CONTROL_NOOUTPUT as uint64_t != 0 {
         *off = 0 as ::core::ffi::c_int;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
-            (*wp).id,
+            (*wp).id.get(),
             (*c).pid,
             probe_queue,
             false,
@@ -1309,7 +1287,7 @@ pub unsafe extern "C" fn control_pane_offset(
         *off = 0 as ::core::ffi::c_int;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
-            (*wp).id,
+            (*wp).id.get(),
             (*c).pid,
             probe_queue,
             false,
@@ -1325,7 +1303,7 @@ pub unsafe extern "C" fn control_pane_offset(
         *off = 1 as ::core::ffi::c_int;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
-            (*wp).id,
+            (*wp).id.get(),
             (*c).pid,
             probe_queue,
             true,
@@ -1333,11 +1311,10 @@ pub unsafe extern "C" fn control_pane_offset(
         );
         return ::core::ptr::null_mut::<window_pane_offset>();
     }
-    *off = (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)
-        >= CONTROL_BUFFER_LOW as size_t) as ::core::ffi::c_int;
+    *off = (control_write_queue(cs) >= CONTROL_BUFFER_LOW as size_t) as ::core::ffi::c_int;
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_decision(
-        (*wp).id,
+        (*wp).id.get(),
         (*c).pid,
         probe_queue,
         *off != 0,
@@ -1403,7 +1380,7 @@ pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut 
         control_notify_write(
             c,
             b"%%continue %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
     }
 }
@@ -1417,7 +1394,7 @@ pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut win
         control_notify_write(
             c,
             b"%%pause %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
     }
 }
@@ -1452,7 +1429,7 @@ unsafe extern "C" fn control_check_reply_buffer(
     if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_DISCARD != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    size = evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
+    size = control_write_queue(cs);
     size = size.wrapping_add((*cs).queued_reply_bytes);
     size = size.wrapping_add(added);
     if size < CONTROL_MAXIMUM_REPLY_BUFFER as size_t {
@@ -1477,8 +1454,7 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut size: size_t = strlen(line).wrapping_add(1 as size_t);
     #[cfg(soma_internal_resource_probe)]
-    let probe_before =
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
+    let probe_before = control_write_queue(cs);
     if control_check_reply_buffer(c, size) != 0 {
         free(line as *mut ::core::ffi::c_void);
         return;
@@ -1490,24 +1466,16 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
             (*c).name,
             line,
         );
-        bufferevent_write(
-            (*cs).write_event,
-            line as *const ::core::ffi::c_void,
-            size.wrapping_sub(1 as size_t),
-        );
-        bufferevent_write(
-            (*cs).write_event,
-            b"\n\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-            1 as size_t,
-        );
+        control_queue_raw(cs, line.cast(), size.wrapping_sub(1 as size_t));
+        control_queue_bytes(cs, b"\n");
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_queue(
             (*c).pid,
             "control_write_line",
             probe_before,
-            evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+            control_write_queue(cs),
         );
-        bufferevent_enable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
+        control_request_encode(c);
         free(line as *mut ::core::ffi::c_void);
         return;
     }
@@ -1524,7 +1492,7 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
         (*c).pid,
         "control_write_line",
         probe_before,
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+        control_write_queue(cs),
     );
     log_debug(
         b"%s: %s: storing line: %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1532,7 +1500,7 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
         (*c).name,
         (*cb).line,
     );
-    bufferevent_enable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
+    control_request_encode(c);
 }
 unsafe extern "C" fn control_flush_deferred(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
@@ -1658,7 +1626,7 @@ unsafe extern "C" fn control_check_age(
         b"%s: %s: %%%u is %llu behind\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_check_age\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        (*wp).id,
+        (*wp).id.get(),
         age as ::core::ffi::c_ulonglong,
     );
     if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_PAUSEAFTER != 0 {
@@ -1670,7 +1638,7 @@ unsafe extern "C" fn control_check_age(
         control_notify_write(
             c,
             b"%%pause %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
     } else {
         if age < CONTROL_MAXIMUM_AGE as uint64_t {
@@ -1725,14 +1693,14 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                 b"control_write_output\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
                 (*cb).size,
-                (*wp).id,
+                (*wp).id.get(),
             );
             if (*cp).pending_flag == 0 {
                 log_debug(
                     b"%s: %s: %%%u now pending\0".as_ptr() as *const ::core::ffi::c_char,
                     b"control_write_output\0".as_ptr() as *const ::core::ffi::c_char,
                     (*c).name,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
                 (*cp).pending_entry.tqe_next = ::core::ptr::null_mut::<control_pane>();
                 (*cp).pending_entry.tqe_prev = (*cs).pending_list.tqh_last;
@@ -1741,7 +1709,7 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                 (*cp).pending_flag = 1 as ::core::ffi::c_int;
                 (*cs).pending_count = (*cs).pending_count.wrapping_add(1);
             }
-            bufferevent_enable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
+            control_request_encode(c);
             return;
         }
     }
@@ -1749,7 +1717,7 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
         b"%s: %s: ignoring pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_write_output\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        (*wp).id,
+        (*wp).id.get(),
     );
     window_pane_update_used_data(wp, &raw mut (*cp).offset, SIZE_MAX as size_t);
     window_pane_update_used_data(wp, &raw mut (*cp).queued, SIZE_MAX as size_t);
@@ -1757,6 +1725,7 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
 unsafe extern "C" fn control_error(
     mut item: *mut cmdq_item,
     mut data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut c: *mut client = cmdq_get_client(item);
     let mut error: *mut ::core::ffi::c_char = data as *mut ::core::ffi::c_char;
@@ -1778,34 +1747,265 @@ unsafe extern "C" fn control_error(
     free(error as *mut ::core::ffi::c_void);
     return cmd_retval::CMD_RETURN_NORMAL;
 }
-unsafe extern "C" fn control_error_callback(
-    _bufev: *mut bufferevent,
-    _what: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = data as *mut client;
-    (*c).flags |= CLIENT_EXIT as uint64_t;
+unsafe fn control_write_queue(cs: *mut control_state) -> size_t {
+    let endpoint = (*cs).write_endpoint.get();
+    if endpoint.is_null() {
+        0
+    } else {
+        (*endpoint).pending_write_bytes()
+    }
 }
-unsafe extern "C" fn control_read_callback(
-    _bufev: *mut bufferevent,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = data as *mut client;
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut buffer: *mut evbuffer = bufferevent_get_input((*cs).read_event);
+
+unsafe fn control_queue_bytes(cs: *mut control_state, bytes: &[u8]) {
+    let endpoint = (*cs).write_endpoint.get();
+    if !endpoint.is_null() {
+        (*endpoint).write(bytes);
+        return;
+    }
+    let output = (*cs).write_immediate.cast::<ImmediateControlOutput>();
+    if !output.is_null() {
+        let result = (*output).file.write_all(bytes);
+        if result.is_err() {
+            (*output).failed = true;
+        }
+    }
+}
+
+unsafe fn control_create_write_target(
+    fd: OwnedFd,
+    model: ModelLink,
+) -> (EndpointHandle, *mut ::core::ffi::c_void) {
+    if matches!(classify(fd.as_raw_fd()), Ok(FdClass::Immediate(_))) {
+        let output = Box::new(ImmediateControlOutput {
+            file: File::from(fd),
+            failed: false,
+        });
+        return (EndpointHandle::NULL, Box::into_raw(output).cast());
+    }
+    (
+        EndpointHandle::new(NativeEndpoint::create(fd, model, false, true)),
+        ::core::ptr::null_mut(),
+    )
+}
+
+unsafe fn control_queue_raw(cs: *mut control_state, data: *const u8, len: size_t) {
+    if len != 0 && !data.is_null() {
+        control_queue_bytes(cs, ::core::slice::from_raw_parts(data, len));
+    }
+}
+
+// Upstream enabled EV_WRITE and let the low-watermark write callback encode
+// more; here encoding runs from the server loop when requested, and again once
+// write progress has drained the endpoint to that watermark.
+unsafe fn control_request_encode(c: *mut client) {
+    let cs = (*c).control_state;
+    if !cs.is_null() {
+        (*cs).encode_requested = 1;
+    }
+}
+
+const CONTROL_LIFECYCLE_OPEN_PENDING: ::core::ffi::c_int = 0;
+const CONTROL_LIFECYCLE_ACTIVE: ::core::ffi::c_int = 1;
+const CONTROL_LIFECYCLE_CLOSE_REQUESTED: ::core::ffi::c_int = 2;
+const CONTROL_LIFECYCLE_CLOSING: ::core::ffi::c_int = 3;
+const CONTROL_LIFECYCLE_CLOSE_UNOPENED: ::core::ffi::c_int = 4;
+
+unsafe fn unique_control_endpoints(cs: *mut control_state) -> Vec<*mut NativeEndpoint> {
+    let read = (*cs).read_endpoint.get();
+    let write = (*cs).write_endpoint.get();
+    let mut endpoints = Vec::with_capacity(2);
+    if !read.is_null() {
+        endpoints.push(read);
+    }
+    if !write.is_null() && write != read {
+        endpoints.push(write);
+    }
+    endpoints
+}
+
+pub(crate) unsafe fn control_dispatch() {
+    let mut c = clients.tqh_first;
+    while !c.is_null() {
+        let next = (*c).entry.tqe_next;
+        let cs = (*c).control_state;
+        if !cs.is_null()
+            && !(*cs).write_immediate.is_null()
+            && (*(*cs).write_immediate.cast::<ImmediateControlOutput>()).failed
+        {
+            (*c).flags |= CLIENT_EXIT as uint64_t;
+        }
+        if !cs.is_null() && (*cs).encode_requested != 0 {
+            (*cs).encode_requested = 0;
+            control_encode(c);
+        }
+        if !cs.is_null() && (*cs).read_eof_pending != 0 {
+            (*cs).read_eof_pending = 0;
+            (*c).flags |= CLIENT_EXIT as uint64_t;
+        }
+        c = next;
+    }
+}
+
+/// Open and close control endpoints from their owning server turn. Clients
+/// remain registered after leaving the active list so endpoint FIFO events can
+/// reach the owner until the join set and every terminal fence are consumed.
+pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
+    let client_pointers = io
+        .model_handle()
+        .with_registry(|registry| registry.client_pointers());
+    for c in client_pointers {
+        let cs = (*c).control_state;
+        if cs.is_null() {
+            continue;
+        }
+        let endpoints = unique_control_endpoints(cs);
+        match (*cs).lifecycle {
+            CONTROL_LIFECYCLE_OPEN_PENDING => {
+                let read = (*cs).read_endpoint.get();
+                let write = (*cs).write_endpoint.get();
+                for &endpoint in &endpoints {
+                    if endpoint == read && read != write && (*cs).read_ready == 0 {
+                        continue;
+                    }
+                    (*endpoint).open(io);
+                }
+                (*cs).lifecycle = CONTROL_LIFECYCLE_ACTIVE;
+                if endpoints
+                    .iter()
+                    .any(|endpoint| (**endpoint).terminal.is_some())
+                {
+                    eprintln!("control endpoint open failed");
+                    (*c).flags |= CLIENT_EXIT as uint64_t;
+                }
+            }
+            CONTROL_LIFECYCLE_ACTIVE => {
+                let read = (*cs).read_endpoint.get();
+                let write = (*cs).write_endpoint.get();
+                if (*cs).read_ready != 0
+                    && !read.is_null()
+                    && read != write
+                    && (*read).source().is_none()
+                {
+                    (*read).open(io);
+                    if (*read).terminal.is_some() {
+                        eprintln!("control endpoint open failed");
+                        (*c).flags |= CLIENT_EXIT as uint64_t;
+                    }
+                }
+            }
+            CONTROL_LIFECYCLE_CLOSE_REQUESTED
+            | CONTROL_LIFECYCLE_CLOSING
+            | CONTROL_LIFECYCLE_CLOSE_UNOPENED => {
+                let close_unopened = (*cs).lifecycle == CONTROL_LIFECYCLE_CLOSE_UNOPENED;
+                let close_endpoints: Vec<_> = endpoints
+                    .iter()
+                    .copied()
+                    .filter(|endpoint| close_unopened || (**endpoint).source().is_some())
+                    .collect();
+                let result = if (*cs).lifecycle != CONTROL_LIFECYCLE_CLOSING {
+                    (*cs).lifecycle = CONTROL_LIFECYCLE_CLOSING;
+                    begin_close_set(io, &close_endpoints)
+                } else {
+                    poll_close_set(io, &close_endpoints)
+                };
+                match result {
+                    Ok(CoreStep::Complete) => control_finalize(c, endpoints),
+                    Ok(CoreStep::Pending(_)) => {}
+                    Err(error @ EndpointCloseError::ContinuationFailed(_)) => {
+                        control_report_close_failure(cs, &error);
+                        control_finalize(c, endpoints);
+                    }
+                    Err(error) => control_report_close_failure(cs, &error),
+                }
+            }
+            _ => unreachable!("invalid control lifecycle"),
+        }
+    }
+}
+
+unsafe fn control_report_close_failure(cs: *mut control_state, error: &EndpointCloseError) {
+    if (*cs).close_failure_reported == 0 {
+        eprintln!("control endpoint close failed: {error:?}");
+        (*cs).close_failure_reported = 1;
+    }
+}
+
+/// Route an endpoint task event to the control client owning `source`.
+pub(crate) unsafe fn control_endpoint_event(
+    io: &mut IoContext<'_>,
+    source: ResourceEpoch,
+    event: &JobDriverEvent,
+) -> bool {
+    let client_pointers = io
+        .model_handle()
+        .with_registry(|registry| registry.client_pointers());
+    for c in client_pointers {
+        let cs = (*c).control_state;
+        if !cs.is_null() {
+            let read = (*cs).read_endpoint.get();
+            let write = (*cs).write_endpoint.get();
+            let is_read = !read.is_null() && (*read).is_source(source);
+            let is_write = !write.is_null() && (*write).is_source(source);
+            if is_read || is_write {
+                if is_read {
+                    (*read).observe(event);
+                }
+                if is_write && !std::ptr::eq(read, write) {
+                    (*write).observe(event);
+                }
+                match event {
+                    JobDriverEvent::Output { .. } if is_read => control_read_lines(c),
+                    JobDriverEvent::Output { .. } => {}
+                    JobDriverEvent::WriteProgress { .. } if is_write => {
+                        if control_write_queue(cs) <= CONTROL_BUFFER_LOW as size_t {
+                            control_encode(c);
+                        }
+                    }
+                    JobDriverEvent::WriteProgress { .. } => {}
+                    JobDriverEvent::Terminal { cause, .. } if is_read => {
+                        if *cause != JobTerminalCause::Cancelled
+                            && (*c).flags & CLIENT_DEAD as uint64_t == 0
+                        {
+                            (*cs).read_eof_pending = 1;
+                        }
+                    }
+                    JobDriverEvent::Terminal { cause, .. } => {
+                        if *cause != JobTerminalCause::Cancelled
+                            && (*c).flags & CLIENT_DEAD as uint64_t == 0
+                        {
+                            (*c).flags |= CLIENT_EXIT as uint64_t;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parse complete lines from the read endpoint (upstream control_read_callback
+/// with evbuffer_readln EOL_LF); a trailing partial line stays buffered.
+unsafe fn control_read_lines(c: *mut client) {
+    let cs = (*c).control_state;
+    let read = (*cs).read_endpoint.get();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut state: *mut cmdq_state = ::core::ptr::null_mut::<cmdq_state>();
     let mut status: cmd_parse_status = cmd_parse_status::CMD_PARSE_ERROR;
     loop {
-        line = evbuffer_readln(
-            buffer,
-            ::core::ptr::null_mut::<size_t>(),
-            evbuffer_eol_style::EVBUFFER_EOL_LF,
-        );
-        if line.is_null() {
+        let Some(newline) = (*read).ingress.iter().position(|byte| *byte == b'\n') else {
             break;
+        };
+        let raw: Vec<u8> = (*read).ingress.drain(..=newline).collect();
+        let mut text = &raw[..newline];
+        if text.ends_with(b"\r") {
+            text = &text[..text.len() - 1];
         }
+        let mut owned = Vec::with_capacity(text.len() + 1);
+        owned.extend_from_slice(text);
+        owned.push(0);
+        line = xstrdup(owned.as_ptr().cast());
         log_debug(
             b"%s: %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
             b"control_read_callback\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1854,6 +2054,7 @@ unsafe extern "C" fn control_read_callback(
                                 as unsafe extern "C" fn(
                                     *mut cmdq_item,
                                     *mut ::core::ffi::c_void,
+                                    &mut crate::app::driver::IoContext<'_>,
                                 )
                                     -> cmd_retval,
                         ),
@@ -1872,8 +2073,7 @@ pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> ::core::ffi::c_
     if !(*cs).all_blocks.tqh_first.is_null() {
         return 0 as ::core::ffi::c_int;
     }
-    return (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)
-        == 0 as size_t) as ::core::ffi::c_int;
+    return (control_write_queue(cs) == 0 as size_t) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_wait_exit(mut fd: ::core::ffi::c_int) {
@@ -1935,8 +2135,7 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
     #[cfg(soma_internal_resource_probe)]
-    let probe_before =
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
+    let probe_before = control_write_queue(cs);
     cb = (*cs).all_blocks.tqh_first;
     while !cb.is_null() && {
         cb1 = (*cb).all_entry.tqe_next;
@@ -1951,16 +2150,8 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
             (*c).name,
             (*cb).line,
         );
-        bufferevent_write(
-            (*cs).write_event,
-            (*cb).line as *const ::core::ffi::c_void,
-            strlen((*cb).line),
-        );
-        bufferevent_write(
-            (*cs).write_event,
-            b"\n\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-            1 as size_t,
-        );
+        control_queue_raw(cs, (*cb).line.cast(), strlen((*cb).line));
+        control_queue_bytes(cs, b"\n");
         control_free_block(cs, cb);
         cb = cb1;
     }
@@ -1969,7 +2160,7 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
         (*c).pid,
         "control_flush_all_blocks",
         probe_before,
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+        control_write_queue(cs),
     );
 }
 unsafe extern "C" fn control_append_data(
@@ -1993,14 +2184,14 @@ unsafe extern "C" fn control_append_data(
             evbuffer_add_printf(
                 message,
                 b"%%extended-output %%%u %llu : \0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
                 age as ::core::ffi::c_ulonglong,
             );
         } else {
             evbuffer_add_printf(
                 message,
                 b"%%output %%%u \0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
         }
     }
@@ -2047,8 +2238,7 @@ unsafe extern "C" fn control_append_data(
 unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut evbuffer) {
     let mut cs: *mut control_state = (*c).control_state;
     #[cfg(soma_internal_resource_probe)]
-    let probe_before =
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer);
+    let probe_before = control_write_queue(cs);
     log_debug(
         b"%s: %s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_write_data\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2061,13 +2251,14 @@ unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut ev
         b"\n\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
         1 as size_t,
     );
-    bufferevent_write_buffer((*cs).write_event, message);
+    let len = evbuffer_get_length(message as *const evbuffer);
+    control_queue_raw(cs, evbuffer_pullup(message, -1 as ssize_t), len);
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_queue(
         (*c).pid,
         "control_write_data",
         probe_before,
-        evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer),
+        control_write_queue(cs),
     );
     evbuffer_free(message);
 }
@@ -2160,24 +2351,23 @@ unsafe extern "C" fn control_write_pending(
     }
     return !(*cp).blocks.tqh_first.is_null() as ::core::ffi::c_int;
 }
-unsafe extern "C" fn control_write_callback(
-    _bufev: *mut bufferevent,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = data as *mut client;
+/// Encode pending pane output up to CONTROL_BUFFER_HIGH bytes in flight
+/// (upstream control_write_callback, minus the EV_WRITE enable/disable).
+unsafe fn control_encode(c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
     let mut cp1: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut evb: *mut evbuffer = bufferevent_get_output((*cs).write_event);
     let mut space: size_t = 0;
     let mut limit: size_t = 0;
+    if cs.is_null() {
+        return;
+    }
     control_flush_all_blocks(c);
-    while evbuffer_get_length(evb as *const evbuffer) < CONTROL_BUFFER_HIGH as size_t {
+    while control_write_queue(cs) < CONTROL_BUFFER_HIGH as size_t {
         if (*cs).pending_count == 0 as u_int {
             break;
         }
-        space = (CONTROL_BUFFER_HIGH as size_t)
-            .wrapping_sub(evbuffer_get_length(evb as *const evbuffer));
+        space = (CONTROL_BUFFER_HIGH as size_t).wrapping_sub(control_write_queue(cs));
         log_debug(
             b"%s: %s: %zu bytes available, %u panes\0".as_ptr() as *const ::core::ffi::c_char,
             b"control_write_callback\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2196,7 +2386,7 @@ unsafe extern "C" fn control_write_callback(
             cp1 = (*cp).pending_entry.tqe_next;
             1 as ::core::ffi::c_int != 0
         } {
-            if evbuffer_get_length(evb as *const evbuffer) >= CONTROL_BUFFER_HIGH as size_t {
+            if control_write_queue(cs) >= CONTROL_BUFFER_HIGH as size_t {
                 break;
             }
             if control_write_pending(c, cp, limit) == 0 {
@@ -2212,9 +2402,6 @@ unsafe extern "C" fn control_write_callback(
             }
             cp = cp1;
         }
-    }
-    if evbuffer_get_length(evb as *const evbuffer) == 0 as size_t {
-        bufferevent_disable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
     }
 }
 unsafe extern "C" fn control_sub_change(
@@ -2233,10 +2420,10 @@ unsafe extern "C" fn control_sub_change(
             b"%%subscription-changed %s $%u @%u %u %%%u : %s\0".as_ptr()
                 as *const ::core::ffi::c_char,
             (*change).name,
-            (*s).id,
-            (*w).id,
+            (*s).id.get(),
+            (*w).id.get(),
             (*wl).idx,
-            (*wp).id,
+            (*wp).id.get(),
             (*change).value,
         );
     } else if !wl.is_null() {
@@ -2245,8 +2432,8 @@ unsafe extern "C" fn control_sub_change(
             c,
             b"%%subscription-changed %s $%u @%u %u - : %s\0".as_ptr() as *const ::core::ffi::c_char,
             (*change).name,
-            (*s).id,
-            (*w).id,
+            (*s).id.get(),
+            (*w).id.get(),
             (*wl).idx,
             (*change).value,
         );
@@ -2255,7 +2442,7 @@ unsafe extern "C" fn control_sub_change(
             c,
             b"%%subscription-changed %s $%u - - - : %s\0".as_ptr() as *const ::core::ffi::c_char,
             (*change).name,
-            (*s).id,
+            (*s).id.get(),
             (*change).value,
         );
     };
@@ -2266,10 +2453,7 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
     if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
         close((*c).out_fd);
         (*c).out_fd = -1 as ::core::ffi::c_int;
-    } else {
-        setblocking((*c).out_fd, 0 as ::core::ffi::c_int);
     }
-    setblocking((*c).fd, 0 as ::core::ffi::c_int);
     (*c).control_state =
         xcalloc(1 as size_t, ::core::mem::size_of::<control_state>()) as *mut control_state;
     cs = (*c).control_state as *mut control_state;
@@ -2289,74 +2473,36 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
         ),
         NULL,
     ) as *mut monitor_set;
-    (*cs).read_event = bufferevent_new(
-        (*c).fd,
-        Some(
-            control_read_callback
-                as unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
-        ),
-        Some(
-            control_write_callback
-                as unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
-        ),
-        Some(
-            control_error_callback
-                as unsafe extern "C" fn(
-                    *mut bufferevent,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        c as *mut ::core::ffi::c_void,
-    );
-    if (*cs).read_event.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
+    let key = (*c).model_key.expect("control client missing model key");
+    // Reading is enabled by control_ready (upstream EV_READ enable). The owner
+    // pump opens and closes both endpoints; `fd`/`out_fd` remain non-owning raw
+    // numbers until the close barrier completes.
+    (*cs).read_endpoint = EndpointHandle::new(NativeEndpoint::create(
+        OwnedFd::from_raw_fd((*c).fd),
+        ModelLink::Control(key),
+        false,
+        true,
+    ));
     if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-        (*cs).write_event = (*cs).read_event;
+        (*cs).write_endpoint = (*cs).read_endpoint;
     } else {
-        (*cs).write_event = bufferevent_new(
-            (*c).out_fd,
-            None,
-            Some(
-                control_write_callback
-                    as unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
-            ),
-            Some(
-                control_error_callback
-                    as unsafe extern "C" fn(
-                        *mut bufferevent,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            c as *mut ::core::ffi::c_void,
-        );
-        if (*cs).write_event.is_null() {
-            fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-        }
+        ((*cs).write_endpoint, (*cs).write_immediate) =
+            control_create_write_target(OwnedFd::from_raw_fd((*c).out_fd), ModelLink::Control(key));
     }
-    bufferevent_setwatermark(
-        (*cs).write_event,
-        EV_WRITE as ::core::ffi::c_short,
-        CONTROL_BUFFER_LOW as size_t,
-        0 as size_t,
-    );
     if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-        bufferevent_write(
-            (*cs).write_event,
-            b"\x1BP1000p\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-            7 as size_t,
-        );
-        bufferevent_enable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
+        control_queue_bytes(cs, b"\x1BP1000p");
     }
+    (*cs).lifecycle = CONTROL_LIFECYCLE_OPEN_PENDING;
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_ready(mut c: *mut client) {
-    bufferevent_enable(
-        (*(*c).control_state).read_event,
-        EV_READ as ::core::ffi::c_short,
-    );
+    let cs = (*c).control_state;
+    (*cs).read_ready = 1;
+    let read = (*cs).read_endpoint.get();
+    if !read.is_null() {
+        (*read).set_read_enabled(true);
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_discard(mut c: *mut client) {
@@ -2367,7 +2513,10 @@ pub unsafe extern "C" fn control_discard(mut c: *mut client) {
         control_discard_pane(c, cp);
         cp = control_panes_RB_NEXT(cp);
     }
-    bufferevent_disable((*cs).read_event, EV_READ as ::core::ffi::c_short);
+    let read = (*cs).read_endpoint.get();
+    if !read.is_null() {
+        (*read).set_read_enabled(false);
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
@@ -2384,11 +2533,36 @@ pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
         cb = cb1;
     }
     (*cs).queued_reply_bytes = 0 as size_t;
-    bufferevent_disable((*cs).write_event, EV_WRITE as ::core::ffi::c_short);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_stop(mut c: *mut client) {
-    let mut cs: *mut control_state = (*c).control_state;
+    let cs: *mut control_state = (*c).control_state;
+    if cs.is_null()
+        || matches!(
+            (*cs).lifecycle,
+            CONTROL_LIFECYCLE_CLOSE_REQUESTED
+                | CONTROL_LIFECYCLE_CLOSING
+                | CONTROL_LIFECYCLE_CLOSE_UNOPENED
+        )
+    {
+        return;
+    }
+    monitor_destroy((*cs).subs);
+    (*cs).subs = ::core::ptr::null_mut();
+    (*cs).encode_requested = 0;
+    let read = (*cs).read_endpoint.get();
+    if !read.is_null() {
+        (*read).set_read_enabled(false);
+    }
+    (*cs).lifecycle = if (*cs).lifecycle == CONTROL_LIFECYCLE_OPEN_PENDING {
+        CONTROL_LIFECYCLE_CLOSE_UNOPENED
+    } else {
+        CONTROL_LIFECYCLE_CLOSE_REQUESTED
+    };
+}
+
+unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) {
+    let cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
@@ -2398,7 +2572,10 @@ pub unsafe extern "C" fn control_stop(mut c: *mut client) {
     if cs.is_null() {
         return;
     }
-    monitor_destroy((*cs).subs);
+    let immediate = (*cs).write_immediate.cast::<ImmediateControlOutput>();
+    if !(*cs).subs.is_null() {
+        monitor_destroy((*cs).subs);
+    }
     cl = (*cs).deferred.tqh_first;
     while !cl.is_null() && {
         cl1 = (*cl).entry.tqe_next;
@@ -2414,10 +2591,8 @@ pub unsafe extern "C" fn control_stop(mut c: *mut client) {
         free(cl as *mut ::core::ffi::c_void);
         cl = cl1;
     }
-    if !(*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-        bufferevent_free((*cs).write_event);
-    }
-    bufferevent_free((*cs).read_event);
+    (*cs).read_endpoint = EndpointHandle::NULL;
+    (*cs).write_endpoint = EndpointHandle::NULL;
     control_reset_offsets(c);
     cw = control_windows_RB_MINMAX(&raw mut (*cs).windows, RB_NEGINF);
     while !cw.is_null() && {
@@ -2438,7 +2613,20 @@ pub unsafe extern "C" fn control_stop(mut c: *mut client) {
     }
     (*c).control_state = ::core::ptr::null_mut::<control_state>();
     free(cs as *mut ::core::ffi::c_void);
+    if !immediate.is_null() {
+        drop(Box::from_raw(immediate));
+    }
+    for endpoint in endpoints {
+        drop(Box::from_raw(endpoint));
+    }
+    (*c).fd = -1 as ::core::ffi::c_int;
+    (*c).out_fd = -1 as ::core::ffi::c_int;
+    server_client_control_closed(c);
 }
+
+#[cfg(test)]
+#[path = "immediate_output_tests.rs"]
+mod immediate_output_tests;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_add_sub(
     mut c: *mut client,

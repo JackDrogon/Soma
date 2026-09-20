@@ -1,6 +1,21 @@
 pub use crate::app::server_client::{client, client_theme, clients, mouse_event};
+use std::collections::VecDeque;
+use std::ffi::CStr;
+use std::mem::MaybeUninit;
+
+use crate::platform::opaque::OpaqueBox;
+use std::os::fd::BorrowedFd;
+use std::rc::Rc;
+
+use nix::sys::termios::{
+    FlushArg, InputFlags, LocalFlags, OutputFlags, SetArg, SpecialCharacterIndices, Termios,
+    tcflush as nix_tcflush, tcgetattr as nix_tcgetattr, tcsetattr as nix_tcsetattr,
+};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
 use crate::app::server_client::{
-    server_client_ensure_ranges, server_client_lost, server_client_ranges_is_empty,
+    server_client_ensure_ranges, server_client_ranges_is_empty, server_client_update_theme_colours,
 };
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::mux::session::{options, session};
@@ -8,13 +23,22 @@ pub use crate::mux::window::{
     colour_palette, visible_range, visible_ranges, window, window_pane, winlink,
 };
 use crate::platform::libc_bindings::__b64_ntop;
-use crate::runtime::backend::soma_event_release as event_release;
+use crate::runtime::deadline::{
+    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, Deadlines, DueDeadline,
+};
+use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress};
+use crate::runtime::identity::ResourceId;
+use crate::runtime::io::{IoTaskKind, QuiesceIntent, TaskMetadata};
 pub use crate::terminal::grid::{grid_cell, utf8_data};
 use crate::terminal::grid::{grid_cells_equal, grid_default_cell};
 use crate::terminal::screen::screen_mode_to_string;
 pub use crate::terminal::screen::{hyperlinks, progress_bar, screen, screen_cursor_style};
 use crate::terminal::style::style_add;
 pub use crate::terminal::style::{format_tree, style};
+use crate::terminal::tty_driver::{
+    RestorePlan, TtyOutputChunk, TtyOutputSender, TtyRestore, TtyTransport, set_nonblocking,
+    tty_output_channel,
+};
 use crate::ui::status::status_line_size;
 
 pub use crate::command::arguments::args;
@@ -22,61 +46,9 @@ pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::terminal::tty_keys::tty_key;
 pub use crate::terminal::tty_term::tty_code;
+use crate::terminal::tty_term::tty_code_type;
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_pending"]
-    unsafe fn event_pending(
-        ev: *const event,
-        events: ::core::ffi::c_short,
-        tv: *mut timeval,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_initialized"]
-    unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
-    #[link_name = "soma_evbuffer_new"]
-    unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_evbuffer_free"]
-    unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_add"]
-    unsafe fn evbuffer_add(
-        buf: *mut evbuffer,
-        data: *const ::core::ffi::c_void,
-        datlen: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_drain"]
-    unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_write_event"]
-    unsafe fn evbuffer_write_event(
-        buffer: *mut evbuffer,
-        owner: *const event,
-        fd: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_read_event"]
-    unsafe fn evbuffer_read_event(
-        buffer: *mut evbuffer,
-        owner: *const event,
-        fd: ::core::ffi::c_int,
-        howmuch: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
@@ -199,19 +171,14 @@ unsafe extern "C" {
         _: *mut *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
 }
-use crate::platform::libc_bindings::{
-    __errno_location, abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp,
-    strerror, strlen, strncmp, tcflush, tcgetattr, tcsetattr, time, usleep, write,
-};
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, __useconds_t, EAGAIN, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHONL, ECHOPRT,
-    EINTR, F_SETFD, FD_CLOEXEC, ICANON, ICRNL, IEXTEN, IGNBRK, IGNCR, IMAXBEL, INLCR, ISIG, ISTRIP,
-    IXOFF, IXON, O_CREAT, O_TRUNC, O_WRONLY, OCRNL, ONLCR, ONLRET, OPOST, TCOFLUSH, TCSANOW,
-    TIOCGWINSZ, UINT_MAX, VMIN, VTIME, cc_t, size_t, ssize_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_2, termios_output_speed as C2Rust_Unnamed_1, time_t,
-    timeval, u_char, u_int, u_short, uint64_t, winsize,
+    F_SETFD, FD_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY, TIOCGWINSZ, UINT_MAX, size_t, time_t, timeval,
+    u_char, u_int, u_short, uint64_t, winsize,
 };
-pub use crate::runtime::{evbuffer, event};
+use crate::platform::libc_bindings::{
+    abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp, strlen, strncmp, time,
+    write,
+};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -375,12 +342,9 @@ pub struct cmd_list {
     pub group: u_int,
     pub list: *mut cmds,
 }
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty {
     pub client: *mut client,
-    pub start_timer: event,
-    pub clipboard_timer: event,
     pub last_requests: time_t,
     pub sx: u_int,
     pub sy: u_int,
@@ -402,13 +366,10 @@ pub struct tty {
     pub rupper: u_int,
     pub rleft: u_int,
     pub rright: u_int,
-    pub event_in: event,
-    pub r#in: *mut evbuffer,
-    pub event_out: event,
-    pub out: *mut evbuffer,
-    pub timer: event,
     pub discarded: size_t,
-    pub tio: termios,
+    // Native fields stay behind OpaqueBox: `tty` is embedded in `client`, which
+    // generated extern declarations still reference by pointer.
+    pub tio: OpaqueBox<Option<Termios>>,
     pub r: visible_ranges,
     pub cell: grid_cell,
     pub last_cell: grid_cell,
@@ -425,8 +386,145 @@ pub struct tty {
     pub mouse_last_pane: ::core::ffi::c_int,
     pub mouse_drag_update: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
     pub mouse_drag_release: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
-    pub key_timer: event,
     pub key_tree: *mut tty_key,
+    pub input: OpaqueBox<Vec<u8>>,
+    pub native: OpaqueBox<TtyNative>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TtyNativeLifecycle {
+    Unregistered,
+    Idle,
+    Active,
+    Quiescing {
+        intent: QuiesceIntent,
+        restore_started: bool,
+    },
+    Suspended,
+    Closed,
+}
+
+pub(crate) struct TtyNative {
+    pub(crate) resource: Option<ResourceId>,
+    pub(crate) source: Option<ResourceEpoch>,
+    pub(crate) lifecycle: TtyNativeLifecycle,
+    pub(crate) output: Option<TtyOutputSender>,
+    pub(crate) output_backlog: VecDeque<Vec<u8>>,
+    pub(crate) output_backlog_bytes: usize,
+    pub(crate) cancel: Option<watch::Sender<bool>>,
+    pub(crate) progress: Option<Rc<TransportProgress>>,
+    pub(crate) requested_start: bool,
+    pub(crate) requested_stop: Option<QuiesceIntent>,
+    pub(crate) deadline_updates: VecDeque<(DeadlineKind, Option<Instant>)>,
+    pub(crate) key_expired: bool,
+    pub(crate) restore_plan: Option<RestorePlan>,
+    pub(crate) notify_closed: bool,
+    pub(crate) pending_lock: Option<Vec<u8>>,
+}
+
+impl TtyNative {
+    fn new() -> Self {
+        Self {
+            resource: None,
+            source: None,
+            lifecycle: TtyNativeLifecycle::Unregistered,
+            output: None,
+            output_backlog: VecDeque::new(),
+            output_backlog_bytes: 0,
+            cancel: None,
+            progress: None,
+            requested_start: false,
+            requested_stop: None,
+            deadline_updates: VecDeque::new(),
+            key_expired: false,
+            restore_plan: None,
+            notify_closed: false,
+            pending_lock: None,
+        }
+    }
+}
+
+impl tty {
+    pub(crate) fn new() -> Self {
+        let mut value = MaybeUninit::<Self>::zeroed();
+        unsafe {
+            let pointer = value.as_mut_ptr();
+            std::ptr::addr_of_mut!((*pointer).input).write(OpaqueBox::new(Vec::new()));
+            std::ptr::addr_of_mut!((*pointer).tio).write(OpaqueBox::new(None));
+            std::ptr::addr_of_mut!((*pointer).native).write(OpaqueBox::new(TtyNative::new()));
+            (*pointer).sx = 80;
+            (*pointer).sy = 24;
+            (*pointer).cstyle = screen_cursor_style::SCREEN_CURSOR_DEFAULT;
+            (*pointer).ccolour = -1;
+            (*pointer).bg = -1;
+            (*pointer).fg = -1;
+            (*pointer).mouse_last_pane = -1;
+            value.assume_init()
+        }
+    }
+}
+
+pub(crate) unsafe fn tty_arm_deadline(
+    tty: *mut tty,
+    kind: DeadlineKind,
+    delay: std::time::Duration,
+) {
+    (*(*tty).native)
+        .deadline_updates
+        .push_back((kind, Some(Instant::now() + delay)));
+}
+
+pub(crate) unsafe fn tty_cancel_deadline(tty: *mut tty, kind: DeadlineKind) {
+    (*(*tty).native).deadline_updates.push_back((kind, None));
+}
+
+pub(crate) unsafe fn tty_sync_deadlines(tty: *mut tty, deadlines: &mut Deadlines) {
+    let (Some(resource), Some(source)) = ((*(*tty).native).resource, (*(*tty).native).source)
+    else {
+        (*(*tty).native).deadline_updates.clear();
+        return;
+    };
+    let owner = DeadlineOwner::Tty {
+        resource,
+        epoch: source.epoch(),
+    };
+    while let Some((kind, deadline)) = (*(*tty).native).deadline_updates.pop_front() {
+        match deadline {
+            Some(deadline) => {
+                let order = DeadlineDispatchOrder::new(match kind {
+                    DeadlineKind::TtyKey => 1,
+                    DeadlineKind::TtyStart => 2,
+                    DeadlineKind::TtyClipboard => 3,
+                    DeadlineKind::TtyBlock => 4,
+                    _ => unreachable!("non-TTY deadline queued by TTY owner"),
+                })
+                .expect("TTY deadline rank must be nonzero");
+                if deadlines
+                    .try_register(owner, kind, order, deadline)
+                    .is_err()
+                {
+                    fatal(b"out of memory\0".as_ptr().cast());
+                }
+            }
+            None => {
+                deadlines.cancel(owner, kind);
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn tty_handle_deadline(tty: *mut tty, due: DueDeadline) {
+    match due.kind {
+        DeadlineKind::TtyKey => {
+            (*(*tty).native).key_expired = true;
+            while tty_keys_next(tty) != 0 {}
+            (*(*tty).native).key_expired = false;
+        }
+        DeadlineKind::TtyStart => tty_start_timer_callback(0, 0, tty.cast()),
+        DeadlineKind::TtyClipboard => tty_clipboard_query_callback(0, 0, tty.cast()),
+        DeadlineKind::TtyBlock => tty_timer_callback(0, 0, tty.cast()),
+        _ => unreachable!("non-TTY deadline dispatched to TTY owner"),
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -870,20 +968,17 @@ pub unsafe extern "C" fn tty_init(mut tty: *mut tty, mut c: *mut client) -> ::co
     if isatty((*c).fd) == 0 {
         return -1 as ::core::ffi::c_int;
     }
-    memset(
-        tty as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<tty>(),
-    );
     (*tty).client = c as *mut client;
     (*tty).cstyle = screen_cursor_style::SCREEN_CURSOR_DEFAULT;
     (*tty).ccolour = -1 as ::core::ffi::c_int;
     (*tty).bg = -1 as ::core::ffi::c_int;
     (*tty).fg = (*tty).bg;
     (*tty).mouse_last_pane = -1 as ::core::ffi::c_int;
-    if tcgetattr((*c).fd, &raw mut (*tty).tio) != 0 as ::core::ffi::c_int {
+    let fd = BorrowedFd::borrow_raw((*c).fd);
+    let Ok(termios) = nix_tcgetattr(fd) else {
         return -1 as ::core::ffi::c_int;
-    }
+    };
+    *(*tty).tio = Some(termios);
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -915,7 +1010,7 @@ pub unsafe extern "C" fn tty_resize(mut tty: *mut tty) {
             ypixel = (ws.ws_ypixel as u_int).wrapping_div(sy);
         }
         if (xpixel == 0 as u_int || ypixel == 0 as u_int)
-            && !(*tty).out.is_null()
+            && (*tty).flags & TTY_OPENED != 0
             && (*tty).flags & TTY_WINSIZEQUERY == 0
             && (*(*tty).term).flags & TERM_VT100LIKE != 0
         {
@@ -956,52 +1051,6 @@ pub unsafe extern "C" fn tty_set_size(
     (*tty).xpixel = xpixel;
     (*tty).ypixel = ypixel;
 }
-unsafe extern "C" fn tty_read_callback(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut tty: *mut tty = data as *mut tty;
-    let mut c: *mut client = (*tty).client;
-    let mut name: *const ::core::ffi::c_char = (*c).name;
-    let mut size: size_t = evbuffer_get_length((*tty).r#in as *const evbuffer);
-    let mut nread: ::core::ffi::c_int = 0;
-    nread = evbuffer_read_event(
-        (*tty).r#in,
-        &raw const (*tty).event_in,
-        (*c).fd,
-        -1 as ::core::ffi::c_int,
-    );
-    if nread == -1 as ::core::ffi::c_int
-        && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
-    {
-        return;
-    }
-    if nread == 0 as ::core::ffi::c_int || nread == -1 as ::core::ffi::c_int {
-        if nread == 0 as ::core::ffi::c_int {
-            log_debug(
-                b"%s: read closed\0".as_ptr() as *const ::core::ffi::c_char,
-                name,
-            );
-        } else {
-            log_debug(
-                b"%s: read error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                name,
-                strerror(*__errno_location()),
-            );
-        }
-        event_del(&raw mut (*tty).event_in);
-        server_client_lost((*tty).client);
-        return;
-    }
-    log_debug(
-        b"%s: read %d bytes (already %zu)\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
-        nread,
-        size,
-    );
-    while tty_keys_next(tty) != 0 {}
-}
 unsafe extern "C" fn tty_timer_callback(
     _fd: ::core::ffi::c_int,
     _events: ::core::ffi::c_short,
@@ -1009,10 +1058,6 @@ unsafe extern "C" fn tty_timer_callback(
 ) {
     let mut tty: *mut tty = data as *mut tty;
     let mut c: *mut client = (*tty).client;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: TTY_BLOCK_INTERVAL as __suseconds_t,
-    };
     log_debug(
         b"%s: %zu discarded\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
@@ -1029,15 +1074,15 @@ unsafe extern "C" fn tty_timer_callback(
         return;
     }
     (*tty).discarded = 0 as size_t;
-    event_add(&raw mut (*tty).timer, &raw mut tv);
+    tty_arm_deadline(
+        tty,
+        DeadlineKind::TtyBlock,
+        std::time::Duration::from_micros(TTY_BLOCK_INTERVAL as u64),
+    );
 }
-unsafe extern "C" fn tty_block_maybe(mut tty: *mut tty) -> ::core::ffi::c_int {
+pub(crate) unsafe fn tty_block_maybe(mut tty: *mut tty) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
-    let mut size: size_t = evbuffer_get_length((*tty).out as *const evbuffer);
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: TTY_BLOCK_INTERVAL as __suseconds_t,
-    };
+    let size = tty_output_len(tty);
     if size == 0 as size_t {
         (*tty).flags &= !TTY_NOBLOCK;
     } else if (*tty).flags & TTY_NOBLOCK != 0 {
@@ -1058,55 +1103,249 @@ unsafe extern "C" fn tty_block_maybe(mut tty: *mut tty) -> ::core::ffi::c_int {
         (*c).name,
         size,
     );
-    evbuffer_drain((*tty).out, size);
-    (*c).discarded = (*c).discarded.wrapping_add(size);
+    let submitted = (*(*tty).native)
+        .progress
+        .as_ref()
+        .map_or(0, |progress| progress.discard_submitted().bytes);
+    let owner = (*(*tty).native).output_backlog_bytes;
+    (*(*tty).native).output_backlog.clear();
+    (*(*tty).native).output_backlog_bytes = 0;
+    (*c).discarded = (*c).discarded.wrapping_add(submitted + owner);
     (*tty).discarded = 0 as size_t;
-    event_add(&raw mut (*tty).timer, &raw mut tv);
+    tty_arm_deadline(
+        tty,
+        DeadlineKind::TtyBlock,
+        std::time::Duration::from_micros(TTY_BLOCK_INTERVAL as u64),
+    );
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn tty_write_callback(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut tty: *mut tty = data as *mut tty;
-    let mut c: *mut client = (*tty).client;
-    let mut size: size_t = evbuffer_get_length((*tty).out as *const evbuffer);
-    let mut nwrite: ::core::ffi::c_int = 0;
-    nwrite = evbuffer_write_event((*tty).out, &raw const (*tty).event_out, (*c).fd);
-    if nwrite == -1 as ::core::ffi::c_int
-        && (*__errno_location() == EAGAIN || *__errno_location() == EINTR)
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TtyDriveOutcome {
+    None,
+    Suspended,
+    Closed { notify_peer: bool },
+}
+
+pub(crate) unsafe fn tty_drive(
+    tty: *mut tty,
+    driver: &mut crate::app::driver::RoleDriver,
+) -> TtyDriveOutcome {
+    if (*(*tty).native).requested_start
+        && matches!(
+            (*(*tty).native).lifecycle,
+            TtyNativeLifecycle::Idle | TtyNativeLifecycle::Suspended
+        )
     {
-        event_add(&raw mut (*tty).event_out, ::core::ptr::null::<timeval>());
-        return;
-    }
-    if nwrite == -1 as ::core::ffi::c_int {
-        return;
-    }
-    log_debug(
-        b"%s: wrote %d bytes (of %zu)\0".as_ptr() as *const ::core::ffi::c_char,
-        (*c).name,
-        nwrite,
-        size,
-    );
-    if (*c).redraw > 0 as size_t {
-        if nwrite as size_t >= (*c).redraw {
-            (*c).redraw = 0 as size_t;
-        } else {
-            (*c).redraw = (*c).redraw.wrapping_sub(nwrite as size_t);
+        let Some(resource) = (*(*tty).native).resource else {
+            return TtyDriveOutcome::None;
+        };
+        let fd = BorrowedFd::borrow_raw((*(*tty).client).fd);
+        if set_nonblocking(fd, true).is_err() {
+            (*(*tty).native).requested_stop = Some(QuiesceIntent::Close);
+            return TtyDriveOutcome::None;
         }
-        log_debug(
-            b"%s: waiting for redraw, %zu bytes left\0".as_ptr() as *const ::core::ffi::c_char,
-            (*c).name,
-            (*c).redraw,
+        let (source, lease, progress, events, data) = {
+            let mut io = driver.io_context();
+            let source = if (*(*tty).native).lifecycle == TtyNativeLifecycle::Suspended {
+                match io.resources_mut().resume(resource) {
+                    Ok(source) => source,
+                    Err(_) => return TtyDriveOutcome::None,
+                }
+            } else {
+                match io.resources().source(resource) {
+                    Ok(source) => source,
+                    Err(_) => return TtyDriveOutcome::None,
+                }
+            };
+            let lease = match io.resources().try_lease_pollable(resource) {
+                Ok(lease) => lease,
+                Err(_) => return TtyDriveOutcome::None,
+            };
+            let progress = match io.resources().transport_progress(resource) {
+                Ok(progress) => progress,
+                Err(_) => return TtyDriveOutcome::None,
+            };
+            (source, lease, progress, io.tty_events(), io.data_entry())
+        };
+        let (output, output_receiver) = tty_output_channel();
+        let (cancel, cancel_receiver) = watch::channel(false);
+        let transport = TtyTransport::new(
+            source,
+            lease,
+            output_receiver,
+            events,
+            cancel_receiver,
+            Rc::clone(&progress),
+            ResourceFlowProducer::new(source, data),
         );
-    } else if tty_block_maybe(tty) != 0 {
-        return;
+        if driver
+            .try_spawn_io_task(
+                TaskMetadata::new(source, IoTaskKind::TtyActive),
+                transport.run(),
+            )
+            .is_err()
+        {
+            return TtyDriveOutcome::None;
+        }
+        (*(*tty).native).source = Some(source);
+        (*(*tty).native).output = Some(output);
+        (*(*tty).native).cancel = Some(cancel);
+        (*(*tty).native).progress = Some(progress);
+        (*(*tty).native).lifecycle = TtyNativeLifecycle::Active;
+        (*(*tty).native).requested_start = false;
+        tty_start_tty_core(tty);
+        server_client_update_theme_colours((*tty).client);
     }
-    if evbuffer_get_length((*tty).out as *const evbuffer) != 0 as size_t {
-        event_add(&raw mut (*tty).event_out, ::core::ptr::null::<timeval>());
+    tty_submit_output(tty);
+
+    let Some(intent) = (*(*tty).native).requested_stop else {
+        return TtyDriveOutcome::None;
+    };
+    let Some(resource) = (*(*tty).native).resource else {
+        return TtyDriveOutcome::None;
+    };
+    if (*(*tty).native).lifecycle == TtyNativeLifecycle::Active {
+        if let Some(cancel) = (*(*tty).native).cancel.take() {
+            cancel.send_replace(true);
+        }
+        (*(*tty).native).output.take();
+        let mut io = driver.io_context();
+        match io.resources().lifecycle(resource) {
+            Ok(crate::runtime::io::ResourceLifecycle::Active) => {
+                if io.resources_mut().begin_quiesce(resource, intent).is_err() {
+                    return TtyDriveOutcome::None;
+                }
+            }
+            Ok(crate::runtime::io::ResourceLifecycle::Quiescing(current)) if current == intent => {}
+            Ok(_) | Err(_) => return TtyDriveOutcome::None,
+        }
+        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+            intent,
+            restore_started: false,
+        };
+    } else if (*(*tty).native).lifecycle == TtyNativeLifecycle::Idle {
+        if driver
+            .io_context()
+            .resources_mut()
+            .begin_quiesce(resource, intent)
+            .is_err()
+        {
+            return TtyDriveOutcome::None;
+        }
+        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+            intent,
+            restore_started: true,
+        };
+    } else if (*(*tty).native).lifecycle == TtyNativeLifecycle::Suspended
+        && intent == QuiesceIntent::Close
+    {
+        if driver
+            .io_context()
+            .resources_mut()
+            .begin_quiesce(resource, intent)
+            .is_err()
+        {
+            return TtyDriveOutcome::None;
+        }
+        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+            intent,
+            restore_started: true,
+        };
+    }
+
+    let TtyNativeLifecycle::Quiescing {
+        intent,
+        restore_started,
+    } = (*(*tty).native).lifecycle
+    else {
+        return TtyDriveOutcome::None;
+    };
+    let source = (*(*tty).native).source.expect("quiescing TTY has no epoch");
+    if driver.io_context().resources().has_task(source) {
+        return TtyDriveOutcome::None;
+    }
+    if !restore_started {
+        let Some(plan) = (*(*tty).native).restore_plan.take() else {
+            return TtyDriveOutcome::None;
+        };
+        let (lease, data) = {
+            let io = driver.io_context();
+            let Ok(lease) = io.resources().try_lease_tty_restore(resource) else {
+                return TtyDriveOutcome::None;
+            };
+            (lease, io.data_entry())
+        };
+        let restore = TtyRestore::new(source, lease, plan, ResourceFlowProducer::new(source, data));
+        if driver
+            .try_spawn_io_task(
+                TaskMetadata::new(source, IoTaskKind::TtyRestore),
+                restore.run(),
+            )
+            .is_err()
+        {
+            return TtyDriveOutcome::None;
+        }
+        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+            intent,
+            restore_started: true,
+        };
+        return TtyDriveOutcome::None;
+    }
+
+    let Ok(outcome) = driver.io_context().resources_mut().finish_quiesce(resource) else {
+        return TtyDriveOutcome::None;
+    };
+    (*(*tty).native).requested_stop = None;
+    match outcome {
+        crate::runtime::io::QuiesceOutcome::Suspended => {
+            (*(*tty).native).lifecycle = TtyNativeLifecycle::Suspended;
+            TtyDriveOutcome::Suspended
+        }
+        crate::runtime::io::QuiesceOutcome::Closed => {
+            (*(*tty).native).lifecycle = TtyNativeLifecycle::Closed;
+            (*(*tty).client).fd = -1;
+            let notify_peer = (*(*tty).native).notify_closed;
+            (*(*tty).native).notify_closed = false;
+            tty_finish_close(tty);
+            TtyDriveOutcome::Closed { notify_peer }
+        }
+        crate::runtime::io::QuiesceOutcome::HandedOff(_) => TtyDriveOutcome::None,
     }
 }
+
+pub(crate) unsafe fn tty_output_len(tty: *const tty) -> usize {
+    (*(*tty).native).output_backlog_bytes
+        + (*(*tty).native)
+            .progress
+            .as_ref()
+            .map_or(0, |progress| progress.outstanding())
+}
+
+pub(crate) unsafe fn tty_submit_output(tty: *mut tty) {
+    let (Some(output), Some(progress)) = (
+        (*(*tty).native).output.as_ref(),
+        (*(*tty).native).progress.as_ref(),
+    ) else {
+        return;
+    };
+    loop {
+        let Ok(permit) = output.try_reserve() else {
+            break;
+        };
+        let Some(bytes) = (*(*tty).native).output_backlog.pop_front() else {
+            break;
+        };
+        let length = bytes.len();
+        let Some(sequence) = progress.submit(length) else {
+            (*(*tty).native).output_backlog.push_front(bytes);
+            break;
+        };
+        (*(*tty).native).output_backlog_bytes -= length;
+        permit.send(TtyOutputChunk { sequence, bytes });
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_open(
     mut tty: *mut tty,
@@ -1120,84 +1359,6 @@ pub unsafe extern "C" fn tty_open(
     }
     (*tty).flags |= TTY_OPENED;
     (*tty).flags &= !(TTY_NOCURSOR | TTY_FREEZE | TTY_BLOCK | TTY_TIMER);
-    event_set(
-        &raw mut (*tty).event_in,
-        (*c).fd,
-        (EV_PERSIST | EV_READ) as ::core::ffi::c_short,
-        Some(
-            tty_read_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tty as *mut ::core::ffi::c_void,
-    );
-    (*tty).r#in = evbuffer_new() as *mut evbuffer;
-    if (*tty).r#in.is_null() {
-        fatal(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    event_set(
-        &raw mut (*tty).event_out,
-        (*c).fd,
-        EV_WRITE as ::core::ffi::c_short,
-        Some(
-            tty_write_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tty as *mut ::core::ffi::c_void,
-    );
-    (*tty).out = evbuffer_new() as *mut evbuffer;
-    if (*tty).out.is_null() {
-        fatal(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    event_set(
-        &raw mut (*tty).clipboard_timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            tty_clipboard_query_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tty as *mut ::core::ffi::c_void,
-    );
-    event_set(
-        &raw mut (*tty).start_timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            tty_start_timer_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tty as *mut ::core::ffi::c_void,
-    );
-    event_set(
-        &raw mut (*tty).timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            tty_timer_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tty as *mut ::core::ffi::c_void,
-    );
     tty_start_tty(tty);
     tty_keys_build(tty);
     return 0 as ::core::ffi::c_int;
@@ -1221,47 +1382,55 @@ unsafe extern "C" fn tty_start_timer_callback(
 }
 unsafe extern "C" fn tty_start_start_timer(mut tty: *mut tty) {
     let mut c: *mut client = (*tty).client;
-    let mut tv: timeval = timeval {
-        tv_sec: TTY_QUERY_TIMEOUT as __time_t,
-        tv_usec: 0,
-    };
     log_debug(
         b"%s: start timer started\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
     );
-    event_del(&raw mut (*tty).start_timer);
-    event_add(&raw mut (*tty).start_timer, &raw mut tv);
+    tty_arm_deadline(
+        tty,
+        DeadlineKind::TtyStart,
+        std::time::Duration::from_secs(TTY_QUERY_TIMEOUT as u64),
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_start_tty(mut tty: *mut tty) {
+    (*(*tty).native).requested_start = true;
+}
+
+unsafe fn tty_start_tty_core(mut tty: *mut tty) {
     let mut c: *mut client = (*tty).client;
-    let mut tio: termios = termios {
-        c_iflag: 0,
-        c_oflag: 0,
-        c_cflag: 0,
-        c_lflag: 0,
-        c_line: 0,
-        c_cc: [0; 32],
-        c2rust_unnamed: C2Rust_Unnamed_2 { __ispeed: 0 },
-        c2rust_unnamed_0: C2Rust_Unnamed_1 { __ospeed: 0 },
+    let Some(mut tio) = (*tty).tio.clone() else {
+        return;
     };
     let mut i: u_int = 0;
-    setblocking((*c).fd, 0 as ::core::ffi::c_int);
-    event_add(&raw mut (*tty).event_in, ::core::ptr::null::<timeval>());
-    memcpy(
-        &raw mut tio as *mut ::core::ffi::c_void,
-        &raw mut (*tty).tio as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<termios>(),
+    tio.input_flags.remove(
+        InputFlags::IXON
+            | InputFlags::IXOFF
+            | InputFlags::ICRNL
+            | InputFlags::INLCR
+            | InputFlags::IGNCR
+            | InputFlags::IMAXBEL
+            | InputFlags::ISTRIP,
     );
-    tio.c_iflag &= !(IXON | IXOFF | ICRNL | INLCR | IGNCR | IMAXBEL | ISTRIP) as tcflag_t;
-    tio.c_iflag |= IGNBRK as tcflag_t;
-    tio.c_oflag &= !(OPOST | ONLCR | OCRNL | ONLRET) as tcflag_t;
-    tio.c_lflag &=
-        !(IEXTEN | ICANON | ECHO | ECHOE | ECHONL | ECHOCTL | ECHOPRT | ECHOKE | ISIG) as tcflag_t;
-    tio.c_cc[VMIN as usize] = 1 as cc_t;
-    tio.c_cc[VTIME as usize] = 0 as cc_t;
-    if tcsetattr((*c).fd, TCSANOW, &raw mut tio as *const termios) == 0 as ::core::ffi::c_int {
-        tcflush((*c).fd, TCOFLUSH);
+    tio.input_flags.insert(InputFlags::IGNBRK);
+    tio.output_flags
+        .remove(OutputFlags::OPOST | OutputFlags::ONLCR | OutputFlags::OCRNL | OutputFlags::ONLRET);
+    tio.local_flags.remove(
+        LocalFlags::IEXTEN
+            | LocalFlags::ICANON
+            | LocalFlags::ECHO
+            | LocalFlags::ECHOE
+            | LocalFlags::ECHONL
+            | LocalFlags::ECHOCTL
+            | LocalFlags::ECHOPRT
+            | LocalFlags::ECHOKE
+            | LocalFlags::ISIG,
+    );
+    tio.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
+    tio.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+    let fd = BorrowedFd::borrow_raw((*c).fd);
+    if nix_tcsetattr(fd, SetArg::TCSANOW, &tio).is_ok() {
+        let _ = nix_tcflush(fd, FlushArg::TCOFLUSH);
     }
     if options_get_number(
         global_options,
@@ -1409,126 +1578,168 @@ pub unsafe extern "C" fn tty_repeat_requests(mut tty: *mut tty, mut force: ::cor
     }
     tty_start_start_timer(tty);
 }
+
+unsafe fn tty_restore_plan(tty: *mut tty) -> Option<RestorePlan> {
+    let saved_termios = (*tty).tio.clone()?;
+    let term = (*tty).term;
+    if term.is_null() {
+        return Some(RestorePlan {
+            saved_termios,
+            csr_format: None,
+            controls: Vec::new(),
+        });
+    }
+    let csr = (*term).codes.add(tty_code_code::TTYC_CSR.0 as usize);
+    let csr_format = ((*csr).r#type.0 == tty_code_type::TTYCODE_STRING.0)
+        .then(|| copy_control((*csr).value.string))
+        .flatten();
+    let mut controls = Vec::new();
+    if tty_acs_needed(tty) != 0 {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_RMACS),
+        );
+    }
+    push_control(
+        &mut controls,
+        tty_term_string(term, tty_code_code::TTYC_SGR0),
+    );
+    push_control(
+        &mut controls,
+        tty_term_string(term, tty_code_code::TTYC_RMKX),
+    );
+    if options_get_number(global_options, b"clear-on-attach\0".as_ptr().cast()) != 0 {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_CLEAR),
+        );
+    }
+    if (*tty).cstyle.0 != screen_cursor_style::SCREEN_CURSOR_DEFAULT.0 {
+        if tty_term_has(term, tty_code_code::TTYC_SE) != 0 {
+            push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_SE));
+        } else if tty_term_has(term, tty_code_code::TTYC_SS) != 0 {
+            push_control(
+                &mut controls,
+                tty_term_string_i(term, tty_code_code::TTYC_SS, 0),
+            );
+        }
+    }
+    if (*tty).ccolour != -1 {
+        push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_CR));
+    }
+    push_control(
+        &mut controls,
+        tty_term_string(term, tty_code_code::TTYC_CNORM),
+    );
+    if tty_term_has(term, tty_code_code::TTYC_KMOUS) != 0 {
+        controls.push(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l".to_vec());
+        controls.push(b"\x1b[?1006l\x1b[?1005l".to_vec());
+    }
+    if tty_term_has(term, tty_code_code::TTYC_DSBP) != 0 {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_DSBP),
+        );
+    }
+    if (*term).flags & TERM_VT100LIKE != 0 {
+        controls.push(b"\x1b[?7727l".to_vec());
+    }
+    push_control(
+        &mut controls,
+        tty_term_string(term, tty_code_code::TTYC_DSFCS),
+    );
+    push_control(
+        &mut controls,
+        tty_term_string(term, tty_code_code::TTYC_DSEKS),
+    );
+    if (*term).flags & TERM_DECSLRM != 0 {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_DSMG),
+        );
+    }
+    if options_get_number(global_options, b"clear-on-attach\0".as_ptr().cast()) != 0 {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_RMCUP),
+        );
+    } else {
+        push_control(
+            &mut controls,
+            tty_term_string(term, tty_code_code::TTYC_CLEAR),
+        );
+    }
+    if (*term).flags & TERM_VT100LIKE != 0 {
+        controls.push(b"\x1b[?2031l".to_vec());
+    }
+    Some(RestorePlan {
+        saved_termios,
+        csr_format,
+        controls,
+    })
+}
+
+unsafe fn copy_control(value: *const ::core::ffi::c_char) -> Option<Vec<u8>> {
+    (!value.is_null()).then(|| CStr::from_ptr(value).to_bytes().to_vec())
+}
+
+unsafe fn push_control(controls: &mut Vec<Vec<u8>>, value: *const ::core::ffi::c_char) {
+    if let Some(bytes) = copy_control(value) {
+        controls.push(bytes);
+    }
+}
+
+unsafe fn tty_request_close(tty: *mut tty, notify_peer: bool) {
+    if (*(*tty).native).lifecycle == TtyNativeLifecycle::Closed {
+        return;
+    }
+    if (*tty).flags & TTY_STARTED != 0 {
+        tty_stop_tty(tty);
+    } else if (*(*tty).native).restore_plan.is_none() {
+        (*(*tty).native).restore_plan = tty_restore_plan(tty);
+    }
+    (*(*tty).native).requested_stop = Some(QuiesceIntent::Close);
+    (*(*tty).native).notify_closed |= notify_peer;
+}
+
+unsafe fn tty_finish_close(tty: *mut tty) {
+    if (*tty).flags & TTY_OPENED != 0 {
+        tty_term_free((*tty).term);
+        (*tty).term = ::core::ptr::null_mut();
+        tty_keys_free(tty);
+        (*tty).flags &= !TTY_OPENED;
+    }
+    free((*tty).r.ranges as *mut ::core::ffi::c_void);
+    (*tty).r.ranges = ::core::ptr::null_mut();
+    (*(*tty).input).clear();
+    (*(*tty).native).output_backlog.clear();
+    (*(*tty).native).output_backlog_bytes = 0;
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
-    let mut c: *mut client = (*tty).client;
-    let mut ws: winsize = winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
     if (*tty).flags & TTY_STARTED == 0 {
         return;
     }
     (*tty).flags &= !TTY_STARTED;
-    event_del(&raw mut (*tty).start_timer);
-    event_del(&raw mut (*tty).clipboard_timer);
-    event_del(&raw mut (*tty).timer);
     (*tty).flags &= !TTY_BLOCK;
-    event_del(&raw mut (*tty).event_in);
-    event_del(&raw mut (*tty).event_out);
-    if ioctl((*c).fd, TIOCGWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1 as ::core::ffi::c_int {
-        return;
+    for kind in [
+        DeadlineKind::TtyKey,
+        DeadlineKind::TtyStart,
+        DeadlineKind::TtyClipboard,
+        DeadlineKind::TtyBlock,
+    ] {
+        tty_cancel_deadline(tty, kind);
     }
-    if tcsetattr((*c).fd, TCSANOW, &raw mut (*tty).tio as *const termios)
-        == -1 as ::core::ffi::c_int
-    {
-        return;
-    }
-    tty_raw(
-        tty,
-        tty_term_string_ii(
-            (*tty).term,
-            tty_code_code::TTYC_CSR,
-            0 as ::core::ffi::c_int,
-            ws.ws_row as ::core::ffi::c_int - 1 as ::core::ffi::c_int,
-        ),
-    );
-    if tty_acs_needed(tty) != 0 {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_RMACS));
-    }
-    tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_SGR0));
-    tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_RMKX));
-    if options_get_number(
-        global_options,
-        b"clear-on-attach\0".as_ptr() as *const ::core::ffi::c_char,
-    ) != 0
-    {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_CLEAR));
-    }
-    if (*tty).cstyle.0 != screen_cursor_style::SCREEN_CURSOR_DEFAULT.0 {
-        if tty_term_has((*tty).term, tty_code_code::TTYC_SE) != 0 {
-            tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_SE));
-        } else if tty_term_has((*tty).term, tty_code_code::TTYC_SS) != 0 {
-            tty_raw(
-                tty,
-                tty_term_string_i((*tty).term, tty_code_code::TTYC_SS, 0 as ::core::ffi::c_int),
-            );
-        }
-    }
-    if (*tty).ccolour != -1 as ::core::ffi::c_int {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_CR));
-    }
-    tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_CNORM));
-    if tty_term_has((*tty).term, tty_code_code::TTYC_KMOUS) != 0 {
-        tty_raw(
-            tty,
-            b"\x1B[?1000l\x1B[?1002l\x1B[?1003l\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        tty_raw(
-            tty,
-            b"\x1B[?1006l\x1B[?1005l\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-    }
-    if tty_term_has((*tty).term, tty_code_code::TTYC_DSBP) != 0 {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_DSBP));
-    }
-    if (*(*tty).term).flags & TERM_VT100LIKE != 0 {
-        tty_raw(tty, b"\x1B[?7727l\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_DSFCS));
-    tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_DSEKS));
-    if (*(*tty).term).flags & TERM_DECSLRM != 0 {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_DSMG));
-    }
-    if options_get_number(
-        global_options,
-        b"clear-on-attach\0".as_ptr() as *const ::core::ffi::c_char,
-    ) != 0
-    {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_RMCUP));
-    } else {
-        tty_raw(tty, tty_term_string((*tty).term, tty_code_code::TTYC_CLEAR));
-    }
-    if (*(*tty).term).flags & TERM_VT100LIKE != 0 {
-        tty_raw(tty, b"\x1B[?2031l\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    setblocking((*c).fd, 1 as ::core::ffi::c_int);
+    (*(*tty).native).restore_plan = tty_restore_plan(tty);
+    (*(*tty).native).requested_stop = Some(QuiesceIntent::Suspend);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_close(mut tty: *mut tty) {
-    if event_initialized(&raw mut (*tty).key_timer as *const event) != 0 {
-        event_release(&raw mut (*tty).key_timer);
-    }
-    tty_stop_tty(tty);
-    if (*tty).flags & TTY_OPENED != 0 {
-        event_release(&raw mut (*tty).start_timer);
-        event_release(&raw mut (*tty).clipboard_timer);
-        event_release(&raw mut (*tty).timer);
-        evbuffer_free((*tty).r#in);
-        event_release(&raw mut (*tty).event_in);
-        evbuffer_free((*tty).out);
-        event_release(&raw mut (*tty).event_out);
-        tty_term_free((*tty).term);
-        tty_keys_free(tty);
-        (*tty).flags &= !TTY_OPENED;
-    }
+    tty_request_close(tty, true);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_free(mut tty: *mut tty) {
-    tty_close(tty);
-    free((*tty).r.ranges as *mut ::core::ffi::c_void);
+    tty_request_close(tty, false);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_update_features(mut tty: *mut tty) {
@@ -1558,29 +1769,6 @@ pub unsafe extern "C" fn tty_update_features(mut tty: *mut tty) {
     }
     server_redraw_client(c);
     tty_invalidate(tty);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_raw(mut tty: *mut tty, mut s: *const ::core::ffi::c_char) {
-    let mut c: *mut client = (*tty).client;
-    let mut n: ssize_t = 0;
-    let mut slen: ssize_t = 0;
-    let mut i: u_int = 0;
-    slen = strlen(s) as ssize_t;
-    i = 0 as u_int;
-    while i < 5 as u_int {
-        n = write((*c).fd, s as *const ::core::ffi::c_void, slen as size_t);
-        if n >= 0 as ssize_t {
-            s = s.offset(n as isize);
-            slen -= n;
-            if slen == 0 as ssize_t {
-                break;
-            }
-        } else if n == -1 as ssize_t && *__errno_location() != EAGAIN {
-            break;
-        }
-        usleep(100 as __useconds_t);
-        i = i.wrapping_add(1);
-    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_putcode(mut tty: *mut tty, mut code: tty_code_code) {
@@ -1653,7 +1841,20 @@ unsafe extern "C" fn tty_add(
         (*tty).discarded = (*tty).discarded.wrapping_add(len);
         return;
     }
-    evbuffer_add((*tty).out, buf as *const ::core::ffi::c_void, len);
+    let bytes = ::core::slice::from_raw_parts(buf.cast::<u8>(), len);
+    if let Some(last) = (*(*tty).native).output_backlog.back_mut()
+        && last.try_reserve(len).is_ok()
+    {
+        last.extend_from_slice(bytes);
+    } else {
+        let mut chunk = Vec::new();
+        if chunk.try_reserve_exact(len).is_err() {
+            fatal(b"out of memory\0".as_ptr().cast());
+        }
+        chunk.extend_from_slice(bytes);
+        (*(*tty).native).output_backlog.push_back(chunk);
+    }
+    (*(*tty).native).output_backlog_bytes += len;
     log_debug(
         b"%s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
@@ -1663,15 +1864,6 @@ unsafe extern "C" fn tty_add(
     (*c).written = (*c).written.wrapping_add(len);
     if tty_log_fd != -1 as ::core::ffi::c_int {
         write(tty_log_fd, buf as *const ::core::ffi::c_void, len);
-    }
-    if (*tty).flags & TTY_STARTED != 0
-        && event_pending(
-            &raw mut (*tty).event_out as *const event,
-            EV_WRITE as ::core::ffi::c_short,
-            ::core::ptr::null_mut::<timeval>(),
-        ) == 0
-    {
-        event_add(&raw mut (*tty).event_out, ::core::ptr::null::<timeval>());
     }
 }
 #[unsafe(no_mangle)]
@@ -4371,13 +4563,13 @@ unsafe extern "C" fn tty_style_changed(mut wp: *mut window_pane) {
     let mut sy: *mut style = ::core::ptr::null_mut::<style>();
     log_debug(
         b"%%%u: style changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
     (*wp).flags &= !PANE_STYLECHANGED;
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_PANE | (*wp).id) as ::core::ffi::c_int,
+        (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
         FORMAT_NOJOBS,
     );
     format_defaults(
@@ -4475,10 +4667,6 @@ unsafe extern "C" fn tty_clipboard_query_callback(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_clipboard_query(mut tty: *mut tty) {
-    let mut tv: timeval = timeval {
-        tv_sec: TTY_QUERY_TIMEOUT as __time_t,
-        tv_usec: 0,
-    };
     if (*tty).flags & TTY_STARTED != 0 && !(*tty).flags & TTY_OSC52QUERY != 0 {
         tty_putcode_ss(
             tty,
@@ -4487,7 +4675,11 @@ pub unsafe extern "C" fn tty_clipboard_query(mut tty: *mut tty) {
             b"?\0".as_ptr() as *const ::core::ffi::c_char,
         );
         (*tty).flags |= TTY_OSC52QUERY;
-        event_add(&raw mut (*tty).clipboard_timer, &raw mut tv);
+        tty_arm_deadline(
+            tty,
+            DeadlineKind::TtyClipboard,
+            std::time::Duration::from_secs(TTY_QUERY_TIMEOUT as u64),
+        );
     }
 }
 #[unsafe(no_mangle)]

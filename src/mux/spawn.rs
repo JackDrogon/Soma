@@ -1,6 +1,15 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use std::ffi::{CStr, CString};
+
+use crate::app::driver::IoContext;
+use crate::app::server_client::{server_client_get_cwd, server_client_remove_pane};
+use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_complete_pending;
 use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::mux::model::{ModelHandle, PaneKey, SessionKey, WindowKey};
+use crate::mux::session::{session_add_ref, session_remove_ref};
+use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::pane::{PaneSpawnData, pane_child_exec};
 use crate::process::{
     ChildArgv, ChildCString, ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment,
@@ -18,6 +27,7 @@ pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_ctx;
+use crate::terminal::input::input_free;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty_term::tty_code;
@@ -26,9 +36,9 @@ pub use crate::config::options::options_entry;
 
 pub use crate::events::payload::event_payload;
 
+use crate::mux::window::{window_add_ref, window_create, window_remove_ref};
+
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_free"]
-    unsafe fn bufferevent_free(bufev: *mut bufferevent);
     unsafe fn fdforkpty(
         _: ::core::ffi::c_int,
         _: *mut ::core::ffi::c_int,
@@ -129,9 +139,8 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
+    unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     static mut clients: clients;
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn default_window_size(
         _: *mut client,
         _: *mut session,
@@ -142,14 +151,12 @@ unsafe extern "C" {
         _: *mut u_int,
         _: ::core::ffi::c_int,
     );
-    unsafe fn input_free(_: *mut input_ctx);
     unsafe fn screen_reinit(_: *mut screen, _: ::core::ffi::c_int);
     unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_add(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_set_window(_: *mut winlink, _: *mut window);
     unsafe fn winlink_remove(_: *mut winlinks, _: *mut winlink);
     unsafe fn winlink_stack_remove(_: *mut winlink_stack, _: *mut winlink);
-    unsafe fn window_create(_: u_int, _: u_int, _: u_int, _: u_int) -> *mut window;
     unsafe fn window_pane_set_event(_: *mut window_pane);
     unsafe fn window_set_active_pane(
         _: *mut window,
@@ -188,6 +195,9 @@ unsafe extern "C" {
     unsafe fn control_reset_pane(_: *mut client, _: *mut window_pane);
     unsafe fn session_select(_: *mut session, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn session_group_synchronize_from(_: *mut session);
+    unsafe fn server_redraw_window(_: *mut window);
+    unsafe fn server_redraw_window_borders(_: *mut window);
+    unsafe fn server_status_window(_: *mut window);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::{
@@ -816,6 +826,360 @@ pub const SPAWN_ZOOM: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const SPAWN_FLOATING: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 pub const SPAWN_MODAL: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const SPAWN_FLOATOVERZOOM: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
+
+pub(crate) enum RespawnTarget {
+    Pane,
+    Window,
+}
+
+struct OwnedRespawnArgv {
+    argc: ::core::ffi::c_int,
+    argv: *mut *mut ::core::ffi::c_char,
+}
+
+impl Drop for OwnedRespawnArgv {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.argv.is_null() {
+                cmd_free_argv(self.argc, self.argv);
+            }
+        }
+    }
+}
+
+struct OwnedRespawnEnvironment(*mut environ);
+
+impl Drop for OwnedRespawnEnvironment {
+    fn drop(&mut self) {
+        unsafe { environment::environ_free(self.0) }
+    }
+}
+
+struct RespawnModelPins {
+    model: ModelHandle,
+    session: SessionKey,
+    window: WindowKey,
+}
+
+impl Drop for RespawnModelPins {
+    fn drop(&mut self) {
+        unsafe {
+            let window = self.model.with_registry(|registry| {
+                registry.window_mut(self.window).map(|w| w as *mut window)
+            });
+            if let Some(window) = window {
+                window_remove_ref(
+                    window,
+                    b"respawn request\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+            }
+            let session = self.model.with_registry(|registry| {
+                registry
+                    .session_mut(self.session)
+                    .map(|s| s as *mut session)
+            });
+            if let Some(session) = session {
+                session_remove_ref(
+                    session,
+                    b"respawn request\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+            }
+        }
+    }
+}
+
+pub(crate) struct OwnedRespawnRequest {
+    item: *mut cmdq_item,
+    pins: RespawnModelPins,
+    session: SessionKey,
+    window: WindowKey,
+    pane: Option<PaneKey>,
+    window_index: ::core::ffi::c_int,
+    argv: OwnedRespawnArgv,
+    environment: OwnedRespawnEnvironment,
+    cwd: Option<CString>,
+    flags: ::core::ffi::c_int,
+}
+
+unsafe fn respawn_snapshot_cwd(
+    item: *mut cmdq_item,
+    requested_cwd: *const ::core::ffi::c_char,
+) -> Option<CString> {
+    if requested_cwd.is_null() {
+        return None;
+    }
+
+    let client = cmdq_get_client(item);
+    let target_session = (*cmdq_get_target(item)).s;
+    let mut cwd = format_single(
+        item,
+        requested_cwd,
+        client,
+        target_session,
+        ::core::ptr::null_mut(),
+        ::core::ptr::null_mut(),
+    );
+    if *cwd != '/' as ::core::ffi::c_char {
+        let mut absolute = ::core::ptr::null_mut();
+        xasprintf(
+            &raw mut absolute,
+            b"%s%s%s\0".as_ptr() as *const ::core::ffi::c_char,
+            server_client_get_cwd(client, target_session),
+            if *cwd != '\0' as ::core::ffi::c_char {
+                b"/\0".as_ptr() as *const ::core::ffi::c_char
+            } else {
+                b"\0".as_ptr() as *const ::core::ffi::c_char
+            },
+            cwd,
+        );
+        free(cwd.cast());
+        cwd = absolute;
+    }
+    let owned = CStr::from_ptr(cwd).to_owned();
+    free(cwd.cast());
+    Some(owned)
+}
+
+unsafe fn respawn_snapshot_client_path(environment: *mut environ, item: *mut cmdq_item) {
+    let client = cmdq_get_client(item);
+    if client.is_null() || !(*client).session.is_null() {
+        return;
+    }
+    let Some(entry) = environment::find_entry(
+        (*client).environ,
+        b"PATH\0".as_ptr() as *const ::core::ffi::c_char,
+    ) else {
+        return;
+    };
+    let value = match entry.value() {
+        EnvironmentValue::Cleared => ::core::ptr::null(),
+        EnvironmentValue::Value(value) => value,
+    };
+    environment::set_value(
+        environment,
+        b"PATH\0".as_ptr() as *const ::core::ffi::c_char,
+        value,
+        false,
+    );
+}
+
+pub(crate) unsafe fn prepare_respawn_request(
+    item: *mut cmdq_item,
+    session: *mut session,
+    winlink: *mut winlink,
+    target_pane: *mut window_pane,
+    argc: ::core::ffi::c_int,
+    argv: *mut *mut ::core::ffi::c_char,
+    environment: *mut environ,
+    requested_cwd: *const ::core::ffi::c_char,
+    flags: ::core::ffi::c_int,
+    target: RespawnTarget,
+) -> Result<OwnedRespawnRequest, *mut ::core::ffi::c_char> {
+    let window = (*winlink).window;
+    let pane = match target {
+        RespawnTarget::Pane => {
+            let pane = target_pane;
+            if (*pane).fd != -1 && flags & SPAWN_KILL == 0 {
+                let mut index = 0;
+                let mut cause = ::core::ptr::null_mut();
+                window_pane_index(pane, &raw mut index);
+                xasprintf(
+                    &raw mut cause,
+                    b"pane %s:%d.%u still active\0".as_ptr() as *const ::core::ffi::c_char,
+                    (*session).name,
+                    (*winlink).idx,
+                    index,
+                );
+                return Err(cause);
+            }
+            Some(
+                (*pane)
+                    .key
+                    .expect("registered respawn pane must have a key"),
+            )
+        }
+        RespawnTarget::Window => {
+            if flags & SPAWN_KILL == 0 {
+                let mut pane = (*window).panes.tqh_first;
+                while !pane.is_null() {
+                    if (*pane).fd != -1 {
+                        let mut cause = ::core::ptr::null_mut();
+                        xasprintf(
+                            &raw mut cause,
+                            b"window %s:%d still active\0".as_ptr() as *const ::core::ffi::c_char,
+                            (*session).name,
+                            (*winlink).idx,
+                        );
+                        return Err(cause);
+                    }
+                    pane = (*pane).entry.tqe_next;
+                }
+            }
+            None
+        }
+    };
+
+    let cwd = respawn_snapshot_cwd(item, requested_cwd);
+    respawn_snapshot_client_path(environment, item);
+    let model = (*window)
+        .model
+        .expect("registered respawn window must have a model owner");
+    let session_key = (*session)
+        .key
+        .expect("registered respawn session must have a key");
+    let window_key = (*window)
+        .key
+        .expect("registered respawn window must have a key");
+    session_add_ref(
+        session,
+        b"respawn request\0".as_ptr() as *const ::core::ffi::c_char,
+    );
+    window_add_ref(
+        window,
+        b"respawn request\0".as_ptr() as *const ::core::ffi::c_char,
+    );
+
+    let request = OwnedRespawnRequest {
+        item,
+        pins: RespawnModelPins {
+            model,
+            session: session_key,
+            window: window_key,
+        },
+        session: session_key,
+        window: window_key,
+        pane,
+        window_index: (*winlink).idx,
+        argv: OwnedRespawnArgv { argc, argv },
+        environment: OwnedRespawnEnvironment(environment),
+        cwd,
+        flags,
+    };
+    Ok(request)
+}
+
+unsafe fn respawn_target_pointers(
+    request: &OwnedRespawnRequest,
+) -> Option<(*mut session, *mut winlink, *mut window_pane)> {
+    let model = request.pins.model;
+    let (session, window, pane) = model.with_registry(|registry| {
+        let session = registry.session_mut(request.session)? as *mut session;
+        let window = registry.window_mut(request.window)? as *mut window;
+        let pane = match request.pane {
+            Some(key) => registry.pane_mut(key)? as *mut window_pane,
+            None => ::core::ptr::null_mut(),
+        };
+        Some((session, window, pane))
+    })?;
+    let winlink = winlink_find_by_index(&raw mut (*session).windows, request.window_index);
+    if winlink.is_null()
+        || (*winlink).window_key != Some(request.window)
+        || (*winlink).window != window
+    {
+        return None;
+    }
+    Some((session, winlink, pane))
+}
+
+unsafe fn run_respawn_request(request: &OwnedRespawnRequest) -> cmd_retval {
+    let item = request.item;
+    let mut retval = cmd_retval::CMD_RETURN_ERROR;
+    let mut cause = ::core::ptr::null_mut();
+
+    if let Some((session, winlink, pane)) = respawn_target_pointers(&request) {
+        let mut context = spawn_context {
+            item: ::core::ptr::null_mut(),
+            s: session,
+            wl: winlink,
+            tc: ::core::ptr::null_mut(),
+            wp0: pane,
+            lc: ::core::ptr::null_mut(),
+            name: ::core::ptr::null(),
+            argv: request.argv.argv,
+            argc: request.argv.argc,
+            environ: request.environment.0,
+            idx: -1,
+            cwd: request
+                .cwd
+                .as_ref()
+                .map_or(::core::ptr::null(), |cwd| cwd.as_ptr()),
+            flags: request.flags,
+        };
+        let succeeded = if request.pane.is_some() {
+            let spawned = spawn_pane(&raw mut context, &raw mut cause);
+            if !spawned.is_null() {
+                (*spawned).flags |= 0x1;
+                server_redraw_window_borders((*spawned).window);
+                server_status_window((*spawned).window);
+                true
+            } else {
+                false
+            }
+        } else {
+            let spawned = spawn_window(&raw mut context, &raw mut cause);
+            if !spawned.is_null() {
+                server_redraw_window((*spawned).window);
+                true
+            } else {
+                false
+            }
+        };
+        if succeeded {
+            retval = cmd_retval::CMD_RETURN_NORMAL;
+        }
+    } else {
+        cause = xstrdup(b"target no longer exists\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+
+    if retval.0 == cmd_retval::CMD_RETURN_ERROR.0 {
+        cmdq_error(
+            item,
+            if request.pane.is_some() {
+                b"respawn pane failed: %s\0".as_ptr() as *const ::core::ffi::c_char
+            } else {
+                b"respawn window failed: %s\0".as_ptr() as *const ::core::ffi::c_char
+            },
+            cause,
+        );
+    }
+    free(cause.cast());
+    retval
+}
+
+pub(crate) unsafe fn commit_respawn_request_now(request: OwnedRespawnRequest) -> cmd_retval {
+    let retval = run_respawn_request(&request);
+    drop(request);
+    retval
+}
+
+pub(crate) unsafe fn commit_respawn_request(
+    request: OwnedRespawnRequest,
+    io: &mut IoContext<'_>,
+) -> bool {
+    let item = request.item;
+    let retval = run_respawn_request(&request);
+    drop(request);
+    cmdq_complete_pending(item, retval, io)
+}
+
+pub(crate) unsafe fn cancel_respawn_request(
+    request: OwnedRespawnRequest,
+    io: &mut IoContext<'_>,
+) -> bool {
+    let item = request.item;
+    cmdq_error(
+        item,
+        if request.pane.is_some() {
+            b"respawn pane failed: target no longer exists\0".as_ptr() as *const ::core::ffi::c_char
+        } else {
+            b"respawn window failed: target no longer exists\0".as_ptr()
+                as *const ::core::ffi::c_char
+        },
+    );
+    drop(request);
+    cmdq_complete_pending(item, cmd_retval::CMD_RETURN_ERROR, io)
+}
+
 unsafe extern "C" fn spawn_log(mut from: *const ::core::ffi::c_char, mut sc: *mut spawn_context) {
     let mut s: *mut session = (*sc).s;
     let mut wl: *mut winlink = (*sc).wl;
@@ -838,7 +1202,7 @@ unsafe extern "C" fn spawn_log(mut from: *const ::core::ffi::c_char, mut sc: *mu
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
             b"wl=%d wp0=%%%u\0".as_ptr() as *const ::core::ffi::c_char,
             (*wl).idx,
-            (*wp0).id,
+            (*wp0).id.get(),
         );
     } else if !wl.is_null() {
         xsnprintf(
@@ -852,7 +1216,7 @@ unsafe extern "C" fn spawn_log(mut from: *const ::core::ffi::c_char, mut sc: *mu
             &raw mut tmp as *mut ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
             b"wl=none wp0=%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp0).id,
+            (*wp0).id.get(),
         );
     } else {
         xsnprintf(
@@ -864,7 +1228,7 @@ unsafe extern "C" fn spawn_log(mut from: *const ::core::ffi::c_char, mut sc: *mu
     log_debug(
         b"%s: s=$%u %s idx=%d\0".as_ptr() as *const ::core::ffi::c_char,
         from,
-        (*s).id,
+        (*s).id.get(),
         &raw mut tmp as *mut ::core::ffi::c_char,
         (*sc).idx,
     );
@@ -991,6 +1355,19 @@ pub unsafe extern "C" fn spawn_window(
                 return ::core::ptr::null_mut::<winlink>();
             }
         }
+        wp = (*w).panes.tqh_first;
+        while !wp.is_null() {
+            if !(*wp).endpoint.get().is_null() || !(*wp).pipe_endpoint.get().is_null() {
+                xasprintf(
+                    cause,
+                    b"window %s:%d close pending\0".as_ptr() as *const ::core::ffi::c_char,
+                    (*s).name,
+                    (*(*sc).wl).idx,
+                );
+                return ::core::ptr::null_mut::<winlink>();
+            }
+            wp = (*wp).entry.tqe_next;
+        }
         (*sc).wp0 = (*w).panes.tqh_first;
         if !(*(*sc).wp0).entry.tqe_next.is_null() {
             (*(*(*sc).wp0).entry.tqe_next).entry.tqe_prev = (*(*sc).wp0).entry.tqe_prev;
@@ -1064,7 +1441,14 @@ pub unsafe extern "C" fn spawn_window(
             &raw mut ypixel,
             -1 as ::core::ffi::c_int,
         );
-        w = window_create(sx, sy, xpixel, ypixel);
+        w = window_create(
+            (*s).model
+                .expect("registered session must have a model owner"),
+            sx,
+            sy,
+            xpixel,
+            ypixel,
+        );
         if w.is_null() {
             winlink_remove(&raw mut (*s).windows, (*sc).wl);
             xasprintf(
@@ -1229,13 +1613,16 @@ pub unsafe extern "C" fn spawn_pane(
             free(cwd as *mut ::core::ffi::c_void);
             return ::core::ptr::null_mut::<window_pane>();
         }
-        if !(*(*sc).wp0).event.is_null() {
-            bufferevent_free((*(*sc).wp0).event);
-            (*(*sc).wp0).event = ::core::ptr::null_mut::<bufferevent>();
-        }
-        if (*(*sc).wp0).fd != -1 as ::core::ffi::c_int {
-            close((*(*sc).wp0).fd);
-            (*(*sc).wp0).fd = -1 as ::core::ffi::c_int;
+        if !(*(*sc).wp0).endpoint.get().is_null() || !(*(*sc).wp0).pipe_endpoint.get().is_null() {
+            xasprintf(
+                cause,
+                b"pane %s:%d.%u close pending\0".as_ptr() as *const ::core::ffi::c_char,
+                (*s).name,
+                (*(*sc).wl).idx,
+                idx,
+            );
+            free(cwd as *mut ::core::ffi::c_void);
+            return ::core::ptr::null_mut::<window_pane>();
         }
         window_pane_reset_mode_all((*sc).wp0);
         screen_reinit(&raw mut (*(*sc).wp0).base, 0 as ::core::ffi::c_int);
@@ -1316,7 +1703,7 @@ pub unsafe extern "C" fn spawn_pane(
         b"TMUX_PANE\0".as_ptr() as *const ::core::ffi::c_char,
         0 as ::core::ffi::c_int,
         b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*new_wp).id,
+        (*new_wp).id.get(),
     );
     if !c.is_null() && (*c).session.is_null() {
         if let Some(ee) = environment::find_entry(
@@ -1408,19 +1795,6 @@ pub unsafe extern "C" fn spawn_pane(
     } else {
         (*new_wp).flags &= !PANE_EMPTY;
         let prepared_environment = PreparedEnvironment::prepare(child).ok();
-        let prepared_argv = if (*new_wp).argc != 0 && (*new_wp).argc != 1 {
-            PreparedArgv::prepare((*new_wp).argc, (*new_wp).argv).ok()
-        } else {
-            None
-        };
-        let argv_view = if (*new_wp).argc != 0 && (*new_wp).argc != 1 {
-            prepared_argv
-                .as_ref()
-                .map(PreparedArgv::child_view)
-                .unwrap_or_else(ChildArgv::failed)
-        } else {
-            ChildArgv::failed()
-        };
         let prepared_argv0 = if (*new_wp).argc == 0 {
             PreparedShellArgv0::prepare((*new_wp).shell, true).ok()
         } else if (*new_wp).argc == 1 {
@@ -1441,6 +1815,26 @@ pub unsafe extern "C" fn spawn_pane(
         } else {
             ::core::ptr::null_mut()
         };
+        let mut shell_argv = [
+            argv0_view.pointer().cast_mut(),
+            c"-c".as_ptr().cast_mut(),
+            command,
+        ];
+        let prepared_argv = if (*new_wp).argc == 0 {
+            PreparedArgv::prepare(1, shell_argv.as_mut_ptr()).ok()
+        } else if (*new_wp).argc == 1 {
+            PreparedArgv::prepare(
+                shell_argv.len() as ::core::ffi::c_int,
+                shell_argv.as_mut_ptr(),
+            )
+            .ok()
+        } else {
+            PreparedArgv::prepare((*new_wp).argc, (*new_wp).argv).ok()
+        };
+        let argv_view = prepared_argv
+            .as_ref()
+            .map(PreparedArgv::child_view)
+            .unwrap_or_else(ChildArgv::failed);
         let session_cc = if (*s).tio.is_null() {
             None
         } else {
@@ -1484,16 +1878,30 @@ pub unsafe extern "C" fn spawn_pane(
             .as_ref()
             .map(|environment| environment.child_view())
             .unwrap_or_else(ChildEnvp::failed);
+        let exec_program = if (*new_wp).argc == 0 || (*new_wp).argc == 1 {
+            Some(CStr::from_ptr((*new_wp).shell))
+        } else if argv_view.prep_failed()
+            || argv_view.pointers().is_null()
+            || (*argv_view.pointers()).is_null()
+        {
+            None
+        } else {
+            Some(CStr::from_ptr(*argv_view.pointers()))
+        };
+        let prepared_path = exec_program
+            .and_then(|program| PreparedExec::prepare_path_for(program, environment_view).ok());
+        let shell_fallback = CStr::from_ptr(_PATH_BSHELL.as_ptr());
+        let prepared_exec = prepared_path.as_ref().and_then(|path| {
+            PreparedExec::prepare(argv_view, environment_view, path, shell_fallback).ok()
+        });
         let pane_spawn_data = PaneSpawnData {
-            argc: (*new_wp).argc,
-            argv: argv_view,
-            argv0: argv0_view,
-            command,
-            shell: (*new_wp).shell,
+            exec: prepared_exec
+                .as_ref()
+                .map(ChildExec::borrowed)
+                .unwrap_or_else(ChildExec::failed),
             session_cc,
             backspace,
             signal_state,
-            environment: environment_view,
         };
         #[cfg(feature = "usdt-probes")]
         crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PANE);

@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_set_key_table, server_client_update_theme_colours};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::strtonum;
 pub use crate::terminal::screen::screen;
@@ -69,9 +70,7 @@ unsafe extern "C" {
     unsafe fn alerts_reset_all();
     static mut clients: clients;
     static mut current_time: time_t;
-    unsafe fn server_client_set_key_table(_: *mut client, _: *const ::core::ffi::c_char);
     unsafe fn server_redraw_client(_: *mut client);
-    unsafe fn server_client_update_theme_colours(_: *mut client);
     unsafe fn status_timer_start_all();
     unsafe fn status_update_cache(_: *mut session);
     unsafe fn recalculate_sizes();

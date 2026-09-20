@@ -1,6 +1,7 @@
 pub use crate::app::server_client::{client, key_event};
+use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::platform::libc_bindings::{free, memcpy, strtod, toupper};
+use crate::platform::libc_bindings::{free, strtod, toupper};
 use crate::runtime::backend::soma_event_release as event_release;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
@@ -8,10 +9,13 @@ pub use crate::terminal::tty::tty;
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd_queue::cmdq_append;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
+use crate::mux::PaneId;
 pub use crate::mux::session::session;
 pub use crate::mux::window::window_mode_entry;
+use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
@@ -22,6 +26,7 @@ pub use crate::environment::environ;
 pub use crate::command::cmd_queue::cmdq_state;
 
 pub use crate::process::job::job;
+use crate::process::job::{job_get_data, job_get_status, job_run, job_take_output};
 
 pub use crate::command::arguments::args_command_state;
 
@@ -88,24 +93,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn format_create_from_target(_: *mut cmdq_item) -> *mut format_tree;
-    unsafe fn job_run(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut environ,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: job_update_cb,
-        _: job_complete_cb,
-        _: job_free_cb,
-        _: *mut ::core::ffi::c_void,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut job;
-    unsafe fn job_get_status(_: *mut job) -> ::core::ffi::c_int;
-    unsafe fn job_get_data(_: *mut job) -> *mut ::core::ffi::c_void;
-    unsafe fn job_get_event(_: *mut job) -> *mut bufferevent;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_count(_: *mut args) -> u_int;
@@ -137,12 +124,9 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn status_message_set(
         _: *mut client,
         _: ::core::ffi::c_int,
@@ -152,7 +136,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     );
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_set_mode(
         _: *mut window_pane,
         _: *mut window_pane,
@@ -739,7 +722,14 @@ pub static mut cmd_run_shell_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_run_shell_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_run_shell_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_run_shell_args_parse(
     mut args: *mut args,
@@ -765,7 +755,7 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
     };
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     if (*cdata).wp_id != -1 as ::core::ffi::c_int {
-        wp = window_pane_find_by_id((*cdata).wp_id as u_int);
+        wp = window_pane_find_by_id(PaneId::new((*cdata).wp_id as u_int));
     }
     if wp.is_null() {
         if !(*cdata).item.is_null() {
@@ -810,6 +800,7 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
 unsafe extern "C" fn cmd_run_shell_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -880,7 +871,7 @@ unsafe extern "C" fn cmd_run_shell_exec(
         );
     }
     if args_has(args, 't' as u_char) != 0 && !wp.is_null() {
-        (*cdata).wp_id = (*wp).id as ::core::ffi::c_int;
+        (*cdata).wp_id = (*wp).id.get() as ::core::ffi::c_int;
     } else {
         (*cdata).wp_id = -1 as ::core::ffi::c_int;
     }
@@ -943,12 +934,31 @@ unsafe extern "C" fn cmd_run_shell_exec(
     }
     return cmd_retval::CMD_RETURN_WAIT;
 }
+// Timers fire inside the legacy dispatch turn without an IoContext, and the
+// job must not be queued behind the waiting run-shell item (upstream starts it
+// straight from the timer). The timer only records the due start; the server
+// loop drains it with a real IoContext before the next cmdq turn.
+static mut PENDING_STARTS: Vec<*mut cmd_run_shell_data> = Vec::new();
+
 unsafe extern "C" fn cmd_run_shell_timer(
     _fd: ::core::ffi::c_int,
     _events: ::core::ffi::c_short,
     mut arg: *mut ::core::ffi::c_void,
 ) {
-    let mut cdata: *mut cmd_run_shell_data = arg as *mut cmd_run_shell_data;
+    (*(&raw mut PENDING_STARTS)).push(arg as *mut cmd_run_shell_data);
+}
+
+pub(crate) unsafe fn cmd_run_shell_dispatch(driver: &mut crate::app::driver::RoleDriver) {
+    let pending = ::core::mem::take(&mut *(&raw mut PENDING_STARTS));
+    for cdata in pending {
+        cmd_run_shell_start(cdata, &mut driver.io_context());
+    }
+}
+
+unsafe fn cmd_run_shell_start(
+    mut cdata: *mut cmd_run_shell_data,
+    io: &mut crate::app::driver::IoContext<'_>,
+) {
     let mut c: *mut client = (*cdata).client;
     let mut cmd: *const ::core::ffi::c_char = (*cdata).cmd;
     let mut item: *mut cmdq_item = (*cdata).item;
@@ -964,6 +974,7 @@ unsafe extern "C" fn cmd_run_shell_timer(
             return;
         }
         if job_run(
+            io,
             cmd,
             0 as ::core::ffi::c_int,
             ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
@@ -971,7 +982,7 @@ unsafe extern "C" fn cmd_run_shell_timer(
             (*cdata).s,
             (*cdata).cwd,
             None,
-            Some(cmd_run_shell_callback as unsafe extern "C" fn(*mut job) -> ()),
+            Some(cmd_run_shell_callback),
             Some(cmd_run_shell_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             cdata as *mut ::core::ffi::c_void,
             (*cdata).flags,
@@ -1042,42 +1053,25 @@ unsafe extern "C" fn cmd_run_shell_timer(
     }
     cmd_run_shell_free(cdata as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn cmd_run_shell_callback(mut job: *mut job) {
+unsafe fn cmd_run_shell_callback(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut cdata: *mut cmd_run_shell_data = job_get_data(job) as *mut cmd_run_shell_data;
-    let mut event: *mut bufferevent = job_get_event(job);
     let mut item: *mut cmdq_item = (*cdata).item;
     let mut cmd: *mut ::core::ffi::c_char = (*cdata).cmd;
     let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut size: size_t = 0;
     let mut retcode: ::core::ffi::c_int = 0;
     let mut status: ::core::ffi::c_int = 0;
-    loop {
-        line = evbuffer_readln(
-            bufferevent_get_input(event),
-            ::core::ptr::null_mut::<size_t>(),
-            evbuffer_eol_style::EVBUFFER_EOL_LF,
-        );
-        if !line.is_null() {
-            cmd_run_shell_print(job, line);
-            free(line as *mut ::core::ffi::c_void);
-        }
-        if line.is_null() {
+    let output = job_take_output(job);
+    // Upstream: evbuffer_readline per line, then the unterminated tail only
+    // when it is non-empty. Empty output prints nothing.
+    let mut lines = output.split(|byte| *byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.is_empty() && lines.peek().is_none() {
             break;
         }
-    }
-    size = evbuffer_get_length(bufferevent_get_input(event) as *const evbuffer);
-    if size != 0 as size_t {
-        line = xmalloc(size.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
-        memcpy(
-            line as *mut ::core::ffi::c_void,
-            evbuffer_pullup(bufferevent_get_input(event), -1 as ssize_t)
-                as *const ::core::ffi::c_void,
-            size,
-        );
-        *line.offset(size as isize) = '\0' as ::core::ffi::c_char;
-        cmd_run_shell_print(job, line);
-        free(line as *mut ::core::ffi::c_void);
+        let mut terminated = Vec::with_capacity(line.len() + 1);
+        terminated.extend_from_slice(line);
+        terminated.push(0);
+        cmd_run_shell_print(job, terminated.as_ptr().cast());
     }
     status = job_get_status(job);
     if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {

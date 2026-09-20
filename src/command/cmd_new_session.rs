@@ -9,11 +9,13 @@ use crate::environment::{environ, environ_create, environ_put};
 pub use crate::mux::session::{
     options, session, session_create, session_destroy, session_find, session_group,
     session_group_add, session_group_contains, session_group_find, session_group_new,
-    session_group_synchronize_to, session_select, tmuxpeer,
+    session_group_synchronize_to, session_select,
 };
 use crate::mux::window::winlinks_RB_MINMAX;
 pub use crate::mux::window::{layout_cell, window, window_pane, winlink};
 use crate::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
+pub use crate::process::proc::msgtype;
+use crate::process::proc::proc_send;
 
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -34,13 +36,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn check_name(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn proc_send(
-        _: *mut tmuxpeer,
-        _: msgtype,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
     static mut cfg_finished: ::core::ffi::c_int;
     unsafe fn cfg_show_causes(_: *mut session);
     unsafe fn format_single(
@@ -113,53 +108,6 @@ pub use crate::platform::libc_bindings::{
     USHRT_MAX, size_t, termios, termios_input_speed as C2Rust_Unnamed_0,
     termios_output_speed as C2Rust_Unnamed, u_char, u_int, uint64_t,
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_list {
@@ -247,10 +195,7 @@ pub static mut cmd_new_session_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: CMD_STARTSERVER,
-    exec: Some(
-        cmd_new_session_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_new_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_has_session_entry: cmd_entry = cmd_entry {
@@ -275,12 +220,18 @@ pub static mut cmd_has_session_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_new_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_new_session_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_new_session_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
@@ -637,7 +588,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                 environ_put(env, (*av).c2rust_unnamed.string, 0 as ::core::ffi::c_int);
                 av = args_next_value(av);
             }
-            s = session_create(prefix, sname, cwd, env, oo, tiop);
+            s = session_create(io.model_handle(), prefix, sname, cwd, env, oo, tiop);
             sc.item = item;
             sc.s = s;
             if detached == 0 {

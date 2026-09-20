@@ -820,7 +820,14 @@ pub static mut cmd_set_option_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(cmd_set_option_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_set_option_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_set_window_option_entry: cmd_entry = cmd_entry {
@@ -851,7 +858,14 @@ pub static mut cmd_set_window_option_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(cmd_set_option_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_set_option_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_set_hook_entry: cmd_entry = cmd_entry {
@@ -883,7 +897,14 @@ pub static mut cmd_set_hook_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(cmd_set_option_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_set_option_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_set_option_args_parse(
     mut args: *mut args,
@@ -901,6 +922,7 @@ unsafe extern "C" fn cmd_set_option_args_parse(
 unsafe extern "C" fn cmd_set_hook_event_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -1109,6 +1131,7 @@ unsafe extern "C" fn cmd_set_hook_monitor_exec(
 unsafe extern "C" fn cmd_set_option_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut append: ::core::ffi::c_int = args_has(args, 'a' as u_char);
@@ -1133,7 +1156,7 @@ unsafe extern "C" fn cmd_set_option_exec(
         (cmd_get_entry(self_0) == &raw const cmd_set_window_option_entry) as ::core::ffi::c_int;
     if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry && args_has(args, 'E' as u_char) != 0
     {
-        return cmd_set_hook_event_exec(self_0, item);
+        return cmd_set_hook_event_exec(self_0, item, io);
     }
     if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry && args_has(args, 'B' as u_char) != 0
     {

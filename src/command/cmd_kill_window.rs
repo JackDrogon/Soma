@@ -655,7 +655,12 @@ pub static mut cmd_kill_window_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_kill_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_window_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -681,12 +686,18 @@ pub static mut cmd_unlink_window_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_kill_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_window_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_kill_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -714,7 +725,7 @@ unsafe extern "C" fn cmd_kill_window_exec(
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'a' as u_char) != 0 {
-        return cmd_kill_window_all(item, filter);
+        return cmd_kill_window_all(item, filter, io);
     }
     server_kill_window((*wl).window, 1 as ::core::ffi::c_int);
     return cmd_retval::CMD_RETURN_NORMAL;
@@ -722,6 +733,7 @@ unsafe extern "C" fn cmd_kill_window_exec(
 unsafe extern "C" fn cmd_kill_window_all(
     mut item: *mut cmdq_item,
     mut filter: *const ::core::ffi::c_char,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut s: *mut session = (*target).s;

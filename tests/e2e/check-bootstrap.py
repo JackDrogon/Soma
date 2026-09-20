@@ -407,14 +407,24 @@ class BootstrapCheck:
             if cleanup_error is not None:
                 raise cleanup_error
 
-    def fault_observation(self, variant: str, binary: bytes, root: Path, fault_name: str):
-        socket = os.fsencode(Path("/tmp/work/sockets") / f"{variant}-{fault_name}-failure")
-        fault_log = root / f"{fault_name}.fault.log"
+    def fault_observation(
+        self, variant: str, binary: bytes, root: Path, fault_name: str, timing=None
+    ):
+        case_name = fault_name if timing is None else f"{fault_name}-{timing}"
+        socket = os.fsencode(Path("/tmp/work/sockets") / f"{variant}-{case_name}-failure")
+        fault_log = root / f"{case_name}.fault.log"
         environment = {
             b"LD_PRELOAD": self.fault,
             b"BOOTSTRAP_FAULT": fault_name.encode(),
             b"BOOTSTRAP_FAULT_LOG": os.fsencode(fault_log),
         }
+        sync_path = None
+        if timing is not None:
+            environment[b"BOOTSTRAP_FAULT_TIMING"] = timing.encode()
+        if timing == "after-write":
+            sync_path = root / f"{case_name}.sync"
+            os.mkfifo(sync_path)
+            environment[b"BOOTSTRAP_FAULT_SYNC"] = os.fsencode(sync_path)
         pane_pid = None
         server_pid = None
         if fault_name == "daemon":
@@ -466,24 +476,24 @@ class BootstrapCheck:
         try:
             result = self.run_process(
                 variant,
-                f"{fault_name}-failure",
+                f"{case_name}-failure",
                 argv,
                 extra_env=environment,
                 expected=None,
             )
             if result["timed_out"]:
-                self.fail(f"{variant}/{fault_name} failure timed out")
-            self.wait_for(f"{variant}-{fault_name}-fault-marker", fault_log.is_file)
+                self.fail(f"{variant}/{case_name} failure timed out")
+            self.wait_for(f"{variant}-{case_name}-fault-marker", fault_log.is_file)
             self.assert_equal(
-                f"{variant}-{fault_name}-fault-marker",
+                f"{variant}-{case_name}-fault-marker",
                 fault_log.read_bytes(),
                 fault_name.encode() + b"\n",
             )
             if result["returncode"] == 0:
-                self.fail(f"{variant}/{fault_name} fault injection unexpectedly succeeded")
+                self.fail(f"{variant}/{case_name} fault injection unexpectedly succeeded")
             for field, expected in EXPECTED_FAULT_RESULTS[fault_name].items():
                 self.assert_equal(
-                    f"{variant}-{fault_name}-{field}", result[field], expected
+                    f"{variant}-{case_name}-{field}", result[field], expected
                 )
             return result
         finally:
@@ -496,6 +506,8 @@ class BootstrapCheck:
                     self.remove_socket_artifacts(variant, socket)
             except Exception as error:  # noqa: BLE001 - cleanup failure is part of the result.
                 cleanup_error = error
+            if sync_path is not None and sync_path.exists():
+                sync_path.unlink()
             if cleanup_error is not None:
                 raise cleanup_error
 
@@ -529,20 +541,33 @@ class BootstrapCheck:
         )
         daemon = self.run_case(
             variant,
-            "daemon-failure",
-            lambda: self.fault_observation(variant, binary, root, "daemon"),
+            "daemon-before-write-failure",
+            lambda: self.fault_observation(
+                variant, binary, root, "daemon", "before-write"
+            ),
+        )
+        daemon_after_write = self.run_case(
+            variant,
+            "daemon-after-write-failure",
+            lambda: self.fault_observation(
+                variant, binary, root, "daemon", "after-write"
+            ),
         )
         execl = self.run_case(
             variant,
             "execl-failure",
             lambda: self.fault_observation(variant, binary, root, "execl"),
         )
-        self.observations[variant] = {"daemon": daemon, "execl": execl}
+        self.observations[variant] = {
+            "daemon": daemon,
+            "daemon_after_write": daemon_after_write,
+            "execl": execl,
+        }
 
     def compare_faults(self):
         if "baseline" not in self.observations:
             return
-        for fault_name in ("daemon", "execl"):
+        for fault_name in ("daemon", "daemon_after_write", "execl"):
             baseline = self.observations["baseline"][fault_name]
             current = self.observations["current"][fault_name]
             if baseline is None or current is None:

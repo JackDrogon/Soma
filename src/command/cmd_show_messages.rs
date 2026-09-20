@@ -11,6 +11,7 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
+use crate::process::job::job_print_summary;
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
@@ -33,7 +34,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn format_create_from_target(_: *mut cmdq_item) -> *mut format_tree;
-    unsafe fn job_print_summary(_: *mut cmdq_item, _: ::core::ffi::c_int);
     static mut tty_terms: tty_terms;
     unsafe fn tty_term_ncodes() -> u_int;
     unsafe fn tty_term_describe(_: *mut tty_term, _: tty_code_code) -> *const ::core::ffi::c_char;
@@ -914,7 +914,12 @@ pub static mut cmd_show_messages_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_TFLAG | CMD_CLIENT_CANFAIL,
     exec: Some(
-        cmd_show_messages_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_show_messages_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_show_messages_terminals(
@@ -968,6 +973,7 @@ unsafe extern "C" fn cmd_show_messages_terminals(
 unsafe extern "C" fn cmd_show_messages_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut msg: *mut message_entry = ::core::ptr::null_mut::<message_entry>();
@@ -982,7 +988,7 @@ unsafe extern "C" fn cmd_show_messages_exec(
         done = 1 as ::core::ffi::c_int;
     }
     if args_has(args, 'J' as u_char) != 0 {
-        job_print_summary(item, blank);
+        job_print_summary(io, item, blank);
         done = 1 as ::core::ffi::c_int;
     }
     if done != 0 {

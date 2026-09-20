@@ -43,15 +43,22 @@ fn assert_order(section: &str, calls: &[&str]) {
 fn final_owner_gateways_release_embedded_events() {
     assert_contains_all(
         section(PROC, "fn proc_remove_peer", "fn proc_kill_peer"),
-        &["event_release(&raw mut (*peer).event)"],
-    );
-    assert_contains_all(
-        section(INPUT, "fn input_free", "fn input_reset"),
         &[
-            "event_release(&raw mut (*ictx).request_timer)",
-            "event_release(&raw mut (*ictx).ground_timer)",
+            "removed.cancel.send_replace(true)",
+            "retired_resources",
+            ".push(removed.resource)",
         ],
     );
+    assert_contains_all(
+        section(INPUT, "fn input_dealloc", "mod input_allocation_tests"),
+        &["deadline_state.context.set(None)", "drop(deadline_state)"],
+    );
+    assert!(section(INPUT, "fn input_free", "fn input_reset").contains("input_dealloc(ictx)"));
+    assert_contains_all(
+        section(INPUT, "fn input_reap_deadlines", "fn input_sync_deadlines"),
+        &["contexts.reap_destroyed(deadlines)"],
+    );
+    assert!(INPUT.contains("deadlines.remove_owner(DeadlineOwner::Input(owner))"));
     assert_contains_all(
         section(WINDOW, "fn window_destroy(", "fn window_pane_destroy_ready"),
         &[
@@ -113,25 +120,22 @@ fn final_owner_gateways_release_embedded_events() {
 }
 
 #[test]
-fn tty_close_releases_events_after_terminal_stop_in_existing_cleanup_order() {
-    let close = section(TTY, "fn tty_close", "fn tty_free");
+fn tty_close_uses_tracked_restore_before_native_drop() {
+    let drive = section(TTY, "fn tty_drive", "fn tty_output_len");
     assert_order(
-        close,
+        drive,
         &[
-            "event_release(&raw mut (*tty).key_timer)",
-            "tty_stop_tty(tty)",
-            "event_release(&raw mut (*tty).start_timer)",
-            "event_release(&raw mut (*tty).clipboard_timer)",
-            "event_release(&raw mut (*tty).timer)",
-            "evbuffer_free((*tty).r#in)",
-            "event_release(&raw mut (*tty).event_in)",
-            "evbuffer_free((*tty).out)",
-            "event_release(&raw mut (*tty).event_out)",
-            "tty_term_free((*tty).term)",
-            "tty_keys_free(tty)",
-            "(*tty).flags &= !TTY_OPENED",
+            "begin_quiesce(resource, intent)",
+            "resources().has_task(source)",
+            "try_lease_tty_restore(resource)",
+            "IoTaskKind::TtyRestore",
+            "finish_quiesce(resource)",
+            "tty_finish_close(tty)",
         ],
     );
+    assert!(!TTY.contains("event_in: event"));
+    assert!(!TTY.contains("event_out: event"));
+    assert!(!TTY.contains("key_timer: event"));
 }
 
 #[test]
@@ -170,16 +174,18 @@ fn client_lost_keeps_cancellations_then_releases_before_peer_and_fd_teardown() {
 }
 
 #[test]
-fn resumable_and_process_role_operations_remain_disarms() {
+fn tty_disarm_is_typed_and_other_resumable_operations_remain_event_disarms() {
     let stop = section(TTY, "fn tty_stop_tty", "fn tty_close");
     assert_contains_all(
         stop,
         &[
-            "event_del(&raw mut (*tty).start_timer)",
-            "event_del(&raw mut (*tty).clipboard_timer)",
-            "event_del(&raw mut (*tty).timer)",
-            "event_del(&raw mut (*tty).event_in)",
-            "event_del(&raw mut (*tty).event_out)",
+            "DeadlineKind::TtyKey",
+            "DeadlineKind::TtyStart",
+            "DeadlineKind::TtyClipboard",
+            "DeadlineKind::TtyBlock",
+            "tty_cancel_deadline(tty, kind)",
+            "native).restore_plan = tty_restore_plan(tty)",
+            "requested_stop = Some(QuiesceIntent::Suspend)",
         ],
     );
     assert!(!stop.contains("event_release("));
@@ -193,20 +199,31 @@ fn resumable_and_process_role_operations_remain_disarms() {
     assert!(!clear_overlay.contains("event_release("));
 
     let clear_signals = section(PROC, "fn proc_clear_signals", "fn proc_add_peer");
-    assert!(clear_signals.contains("event_del(&raw mut (*tp).ev_sigint)"));
+    assert!(!clear_signals.contains("event_del("));
     assert!(!clear_signals.contains("event_release("));
+    assert!(!clear_signals.contains("ev_sig"));
 }
 
 #[test]
 fn normal_process_gateways_shutdown_after_application_cleanup() {
     assert_order(
-        section(SERVER, "fn server_start", "fn server_loop"),
+        section(
+            SERVER,
+            "fn server_start",
+            "async unsafe fn server_role_main",
+        ),
+        &[
+            "run_role(|| server_role_main(",
+            "exit(0 as ::core::ffi::c_int)",
+        ],
+    );
+    assert_order(
+        section(SERVER, "async unsafe fn server_role_main", "fn server_loop"),
         &[
             "proc_loop(",
-            "job_kill_all()",
+            "job_kill_all(&mut driver.io_context())",
             "prompt_save_history()",
             "crate::runtime::backend::shutdown()",
-            "exit(0 as ::core::ffi::c_int)",
         ],
     );
     assert_order(

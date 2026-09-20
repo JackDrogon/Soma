@@ -760,7 +760,12 @@ pub static mut cmd_command_prompt_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_CLIENT_TFLAG,
     exec: Some(
-        cmd_command_prompt_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_command_prompt_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_command_prompt_args_parse(
@@ -773,6 +778,7 @@ unsafe extern "C" fn cmd_command_prompt_args_parse(
 unsafe extern "C" fn cmd_command_prompt_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);

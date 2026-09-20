@@ -1,4 +1,8 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{
+    server_client_check_nested, server_client_detach, server_client_open, server_client_set_flags,
+    server_client_set_key_table, server_client_set_session,
+};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::environ;
 pub use crate::terminal::screen::screen;
@@ -12,7 +16,8 @@ pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
+use crate::process::proc::proc_send;
+pub use crate::process::proc::{msgtype, tmuxpeer};
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
 
@@ -21,13 +26,6 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
 unsafe extern "C" {
-    unsafe fn proc_send(
-        _: *mut tmuxpeer,
-        _: msgtype,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
     static mut cfg_finished: ::core::ffi::c_int;
     unsafe fn cfg_show_causes(_: *mut session);
@@ -63,15 +61,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_flags(_: *mut cmdq_item) -> ::core::ffi::c_int;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     static mut clients: clients;
-    unsafe fn server_client_set_key_table(_: *mut client, _: *const ::core::ffi::c_char);
-    unsafe fn server_client_check_nested(_: *mut client) -> ::core::ffi::c_int;
-    unsafe fn server_client_open(
-        _: *mut client,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn server_client_set_session(_: *mut client, _: *mut session);
-    unsafe fn server_client_detach(_: *mut client, _: msgtype);
-    unsafe fn server_client_set_flags(_: *mut client, _: *const ::core::ffi::c_char);
     unsafe fn window_set_active_pane(
         _: *mut window,
         _: *mut window_pane,
@@ -86,53 +75,6 @@ pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short, uid_t, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct client_files {
@@ -703,7 +645,12 @@ pub static mut cmd_attach_session_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_STARTSERVER | CMD_READONLY,
     exec: Some(
-        cmd_attach_session_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_attach_session_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -880,6 +827,7 @@ pub unsafe extern "C" fn cmd_attach_session(
 unsafe extern "C" fn cmd_attach_session_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     return cmd_attach_session(

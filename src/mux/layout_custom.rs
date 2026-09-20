@@ -987,7 +987,7 @@ unsafe extern "C" fn layout_append_v2(
         layout_string_write(
             ls,
             b",\"I\":\"%%%u\"\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id,
+            (*wp).id.get(),
         );
     }
     layout_string_write(ls, b"}\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1010,7 +1010,7 @@ unsafe extern "C" fn layout_append_v1(
             (*lc).g.sy,
             (*lc).g.xoff,
             (*lc).g.yoff,
-            (*(*lc).wp).id,
+            (*(*lc).wp).id.get(),
         );
     } else {
         layout_string_write(
@@ -1241,7 +1241,7 @@ pub unsafe extern "C" fn layout_parse(
             xasprintf(
                 cause,
                 b"window @%u has no panes\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id,
+                (*w).id.get(),
             );
         } else {
             loop {

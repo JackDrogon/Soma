@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -28,7 +29,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_get_source(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn server_redraw_window(_: *mut window);
     unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
     unsafe fn redraw_invalidate_scene(_: *mut window);
@@ -635,7 +635,14 @@ pub static mut cmd_swap_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_swap_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_swap_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_swap_pane_next_tiled_pane(mut wp: *mut window_pane) -> *mut window_pane {
     while !wp.is_null() && layout_cell_is_tiled((*wp).layout_cell) == 0 {
@@ -652,6 +659,7 @@ unsafe extern "C" fn cmd_swap_pane_prev_tiled_pane(mut wp: *mut window_pane) -> 
 unsafe extern "C" fn cmd_swap_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut source: *mut cmd_find_state = cmdq_get_source(item);

@@ -21,6 +21,7 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 - 用户可见行为差异以 [DIFF.md](DIFF.md) 为准。
 - 当前 Rust 惯用化按[计划](plans/rust-idiom-migration.md)执行；阶段进度、验收结果和证据
   只查[主题记录](_ref/progress/rust-idiom-migration/README.md)，不在本文件复制。
+- Rust native 目标架构的详细设计见[提案](plans/tokio-native-architecture.md)；本文件只保留稳定约束。
 - Tokio 与 terminfo 的历史验收分别保留在 `_ref/progress/tokio-migration/` 和
   `_ref/progress/ncurses-removal/`，不因后续重构改写。
 
@@ -82,10 +83,18 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 
 - 首次 C2Rust 翻译的门槛只要求保行为；该阶段已经结束。当前按迁移计划把生成代码聚合为私有领域模块，
   依次收敛内部 self-FFI、重复类型、表示与所有权，不永久保留原始物理结构。
+- 稳定目标是 Rust native：领域之间走普通 Rust 调用和领域自有类型，内存与资源交给原生容器和 RAII，
+  不再用 malloc/realloc/free 手工管理；描述符等句柄用带所有权与借用语义的强类型（如 `OwnedFd`、
+  `BorrowedFd` 及对应的 typed API）表达，而不是裸 `RawFd`。应用自身的 `extern "C"`、`no_mangle`
+  和为对齐 C 布局而复制的结构壳都是过渡产物，不是最终架构；应用层的 C ABI 与内存布局不是需要长期
+  维持的兼容承诺。
+- 操作系统能力优先经 std、Tokio 或契约吻合的 typed Rust crate 访问。这些依赖内部怎么调用 syscall 或
+  libc 是它们的实现细节，不构成 Soma 的应用级 ABI 承诺，也不要求 Soma 去消除依赖链里的 libc。
 - 模块归组不等于完成 Rust 化。一个领域只有在表示私有、类型唯一、调用经过 Rust 路径、
   被替换实现和过渡桥已删除后，才能标记为已转换。
-- 不要求一次消除全部 `unsafe` 或全面 RAII。仍由 calloc/free 管理的对象不得嵌入需 Drop 的字段；
-  unsafe/FFI 必须随着领域迁移收敛到有明确不变量的边界。
+- 不要求一次消除全部 `unsafe`。仍由 calloc/free 管理的对象不得嵌入需 Drop 的字段；一个对象的分配、
+  使用与销毁必须作为同一个闭合范围一起迁移，不得长期混用两套管理方式。剩余的 unsafe 与外部边界
+  必须随着领域迁移收敛到有明确不变量的位置。
 - 根 `unused_must_use = "deny"` 保留；生成模块命名空间按已复现的 C 表达式
   丢弃值告警使用 `warn`，不会为消除这些告警改写原始生成模块。其他手写代码仍为 deny。
 - 写地道的 Rust，对 client、session、PTY、socket 和子进程有明确的所有权。

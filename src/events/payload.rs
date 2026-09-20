@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_unref;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, strcmp};
@@ -76,7 +77,6 @@ unsafe extern "C" {
         _: *mut cmd_find_state,
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
-    unsafe fn server_client_unref(_: *mut client);
     unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
@@ -1272,21 +1272,21 @@ unsafe extern "C" fn event_payload_add_item(
             evbuffer_add_printf(
                 evb,
                 b"$%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.session).id,
+                (*(*epi).c2rust_unnamed.session).id.get(),
             );
         }
         event_payload_type::EVENT_PAYLOAD_WINDOW => {
             evbuffer_add_printf(
                 evb,
                 b"@%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.window).id,
+                (*(*epi).c2rust_unnamed.window).id.get(),
             );
         }
         event_payload_type::EVENT_PAYLOAD_PANE => {
             evbuffer_add_printf(
                 evb,
                 b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.pane).id,
+                (*(*epi).c2rust_unnamed.pane).id.get(),
             );
         }
         event_payload_type::EVENT_PAYLOAD_POINTER => {

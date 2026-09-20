@@ -731,14 +731,12 @@ pub static mut cmd_new_window_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_WINDOW_INDEX,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_new_window_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_new_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_new_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut c: *mut client = cmdq_get_client(item);

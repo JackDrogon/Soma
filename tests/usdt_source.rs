@@ -62,25 +62,35 @@ fn child_trampolines_and_signal_handler_have_no_probes() {
 }
 
 #[test]
-fn server_runtime_probes_bracket_backend_and_signal_initialization() {
+fn server_runtime_probes_bracket_driver_signal_initialization() {
     let server_start = section(
         SERVER,
         "pub unsafe extern \"C\" fn server_start(",
-        "unsafe extern \"C\" fn server_loop(",
+        "async unsafe fn server_role_main(",
     );
     assert_order(
         server_start,
         &[
             "proc_fork_and_daemon(&raw mut fd)",
             "proc_clear_signals(client, 0",
+            "run_role(|| server_role_main(",
+        ],
+    );
+    let server_role = section(
+        SERVER,
+        "async unsafe fn server_role_main(",
+        "unsafe fn server_loop(",
+    );
+    assert_order(
+        server_role,
+        &[
             "crate::runtime::trace::probes::runtime__start!",
-            "crate::runtime::backend::start()",
+            "RoleDriver::start()",
             "proc_prepare_signals(",
-            "proc_activate_signals(server_proc as *mut crate::process::proc::tmuxproc)",
             "crate::runtime::bootstrap::restore_signals()",
             "crate::runtime::trace::probes::runtime__ready!",
             "server_create_socket(",
-            "server_add_accept(",
+            "listener.install(",
         ],
     );
 }

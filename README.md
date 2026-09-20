@@ -33,7 +33,14 @@ third_party/tmux-sources.tsv  逐文件来源与通知映射
 
 原生库仅保留该 C 基准仍使用的系统 libc/libm/libresolv。`build.rs` 只链接 `m`、`resolv`，不再添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
-Cargo 直接依赖为 `c2rust-bitfields`、`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`signal`），版本在 `Cargo.lock` 中锁定。`terminfokit =0.1.0` 关闭 default features，仅复用二进制解码和能力元数据，不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。
+Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`）、
+`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`signal`、`sync`、`macros`），
+版本在 `Cargo.lock` 中锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
+仅为 `ENOEXEC` shell fallback 可失败地预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
+公开重导出的 `libc::execve`，没有手写 `extern "C"` 声明或额外 exec 依赖。`terminfokit =0.1.0`
+关闭 default features，仅复用二进制解码和能力元数据，
+不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；
+唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。
 
 使用全局已安装的固定 nightly 工具链，直接在根目录构建：
 
@@ -92,7 +99,8 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 
 当前 libc-family 整合将 system libc、libm、libresolv 和 `src/compat` 提供的 BSD
 libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式导入或重导出；
-不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。`client`、`proc`、`cmd_parse`
+不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。唯一经审计的例外是 process child
+trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，不复制类型或声明。`client`、`proc`、`cmd_parse`
 中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或当时的 libevent/ncurses
 声明；这些原生声明此后已随各自迁移删除。`tests/libc_abi.rs` 使用 system `cc` 编译 C 头文件探针，
 对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；

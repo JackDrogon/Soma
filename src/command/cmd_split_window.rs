@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::{environ, environ_create, environ_free, environ_put};
@@ -10,7 +11,9 @@ pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
+use crate::mux::PaneId;
 pub use crate::mux::session::session;
+use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
@@ -113,7 +116,6 @@ unsafe extern "C" {
     );
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn server_redraw_session(_: *mut session);
     unsafe fn server_redraw_window(_: *mut window);
     unsafe fn server_redraw_window_borders(_: *mut window);
@@ -126,7 +128,6 @@ unsafe extern "C" {
     unsafe fn window_active_pane_is_over_zoom(_: *mut window) -> ::core::ffi::c_int;
     unsafe fn window_pop_zoom(_: *mut window) -> ::core::ffi::c_int;
     unsafe fn window_remove_pane(_: *mut window, _: *mut window_pane);
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_start_input(
         _: *mut window_pane,
@@ -880,10 +881,7 @@ pub static mut cmd_new_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_split_window_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_split_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_split_window_entry: cmd_entry = cmd_entry {
@@ -909,14 +907,12 @@ pub static mut cmd_split_window_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_split_window_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_split_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_split_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
@@ -1264,7 +1260,7 @@ unsafe extern "C" fn cmd_split_window_exec(
             }
             server_redraw_session(s);
             if args_has(args, 'M' as u_char) != 0 && is_floating != 0 {
-                (*tc).tty.mouse_last_pane = (*new_wp).id as ::core::ffi::c_int;
+                (*tc).tty.mouse_last_pane = (*new_wp).id.get() as ::core::ffi::c_int;
                 (*tc).tty.mouse_drag_update = Some(
                     cmd_split_window_mouse_resize
                         as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
@@ -1333,7 +1329,7 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *m
     if (*c).tty.mouse_last_pane == -1 as ::core::ffi::c_int {
         return;
     }
-    wp = window_pane_find_by_id((*c).tty.mouse_last_pane as u_int);
+    wp = window_pane_find_by_id(PaneId::new((*c).tty.mouse_last_pane as u_int));
     if wp.is_null() || window_pane_is_floating(wp) == 0 {
         (*c).tty.mouse_drag_update = None;
         return;

@@ -34,7 +34,12 @@ pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_kill_server_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_server_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -60,12 +65,18 @@ pub static mut cmd_start_server_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_STARTSERVER,
     exec: Some(
-        cmd_kill_server_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_kill_server_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_kill_server_exec(
     mut self_0: *mut cmd,
     _item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     if cmd_get_entry(self_0) == &raw const cmd_kill_server_entry {
         kill(getpid(), SIGTERM);

@@ -24,6 +24,17 @@ fn assert_order(source: &str, fragments: &[&str]) {
     }
 }
 
+fn assert_pane_import(source: &str) {
+    let mut members = section(source, "use crate::process::pane::{", "};")
+        .strip_prefix("use crate::process::pane::{")
+        .expect("missing pane import prefix")
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    members.sort_unstable();
+    assert_eq!(members, ["PaneSpawnData", "pane_child_exec"]);
+}
+
 #[test]
 fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
     let pane = section(
@@ -32,15 +43,15 @@ fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
         "unsafe extern \"C\" fn spawn_editor_free",
     );
 
-    assert!(SPAWN.contains("use crate::process::pane::{pane_child_exec, PaneSpawnData};"));
+    assert_pane_import(SPAWN);
     assert_order(
         pane,
         &[
             "sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset)",
             "if (*sc).flags & SPAWN_EMPTY != 0",
             "PreparedEnvironment::prepare(",
-            "PreparedArgv::prepare(",
             "PreparedShellArgv0::prepare(",
+            "PreparedArgv::prepare(",
             "getcwd(",
             "if chdir((*new_wp).cwd)",
             "else if !home.is_null() && chdir(home)",
@@ -70,12 +81,14 @@ fn pane_parent_prepares_exec_data_before_fork_without_changing_cwd_rules() {
         &[
             "PreparedEnvironment::prepare(",
             ".ok()",
-            "PreparedArgv::prepare(",
-            ".unwrap_or_else(ChildArgv::failed)",
             "PreparedShellArgv0::prepare(",
             "ChildCString::failed((*new_wp).shell)",
+            "PreparedArgv::prepare(",
+            ".unwrap_or_else(ChildArgv::failed)",
             ".variant(pwd).ok()",
             ".unwrap_or_else(ChildEnvp::failed)",
+            "PreparedExec::prepare_path_for(",
+            "PreparedExec::prepare(",
             "let pane_spawn_data = PaneSpawnData",
         ],
     );
@@ -169,9 +182,7 @@ fn pane_trampoline_is_pod_only_and_keeps_the_fixed_child_order() {
             "reset_dispositions()",
             "closefrom(",
             "restore_mask()",
-            "install()",
-            "execvp(",
-            "execl(",
+            "exec_in_child()",
             "_exit(1)",
         ],
     );

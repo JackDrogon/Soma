@@ -1,0 +1,1151 @@
+use std::alloc::AllocError;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::rc::Rc;
+
+use tokio::io::unix::AsyncFd;
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::ipc::owned::{AcceptedConnection, PeerCredentials};
+use crate::mux::model::ClientKey;
+use crate::mux::{PaneId, SessionId, WindowId};
+
+use super::fd::{FdClass, classify};
+use super::flow::{
+    CoreFlowState, DataFact, ExitObservation, FlowProtocolError, IoTaskExit, ResourceEpoch,
+    TaskResiduals, TransportProgress,
+};
+use super::identity::{IoEpoch, JobId, ResourceId};
+use super::slots::ResourceSlots;
+
+pub(crate) type TaskId = tokio::task::Id;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum ModelLink {
+    Role,
+    Client(ResourceId),
+    Session(SessionId),
+    Window(WindowId),
+    Pane(PaneId),
+    Job(JobId),
+    File(core::ffi::c_int),
+    Control(ClientKey),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum QuiesceIntent {
+    Suspend,
+    Close,
+    Handoff,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResourceFault {
+    OutstandingLease,
+    TaskFailed(TaskFailure),
+    ProtocolViolation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TaskFailure {
+    Cancelled,
+    Panicked,
+    JoinError,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResourceLifecycle {
+    Active,
+    Quiescing(QuiesceIntent),
+    Suspended,
+    Closed,
+    HandedOff,
+    Faulted(ResourceFault),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResourceBarrierState {
+    Pending,
+    Ready,
+    Faulted(ResourceFault),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResourceKind {
+    Stream,
+    Listener,
+    PollableFd,
+    ImmediateFd,
+}
+
+#[derive(Debug)]
+pub(crate) enum UnregisteredResource {
+    Accepted(AcceptedConnection),
+    Stream(UnixStream),
+    Listener(UnixListener),
+    Fd(OwnedFd),
+}
+
+#[derive(Debug)]
+pub(crate) enum ResourceRegistrationError {
+    Classification { error: io::Error, resource: OwnedFd },
+    RootStorageUnavailable,
+    StorageUnavailable(UnregisteredResource),
+}
+
+impl ResourceRegistrationError {
+    pub(crate) fn into_resource(self) -> Option<UnregisteredResource> {
+        match self {
+            Self::Classification { resource, .. } => Some(UnregisteredResource::Fd(resource)),
+            Self::RootStorageUnavailable => None,
+            Self::StorageUnavailable(resource) => Some(resource),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum ResourceOperationError {
+    MissingResource,
+    WrongResourceKind,
+    InvalidLifecycle(ResourceLifecycle),
+    ResourceBusy,
+    TaskBarrierPending,
+    EpochExhausted,
+    Registration(io::Error),
+    InvariantOutstandingLease,
+}
+
+pub(crate) enum HandoffEndpoint {
+    Stream(UnixStream),
+    Listener(UnixListener),
+    PollableFd(OwnedFd),
+    ImmediateFd(OwnedFd),
+}
+
+pub(crate) enum QuiesceOutcome {
+    Suspended,
+    Closed,
+    HandedOff(HandoffEndpoint),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IoTaskKind {
+    Transport,
+    ListenerAccept,
+    Pollable,
+    TtyActive,
+    TtyRestore,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TaskMetadata {
+    source: ResourceEpoch,
+    kind: IoTaskKind,
+}
+
+impl TaskMetadata {
+    pub(crate) const fn new(source: ResourceEpoch, kind: IoTaskKind) -> Self {
+        Self { source, kind }
+    }
+
+    pub(crate) const fn source(self) -> ResourceEpoch {
+        self.source
+    }
+
+    pub(crate) const fn kind(self) -> IoTaskKind {
+        self.kind
+    }
+}
+
+pub(crate) enum TrackTaskError {
+    DuplicateTask(TaskMetadata),
+    StorageUnavailable(TaskMetadata),
+    Resource(ResourceOperationError, TaskMetadata),
+}
+
+#[derive(Debug)]
+pub(crate) enum ObserveTaskError {
+    UnknownTask,
+    MismatchedExit {
+        expected: ResourceEpoch,
+        actual: ResourceEpoch,
+    },
+    ProtocolViolation {
+        source: ResourceEpoch,
+        error: FlowProtocolError,
+    },
+}
+
+pub(crate) enum ObservedTaskExit {
+    Current {
+        metadata: TaskMetadata,
+        terminal_ready: bool,
+    },
+    Stale(TaskMetadata),
+}
+
+pub(crate) struct DataObservation {
+    pub(crate) source: ResourceEpoch,
+    pub(crate) terminal_ready: bool,
+}
+
+pub(crate) struct IoResources {
+    entries: ResourceSlots<ResourceEntry>,
+    tasks: Vec<(TaskId, TaskMetadata)>,
+}
+
+impl Default for IoResources {
+    fn default() -> Self {
+        Self {
+            entries: ResourceSlots::default(),
+            tasks: Vec::new(),
+        }
+    }
+}
+
+impl IoResources {
+    pub(crate) fn try_register(
+        &mut self,
+        resource: UnregisteredResource,
+        model: ModelLink,
+    ) -> Result<ResourceId, ResourceRegistrationError> {
+        let entry = ResourceEntry::try_new(resource, model)?;
+        let resource = self.entries.try_reserve(entry).map_err(|entry| {
+            ResourceRegistrationError::StorageUnavailable(entry.into_resource())
+        })?;
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .expect("newly registered resource disappeared");
+        entry.flow = Some(CoreFlowState::new(entry.source(resource)));
+        Ok(resource)
+    }
+
+    pub(crate) fn source(
+        &self,
+        resource: ResourceId,
+    ) -> Result<ResourceEpoch, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(|entry| entry.source(resource))
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn model(&self, resource: ResourceId) -> Result<ModelLink, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(|entry| entry.model)
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn credentials(
+        &self,
+        resource: ResourceId,
+    ) -> Result<Option<PeerCredentials>, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(|entry| entry.credentials)
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn kind(
+        &self,
+        resource: ResourceId,
+    ) -> Result<ResourceKind, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(ResourceEntry::kind)
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn descriptor(
+        &self,
+        resource: ResourceId,
+    ) -> Result<BorrowedFd<'_>, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        match entry.root.as_ref() {
+            Some(ResourceRoot::Stream(stream)) => Ok(stream.as_fd()),
+            Some(ResourceRoot::Pollable(descriptor)) => Ok(descriptor.as_fd()),
+            Some(ResourceRoot::Immediate(descriptor)) => Ok(descriptor.as_fd()),
+            Some(ResourceRoot::Listener(_)) => Err(ResourceOperationError::WrongResourceKind),
+            None => Err(ResourceOperationError::MissingResource),
+        }
+    }
+
+    pub(crate) fn lifecycle(
+        &self,
+        resource: ResourceId,
+    ) -> Result<ResourceLifecycle, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(|entry| entry.lifecycle)
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn try_lease_transport(
+        &self,
+        resource: ResourceId,
+    ) -> Result<TransportTaskResource, ResourceOperationError> {
+        let entry = self.active_entry(resource)?;
+        let root = entry
+            .root
+            .as_ref()
+            .ok_or(ResourceOperationError::MissingResource)?;
+        let lease = match root {
+            ResourceRoot::Stream(stream) if Rc::strong_count(stream) == 1 => {
+                TransportLease::Stream(Rc::clone(stream))
+            }
+            ResourceRoot::Listener(listener) if Rc::strong_count(listener) == 1 => {
+                TransportLease::Listener(Rc::clone(listener))
+            }
+            ResourceRoot::Stream(_) | ResourceRoot::Listener(_) => {
+                return Err(ResourceOperationError::ResourceBusy);
+            }
+            ResourceRoot::Pollable(_) | ResourceRoot::Immediate(_) => {
+                return Err(ResourceOperationError::WrongResourceKind);
+            }
+        };
+        Ok(TransportTaskResource { lease })
+    }
+
+    pub(crate) fn try_lease_pollable(
+        &self,
+        resource: ResourceId,
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
+        let entry = self.active_entry(resource)?;
+        let root = entry
+            .root
+            .as_ref()
+            .ok_or(ResourceOperationError::MissingResource)?;
+        let ResourceRoot::Pollable(descriptor) = root else {
+            return Err(ResourceOperationError::WrongResourceKind);
+        };
+        if Rc::strong_count(descriptor) != 1 {
+            return Err(ResourceOperationError::ResourceBusy);
+        }
+        let registration = AsyncFd::new(FdLease(Rc::clone(descriptor)))
+            .map_err(ResourceOperationError::Registration)?;
+        Ok(PollableTaskResource { registration })
+    }
+
+    pub(crate) fn try_lease_tty_restore(
+        &self,
+        resource: ResourceId,
+    ) -> Result<TtyRestoreResource, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if !matches!(entry.lifecycle, ResourceLifecycle::Quiescing(_)) {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        }
+        let Some(ResourceRoot::Pollable(descriptor)) = entry.root.as_ref() else {
+            return Err(ResourceOperationError::WrongResourceKind);
+        };
+        if Rc::strong_count(descriptor) != 1 {
+            return Err(ResourceOperationError::ResourceBusy);
+        }
+        Ok(TtyRestoreResource {
+            lease: FdLease(Rc::clone(descriptor)),
+        })
+    }
+
+    pub(crate) fn transport_progress(
+        &self,
+        resource: ResourceId,
+    ) -> Result<Rc<TransportProgress>, ResourceOperationError> {
+        self.entries
+            .get(resource)
+            .map(|entry| Rc::clone(&entry.transport_progress))
+            .ok_or(ResourceOperationError::MissingResource)
+    }
+
+    pub(crate) fn has_task(&self, source: ResourceEpoch) -> bool {
+        self.tasks
+            .iter()
+            .any(|(_, metadata)| metadata.source == source)
+    }
+
+    pub(crate) fn barrier_state(
+        &self,
+        source: ResourceEpoch,
+    ) -> Result<ResourceBarrierState, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(source.resource())
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if entry.source(source.resource()) != source {
+            return Err(ResourceOperationError::MissingResource);
+        }
+        if let ResourceLifecycle::Faulted(fault) = entry.lifecycle {
+            return Ok(ResourceBarrierState::Faulted(fault));
+        }
+        if entry
+            .flow
+            .as_ref()
+            .is_some_and(CoreFlowState::terminal_ready)
+        {
+            return Ok(ResourceBarrierState::Ready);
+        }
+        Ok(ResourceBarrierState::Pending)
+    }
+
+    pub(crate) fn try_track_task(
+        &mut self,
+        task: TaskId,
+        metadata: TaskMetadata,
+    ) -> Result<(), TrackTaskError> {
+        self.try_reserve_task(metadata)?;
+        if self.tasks.iter().any(|(tracked, _)| *tracked == task) {
+            return Err(TrackTaskError::DuplicateTask(metadata));
+        }
+        self.tasks.push((task, metadata));
+        Ok(())
+    }
+
+    pub(crate) fn try_reserve_task(
+        &mut self,
+        metadata: TaskMetadata,
+    ) -> Result<(), TrackTaskError> {
+        let entry = self
+            .entries
+            .get(metadata.source.resource())
+            .ok_or_else(|| {
+                TrackTaskError::Resource(ResourceOperationError::MissingResource, metadata)
+            })?;
+        if entry.source(metadata.source.resource()) != metadata.source {
+            return Err(TrackTaskError::Resource(
+                ResourceOperationError::MissingResource,
+                metadata,
+            ));
+        }
+        if !entry.accepts_task(metadata.kind) {
+            return Err(TrackTaskError::Resource(
+                ResourceOperationError::InvalidLifecycle(entry.lifecycle),
+                metadata,
+            ));
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|(_, tracked)| tracked.source == metadata.source)
+        {
+            return Err(TrackTaskError::Resource(
+                ResourceOperationError::ResourceBusy,
+                metadata,
+            ));
+        }
+        self.tasks
+            .try_reserve(1)
+            .map_err(|_| TrackTaskError::StorageUnavailable(metadata))?;
+        Ok(())
+    }
+
+    pub(crate) fn track_reserved_task(&mut self, task: TaskId, metadata: TaskMetadata) {
+        assert!(
+            !self.tasks.iter().any(|(tracked, _)| *tracked == task),
+            "reserved task ID is already tracked"
+        );
+        self.tasks.push((task, metadata));
+    }
+
+    pub(crate) fn task_metadata(&self, task: TaskId) -> Option<TaskMetadata> {
+        self.tasks
+            .iter()
+            .find_map(|(tracked, metadata)| (*tracked == task).then_some(*metadata))
+    }
+
+    pub(crate) fn tracked_task_count(&self) -> usize {
+        self.tasks.len()
+    }
+
+    pub(crate) fn observe_task_exit(
+        &mut self,
+        task: TaskId,
+        exit: IoTaskExit,
+    ) -> Result<ObservedTaskExit, ObserveTaskError> {
+        let index = self
+            .tasks
+            .iter()
+            .position(|(tracked, _)| *tracked == task)
+            .ok_or(ObserveTaskError::UnknownTask)?;
+        let (_, metadata) = self.tasks.swap_remove(index);
+        let actual_source = exit.source();
+        if metadata.source != actual_source {
+            self.fault_source(metadata.source, ResourceFault::ProtocolViolation);
+            return Err(ObserveTaskError::MismatchedExit {
+                expected: metadata.source,
+                actual: actual_source,
+            });
+        }
+        let Some(entry) = self.entries.get_mut(metadata.source.resource()) else {
+            return Ok(ObservedTaskExit::Stale(metadata));
+        };
+        if entry.source(metadata.source.resource()) != metadata.source {
+            return Ok(ObservedTaskExit::Stale(metadata));
+        }
+        if metadata.kind == IoTaskKind::TtyRestore {
+            entry.residuals = exit.into_residuals();
+            return Ok(ObservedTaskExit::Current {
+                metadata,
+                terminal_ready: true,
+            });
+        }
+        let flow = entry
+            .flow
+            .as_mut()
+            .expect("registered resource has no flow state");
+        match flow.observe_exit(exit) {
+            Ok(ExitObservation::Current {
+                residuals,
+                terminal_ready,
+            }) => {
+                entry.residuals = residuals;
+                Ok(ObservedTaskExit::Current {
+                    metadata,
+                    terminal_ready,
+                })
+            }
+            Ok(ExitObservation::Stale) => Ok(ObservedTaskExit::Stale(metadata)),
+            Err(error) => {
+                entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::ProtocolViolation);
+                Err(ObserveTaskError::ProtocolViolation {
+                    source: metadata.source,
+                    error,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn observe_task_failure(
+        &mut self,
+        task: TaskId,
+        failure: TaskFailure,
+    ) -> Result<(TaskMetadata, bool), ObserveTaskError> {
+        let index = self
+            .tasks
+            .iter()
+            .position(|(tracked, _)| *tracked == task)
+            .ok_or(ObserveTaskError::UnknownTask)?;
+        let (_, metadata) = self.tasks.swap_remove(index);
+        if let Some(entry) = self.entries.get_mut(metadata.source.resource())
+            && entry.source(metadata.source.resource()) == metadata.source
+        {
+            entry.lifecycle = if metadata.kind == IoTaskKind::TtyActive {
+                ResourceLifecycle::Quiescing(QuiesceIntent::Close)
+            } else {
+                ResourceLifecycle::Faulted(ResourceFault::TaskFailed(failure))
+            };
+            return Ok((metadata, false));
+        }
+        Ok((metadata, true))
+    }
+
+    pub(crate) fn observe_data(
+        &mut self,
+        fact: DataFact,
+    ) -> Result<Option<DataObservation>, (ResourceEpoch, FlowProtocolError)> {
+        let source = fact.source();
+        let Some(entry) = self.entries.get_mut(source.resource()) else {
+            return Ok(None);
+        };
+        if entry.source(source.resource()) != source {
+            return Ok(None);
+        }
+        let flow = entry
+            .flow
+            .as_mut()
+            .expect("registered resource has no flow state");
+        match flow.consume(fact) {
+            Ok(terminal_ready) => Ok(Some(DataObservation {
+                source,
+                terminal_ready,
+            })),
+            Err(error) => {
+                entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::ProtocolViolation);
+                Err((source, error))
+            }
+        }
+    }
+
+    fn fault_source(&mut self, source: ResourceEpoch, fault: ResourceFault) {
+        if let Some(entry) = self.entries.get_mut(source.resource())
+            && entry.source(source.resource()) == source
+        {
+            entry.lifecycle = ResourceLifecycle::Faulted(fault);
+        }
+    }
+
+    pub(crate) fn take_task_residuals(
+        &mut self,
+        resource: ResourceId,
+    ) -> Result<TaskResiduals, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if entry
+            .flow
+            .as_ref()
+            .is_some_and(CoreFlowState::terminal_pending)
+        {
+            return Err(ResourceOperationError::TaskBarrierPending);
+        }
+        Ok(std::mem::take(&mut entry.residuals))
+    }
+
+    pub(crate) fn begin_quiesce(
+        &mut self,
+        resource: ResourceId,
+        intent: QuiesceIntent,
+    ) -> Result<(), ResourceOperationError> {
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if entry.lifecycle == ResourceLifecycle::Suspended && intent == QuiesceIntent::Close {
+            entry.lifecycle = ResourceLifecycle::Quiescing(intent);
+            return Ok(());
+        }
+        if entry.lifecycle != ResourceLifecycle::Active {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        }
+        entry.lifecycle = ResourceLifecycle::Quiescing(intent);
+        Ok(())
+    }
+
+    pub(crate) fn finish_quiesce(
+        &mut self,
+        resource: ResourceId,
+    ) -> Result<QuiesceOutcome, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        let source = entry.source(resource);
+        let ResourceLifecycle::Quiescing(intent) = entry.lifecycle else {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        };
+        if self
+            .tasks
+            .iter()
+            .any(|(_, metadata)| metadata.source == source)
+        {
+            return Err(ResourceOperationError::TaskBarrierPending);
+        }
+        if entry
+            .flow
+            .as_ref()
+            .is_some_and(CoreFlowState::terminal_pending)
+            || !entry.residuals.is_empty()
+        {
+            return Err(ResourceOperationError::TaskBarrierPending);
+        }
+
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .expect("resource checked above disappeared");
+        if !entry.root.as_ref().is_some_and(ResourceRoot::is_unique) {
+            entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::OutstandingLease);
+            return Err(ResourceOperationError::InvariantOutstandingLease);
+        }
+
+        match intent {
+            QuiesceIntent::Suspend => {
+                entry.lifecycle = ResourceLifecycle::Suspended;
+                Ok(QuiesceOutcome::Suspended)
+            }
+            QuiesceIntent::Close => {
+                drop(entry.root.take());
+                entry.lifecycle = ResourceLifecycle::Closed;
+                Ok(QuiesceOutcome::Closed)
+            }
+            QuiesceIntent::Handoff => {
+                let root = entry
+                    .root
+                    .take()
+                    .expect("active resource has no owned root");
+                match root.try_into_handoff() {
+                    Ok(endpoint) => {
+                        entry.lifecycle = ResourceLifecycle::HandedOff;
+                        Ok(QuiesceOutcome::HandedOff(endpoint))
+                    }
+                    Err(root) => {
+                        entry.root = Some(root);
+                        entry.lifecycle =
+                            ResourceLifecycle::Faulted(ResourceFault::OutstandingLease);
+                        Err(ResourceOperationError::InvariantOutstandingLease)
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn try_close_failed(
+        &mut self,
+        resource: ResourceId,
+    ) -> Result<(), ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        let source = entry.source(resource);
+        if !matches!(entry.lifecycle, ResourceLifecycle::Faulted(_)) {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        }
+        if self.has_task(source)
+            || entry
+                .flow
+                .as_ref()
+                .is_some_and(CoreFlowState::terminal_pending)
+            || !entry.residuals.is_empty()
+        {
+            return Err(ResourceOperationError::TaskBarrierPending);
+        }
+        if !entry.root.as_ref().is_some_and(ResourceRoot::is_unique) {
+            return Err(ResourceOperationError::InvariantOutstandingLease);
+        }
+
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .expect("failed resource checked above disappeared");
+        drop(entry.root.take());
+        entry.lifecycle = ResourceLifecycle::Closed;
+        Ok(())
+    }
+
+    pub(crate) fn resume(
+        &mut self,
+        resource: ResourceId,
+    ) -> Result<ResourceEpoch, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if entry.lifecycle != ResourceLifecycle::Suspended {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        }
+        entry.epoch = entry
+            .epoch
+            .checked_next()
+            .ok_or(ResourceOperationError::EpochExhausted)?;
+        entry.lifecycle = ResourceLifecycle::Active;
+        entry.flow = Some(CoreFlowState::new(entry.source(resource)));
+        Ok(entry.source(resource))
+    }
+
+    fn active_entry(&self, resource: ResourceId) -> Result<&ResourceEntry, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        if entry.lifecycle != ResourceLifecycle::Active {
+            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+        }
+        Ok(entry)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_epoch_for_test(
+        &mut self,
+        resource: ResourceId,
+    ) -> Result<ResourceEpoch, ResourceOperationError> {
+        let entry = self
+            .entries
+            .get_mut(resource)
+            .ok_or(ResourceOperationError::MissingResource)?;
+        entry.epoch = entry
+            .epoch
+            .checked_next()
+            .ok_or(ResourceOperationError::EpochExhausted)?;
+        let source = entry.source(resource);
+        entry.flow = Some(CoreFlowState::new(source));
+        Ok(source)
+    }
+}
+
+struct ResourceEntry {
+    root: Option<ResourceRoot>,
+    kind: ResourceKind,
+    credentials: Option<PeerCredentials>,
+    model: ModelLink,
+    lifecycle: ResourceLifecycle,
+    epoch: IoEpoch,
+    flow: Option<CoreFlowState>,
+    residuals: TaskResiduals,
+    transport_progress: Rc<TransportProgress>,
+}
+
+impl ResourceEntry {
+    fn try_new(
+        resource: UnregisteredResource,
+        model: ModelLink,
+    ) -> Result<Self, ResourceRegistrationError> {
+        let (root, kind, credentials) =
+            match resource {
+                UnregisteredResource::Accepted(connection) => {
+                    let (stream, credentials) = connection.into_parts();
+                    (
+                        ResourceRoot::Stream(Rc::try_new(stream).map_err(|AllocError| {
+                            ResourceRegistrationError::RootStorageUnavailable
+                        })?),
+                        ResourceKind::Stream,
+                        Some(credentials),
+                    )
+                }
+                UnregisteredResource::Stream(stream) => {
+                    (
+                        ResourceRoot::Stream(Rc::try_new(stream).map_err(|AllocError| {
+                            ResourceRegistrationError::RootStorageUnavailable
+                        })?),
+                        ResourceKind::Stream,
+                        None,
+                    )
+                }
+                UnregisteredResource::Listener(listener) => {
+                    (
+                        ResourceRoot::Listener(Rc::try_new(listener).map_err(|AllocError| {
+                            ResourceRegistrationError::RootStorageUnavailable
+                        })?),
+                        ResourceKind::Listener,
+                        None,
+                    )
+                }
+                UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_raw_fd()) {
+                    Ok(FdClass::Pollable) => (
+                        ResourceRoot::Pollable(Rc::try_new(descriptor).map_err(|AllocError| {
+                            ResourceRegistrationError::RootStorageUnavailable
+                        })?),
+                        ResourceKind::PollableFd,
+                        None,
+                    ),
+                    Ok(FdClass::Immediate(_)) => (
+                        ResourceRoot::Immediate(descriptor),
+                        ResourceKind::ImmediateFd,
+                        None,
+                    ),
+                    Err(error) => {
+                        return Err(ResourceRegistrationError::Classification {
+                            error,
+                            resource: descriptor,
+                        });
+                    }
+                },
+            };
+        Ok(Self {
+            root: Some(root),
+            kind,
+            credentials,
+            model,
+            lifecycle: ResourceLifecycle::Active,
+            epoch: IoEpoch::INITIAL,
+            flow: None,
+            residuals: TaskResiduals::default(),
+            transport_progress: Rc::new(TransportProgress::default()),
+        })
+    }
+
+    fn source(&self, resource: ResourceId) -> ResourceEpoch {
+        ResourceEpoch::new(resource, self.epoch)
+    }
+
+    fn kind(&self) -> ResourceKind {
+        self.kind
+    }
+
+    fn accepts_task(&self, kind: IoTaskKind) -> bool {
+        match (kind, self.lifecycle, self.root.as_ref()) {
+            (IoTaskKind::Transport, ResourceLifecycle::Active, Some(ResourceRoot::Stream(_)))
+            | (
+                IoTaskKind::ListenerAccept,
+                ResourceLifecycle::Active,
+                Some(ResourceRoot::Listener(_)),
+            )
+            | (IoTaskKind::Pollable, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
+            | (IoTaskKind::TtyActive, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
+            | (
+                IoTaskKind::TtyRestore,
+                ResourceLifecycle::Quiescing(_),
+                Some(ResourceRoot::Pollable(_)),
+            ) => true,
+            _ => false,
+        }
+    }
+
+    fn into_resource(self) -> UnregisteredResource {
+        match self.root.expect("unregistered entry has no root") {
+            ResourceRoot::Stream(stream) => {
+                let stream = Rc::try_unwrap(stream).expect("unregistered stream was leased");
+                match self.credentials {
+                    Some(credentials) => UnregisteredResource::Accepted(
+                        AcceptedConnection::from_parts(stream, credentials),
+                    ),
+                    None => UnregisteredResource::Stream(stream),
+                }
+            }
+            ResourceRoot::Listener(listener) => UnregisteredResource::Listener(
+                Rc::try_unwrap(listener).expect("unregistered listener was leased"),
+            ),
+            ResourceRoot::Pollable(descriptor) => UnregisteredResource::Fd(
+                Rc::try_unwrap(descriptor).expect("unregistered descriptor was leased"),
+            ),
+            ResourceRoot::Immediate(descriptor) => UnregisteredResource::Fd(descriptor),
+        }
+    }
+}
+
+enum ResourceRoot {
+    Stream(Rc<UnixStream>),
+    Listener(Rc<UnixListener>),
+    Pollable(Rc<OwnedFd>),
+    Immediate(OwnedFd),
+}
+
+impl ResourceRoot {
+    fn is_unique(&self) -> bool {
+        match self {
+            Self::Stream(root) => Rc::strong_count(root) == 1,
+            Self::Listener(root) => Rc::strong_count(root) == 1,
+            Self::Pollable(root) => Rc::strong_count(root) == 1,
+            Self::Immediate(_) => true,
+        }
+    }
+
+    fn try_into_handoff(self) -> Result<HandoffEndpoint, Self> {
+        match self {
+            Self::Stream(root) => Rc::try_unwrap(root)
+                .map(HandoffEndpoint::Stream)
+                .map_err(Self::Stream),
+            Self::Listener(root) => Rc::try_unwrap(root)
+                .map(HandoffEndpoint::Listener)
+                .map_err(Self::Listener),
+            Self::Pollable(root) => Rc::try_unwrap(root)
+                .map(HandoffEndpoint::PollableFd)
+                .map_err(Self::Pollable),
+            Self::Immediate(descriptor) => Ok(HandoffEndpoint::ImmediateFd(descriptor)),
+        }
+    }
+}
+
+enum TransportLease {
+    Stream(Rc<UnixStream>),
+    Listener(Rc<UnixListener>),
+}
+
+pub(crate) struct TransportTaskResource {
+    lease: TransportLease,
+}
+
+impl TransportTaskResource {
+    pub(crate) fn stream(&self) -> Option<&UnixStream> {
+        match &self.lease {
+            TransportLease::Stream(stream) => Some(stream),
+            TransportLease::Listener(_) => None,
+        }
+    }
+
+    pub(crate) fn listener(&self) -> Option<&UnixListener> {
+        match &self.lease {
+            TransportLease::Stream(_) => None,
+            TransportLease::Listener(listener) => Some(listener),
+        }
+    }
+}
+
+pub(crate) struct FdLease(Rc<OwnedFd>);
+
+impl AsRawFd for FdLease {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsFd for FdLease {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+pub(crate) struct PollableTaskResource {
+    pub(crate) registration: AsyncFd<FdLease>,
+}
+
+pub(crate) struct TtyRestoreResource {
+    lease: FdLease,
+}
+
+impl TtyRestoreResource {
+    pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
+        self.lease.as_fd()
+    }
+}
+
+impl PollableTaskResource {
+    pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
+        self.registration.get_ref().as_fd()
+    }
+}
+
+#[cfg(test)]
+#[path = "io_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod continuation_tests {
+    use std::future::pending;
+    use std::os::unix::net::UnixStream as StdUnixStream;
+
+    use tokio::net::UnixStream;
+    use tokio::task::{JoinSet, LocalSet};
+
+    use super::*;
+    use crate::runtime::build_current_thread;
+    use crate::runtime::flow::{
+        DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause, TryDataEntry,
+        data_entry,
+    };
+
+    fn tokio_stream(stream: StdUnixStream) -> UnixStream {
+        stream
+            .set_nonblocking(true)
+            .expect("failed to make test stream nonblocking");
+        UnixStream::from_std(stream).expect("failed to create Tokio test stream")
+    }
+
+    #[test]
+    fn failed_close_preserves_live_task_and_unique_root_barriers() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(
+                    UnregisteredResource::Stream(tokio_stream(stream)),
+                    ModelLink::Role,
+                )
+                .expect("failed to register failed-close stream");
+            let source = resources.source(resource).expect("resource disappeared");
+            let lease = resources
+                .try_lease_transport(resource)
+                .expect("failed to lease failed-close stream");
+
+            let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
+            resources
+                .try_reserve_task(metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve failed-close task"));
+            let mut tasks = JoinSet::new();
+            let handle = tasks.spawn_local(async { pending::<IoTaskExit>().await });
+            let task = handle.id();
+            resources.track_reserved_task(task, metadata);
+            resources.fault_source(source, ResourceFault::ProtocolViolation);
+
+            assert!(matches!(
+                resources.try_close_failed(resource),
+                Err(ResourceOperationError::TaskBarrierPending)
+            ));
+
+            handle.abort();
+            let error = match tasks
+                .join_next_with_id()
+                .await
+                .expect("failed-close task vanished")
+            {
+                Ok(_) => panic!("aborted failed-close task succeeded"),
+                Err(error) => error,
+            };
+            resources
+                .observe_task_failure(error.id(), TaskFailure::Cancelled)
+                .expect("failed-close task failure was not observed");
+            assert!(matches!(
+                resources.try_close_failed(resource),
+                Err(ResourceOperationError::InvariantOutstandingLease)
+            ));
+
+            drop(lease);
+            resources
+                .try_close_failed(resource)
+                .expect("unique failed resource did not close");
+            assert_eq!(
+                resources.lifecycle(resource).unwrap(),
+                ResourceLifecycle::Closed
+            );
+        }));
+    }
+
+    #[test]
+    fn failed_close_waits_for_terminal_fences() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(
+                    UnregisteredResource::Stream(tokio_stream(stream)),
+                    ModelLink::Role,
+                )
+                .expect("failed to register terminal-fence stream");
+            let source = resources.source(resource).expect("resource disappeared");
+            let (data, mut receiver) = data_entry();
+            let mut producer = ResourceFlowProducer::new(source, data);
+            producer
+                .try_read_ready(1, |storage| {
+                    storage[0] = b'x';
+                    DestructiveReadResult::Read(1)
+                })
+                .expect("failed to publish terminal-fence data");
+            let exit = IoTaskExit::new(
+                source,
+                producer.read_fence(TerminalCause::Drained),
+                producer.write_fence(TerminalCause::Drained),
+                TaskResiduals::default(),
+            );
+
+            let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
+            resources
+                .try_reserve_task(metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve terminal-fence task"));
+            let mut tasks = JoinSet::new();
+            let handle = tasks.spawn_local(async move { exit });
+            let task = handle.id();
+            resources.track_reserved_task(task, metadata);
+            let (joined, exit) = tasks
+                .join_next_with_id()
+                .await
+                .expect("terminal-fence task vanished")
+                .unwrap_or_else(|_| panic!("terminal-fence task failed"));
+            let ObservedTaskExit::Current { terminal_ready, .. } = resources
+                .observe_task_exit(joined, exit)
+                .expect("terminal-fence exit was not observed")
+            else {
+                panic!("terminal-fence exit became stale");
+            };
+            assert!(!terminal_ready);
+            resources.fault_source(source, ResourceFault::ProtocolViolation);
+            assert!(matches!(
+                resources.try_close_failed(resource),
+                Err(ResourceOperationError::TaskBarrierPending)
+            ));
+
+            let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
+                panic!("terminal-fence data disappeared");
+            };
+            assert!(
+                resources
+                    .observe_data(fact)
+                    .expect("terminal-fence data was rejected")
+                    .is_some_and(|observation| observation.terminal_ready)
+            );
+            resources
+                .try_close_failed(resource)
+                .expect("failed resource did not close after terminal fence");
+        }));
+    }
+}

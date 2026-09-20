@@ -81,7 +81,8 @@ int
 main(int argc, char **argv)
 {
 	static const char *environment[] = {
-		"PATH", "PWD", "SHELL", "RAW_ENV", "VISIBLE", "HIDDEN", "UNSET_ME"
+		"PATH", "PWD", "SHELL", "RAW_ENV", "VISIBLE", "HIDDEN", "UNSET_ME",
+		"EXEC_SOURCE"
 	};
 	const char *output = getenv("PROBE_OUTPUT");
 	char temporary[PATH_MAX], cwd[PATH_MAX];

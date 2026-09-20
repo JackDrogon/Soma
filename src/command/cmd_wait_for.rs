@@ -729,7 +729,14 @@ pub static mut cmd_wait_for_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_wait_for_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_wait_for_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 static mut wait_event_items: C2Rust_Unnamed_40 = C2Rust_Unnamed_40 {
     tqh_first: ::core::ptr::null_mut::<wait_event_item>(),
@@ -824,19 +831,20 @@ unsafe extern "C" fn cmd_wait_for_client_name(
 unsafe extern "C" fn cmd_wait_for_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut name: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     let mut wc: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
     if args_has(args, 'E' as u_char) != 0 {
-        return cmd_wait_for_event(item, name, args);
+        return cmd_wait_for_event(item, name, args, io);
     }
     wc = (*(&raw mut WAIT_CHANNELS))
         .get(&WaitName(name))
         .copied()
         .unwrap_or(::core::ptr::null_mut::<wait_channel>());
     if args_has(args, 'l' as u_char) != 0 {
-        return cmd_wait_for_list(item, wc);
+        return cmd_wait_for_list(item, wc, io);
     }
     if args_has(args, 'w' as u_char) != 0 {
         return cmd_wait_for_wake(item, name, args, wc);
@@ -922,6 +930,7 @@ unsafe extern "C" fn cmd_wait_for_event(
     mut item: *mut cmdq_item,
     mut name: *const ::core::ffi::c_char,
     mut args: *mut args,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut wei: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
     let mut filter: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
@@ -934,7 +943,7 @@ unsafe extern "C" fn cmd_wait_for_event(
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if args_has(args, 'l' as u_char) != 0 {
-        return cmd_wait_for_event_list(item, name);
+        return cmd_wait_for_event_list(item, name, io);
     }
     if args_has(args, 'w' as u_char) != 0 {
         return cmd_wait_for_event_wake(item, name, args);
@@ -976,6 +985,7 @@ unsafe extern "C" fn cmd_wait_for_event(
 unsafe extern "C" fn cmd_wait_for_event_list(
     mut item: *mut cmdq_item,
     mut name: *const ::core::ffi::c_char,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut wei: *mut wait_event_item = ::core::ptr::null_mut::<wait_event_item>();
     wei = wait_event_items.tqh_first;
@@ -1029,6 +1039,7 @@ unsafe extern "C" fn cmd_wait_for_event_wake(
 unsafe extern "C" fn cmd_wait_for_list(
     mut item: *mut cmdq_item,
     mut wc: *mut wait_channel,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut wi: *mut wait_item = ::core::ptr::null_mut::<wait_item>();
     if wc.is_null() {

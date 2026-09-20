@@ -360,5 +360,8 @@ fn application_layouts_do_not_redeclare_runtime_handles() {
         }
     }
 
-    assert!(proc_imports_runtime_event);
+    assert!(
+        !proc_imports_runtime_event,
+        "native peer owner must not retain the legacy event handle"
+    );
 }

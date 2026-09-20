@@ -19,13 +19,9 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
+use crate::mux::window::{window_pane_write, window_pane_write_raw};
+
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn paste_buffer_data(_: *mut paste_buffer, _: *mut size_t)
     -> *const ::core::ffi::c_char;
     unsafe fn paste_get_top(_: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer;
@@ -676,7 +672,12 @@ pub static mut cmd_paste_buffer_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_paste_buffer_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_paste_buffer_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_paste_buffer_paste(
@@ -687,12 +688,13 @@ unsafe extern "C" fn cmd_paste_buffer_paste(
     let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut n: size_t = 0;
     n = utf8_stravisx(&raw mut cp, buf, len, VIS_SAFE | VIS_NOSLASH);
-    bufferevent_write((*wp).event, cp as *const ::core::ffi::c_void, n);
+    window_pane_write_raw(wp, cp as *const ::core::ffi::c_void, n);
     free(cp as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn cmd_paste_buffer_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -742,11 +744,7 @@ unsafe extern "C" fn cmd_paste_buffer_exec(
         }
         seplen = strlen(sepstr);
         if bracket != 0 && (*(*wp).screen).mode & MODE_BRACKETPASTE != 0 {
-            bufferevent_write(
-                (*wp).event,
-                b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                6 as size_t,
-            );
+            window_pane_write(wp, b"\x1B[200~");
         }
         bufdata = paste_buffer_data(pb, &raw mut bufsize);
         bufend = bufdata.offset(bufsize as isize);
@@ -761,27 +759,23 @@ unsafe extern "C" fn cmd_paste_buffer_exec(
             }
             len = line.offset_from(bufdata) as size_t;
             if args_has(args, 'S' as u_char) != 0 {
-                bufferevent_write((*wp).event, bufdata as *const ::core::ffi::c_void, len);
+                window_pane_write_raw(wp, bufdata as *const ::core::ffi::c_void, len);
             } else {
                 cmd_paste_buffer_paste(wp, bufdata, len);
             }
-            bufferevent_write((*wp).event, sepstr as *const ::core::ffi::c_void, seplen);
+            window_pane_write_raw(wp, sepstr as *const ::core::ffi::c_void, seplen);
             bufdata = line.offset(1 as ::core::ffi::c_int as isize);
         }
         if bufdata != bufend {
             len = bufend.offset_from(bufdata) as size_t;
             if args_has(args, 'S' as u_char) != 0 {
-                bufferevent_write((*wp).event, bufdata as *const ::core::ffi::c_void, len);
+                window_pane_write_raw(wp, bufdata as *const ::core::ffi::c_void, len);
             } else {
                 cmd_paste_buffer_paste(wp, bufdata, len);
             }
         }
         if bracket != 0 && (*(*wp).screen).mode & MODE_BRACKETPASTE != 0 {
-            bufferevent_write(
-                (*wp).event,
-                b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                6 as size_t,
-            );
+            window_pane_write(wp, b"\x1B[201~");
         }
     }
     if !pb.is_null() && args_has(args, 'd' as u_char) != 0 {

@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_ensure_ranges;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -16,7 +17,6 @@ pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn server_client_ensure_ranges(_: *mut visible_ranges, _: u_int);
     unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_scrollbar_reserve(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_get_pane_lines(_: *mut window_pane) -> pane_lines;

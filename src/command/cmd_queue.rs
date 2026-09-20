@@ -1,4 +1,6 @@
+use crate::app::file::file_error;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_print, server_client_unref};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, getpwuid, getuid, memcpy, time, toupper};
 pub use crate::terminal::screen::screen;
@@ -122,10 +124,7 @@ unsafe extern "C" {
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn file_error(_: *mut client, _: *const ::core::ffi::c_char, ...);
     unsafe fn server_add_message(_: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_print(_: *mut client, _: ::core::ffi::c_int, _: *mut evbuffer);
     unsafe fn status_message_set(
         _: *mut client,
         _: ::core::ffi::c_int,
@@ -151,7 +150,7 @@ unsafe extern "C" {
 pub use crate::platform::libc_bindings::{
     passwd, size_t, time_t, timeval, u_char, u_int, u_short, uid_t, uint64_t,
 };
-pub use crate::runtime::{bufferevent, evbuffer, event};
+pub use crate::runtime::{evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -199,47 +198,6 @@ impl msgtype {
     pub const MSG_READ_CANCEL: Self = Self(307);
     pub const MSG_WRITE_DONE: Self = Self(308);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
 pub type overlay_resize_cb =
     Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_free_cb =
@@ -551,6 +509,7 @@ pub struct cmdq_item {
     pub next: *mut cmdq_item,
     pub client: *mut client,
     pub target_client: *mut client,
+    pub completion_client: *mut client,
     pub r#type: cmdq_type,
     pub group: u_int,
     pub number: u_int,
@@ -571,8 +530,13 @@ pub struct C2Rust_Unnamed_29 {
     pub tqe_next: *mut cmdq_item,
     pub tqe_prev: *mut *mut cmdq_item,
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
+pub type cmdq_cb = Option<
+    unsafe extern "C" fn(
+        *mut cmdq_item,
+        *mut ::core::ffi::c_void,
+        &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval,
+>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_list {
@@ -2884,6 +2848,7 @@ pub const CLIENT_UTF8: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const CMDQ_FIRED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMDQ_WAITING: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
+const CMDQ_COMPLETION_PENDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 unsafe extern "C" fn cmdq_name(mut c: *mut client) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 256] = [0; 256];
     if c.is_null() {
@@ -3265,7 +3230,41 @@ pub unsafe extern "C" fn cmdq_insert_hook(
 pub unsafe extern "C" fn cmdq_continue(mut item: *mut cmdq_item) {
     (*item).flags &= !CMDQ_WAITING;
 }
+/// Defers command completion effects until [`cmdq_complete_pending`] is called.
+///
+/// The queue continues to own `item`. A caller that receives `true` must return
+/// `CMD_RETURN_WAIT` and complete every success, failure, and cancellation path
+/// exactly once before discarding its borrowed item pointer.
+///
+/// # Safety
+/// `item` must be the live command item currently executing in `cmdq_next`.
+pub(crate) unsafe fn cmdq_defer_completion(item: *mut cmdq_item) -> bool {
+    if (*item).r#type != cmdq_type::CMDQ_COMMAND
+        || (*item).queue.is_null()
+        || (*(*item).queue).item != item
+        || (*item).flags & (CMDQ_FIRED | CMDQ_COMPLETION_PENDING) != 0
+    {
+        return false;
+    }
+
+    let completion_client = (*item).client;
+    if !completion_client.is_null() {
+        (*completion_client).references += 1;
+    }
+    (*item).completion_client = completion_client;
+    (*item).flags |= CMDQ_COMPLETION_PENDING;
+    true
+}
+unsafe fn cmdq_release_completion_client(item: *mut cmdq_item) {
+    let completion_client = (*item).completion_client;
+    if completion_client.is_null() {
+        return;
+    }
+    (*item).completion_client = ::core::ptr::null_mut::<client>();
+    server_client_unref(completion_client);
+}
 unsafe extern "C" fn cmdq_remove(mut item: *mut cmdq_item) {
+    cmdq_release_completion_client(item);
     if !(*item).client.is_null() {
         server_client_unref((*item).client);
     }
@@ -3300,6 +3299,7 @@ unsafe extern "C" fn cmdq_remove_group(mut item: *mut cmdq_item) {
 unsafe extern "C" fn cmdq_empty_command(
     _item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     return cmd_retval::CMD_RETURN_NORMAL;
 }
@@ -3320,7 +3320,11 @@ pub unsafe extern "C" fn cmdq_get_command(
             b"cmdq_empty_command\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 cmdq_empty_command
-                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                    as unsafe extern "C" fn(
+                        *mut cmdq_item,
+                        *mut ::core::ffi::c_void,
+                        &mut crate::app::driver::IoContext<'_>,
+                    ) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         );
@@ -3435,16 +3439,16 @@ unsafe extern "C" fn cmdq_add_message(mut item: *mut cmdq_item) {
     }
     free(tmp as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn cmdq_fire_command(mut item: *mut cmdq_item) -> cmd_retval {
-    let mut name: *const ::core::ffi::c_char = cmdq_name((*item).client);
-    let mut state: *mut cmdq_state = (*item).state;
-    let mut cmd: *mut cmd = (*item).cmd;
-    let mut args: *mut args = cmd_get_args(cmd);
-    let mut entry: *const cmd_entry = cmd_get_entry(cmd);
-    let mut tc: *mut client = ::core::ptr::null_mut::<client>();
-    let mut saved: *mut client = (*item).client;
-    let mut retval: cmd_retval = cmd_retval::CMD_RETURN_NORMAL;
-    let mut fsp: *mut cmd_find_state = ::core::ptr::null_mut::<cmd_find_state>();
+unsafe fn cmdq_finish_command(
+    item: *mut cmdq_item,
+    retval: cmd_retval,
+    completion_client: *mut client,
+    use_stored_find_state: bool,
+) {
+    let state = (*item).state;
+    let entry = cmd_get_entry((*item).cmd);
+    let flags = ((*state).flags & CMDQ_STATE_CONTROL != 0) as ::core::ffi::c_int;
+    let mut fsp = ::core::ptr::null_mut::<cmd_find_state>();
     let mut fs: cmd_find_state = cmd_find_state {
         flags: 0,
         current: ::core::ptr::null_mut::<cmd_find_state>(),
@@ -3454,6 +3458,74 @@ unsafe extern "C" fn cmdq_fire_command(mut item: *mut cmdq_item) -> cmd_retval {
         wp: ::core::ptr::null_mut::<window_pane>(),
         idx: 0,
     };
+
+    if retval.0 == cmd_retval::CMD_RETURN_ERROR.0 {
+        if use_stored_find_state && cmd_find_valid_state(&raw mut (*item).target) != 0 {
+            fsp = &raw mut (*item).target;
+        } else if use_stored_find_state && cmd_find_valid_state(&raw mut (*state).current) != 0 {
+            fsp = &raw mut (*state).current;
+        } else if ((*item).client.is_null() || !(*(*item).client).session.is_null())
+            && cmd_find_from_client(&raw mut fs, (*item).client, 0 as ::core::ffi::c_int)
+                == 0 as ::core::ffi::c_int
+        {
+            fsp = &raw mut fs;
+        }
+        cmdq_insert_hook(
+            if !fsp.is_null() {
+                (*fsp).s
+            } else {
+                ::core::ptr::null_mut::<session>()
+            },
+            item,
+            fsp,
+            b"command-error\0".as_ptr() as *const ::core::ffi::c_char,
+        );
+        cmdq_guard(
+            item,
+            b"error\0".as_ptr() as *const ::core::ffi::c_char,
+            flags,
+        );
+        return;
+    }
+
+    if (*entry).flags & CMD_AFTERHOOK != 0 {
+        let saved = (*item).client;
+        (*item).client = completion_client;
+        if use_stored_find_state && cmd_find_valid_state(&raw mut (*item).target) != 0 {
+            fsp = &raw mut (*item).target;
+        } else if use_stored_find_state && cmd_find_valid_state(&raw mut (*state).current) != 0 {
+            fsp = &raw mut (*state).current;
+        } else if (completion_client.is_null() || !(*completion_client).session.is_null())
+            && cmd_find_from_client(&raw mut fs, completion_client, 0 as ::core::ffi::c_int)
+                == 0 as ::core::ffi::c_int
+        {
+            fsp = &raw mut fs;
+        }
+        if !fsp.is_null() {
+            cmdq_insert_hook(
+                (*fsp).s,
+                item,
+                fsp,
+                b"after-%s\0".as_ptr() as *const ::core::ffi::c_char,
+                (*entry).name,
+            );
+        }
+        (*item).client = saved;
+    }
+    cmdq_guard(item, b"end\0".as_ptr() as *const ::core::ffi::c_char, flags);
+}
+unsafe fn cmdq_fire_command(
+    mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
+) -> cmd_retval {
+    let mut name: *const ::core::ffi::c_char = cmdq_name((*item).client);
+    let mut state: *mut cmdq_state = (*item).state;
+    let mut cmd: *mut cmd = (*item).cmd;
+    let mut args: *mut args = cmd_get_args(cmd);
+    let mut entry: *const cmd_entry = cmd_get_entry(cmd);
+    let mut tc: *mut client = ::core::ptr::null_mut::<client>();
+    let mut saved: *mut client = (*item).client;
+    let mut retval: cmd_retval = cmd_retval::CMD_RETURN_NORMAL;
     let mut flags: ::core::ffi::c_int = 0;
     let mut quiet: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -3512,66 +3584,67 @@ unsafe extern "C" fn cmdq_fire_command(mut item: *mut cmdq_item) -> cmd_retval {
         if retval.0 != cmd_retval::CMD_RETURN_ERROR.0 {
             retval = cmdq_find_flag(item, &raw mut (*item).target, &raw const (*entry).target);
             if retval.0 != cmd_retval::CMD_RETURN_ERROR.0 {
-                retval = (*entry).exec.expect("non-null function pointer")(cmd, item);
-                if retval.0 != cmd_retval::CMD_RETURN_ERROR.0 {
-                    if (*entry).flags & CMD_AFTERHOOK != 0 {
-                        if cmd_find_valid_state(&raw mut (*item).target) != 0 {
-                            fsp = &raw mut (*item).target;
-                        } else if cmd_find_valid_state(&raw mut (*(*item).state).current) != 0 {
-                            fsp = &raw mut (*(*item).state).current;
-                        } else if cmd_find_from_client(
-                            &raw mut fs,
-                            (*item).client,
-                            0 as ::core::ffi::c_int,
-                        ) == 0 as ::core::ffi::c_int
-                        {
-                            fsp = &raw mut fs;
-                        } else {
-                            break '_out;
-                        }
-                        cmdq_insert_hook(
-                            (*fsp).s,
-                            item,
-                            fsp,
-                            b"after-%s\0".as_ptr() as *const ::core::ffi::c_char,
-                            (*entry).name,
-                        );
-                    }
-                }
+                retval = (*entry).exec.expect("non-null function pointer")(cmd, item, io);
             }
         }
     }
+    let completion_client = (*item).client;
     (*item).client = saved;
-    if retval.0 == cmd_retval::CMD_RETURN_ERROR.0 {
-        fsp = ::core::ptr::null_mut::<cmd_find_state>();
-        if cmd_find_valid_state(&raw mut (*item).target) != 0 {
-            fsp = &raw mut (*item).target;
-        } else if cmd_find_valid_state(&raw mut (*(*item).state).current) != 0 {
-            fsp = &raw mut (*(*item).state).current;
-        } else if cmd_find_from_client(&raw mut fs, (*item).client, 0 as ::core::ffi::c_int)
-            == 0 as ::core::ffi::c_int
-        {
-            fsp = &raw mut fs;
-        }
-        cmdq_insert_hook(
-            if !fsp.is_null() {
-                (*fsp).s
-            } else {
-                ::core::ptr::null_mut::<session>()
-            },
-            item,
-            fsp,
-            b"command-error\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        cmdq_guard(
-            item,
-            b"error\0".as_ptr() as *const ::core::ffi::c_char,
-            flags,
-        );
-    } else {
-        cmdq_guard(item, b"end\0".as_ptr() as *const ::core::ffi::c_char, flags);
+    if retval.0 == cmd_retval::CMD_RETURN_WAIT.0 && (*item).flags & CMDQ_COMPLETION_PENDING != 0 {
+        return retval;
+    }
+
+    cmdq_finish_command(item, retval, completion_client, true);
+    if (*item).flags & CMDQ_COMPLETION_PENDING != 0 {
+        (*item).flags &= !CMDQ_COMPLETION_PENDING;
+        cmdq_release_completion_client(item);
     }
     return retval;
+}
+/// Applies deferred command effects and makes the queue item runnable again.
+///
+/// This may be called from an I/O dispatch turn outside `cmdq_next`. It does
+/// the normal queue drain itself, so `item` is no longer valid after a `true`
+/// return. This also releases an item owned by a client that was lost while the
+/// lifecycle operation was pending.
+///
+/// # Safety
+/// `item` must still be the queue-owned waiting item previously accepted by
+/// `cmdq_defer_completion`, and `io` must belong to the current role driver.
+pub(crate) unsafe fn cmdq_complete_pending(
+    item: *mut cmdq_item,
+    retval: cmd_retval,
+    io: &mut crate::app::driver::IoContext<'_>,
+) -> bool {
+    if (*item).r#type != cmdq_type::CMDQ_COMMAND
+        || retval.0 == cmd_retval::CMD_RETURN_WAIT.0
+        || (*item).flags & (CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING)
+            != (CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING)
+    {
+        return false;
+    }
+
+    let queue_client = (*item).client;
+    if !queue_client.is_null() {
+        (*queue_client).references += 1;
+    }
+    let completion_client = (*item).completion_client;
+    (*item).flags &= !CMDQ_COMPLETION_PENDING;
+    // The source, target and inherited current state are borrowed model pointers.
+    // A deferred lifecycle operation may have freed them, so resolve only from
+    // the retained client instead of probing the stored pointers.
+    cmdq_finish_command(item, retval, completion_client, false);
+    if retval.0 == cmd_retval::CMD_RETURN_ERROR.0 {
+        cmdq_remove_group(item);
+    }
+    cmdq_release_completion_client(item);
+    cmdq_continue(item);
+    cmdq_next(queue_client, io);
+    io.request_core_turn();
+    if !queue_client.is_null() {
+        server_client_unref(queue_client);
+    }
+    true
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmdq_get_callback1(
@@ -3601,6 +3674,7 @@ pub unsafe extern "C" fn cmdq_get_callback1(
 unsafe extern "C" fn cmdq_error_callback(
     mut item: *mut cmdq_item,
     mut data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut error: *mut ::core::ffi::c_char = data as *mut ::core::ffi::c_char;
     cmdq_error(item, b"%s\0".as_ptr() as *const ::core::ffi::c_char, error);
@@ -3613,16 +3687,23 @@ pub unsafe extern "C" fn cmdq_get_error(mut error: *const ::core::ffi::c_char) -
         b"cmdq_error_callback\0".as_ptr() as *const ::core::ffi::c_char,
         Some(
             cmdq_error_callback
-                as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                as unsafe extern "C" fn(
+                    *mut cmdq_item,
+                    *mut ::core::ffi::c_void,
+                    &mut crate::app::driver::IoContext<'_>,
+                ) -> cmd_retval,
         ),
         xstrdup(error) as *mut ::core::ffi::c_void,
     );
 }
-unsafe extern "C" fn cmdq_fire_callback(mut item: *mut cmdq_item) -> cmd_retval {
-    return (*item).cb.expect("non-null function pointer")(item, (*item).data);
+unsafe fn cmdq_fire_callback(
+    mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
+) -> cmd_retval {
+    return (*item).cb.expect("non-null function pointer")(item, (*item).data, io);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmdq_next(mut c: *mut client) -> u_int {
+pub unsafe fn cmdq_next(mut c: *mut client, io: &mut crate::app::driver::IoContext<'_>) -> u_int {
     let mut queue: *mut cmdq_list = cmdq_get(c);
     let mut name: *const ::core::ffi::c_char = cmdq_name(c);
     let mut item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
@@ -3674,13 +3755,15 @@ pub unsafe extern "C" fn cmdq_next(mut c: *mut client) -> u_int {
                 (*item).number = number;
                 match (*item).r#type {
                     cmdq_type::CMDQ_COMMAND => {
-                        retval = cmdq_fire_command(item);
-                        if retval.0 == cmd_retval::CMD_RETURN_ERROR.0 {
+                        retval = cmdq_fire_command(item, io);
+                        if retval.0 == cmd_retval::CMD_RETURN_ERROR.0
+                            && (*item).flags & CMDQ_COMPLETION_PENDING == 0
+                        {
                             cmdq_remove_group(item);
                         }
                     }
                     cmdq_type::CMDQ_CALLBACK => {
-                        retval = cmdq_fire_callback(item);
+                        retval = cmdq_fire_callback(item, io);
                     }
                     _ => {
                         retval = cmd_retval::CMD_RETURN_ERROR;
@@ -3829,4 +3912,288 @@ pub unsafe extern "C" fn cmdq_error(
         );
     }
     free(msg as *mut ::core::ffi::c_void);
+}
+
+#[cfg(test)]
+mod completion_behavior_tests {
+    use std::mem::MaybeUninit;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::app::driver::{RoleDriver, run_role};
+    use crate::command::arguments::args_parse;
+
+    static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static SURVIVOR_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static WAIT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
+    const DEFERRED_COMPLETION_CHILD_TEST: &str = "command::cmd_queue::completion_behavior_tests::deferred_completion_queue_transitions_child";
+
+    fn run_isolated_child(environment: &str, test: &str) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let executable = std::env::current_exe().expect("missing unit-test executable");
+        let status = Command::new("/usr/bin/timeout")
+            .args([
+                "--signal=TERM",
+                "--kill-after=2s",
+                "10s",
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--clearenv",
+                "--setenv",
+                "PATH",
+                "/bin:/usr/bin",
+                "--setenv",
+                environment,
+                "1",
+                "--chdir",
+            ])
+            .arg(root)
+            .arg(executable)
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .status()
+            .expect("failed to launch isolated cmdq child");
+        assert!(status.success(), "isolated cmdq child failed: {status}");
+    }
+
+    const NO_TARGET: cmd_entry_flag = cmd_entry_flag {
+        flag: 0,
+        r#type: cmd_find_type::CMD_FIND_PANE,
+        flags: 0,
+    };
+
+    static mut DEFER_ENTRY: cmd_entry = cmd_entry {
+        name: b"test-deferred\0".as_ptr().cast(),
+        alias: core::ptr::null(),
+        args: args_parse {
+            template: b"\0".as_ptr().cast(),
+            lower: 0,
+            upper: 0,
+            cb: None,
+        },
+        usage: b"\0".as_ptr().cast(),
+        source: NO_TARGET,
+        target: NO_TARGET,
+        flags: 0,
+        exec: Some(defer_command),
+    };
+
+    unsafe extern "C" fn defer_command(
+        _cmd: *mut cmd,
+        item: *mut cmdq_item,
+        _io: &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval {
+        assert!(cmdq_defer_completion(item));
+        cmd_retval::CMD_RETURN_WAIT
+    }
+
+    unsafe extern "C" fn count_followup(
+        _item: *mut cmdq_item,
+        _data: *mut core::ffi::c_void,
+        _io: &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval {
+        FOLLOWUP_COUNT.fetch_add(1, Ordering::SeqCst);
+        cmd_retval::CMD_RETURN_NORMAL
+    }
+
+    unsafe extern "C" fn count_pruned(
+        _item: *mut cmdq_item,
+        _data: *mut core::ffi::c_void,
+        _io: &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval {
+        PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
+        cmd_retval::CMD_RETURN_NORMAL
+    }
+
+    unsafe extern "C" fn count_survivor(
+        _item: *mut cmdq_item,
+        _data: *mut core::ffi::c_void,
+        _io: &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval {
+        SURVIVOR_COUNT.fetch_add(1, Ordering::SeqCst);
+        cmd_retval::CMD_RETURN_NORMAL
+    }
+
+    unsafe extern "C" fn wait_once(
+        _item: *mut cmdq_item,
+        _data: *mut core::ffi::c_void,
+        _io: &mut crate::app::driver::IoContext<'_>,
+    ) -> cmd_retval {
+        WAIT_COUNT.fetch_add(1, Ordering::SeqCst);
+        cmd_retval::CMD_RETURN_WAIT
+    }
+
+    unsafe fn test_client() -> *mut client {
+        let mut allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
+        let client = Box::into_raw(allocation).cast::<client>();
+        (*client).references = 100;
+        (*client).queue = cmdq_new();
+        (*client).environ = crate::environment::environ_create();
+        client
+    }
+
+    unsafe fn free_test_client(client: *mut client) {
+        assert_eq!((*client).references, 100);
+        assert!((*(*client).queue).list.tqh_first.is_null());
+        cmdq_free((*client).queue);
+        crate::environment::environ_free((*client).environ);
+        drop(Box::from_raw(client.cast::<MaybeUninit<client>>()));
+    }
+
+    unsafe fn deferred_item(group: u_int) -> (*mut cmdq_item, *mut cmd) {
+        let command = Box::into_raw(Box::new(cmd {
+            entry: &raw const DEFER_ENTRY,
+            args: core::ptr::null_mut(),
+            group,
+            file: core::ptr::null_mut(),
+            line: 0,
+            parse_flags: 0,
+            qentry: crate::command::cmd::C2Rust_Unnamed_33 {
+                tqe_next: core::ptr::null_mut(),
+                tqe_prev: core::ptr::null_mut(),
+            },
+        }));
+        let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
+        (*item).name = xstrdup(b"[test-deferred]\0".as_ptr().cast());
+        (*item).r#type = cmdq_type::CMDQ_COMMAND;
+        (*item).group = group;
+        (*item).state = cmdq_new_state(
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            CMDQ_STATE_NOHOOKS,
+        );
+        (*item).cmd = command;
+        (item, command)
+    }
+
+    unsafe fn callback(name: &'static [u8], cb: cmdq_cb, group: u_int) -> *mut cmdq_item {
+        let item = cmdq_get_callback1(name.as_ptr().cast(), cb, core::ptr::null_mut());
+        (*item).group = group;
+        item
+    }
+
+    fn reset_counts() {
+        for count in [&FOLLOWUP_COUNT, &PRUNED_COUNT, &SURVIVOR_COUNT, &WAIT_COUNT] {
+            count.store(0, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn deferred_completion_exercises_real_queue_state_transitions() {
+        run_isolated_child(
+            DEFERRED_COMPLETION_CHILD_ENV,
+            DEFERRED_COMPLETION_CHILD_TEST,
+        );
+    }
+
+    #[test]
+    fn deferred_completion_queue_transitions_child() {
+        if std::env::var_os(DEFERRED_COMPLETION_CHILD_ENV).is_none() {
+            return;
+        }
+
+        reset_counts();
+        run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+            unsafe {
+                let client = test_client();
+
+                let (item, command) = deferred_item(1);
+                cmdq_append(client, item);
+                cmdq_append(client, callback(b"followup\0", Some(count_followup), 0));
+                assert_eq!((*client).references, 102);
+                assert!(
+                    !cmdq_defer_completion(item),
+                    "defer is only valid during dispatch"
+                );
+                assert_eq!((*client).references, 102);
+
+                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    (*item).flags & (CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING),
+                    CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING
+                );
+                assert_eq!((*client).references, 103);
+                assert!(!cmdq_complete_pending(
+                    item,
+                    cmd_retval::CMD_RETURN_WAIT,
+                    &mut driver.io_context()
+                ));
+                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                assert!(cmdq_complete_pending(
+                    item,
+                    cmd_retval::CMD_RETURN_NORMAL,
+                    &mut driver.io_context()
+                ));
+                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                assert!((*(*client).queue).list.tqh_first.is_null());
+                assert_eq!((*client).references, 100);
+                drop(Box::from_raw(command));
+
+                let (error_item, error_command) = deferred_item(7);
+                cmdq_append(client, error_item);
+                cmdq_append(client, callback(b"pruned\0", Some(count_pruned), 7));
+                cmdq_append(client, callback(b"survivor\0", Some(count_survivor), 8));
+                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                let dangling = 1usize as *mut session;
+                (*error_item).target.s = dangling;
+                (*error_item).target.wl = 1usize as *mut winlink;
+                (*error_item).target.w = 1usize as *mut window;
+                (*error_item).target.wp = 1usize as *mut window_pane;
+                assert!(cmdq_complete_pending(
+                    error_item,
+                    cmd_retval::CMD_RETURN_ERROR,
+                    &mut driver.io_context()
+                ));
+                assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
+                assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
+                assert!((*(*client).queue).list.tqh_first.is_null());
+                assert_eq!((*client).references, 100);
+                drop(Box::from_raw(error_command));
+
+                let waiting = callback(b"ordinary-wait\0", Some(wait_once), 0);
+                cmdq_append(client, waiting);
+                cmdq_append(
+                    client,
+                    callback(b"wait-followup\0", Some(count_followup), 0),
+                );
+                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
+                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                assert_eq!(
+                    (*waiting).flags & (CMDQ_FIRED | CMDQ_WAITING),
+                    CMDQ_FIRED | CMDQ_WAITING
+                );
+                assert_eq!((*waiting).flags & CMDQ_COMPLETION_PENDING, 0);
+                cmdq_continue(waiting);
+                assert_eq!(cmdq_next(client, &mut driver.io_context()), 1);
+                assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
+                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
+
+                free_test_client(client);
+            }
+            driver
+                .shutdown()
+                .await
+                .expect("cmdq test driver shutdown failed");
+            crate::runtime::backend::shutdown();
+        })
+        .expect("failed to create cmdq test runtime");
+    }
 }

@@ -5,7 +5,9 @@ pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
+use crate::mux::SessionId;
 pub use crate::mux::session::session;
+use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::grid::{grid_cell, utf8_data};
@@ -160,7 +162,6 @@ unsafe extern "C" {
     unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_reset_mode(_: *mut window_pane);
-    unsafe fn session_find_by_id(_: u_int) -> *mut session;
     unsafe fn style_apply(
         _: *mut grid_cell,
         _: *mut options,
@@ -3048,7 +3049,7 @@ unsafe extern "C" fn window_switch_add_session(
     );
     item = window_switch_add_item(data);
     (*item).r#type = window_switch_type::WINDOW_SWITCH_TYPE_SESSION;
-    (*item).session = (*s).id as ::core::ffi::c_int;
+    (*item).session = (*s).id.get() as ::core::ffi::c_int;
     (*item).winlink = -1 as ::core::ffi::c_int;
     (*item).tag = s.expose_provenance() as uint64_t;
     let c2rust_fresh4 = *order;
@@ -3079,7 +3080,7 @@ unsafe extern "C" fn window_switch_add_window(
     );
     item = window_switch_add_item(data);
     (*item).r#type = window_switch_type::WINDOW_SWITCH_TYPE_WINDOW;
-    (*item).session = (*(*wl).session).id as ::core::ffi::c_int;
+    (*item).session = (*(*wl).session).id.get() as ::core::ffi::c_int;
     (*item).winlink = (*wl).idx;
     (*item).tag = wl.expose_provenance() as uint64_t;
     let c2rust_fresh2 = *order;
@@ -3579,7 +3580,7 @@ unsafe extern "C" fn window_switch_run_command(
     cmd_find_clear_state(&raw mut fs, 0 as ::core::ffi::c_int);
     match (*item).r#type {
         window_switch_type::WINDOW_SWITCH_TYPE_SESSION => {
-            s = session_find_by_id((*item).session as u_int);
+            s = session_find_by_id(SessionId::new((*item).session as u_int));
             if !s.is_null() {
                 xasprintf(
                     &raw mut target,
@@ -3590,7 +3591,7 @@ unsafe extern "C" fn window_switch_run_command(
             }
         }
         window_switch_type::WINDOW_SWITCH_TYPE_WINDOW => {
-            s = session_find_by_id((*item).session as u_int);
+            s = session_find_by_id(SessionId::new((*item).session as u_int));
             if !s.is_null() {
                 wl = winlink_find_by_index(&raw mut (*s).windows, (*item).winlink);
                 if !s.is_null() && !wl.is_null() {

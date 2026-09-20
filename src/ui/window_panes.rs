@@ -11,8 +11,11 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+use crate::mux::{PaneId, SessionId, WindowId};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::input::input_request;
@@ -167,12 +170,10 @@ unsafe extern "C" {
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_find_by_id(_: u_int) -> *mut window;
     unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_unzoom(_: *mut window, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn window_pane_at_index(_: *mut window, _: u_int) -> *mut window_pane;
     unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_reset_mode(_: *mut window_pane);
     unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_get_pane_status(_: *mut window) -> ::core::ffi::c_int;
@@ -182,7 +183,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
     static window_clock_table: [[[::core::ffi::c_char; 5]; 5]; 14];
-    unsafe fn session_find_by_id(_: u_int) -> *mut session;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn style_apply(
         _: *mut grid_cell,
@@ -3005,11 +3005,11 @@ unsafe extern "C" fn window_panes_get_source(
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    w = window_find_by_id((*data).source_window);
+    w = window_find_by_id(WindowId::new((*data).source_window));
     if w.is_null() {
         return 0 as ::core::ffi::c_int;
     }
-    s = session_find_by_id((*data).source_session);
+    s = session_find_by_id(SessionId::new((*data).source_session));
     if !s.is_null() {
         wl = winlink_find_by_window(&raw mut (*s).windows, w);
     }
@@ -3078,7 +3078,7 @@ unsafe extern "C" fn window_panes_add_area(
     let c2rust_fresh0 = (*data).areas_size;
     (*data).areas_size = (*data).areas_size.wrapping_add(1);
     area = (*data).areas.offset(c2rust_fresh0 as isize);
-    (*area).id = (*wp).id;
+    (*area).id = (*wp).id.get();
     (*area).x = x;
     (*area).y = y;
     (*area).sx = sx;
@@ -4453,11 +4453,11 @@ unsafe extern "C" fn window_panes_init(
         0 as ::core::ffi::c_int,
     );
     if args_has(args, 's' as u_char) != 0 {
-        (*data).source_session = (*(*source).s).id;
-        (*data).source_window = (*(*source).w).id;
+        (*data).source_session = (*(*source).s).id.get();
+        (*data).source_window = (*(*source).w).id.get();
     } else {
-        (*data).source_session = (*(*target).s).id;
-        (*data).source_window = (*(*target).w).id;
+        (*data).source_session = (*(*target).s).id.get();
+        (*data).source_window = (*(*target).w).id.get();
     }
     (*data).delay = delay;
     (*data).ignore_keys = args_has(args, 'N' as u_char);
@@ -4539,7 +4539,7 @@ unsafe extern "C" fn window_panes_run_command(
     xasprintf(
         &raw mut expanded,
         b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
     cmdlist = args_make_commands(
         (*data).state,
@@ -4569,7 +4569,7 @@ unsafe extern "C" fn window_panes_find_pane(
         area = (*data).areas.offset(i.wrapping_sub(1 as u_int) as isize);
         if !(x < (*area).x || x >= (*area).x.wrapping_add((*area).sx)) {
             if !(y < (*area).y || y >= (*area).y.wrapping_add((*area).sy)) {
-                return window_pane_find_by_id((*area).id);
+                return window_pane_find_by_id(PaneId::new((*area).id));
             }
         }
         i = i.wrapping_sub(1);

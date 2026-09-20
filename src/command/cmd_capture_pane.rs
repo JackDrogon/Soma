@@ -1,3 +1,4 @@
+use crate::app::file::{file_can_print, file_print, file_print_buffer};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -8,7 +9,6 @@ pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::grid::grid;
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::input::input_ctx;
@@ -59,9 +59,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn file_can_print(_: *mut client) -> ::core::ffi::c_int;
-    unsafe fn file_print(_: *mut client, _: *const ::core::ffi::c_char, ...);
-    unsafe fn file_print_buffer(_: *mut client, _: *mut ::core::ffi::c_void, _: size_t);
     unsafe fn server_redraw_window(_: *mut window);
     unsafe fn input_pending(_: *mut input_ctx) -> *mut evbuffer;
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
@@ -102,7 +99,7 @@ pub use crate::platform::libc_bindings::{
     INT_MIN, SHRT_MAX, size_t, ssize_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
 };
 use crate::platform::libc_bindings::{free, memcpy, snprintf, strcmp, strlen};
-pub use crate::runtime::{bufferevent, evbuffer, event};
+pub use crate::runtime::{evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -150,47 +147,6 @@ impl msgtype {
     pub const MSG_READ_CANCEL: Self = Self(307);
     pub const MSG_WRITE_DONE: Self = Self(308);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
 pub type overlay_resize_cb =
     Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_free_cb =
@@ -696,7 +652,12 @@ pub static mut cmd_capture_pane_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_capture_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_capture_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -722,7 +683,12 @@ pub static mut cmd_clear_history_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_capture_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_capture_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_capture_pane_append(
@@ -1337,6 +1303,7 @@ unsafe extern "C" fn cmd_capture_pane_history(
 unsafe extern "C" fn cmd_capture_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut c: *mut client = cmdq_get_client(item);

@@ -1,10 +1,19 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
+
+use tokio::time::{Duration, Instant};
+
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{
     __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
     strchr, strcmp, strlen, strncmp, strpbrk, strsep, strstr, strtol, strtonum, time,
 };
-use crate::runtime::backend::soma_event_release as event_release;
+use crate::runtime::deadline::{
+    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, Deadlines, DueDeadline,
+    InputDeadlineOwner,
+};
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::{tty, tty_ctx};
 
@@ -16,7 +25,7 @@ pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::window_pane_offset;
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
@@ -30,24 +39,6 @@ pub use crate::terminal::screen_write::screen_write_citem;
 pub use crate::events::payload::event_payload;
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
     #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
     #[link_name = "soma_evbuffer_free"]
@@ -62,12 +53,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_drain"]
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
@@ -324,7 +309,7 @@ unsafe extern "C" {
 }
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
+    size_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
 };
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -673,14 +658,6 @@ pub struct C2Rust_Unnamed_29 {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct input_ctx {
     pub wp: *mut window_pane,
     pub event: *mut bufferevent,
@@ -710,9 +687,7 @@ pub struct input_ctx {
     pub flags: ::core::ffi::c_int,
     pub requests: input_requests,
     pub request_count: u_int,
-    pub request_timer: event,
     pub since_ground: *mut evbuffer,
-    pub ground_timer: event,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -3085,6 +3060,203 @@ static mut input_state_consume_st_table: [input_transition; 8] = [
     },
 ];
 static mut input_buffer_size: size_t = INPUT_BUF_DEFAULT_SIZE as size_t;
+
+#[derive(Clone, Copy)]
+enum InputDeadlineUpdate {
+    Unchanged,
+    Arm(Instant),
+    Cancel,
+}
+
+struct InputDeadlineState {
+    owner: Cell<Option<InputDeadlineOwner>>,
+    context: Cell<Option<NonNull<input_ctx>>>,
+    ground_update: Cell<InputDeadlineUpdate>,
+    ground_revision: Cell<Option<DeadlineRevision>>,
+    request_update: Cell<InputDeadlineUpdate>,
+    request_revision: Cell<Option<DeadlineRevision>>,
+}
+
+#[repr(C)]
+struct InputContextAllocation {
+    context: input_ctx,
+    deadline_state: Rc<InputDeadlineState>,
+    replies: RefCell<Option<Vec<u8>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct InputDeadlineContexts {
+    next_owner: u64,
+    active: Vec<DriverInputDeadlineContext>,
+}
+
+struct DriverInputDeadlineContext {
+    owner: InputDeadlineOwner,
+    state: Weak<InputDeadlineState>,
+}
+
+impl InputDeadlineState {
+    fn new(context: NonNull<input_ctx>) -> Self {
+        Self {
+            owner: Cell::new(None),
+            context: Cell::new(Some(context)),
+            ground_update: Cell::new(InputDeadlineUpdate::Unchanged),
+            ground_revision: Cell::new(None),
+            request_update: Cell::new(InputDeadlineUpdate::Unchanged),
+            request_revision: Cell::new(None),
+        }
+    }
+}
+
+impl InputDeadlineContexts {
+    unsafe fn register(&mut self, state: &Rc<InputDeadlineState>) -> InputDeadlineOwner {
+        if let Some(owner) = state.owner.get() {
+            return owner;
+        }
+        if self.active.try_reserve(1).is_err() {
+            fatalx(b"out of memory\0".as_ptr().cast());
+        }
+        self.next_owner = self
+            .next_owner
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("input deadline owner identity exhausted"));
+        let owner = InputDeadlineOwner::new(self.next_owner)
+            .expect("input deadline owner identity must be nonzero");
+        state.owner.set(Some(owner));
+        self.active.push(DriverInputDeadlineContext {
+            owner,
+            state: Rc::downgrade(state),
+        });
+        owner
+    }
+
+    fn state(&self, owner: InputDeadlineOwner) -> Option<Rc<InputDeadlineState>> {
+        self.active
+            .iter()
+            .find(|context| context.owner == owner)
+            .and_then(|context| context.state.upgrade())
+    }
+
+    fn reap_destroyed(&mut self, deadlines: &mut Deadlines) {
+        let mut index = 0;
+        while index < self.active.len() {
+            if self.active[index].state.upgrade().is_some() {
+                index += 1;
+                continue;
+            }
+            let owner = self.active.swap_remove(index).owner;
+            deadlines.remove_owner(DeadlineOwner::Input(owner));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.active
+            .iter()
+            .filter(|context| context.state.strong_count() != 0)
+            .count()
+    }
+}
+
+unsafe fn input_update_deadline(
+    ictx: *mut input_ctx,
+    kind: DeadlineKind,
+    update: InputDeadlineUpdate,
+) {
+    let state = input_deadline_state(ictx);
+    match kind {
+        DeadlineKind::InputGround => state.ground_update.set(update),
+        DeadlineKind::InputRequest => state.request_update.set(update),
+        _ => unreachable!("non-input deadline routed through input parser"),
+    }
+}
+
+unsafe fn input_sync_deadline_state(
+    state: &Rc<InputDeadlineState>,
+    contexts: &mut InputDeadlineContexts,
+    deadlines: &mut Deadlines,
+) {
+    let owner = DeadlineOwner::Input(contexts.register(state));
+    for (kind, order, update, revision) in [
+        (
+            DeadlineKind::InputGround,
+            5,
+            &state.ground_update,
+            &state.ground_revision,
+        ),
+        (
+            DeadlineKind::InputRequest,
+            6,
+            &state.request_update,
+            &state.request_revision,
+        ),
+    ] {
+        match update.replace(InputDeadlineUpdate::Unchanged) {
+            InputDeadlineUpdate::Unchanged => {}
+            InputDeadlineUpdate::Arm(deadline) => {
+                let dispatch_order =
+                    DeadlineDispatchOrder::new(order).expect("input deadline rank must be nonzero");
+                revision.set(Some(
+                    deadlines
+                        .try_register(owner, kind, dispatch_order, deadline)
+                        .unwrap_or_else(|_| unsafe { fatalx(b"out of memory\0".as_ptr().cast()) }),
+                ));
+            }
+            InputDeadlineUpdate::Cancel => {
+                deadlines.cancel(owner, kind);
+                revision.set(None);
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn input_reap_deadlines(
+    contexts: &mut InputDeadlineContexts,
+    deadlines: &mut Deadlines,
+) {
+    contexts.reap_destroyed(deadlines);
+}
+
+pub(crate) unsafe fn input_sync_deadlines(
+    ictx: *mut input_ctx,
+    contexts: &mut InputDeadlineContexts,
+    deadlines: &mut Deadlines,
+) {
+    input_sync_deadline_state(&input_deadline_state(ictx), contexts, deadlines);
+}
+
+pub(crate) unsafe fn input_handle_deadline(
+    due: DueDeadline,
+    contexts: &mut InputDeadlineContexts,
+    deadlines: &mut Deadlines,
+) {
+    let DeadlineOwner::Input(owner) = due.owner else {
+        return;
+    };
+    let Some(state) = contexts.state(owner) else {
+        deadlines.remove_owner(DeadlineOwner::Input(owner));
+        return;
+    };
+    let revision = match due.kind {
+        DeadlineKind::InputGround => &state.ground_revision,
+        DeadlineKind::InputRequest => &state.request_revision,
+        _ => return,
+    };
+    if revision.get() != Some(due.revision) {
+        return;
+    }
+    revision.set(None);
+    let Some(context) = state.context.get() else {
+        deadlines.remove_owner(DeadlineOwner::Input(owner));
+        return;
+    };
+    match due.kind {
+        DeadlineKind::InputGround => input_ground_timer_callback(0, 0, context.as_ptr().cast()),
+        DeadlineKind::InputRequest => input_request_timer_callback(0, 0, context.as_ptr().cast()),
+        _ => unreachable!("non-input deadline dispatched to input parser"),
+    }
+    input_sync_deadline_state(&state, contexts, deadlines);
+}
 unsafe extern "C" fn input_table_compare(
     mut key: *const ::core::ffi::c_void,
     mut value: *const ::core::ffi::c_void,
@@ -3165,12 +3337,11 @@ unsafe extern "C" fn input_ground_timer_callback(
     input_reset(ictx, 0 as ::core::ffi::c_int);
 }
 unsafe extern "C" fn input_start_ground_timer(mut ictx: *mut input_ctx) {
-    let mut tv: timeval = timeval {
-        tv_sec: 5 as __time_t,
-        tv_usec: 0 as __suseconds_t,
-    };
-    event_del(&raw mut (*ictx).ground_timer);
-    event_add(&raw mut (*ictx).ground_timer, &raw mut tv);
+    input_update_deadline(
+        ictx,
+        DeadlineKind::InputGround,
+        InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
+    );
 }
 unsafe extern "C" fn input_reset_cell(mut ictx: *mut input_ctx) {
     memcpy(
@@ -3223,8 +3394,12 @@ unsafe extern "C" fn input_restore_state(mut ictx: *mut input_ctx) {
 // Keep the hot 32-byte cell accesses within a cache line without changing C layout.
 // input_free still owns this allocation and releases it with libc free.
 const INPUT_CTX_ALIGNMENT: size_t = 64;
+unsafe fn input_deadline_state(ictx: *mut input_ctx) -> Rc<InputDeadlineState> {
+    Rc::clone(&(*ictx.cast::<InputContextAllocation>()).deadline_state)
+}
+
 unsafe fn input_calloc() -> *mut input_ctx {
-    let size = ::core::mem::size_of::<input_ctx>();
+    let size = ::core::mem::size_of::<InputContextAllocation>();
     let mut allocation = ::core::ptr::null_mut::<::core::ffi::c_void>();
     let error = posix_memalign(&raw mut allocation, INPUT_CTX_ALIGNMENT, size);
     if error != 0 {
@@ -3234,8 +3409,34 @@ unsafe fn input_calloc() -> *mut input_ctx {
             size,
         );
     }
-    memset(allocation, 0, size);
-    allocation as *mut input_ctx
+    let allocation = allocation.cast::<InputContextAllocation>();
+    memset(
+        (&raw mut (*allocation).context).cast(),
+        0,
+        ::core::mem::size_of::<input_ctx>(),
+    );
+    let context = &raw mut (*allocation).context;
+    ::core::ptr::addr_of_mut!((*allocation).deadline_state).write(Rc::new(
+        InputDeadlineState::new(NonNull::new_unchecked(context)),
+    ));
+    ::core::ptr::addr_of_mut!((*allocation).replies).write(RefCell::new(None));
+    context
+}
+
+unsafe fn input_dealloc(ictx: *mut input_ctx) {
+    let allocation = ictx.cast::<InputContextAllocation>();
+    let deadline_state = ::core::ptr::read(&raw const (*allocation).deadline_state);
+    let replies = ::core::ptr::read(&raw const (*allocation).replies);
+    deadline_state.context.set(None);
+    deadline_state
+        .ground_update
+        .set(InputDeadlineUpdate::Unchanged);
+    deadline_state
+        .request_update
+        .set(InputDeadlineUpdate::Unchanged);
+    drop(deadline_state);
+    drop(replies);
+    free(allocation.cast());
 }
 
 #[cfg(test)]
@@ -3260,38 +3461,31 @@ pub unsafe extern "C" fn input_init(
     if (*ictx).since_ground.is_null() {
         fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    event_set(
-        &raw mut (*ictx).ground_timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            input_ground_timer_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        ictx as *mut ::core::ffi::c_void,
-    );
     (*ictx).requests.tqh_first = ::core::ptr::null_mut::<input_request>();
     (*ictx).requests.tqh_last = &raw mut (*ictx).requests.tqh_first;
-    event_set(
-        &raw mut (*ictx).request_timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            input_request_timer_callback
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        ictx as *mut ::core::ffi::c_void,
-    );
     input_reset(ictx, 0 as ::core::ffi::c_int);
     return ictx;
+}
+
+pub unsafe fn input_init_bytes(
+    wp: *mut window_pane,
+    palette: *mut colour_palette,
+    c: *mut client,
+) -> *mut input_ctx {
+    let ictx = input_init(wp, ::core::ptr::null_mut(), palette, c);
+    *(*ictx.cast::<InputContextAllocation>())
+        .replies
+        .borrow_mut() = Some(Vec::new());
+    ictx
+}
+
+pub unsafe fn input_take_replies(ictx: *mut input_ctx) -> Vec<u8> {
+    (*ictx.cast::<InputContextAllocation>())
+        .replies
+        .borrow_mut()
+        .as_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
@@ -3313,12 +3507,10 @@ pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
         input_free_request(ir);
         ir = ir1;
     }
-    event_release(&raw mut (*ictx).request_timer);
     free((*ictx).input_buf as *mut ::core::ffi::c_void);
     evbuffer_free((*ictx).since_ground);
-    event_release(&raw mut (*ictx).ground_timer);
     screen_write_stop_sync((*ictx).wp);
-    free(ictx as *mut ::core::ffi::c_void);
+    input_dealloc(ictx);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_reset(mut ictx: *mut input_ctx, mut clear: ::core::ffi::c_int) {
@@ -3451,7 +3643,7 @@ pub unsafe extern "C" fn input_parse_buffer(
     log_debug(
         b"%s: %%%u %s, %zu bytes: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         b"input_parse_buffer\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         (*(*ictx).state).name,
         len,
         len as ::core::ffi::c_int,
@@ -3577,22 +3769,26 @@ unsafe extern "C" fn input_get(
     }
     return retval;
 }
+unsafe fn input_write_reply(ictx: *mut input_ctx, data: *const u8, size: usize) {
+    let allocation = ictx.cast::<InputContextAllocation>();
+    if let Some(replies) = (*allocation).replies.borrow_mut().as_mut() {
+        replies.extend_from_slice(::core::slice::from_raw_parts(data, size));
+    } else if !(*ictx).wp.is_null() {
+        // Replies go back to the pane PTY (upstream: bufferevent_write(ictx->event)).
+        crate::mux::window::window_pane_write_raw((*ictx).wp, data.cast(), size);
+    }
+}
+
 unsafe extern "C" fn input_send_reply(
     mut ictx: *mut input_ctx,
     mut reply: *const ::core::ffi::c_char,
 ) {
-    if !(*ictx).event.is_null() {
-        log_debug(
-            b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"input_send_reply\0".as_ptr() as *const ::core::ffi::c_char,
-            reply,
-        );
-        bufferevent_write(
-            (*ictx).event,
-            reply as *const ::core::ffi::c_void,
-            strlen(reply),
-        );
-    }
+    log_debug(
+        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
+        b"input_send_reply\0".as_ptr() as *const ::core::ffi::c_char,
+        reply,
+    );
+    input_write_reply(ictx, reply.cast(), strlen(reply));
 }
 unsafe extern "C" fn input_reply(
     mut ictx: *mut input_ctx,
@@ -3614,7 +3810,7 @@ unsafe extern "C" fn input_reply(
     };
 }
 unsafe extern "C" fn input_clear(mut ictx: *mut input_ctx) {
-    event_del(&raw mut (*ictx).ground_timer);
+    input_update_deadline(ictx, DeadlineKind::InputGround, InputDeadlineUpdate::Cancel);
     *(&raw mut (*ictx).interm_buf as *mut u_char) = '\0' as u_char;
     (*ictx).interm_len = 0 as size_t;
     *(&raw mut (*ictx).param_buf as *mut u_char) = '\0' as u_char;
@@ -3625,7 +3821,7 @@ unsafe extern "C" fn input_clear(mut ictx: *mut input_ctx) {
     (*ictx).flags &= !INPUT_DISCARD;
 }
 unsafe extern "C" fn input_ground(mut ictx: *mut input_ctx) {
-    event_del(&raw mut (*ictx).ground_timer);
+    input_update_deadline(ictx, DeadlineKind::InputGround, InputDeadlineUpdate::Cancel);
     evbuffer_drain(
         (*ictx).since_ground,
         evbuffer_get_length((*ictx).since_ground as *const evbuffer),
@@ -6577,7 +6773,6 @@ unsafe extern "C" fn input_osc_133(mut ictx: *mut input_ctx, mut p: *const ::cor
     };
 }
 unsafe extern "C" fn input_osc_52_reply(mut ictx: *mut input_ctx, mut clip: ::core::ffi::c_char) {
-    let mut ev: *mut bufferevent = (*ictx).event;
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut state: ::core::ffi::c_int = 0;
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -6597,7 +6792,7 @@ unsafe extern "C" fn input_osc_52_reply(mut ictx: *mut input_ctx, mut clip: ::co
         buf = paste_buffer_data(pb, &raw mut len);
         if (*ictx).input_end.0 == input_end_type::INPUT_END_BEL.0 {
             input_reply_clipboard(
-                ev,
+                ictx,
                 buf,
                 len,
                 b"\x07\0".as_ptr() as *const ::core::ffi::c_char,
@@ -6605,7 +6800,7 @@ unsafe extern "C" fn input_osc_52_reply(mut ictx: *mut input_ctx, mut clip: ::co
             );
         } else {
             input_reply_clipboard(
-                ev,
+                ictx,
                 buf,
                 len,
                 b"\x1B\\\0".as_ptr() as *const ::core::ffi::c_char,
@@ -6805,9 +7000,8 @@ unsafe extern "C" fn input_osc_104(mut ictx: *mut input_ctx, mut p: *const ::cor
     }
     free(copy as *mut ::core::ffi::c_void);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_reply_clipboard(
-    mut bev: *mut bufferevent,
+unsafe fn input_reply_clipboard(
+    ictx: *mut input_ctx,
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
     mut end: *const ::core::ffi::c_char,
@@ -6839,27 +7033,15 @@ pub unsafe extern "C" fn input_reply_clipboard(
             return;
         }
     }
-    bufferevent_write(
-        bev,
-        b"\x1B]52;\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        5 as size_t,
-    );
+    input_write_reply(ictx, b"\x1B]52;".as_ptr(), 5);
     if clip as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        bufferevent_write(
-            bev,
-            &raw mut clip as *const ::core::ffi::c_void,
-            1 as size_t,
-        );
+        input_write_reply(ictx, (&raw mut clip).cast(), 1);
     }
-    bufferevent_write(
-        bev,
-        b";\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        1 as size_t,
-    );
+    input_write_reply(ictx, b";".as_ptr(), 1);
     if outlen != 0 as ::core::ffi::c_int {
-        bufferevent_write(bev, out as *const ::core::ffi::c_void, outlen as size_t);
+        input_write_reply(ictx, out.cast(), outlen as size_t);
     }
-    bufferevent_write(bev, end as *const ::core::ffi::c_void, strlen(end));
+    input_write_reply(ictx, end.cast(), strlen(end));
     free(out as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
@@ -6899,12 +7081,11 @@ unsafe extern "C" fn input_request_timer_callback(
     }
 }
 unsafe extern "C" fn input_start_request_timer(mut ictx: *mut input_ctx) {
-    let mut tv: timeval = timeval {
-        tv_sec: 0 as __time_t,
-        tv_usec: 100000 as __suseconds_t,
-    };
-    event_del(&raw mut (*ictx).request_timer);
-    event_add(&raw mut (*ictx).request_timer, &raw mut tv);
+    input_update_deadline(
+        ictx,
+        DeadlineKind::InputRequest,
+        InputDeadlineUpdate::Arm(Instant::now() + Duration::from_micros(100_000)),
+    );
 }
 unsafe extern "C" fn input_make_request(
     mut ictx: *mut input_ctx,
@@ -7034,7 +7215,6 @@ unsafe extern "C" fn input_request_clipboard_reply(
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut ictx: *mut input_ctx = (*ir).ictx;
-    let mut ev: *mut bufferevent = (*ictx).event;
     let mut cd: *mut input_request_clipboard_data = data as *mut input_request_clipboard_data;
     let mut state: ::core::ffi::c_int = 0;
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -7056,7 +7236,7 @@ unsafe extern "C" fn input_request_clipboard_reply(
     }
     if (*ir).idx == input_end_type::INPUT_END_BEL.0 as ::core::ffi::c_int {
         input_reply_clipboard(
-            ev,
+            ictx,
             (*cd).buf,
             (*cd).len,
             b"\x07\0".as_ptr() as *const ::core::ffi::c_char,
@@ -7064,7 +7244,7 @@ unsafe extern "C" fn input_request_clipboard_reply(
         );
     } else {
         input_reply_clipboard(
-            ev,
+            ictx,
             (*cd).buf,
             (*cd).len,
             b"\x1B\\\0".as_ptr() as *const ::core::ffi::c_char,
@@ -7141,6 +7321,181 @@ pub unsafe extern "C" fn input_cancel_requests(mut c: *mut client) {
         ir = ir1;
     }
 }
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use crate::runtime::backend::{shutdown, start_legacy_for_test};
+    use crate::terminal::screen_write::screen_write_cline;
+
+    unsafe fn parser() -> *mut input_ctx {
+        input_init(
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+        )
+    }
+
+    #[test]
+    fn parser_deadlines_rearm_cancel_and_drop_by_driver_owned_context() {
+        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+        let entered = runtime.enter();
+        start_legacy_for_test().expect("failed to start test backend");
+        let context = unsafe { parser() };
+        let mut contexts = InputDeadlineContexts::default();
+        let mut deadlines = Deadlines::default();
+
+        unsafe {
+            input_update_deadline(
+                context,
+                DeadlineKind::InputGround,
+                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
+            );
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(deadlines.len(), 1);
+
+        unsafe {
+            input_update_deadline(
+                context,
+                DeadlineKind::InputGround,
+                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(6)),
+            );
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        assert_eq!(deadlines.len(), 1, "rearm inserted a stale record");
+
+        unsafe {
+            input_update_deadline(
+                context,
+                DeadlineKind::InputGround,
+                InputDeadlineUpdate::Cancel,
+            );
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        assert!(deadlines.is_empty());
+
+        unsafe {
+            input_update_deadline(
+                context,
+                DeadlineKind::InputGround,
+                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
+            );
+            input_update_deadline(
+                context,
+                DeadlineKind::InputRequest,
+                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_micros(100_000)),
+            );
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        assert_eq!(deadlines.len(), 2);
+
+        unsafe {
+            input_free(context);
+            input_reap_deadlines(&mut contexts, &mut deadlines);
+        }
+        assert_eq!(contexts.len(), 0);
+        assert!(
+            deadlines.is_empty(),
+            "parser drop retained driver deadlines"
+        );
+        drop(deadlines);
+        drop(entered);
+        shutdown();
+    }
+
+    #[test]
+    fn partial_sequence_timeout_resets_the_live_parser() {
+        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+        let entered = runtime.enter();
+        start_legacy_for_test().expect("failed to start test backend");
+        let context = unsafe { parser() };
+        let mut target = unsafe { ::core::mem::MaybeUninit::<screen>::zeroed().assume_init() };
+        let mut line =
+            unsafe { ::core::mem::MaybeUninit::<screen_write_cline>::zeroed().assume_init() };
+        let mut item =
+            unsafe { ::core::mem::MaybeUninit::<screen_write_citem>::zeroed().assume_init() };
+        target.write_list = &raw mut line;
+        unsafe {
+            (*context).ctx.s = &raw mut target;
+            (*context).ctx.item = &raw mut item;
+        }
+        let mut contexts = InputDeadlineContexts::default();
+        let mut deadlines = Deadlines::default();
+        let partial = b"\x1b]0;partial";
+
+        unsafe {
+            input_parse(context, partial.as_ptr(), partial.len());
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        assert_ne!(unsafe { (*context).state }, &raw const input_state_ground);
+        assert_eq!(deadlines.len(), 1);
+
+        let mut due = Vec::new();
+        deadlines.dispatch_due(Instant::now() + Duration::from_secs(6), 1, |_, item| {
+            due.push(item)
+        });
+        assert_eq!(due.len(), 1);
+        unsafe { input_handle_deadline(due[0], &mut contexts, &mut deadlines) };
+
+        assert_eq!(unsafe { (*context).state }, &raw const input_state_ground);
+        assert!(deadlines.is_empty(), "ground timeout remained armed");
+        unsafe {
+            input_free(context);
+            input_reap_deadlines(&mut contexts, &mut deadlines);
+        }
+        drop(deadlines);
+        drop(entered);
+        shutdown();
+    }
+
+    #[test]
+    fn stale_deadline_cannot_reach_a_freed_parser() {
+        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+        let entered = runtime.enter();
+        start_legacy_for_test().expect("failed to start test backend");
+        let context = unsafe { parser() };
+        let state = unsafe { input_deadline_state(context) };
+        let mut contexts = InputDeadlineContexts::default();
+        let mut deadlines = Deadlines::default();
+
+        unsafe {
+            input_update_deadline(
+                context,
+                DeadlineKind::InputGround,
+                InputDeadlineUpdate::Arm(Instant::now()),
+            );
+            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+        }
+        let owner = state.owner.get().expect("parser was not registered");
+        let revision = state
+            .ground_revision
+            .get()
+            .expect("ground deadline has no revision");
+        unsafe { input_free(context) };
+        drop(state);
+
+        unsafe {
+            input_handle_deadline(
+                DueDeadline {
+                    owner: DeadlineOwner::Input(owner),
+                    kind: DeadlineKind::InputGround,
+                    revision,
+                },
+                &mut contexts,
+                &mut deadlines,
+            );
+            input_reap_deadlines(&mut contexts, &mut deadlines);
+        }
+        assert_eq!(contexts.len(), 0);
+        assert!(deadlines.is_empty());
+        drop(deadlines);
+        drop(entered);
+        shutdown();
+    }
+}
 unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
     let mut wp: *mut window_pane = (*ictx).wp;
     if !wp.is_null() {
@@ -7151,7 +7506,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
                 log_debug(
                     b"%s: %%%u dark theme\0".as_ptr() as *const ::core::ffi::c_char,
                     b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
                 input_reply(
                     ictx,
@@ -7163,7 +7518,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
                 log_debug(
                     b"%s: %%%u light theme\0".as_ptr() as *const ::core::ffi::c_char,
                     b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
                 input_reply(
                     ictx,
@@ -7175,7 +7530,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
                 log_debug(
                     b"%s: %%%u unknown theme\0".as_ptr() as *const ::core::ffi::c_char,
                     b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
             }
             _ => {}

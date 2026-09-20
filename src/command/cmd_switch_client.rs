@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_set_key_table, server_client_set_session};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::environ;
 use crate::platform::libc_bindings::{getuid, strcmp, strcspn};
@@ -46,8 +47,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> *mut key_table;
     unsafe fn key_bindings_unref_table(_: *mut key_table);
-    unsafe fn server_client_set_key_table(_: *mut client, _: *const ::core::ffi::c_char);
-    unsafe fn server_client_set_session(_: *mut client, _: *mut session);
     unsafe fn server_redraw_window(_: *mut window);
     unsafe fn window_set_active_pane(
         _: *mut window,
@@ -696,12 +695,18 @@ pub static mut cmd_switch_client_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_READONLY | CMD_CLIENT_CFLAG,
     exec: Some(
-        cmd_switch_client_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_switch_client_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_switch_client_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);

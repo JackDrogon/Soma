@@ -20,22 +20,72 @@ fn cfg_guarded(source: &str, needle: &str) -> bool {
         .any(|line| line.trim() == "#[cfg(soma_internal_resource_probe)]")
 }
 
+fn assert_order(source: &str, fragments: &[&str]) {
+    let mut offset = 0;
+    for fragment in fragments {
+        let relative = source[offset..]
+            .find(fragment)
+            .unwrap_or_else(|| panic!("missing ordered fragment: {fragment}"));
+        offset += relative + fragment.len();
+    }
+}
+
+fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+    let start = source
+        .find(start)
+        .unwrap_or_else(|| panic!("missing start marker: {start}"));
+    let tail = &source[start..];
+    let end = tail
+        .find(end)
+        .unwrap_or_else(|| panic!("missing end marker: {end}"));
+    &tail[..end]
+}
+
+fn assert_canonical_pipe_release_observation() {
+    let release = section(
+        WINDOW,
+        "unsafe fn window_pane_finish_close_set",
+        "unsafe fn window_pane_lifecycle_step",
+    );
+    assert_eq!(
+        WINDOW.matches("drop(Box::from_raw(close.pipe))").count(),
+        1,
+        "pipe endpoints must have one authoritative release boundary"
+    );
+    assert_eq!(
+        WINDOW.matches("observe_pipe_before_free(").count(),
+        1,
+        "the authoritative pipe release must have one observation"
+    );
+    assert!(cfg_guarded(release, "observe_pipe_before_free("));
+    assert_order(
+        release,
+        &[
+            "if !close.pipe.is_null() && close.pipe != close.pane",
+            "observe_pipe_before_free(",
+            "window_pane_pipe_queue(wp)",
+            "(*wp).pipe_endpoint = EndpointHandle::NULL;",
+            "(*wp).pipe_fd = -1;",
+            "drop(Box::from_raw(close.pipe));",
+        ],
+    );
+}
+
 #[test]
 fn internal_resource_probe_is_absent_without_its_private_cfg() {
     assert!(BUILD.contains("cargo:rustc-check-cfg=cfg(soma_internal_resource_probe)"));
     assert!(RUNTIME.contains("#[cfg(soma_internal_resource_probe)]\npub(crate) mod probe;"));
     assert!(!RUNTIME.contains("pub mod probe;"));
-    assert!(cfg_guarded(CONTROL, "let probe_queue ="));
-    assert!(CONTROL.contains(
-        "*off = (evbuffer_get_length(bufferevent_get_output((*cs).write_event) as *const evbuffer)"
+    assert!(cfg_guarded(
+        CONTROL,
+        "let probe_queue = control_write_queue(cs);"
     ));
+    assert!(CONTROL.contains("*off = (control_write_queue(cs) >= CONTROL_BUFFER_LOW as size_t)"));
 
     for (source, hook) in [
         (CONTROL, "crate::runtime::probe::"),
         (WINDOW, "crate::runtime::probe::"),
         (SERVER_CLIENT, "crate::runtime::probe::"),
-        (SERVER_FN, "crate::runtime::probe::"),
-        (PIPE_PANE, "crate::runtime::probe::"),
     ] {
         assert!(
             cfg_guarded(source, hook),
@@ -70,13 +120,45 @@ fn probe_state_is_rust_owned_bounded_and_backend_snapshots_keep_full_categories(
 
 #[test]
 fn observations_cover_real_queue_mutations_and_final_maintenance_decision() {
-    for source in [WINDOW, SERVER_FN, PIPE_PANE] {
-        assert_eq!(
-            source.matches("observe_pipe_before_free(").count(),
-            source.matches("bufferevent_free((*wp).pipe_event)").count(),
-            "every real pipe release boundary must be observed"
-        );
-    }
+    assert_canonical_pipe_release_observation();
+    assert!(!SERVER_FN.contains("observe_pipe_before_free("));
+    assert!(!PIPE_PANE.contains("observe_pipe_before_free("));
+
+    let server_destroy = section(
+        SERVER_FN,
+        "pub unsafe extern \"C\" fn server_destroy_pane(",
+        "pub(crate) unsafe fn server_destroy_pane_after_close(",
+    );
+    assert_order(
+        server_destroy,
+        &[
+            "window_pane_request_server_destroy(wp, notify != 0)",
+            "PaneLifecycleResult::Ready => server_destroy_pane_after_close(wp, notify)",
+        ],
+    );
+
+    let window_finish = section(
+        WINDOW,
+        "unsafe fn window_finish_close_set",
+        "unsafe fn window_has_pending_pane_lifecycle",
+    );
+    assert!(window_finish.contains("window_pane_finish_close_set(pane, owner.close);"));
+    let dispatch = section(
+        WINDOW,
+        "pub(crate) unsafe fn window_pane_lifecycle_dispatch",
+        "#[unsafe(no_mangle)]\npub unsafe extern \"C\" fn window_pane_set_event",
+    );
+    assert_order(
+        dispatch,
+        &[
+            "if completion.release_endpoints",
+            "window_pane_finish_close_set(completion.pane, completion.close);",
+            "match completion.action",
+            "PaneCloseAction::ServerDestroy { notify }",
+            "server_destroy_pane_after_close(",
+        ],
+    );
+
     for function in [
         "fn control_write_line",
         "fn control_flush_all_blocks",
@@ -90,13 +172,27 @@ fn observations_cover_real_queue_mutations_and_final_maintenance_decision() {
         );
     }
 
-    let read = WINDOW.split_once("fn window_pane_read_callback").unwrap().1;
-    assert!(read.contains("observe_pipe_enqueue"));
+    let read = WINDOW.split_once("fn window_pane_read_turn").unwrap().1;
+    assert_order(
+        read,
+        &[
+            "let probe_pipe_before = window_pane_pipe_queue(wp);",
+            "pipe.write(",
+            "observe_pipe_enqueue(",
+            "probe_pipe_before,",
+            "window_pane_pipe_queue(wp),",
+            "window_pane_update_used_data(",
+        ],
+    );
     let ready = WINDOW.split_once("fn window_pane_destroy_ready").unwrap().1;
-    assert!(ready.contains("observe_pipe_queue"));
-    let destroy = WINDOW.split_once("fn window_pane_destroy(").unwrap().1;
-    assert!(destroy.contains("observe_pipe_before_free"));
-
+    assert_order(
+        ready,
+        &[
+            "observe_pipe_queue(",
+            "window_pane_pipe_queue(wp),",
+            "window_pane_pipe_queue(wp) != 0",
+        ],
+    );
     let maintenance = SERVER_CLIENT
         .split_once("fn server_client_check_pane_buffer")
         .unwrap()
@@ -105,7 +201,7 @@ fn observations_cover_real_queue_mutations_and_final_maintenance_decision() {
     assert!(
         maintenance.find("observe_pane_maintenance").unwrap()
             < maintenance
-                .find("if off != 0 {\n        bufferevent_disable")
+                .find("if off != 0 {\n        window_pane_set_read_enabled(wp, false)")
                 .unwrap()
     );
 }

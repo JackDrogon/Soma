@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_clear_overlay, server_client_get_cwd};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::{environ, environ_create, environ_free, environ_put};
 pub use crate::terminal::screen::screen;
@@ -16,6 +17,7 @@ pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
 pub use crate::ui::menu::{box_lines, menu, menu_item};
+use crate::ui::popup::popup_display;
 
 pub use crate::config::options::options_entry;
 
@@ -102,8 +104,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_event(_: *mut cmdq_item) -> *mut key_event;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    unsafe fn server_client_clear_overlay(_: *mut client);
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn status_at_line(_: *mut client) -> ::core::ffi::c_int;
     unsafe fn status_line_size(_: *mut client) -> u_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
@@ -130,27 +130,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut cmd_find_state,
         _: menu_choice_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> ::core::ffi::c_int;
-    unsafe fn popup_display(
-        _: ::core::ffi::c_int,
-        _: box_lines,
-        _: *mut cmdq_item,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: *mut environ,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: *mut client,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: popup_close_cb,
         _: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int;
     unsafe fn popup_present(_: *mut client) -> ::core::ffi::c_int;
@@ -845,10 +824,7 @@ pub static mut cmd_display_menu_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG,
-    exec: Some(
-        cmd_display_menu_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_display_menu_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_display_popup_entry: cmd_entry = cmd_entry {
@@ -874,10 +850,7 @@ pub static mut cmd_display_popup_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG,
-    exec: Some(
-        cmd_display_popup_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_display_popup_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_display_menu_args_parse(
     mut args: *mut args,
@@ -1700,6 +1673,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
 unsafe extern "C" fn cmd_display_menu_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -1861,6 +1835,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
 unsafe extern "C" fn cmd_display_popup_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -2042,8 +2017,9 @@ unsafe extern "C" fn cmd_display_popup_exec(
             if modify != 0 {
                 popup_modify(tc, title, style, border_style, lines, flags);
             } else if popup_display(
+                io,
                 flags,
-                lines,
+                crate::ui::popup::box_lines(lines.0),
                 item,
                 px,
                 py,

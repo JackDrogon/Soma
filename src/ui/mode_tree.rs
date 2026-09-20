@@ -2,6 +2,7 @@ pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::{cmd_retval, cmds};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_get_callback1;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
@@ -103,11 +104,6 @@ unsafe extern "C" {
     ) -> *mut cmdq_state;
     unsafe fn cmdq_free_state(_: *mut cmdq_state);
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_get_callback1(
-        _: *const ::core::ffi::c_char,
-        _: cmdq_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn key_string_lookup_key(
         _: key_code,
@@ -3083,8 +3079,6 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 pub type prompt_input_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -4510,6 +4504,7 @@ pub unsafe extern "C" fn mode_tree_has_prompt(mut mtd: *mut mode_tree_data) -> :
 unsafe extern "C" fn mode_tree_prompt_accept(
     mut item: *mut cmdq_item,
     mut data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut mtd: *mut mode_tree_data = data as *mut mode_tree_data;
     let mut c: *mut client = cmdq_get_client(item);
@@ -4669,6 +4664,7 @@ pub unsafe extern "C" fn mode_tree_set_prompt(
                         as unsafe extern "C" fn(
                             *mut cmdq_item,
                             *mut ::core::ffi::c_void,
+                            &mut crate::app::driver::IoContext<'_>,
                         ) -> cmd_retval,
                 ),
                 mtd as *mut ::core::ffi::c_void,

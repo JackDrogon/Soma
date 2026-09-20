@@ -1,6 +1,7 @@
 use crate::app::server_client::server_client_clear_overlay;
 pub use crate::app::server_client::{client, clients, mouse_event, prompt};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_get_callback1;
 pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{window_pane, winlink};
 use crate::runtime::backend::soma_event_release as event_release;
@@ -120,11 +121,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut format_tree,
     ) -> *mut style;
-    unsafe fn cmdq_get_callback1(
-        _: *const ::core::ffi::c_char,
-        _: cmdq_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn server_add_message(_: *const ::core::ffi::c_char, ...);
     unsafe fn prompt_set_options(_: *mut prompt_create_data, _: *mut session);
@@ -2429,8 +2425,6 @@ impl C2Rust_Unnamed_38 {
     pub const KEYC_TRIPLECLICK10_CONTROL9: Self = Self(51539610131);
     pub const KEYC_TRIPLECLICK11_CONTROL9: Self = Self(51539610387);
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 pub type prompt_input_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -3253,6 +3247,7 @@ unsafe extern "C" fn status_prompt_free_callback(mut data: *mut ::core::ffi::c_v
 unsafe extern "C" fn status_prompt_accept(
     _item: *mut cmdq_item,
     mut data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut c: *mut client = data as *mut client;
     if !(*c).prompt.is_null() {
@@ -3371,6 +3366,7 @@ pub unsafe extern "C" fn status_prompt_set(
                         as unsafe extern "C" fn(
                             *mut cmdq_item,
                             *mut ::core::ffi::c_void,
+                            &mut crate::app::driver::IoContext<'_>,
                         ) -> cmd_retval,
                 ),
                 c as *mut ::core::ffi::c_void,

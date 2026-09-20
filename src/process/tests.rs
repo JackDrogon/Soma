@@ -12,38 +12,44 @@ use std::time::{Duration, Instant};
 
 use core::ffi::c_int;
 
+#[path = "exec_conformance_tests.rs"]
+mod exec_conformance_tests;
+
+use crate::app::driver::{RoleDriver, run_role};
 use crate::environment::{
     ENVIRON_HIDDEN, environ as TmuxEnvironment, environ_clear, environ_create, environ_free,
     environ_set,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, __sighandler_t, __sigset_t, _exit, ECHILD, F_SETFD, FD_CLOEXEC, SA_RESTART,
-    SIG_BLOCK, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM,
-    SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, WNOHANG, WUNTRACED, fcntl, fork, getpid,
-    intptr_t, kill, libc_sigaction, sigaction, sigaction_handler, sigfillset, sigprocmask,
-    sigset_t, waitpid,
+    __errno_location, __sighandler_t, __sigset_t, _PATH_BSHELL, _exit, ECHILD, F_SETFD, FD_CLOEXEC,
+    SA_RESTART, SIG_BLOCK, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE,
+    SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, WNOHANG, WUNTRACED,
+    fcntl, fork, getpid, intptr_t, kill, libc_sigaction, sigaction, sigaction_handler, sigfillset,
+    sigprocmask, sigset_t, waitpid,
 };
+use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::job::{
-    JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_get_event, job_get_status,
-    job_run, job_transfer,
+    JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_dispatch, job_get_status, job_run,
+    job_take_output, job_transfer, job_write,
 };
 use crate::process::{
     ChildEnvp, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, PwdMode,
     clear_preparation_allocation_failure, fail_preparation_allocation_at, pipe_pane_child_exec,
+    preparation_allocation_count,
 };
-use crate::runtime::backend::{
-    soma_bufferevent_get_input as test_bufferevent_get_input,
-    soma_evbuffer_get_length as test_evbuffer_get_length, soma_event_loop as test_event_loop,
-};
+use crate::runtime::io::HandoffEndpoint;
 
 const CHILD_TEST: &str = "process::tests::process_spawn_contract_child";
 pub(crate) const CHILD_DEADLINE: Duration = Duration::from_secs(2);
 const SIGKILL: c_int = 9;
 const SIGSTOP: c_int = 19;
 pub(crate) const ALLOCATOR_FAILURE: c_int = 90;
-// Base environment bytes and pointers are allocations 0 and 1. Allocation 2
-// is the requested-cwd PWD backing; job argv0 stays on the canonical C allocator.
-const JOB_REQUESTED_PWD_BACKING_ALLOCATION: usize = 2;
+// Command argv pointers are allocation 0, base environment bytes and pointers
+// are 1 and 2, then requested-cwd PWD backing and pointers are 3 and 4.
+const JOB_BASE_ENV_BYTES_ALLOCATION: usize = 1;
+const JOB_BASE_ENV_POINTER_ALLOCATION: usize = 2;
+const JOB_REQUESTED_PWD_BACKING_ALLOCATION: usize = 3;
+const JOB_REQUESTED_PWD_POINTER_ALLOCATION: usize = 4;
 const F_DUPFD: c_int = 0;
 const F_GETFD: c_int = 1;
 const INHERITED_FD_MINIMUM: c_int = 200;
@@ -479,10 +485,26 @@ fn job_spawn_contracts_run_in_private_processes() {
     for case in [
         "job-preparation",
         "job-raw-exec",
-        "job-unselected-env-oom",
-        "job-selected-env-oom",
         "job-socket-stderr",
         "job-pty",
+    ] {
+        let status = private_child(case);
+        assert!(status.success(), "private {case} test failed: {status}");
+    }
+}
+
+#[test]
+fn wp2d_exec_conformance_contracts_run_in_private_processes() {
+    for case in [
+        "wp2d-candidate",
+        "job-unselected-env-backing-oom",
+        "job-unselected-env-pointer-oom",
+        "job-selected-base-bytes-oom",
+        "job-selected-base-pointer-oom",
+        "job-selected-cwd-backing-oom",
+        "job-selected-cwd-pointer-oom",
+        "job-selected-argv-pointer-oom",
+        "wp2d-prepared-exec-oom",
     ] {
         let status = private_child(case);
         assert!(status.success(), "private {case} test failed: {status}");
@@ -544,8 +566,27 @@ fn process_spawn_contract_child() {
         "allocator-dealloc-forbidden" => allocator_dealloc_forbidden_control(),
         "job-preparation" => job_preparation_contracts(),
         "job-raw-exec" => job_raw_exec_contracts(),
-        "job-unselected-env-oom" => job_unselected_environment_oom_is_ignored(),
-        "job-selected-env-oom" => job_selected_environment_oom_is_asynchronous(),
+        "wp2d-candidate" => exec_conformance_tests::run_candidate_exec_conformance(),
+        "job-unselected-env-backing-oom" => {
+            job_unselected_environment_oom_is_ignored(JOB_REQUESTED_PWD_BACKING_ALLOCATION)
+        }
+        "job-unselected-env-pointer-oom" => {
+            job_unselected_environment_oom_is_ignored(JOB_REQUESTED_PWD_POINTER_ALLOCATION)
+        }
+        "job-selected-base-bytes-oom" => {
+            job_selected_environment_oom_is_asynchronous(JOB_BASE_ENV_BYTES_ALLOCATION)
+        }
+        "job-selected-base-pointer-oom" => {
+            job_selected_environment_oom_is_asynchronous(JOB_BASE_ENV_POINTER_ALLOCATION)
+        }
+        "job-selected-cwd-backing-oom" => {
+            job_selected_environment_oom_is_asynchronous(JOB_REQUESTED_PWD_BACKING_ALLOCATION)
+        }
+        "job-selected-cwd-pointer-oom" => {
+            job_selected_environment_oom_is_asynchronous(JOB_REQUESTED_PWD_POINTER_ALLOCATION)
+        }
+        "job-selected-argv-pointer-oom" => job_selected_argv_oom_is_asynchronous(),
+        "wp2d-prepared-exec-oom" => prepared_exec_oom_matrix(),
         "job-socket-stderr" => job_socket_stderr_contract(),
         "job-pty" => job_pty_contract(),
         unknown => panic!("unknown spawn case: {unknown}"),
@@ -598,9 +639,33 @@ fn spawn_shell_with_child_fd(
     let parent_fd = parent_pipe.as_raw_fd();
     let child_fd = child_pipe.as_raw_fd();
 
+    let mut exec_argv = [
+        c"sh".as_ptr().cast_mut(),
+        c"-c".as_ptr().cast_mut(),
+        command.as_ptr().cast_mut(),
+    ];
+    let prepared_argv = unsafe {
+        PreparedArgv::prepare(exec_argv.len() as c_int, exec_argv.as_mut_ptr())
+            .expect("failed to prepare pipe-pane argv")
+    };
+    let environment = ChildEnvp::borrowed(unsafe { crate::platform::libc_bindings::environ });
+    let prepared_path = unsafe {
+        PreparedExec::prepare_path_for(CStr::from_ptr(_PATH_BSHELL.as_ptr()), environment)
+            .expect("failed to prepare pipe-pane path")
+    };
+    let prepared_exec = unsafe {
+        PreparedExec::prepare(
+            prepared_argv.child_view(),
+            environment,
+            &prepared_path,
+            CStr::from_ptr(_PATH_BSHELL.as_ptr()),
+        )
+        .expect("failed to prepare pipe-pane exec")
+    };
+
     let mut signal_mask = SignalMaskGuard::block_all();
     let spawn = PipePaneSpawnData::prepare(
-        command.as_ptr(),
+        ChildExec::borrowed(&prepared_exec),
         signal_mask.previous,
         [parent_fd, child_fd_override.unwrap_or(child_fd)],
         pipe_to_stdin,
@@ -829,7 +894,8 @@ fn signal_dispositions_and_mask_are_preserved() {
         "signal-mask fixture did not distinguish inherited and restored states"
     );
 
-    let spawn = PipePaneSpawnData::prepare(c"exit".as_ptr(), expected_mask, [-1, -1], false, false);
+    let spawn =
+        PipePaneSpawnData::prepare(ChildExec::failed(), expected_mask, [-1, -1], false, false);
     let pid = unsafe { fork() };
     if pid == 0 {
         FORBID_CHILD_ALLOCATIONS.store(true, Ordering::Relaxed);
@@ -1156,11 +1222,6 @@ fn job_preparation_contracts() {
 }
 
 unsafe fn initialize_job_globals() -> *mut TmuxEnvironment {
-    crate::runtime::bootstrap::block_signals()
-        .expect("failed to block signals for Tokio test backend");
-    crate::runtime::backend::start().expect("failed to start Tokio test backend");
-    crate::runtime::bootstrap::restore_signals()
-        .expect("failed to restore signals after Tokio test backend start");
     let environment = environ_create();
     crate::app::tmux::global_environ = environment;
     crate::app::tmux::socket_path = c"/tmp/wp3-job-test".as_ptr();
@@ -1171,10 +1232,10 @@ unsafe fn initialize_job_globals() -> *mut TmuxEnvironment {
 unsafe fn release_job_globals(environment: *mut TmuxEnvironment) {
     crate::app::tmux::global_environ = std::ptr::null_mut();
     environ_free(environment);
-    crate::runtime::backend::shutdown();
 }
 
-unsafe fn run_raw_job(
+async unsafe fn run_raw_job(
+    driver: &mut RoleDriver,
     arguments: &[CString],
     environment: *mut TmuxEnvironment,
     cwd: *const std::ffi::c_char,
@@ -1185,6 +1246,7 @@ unsafe fn run_raw_job(
         .collect();
     let parent_environment = parent_environment_snapshot();
     let job = job_run(
+        &mut driver.io_context(),
         std::ptr::null(),
         argv.len() as c_int,
         argv.as_mut_ptr(),
@@ -1200,13 +1262,19 @@ unsafe fn run_raw_job(
         24,
     );
     assert!(!job.is_null(), "raw job startup failed");
-    let result = transferred_job_output(job);
+    let result = transferred_job_output(driver, job).await;
     assert_parent_environment_unchanged(parent_environment);
     result
 }
 
-unsafe fn run_command_job(command: &CStr, flags: c_int) -> (Vec<u8>, c_int) {
+async unsafe fn run_command_job(
+    driver: &mut RoleDriver,
+    command: &CStr,
+    flags: c_int,
+    input: Option<&[u8]>,
+) -> (Vec<u8>, c_int) {
     let job = job_run(
+        &mut driver.io_context(),
         command.as_ptr(),
         0,
         std::ptr::null_mut(),
@@ -1222,20 +1290,49 @@ unsafe fn run_command_job(command: &CStr, flags: c_int) -> (Vec<u8>, c_int) {
         24,
     );
     assert!(!job.is_null(), "command job startup failed");
-    transferred_job_output(job)
+    if let Some(input) = input {
+        job_write(job, input).expect("command job input was not accepted");
+    }
+    transferred_job_output(driver, job).await
 }
 
-unsafe fn transferred_job_output(job: *mut TmuxJob) -> (Vec<u8>, c_int) {
-    let mut pid = 0;
-    let fd = job_transfer(job, &raw mut pid, std::ptr::null_mut(), 0);
-    let mut child = OwnedChild::new(pid);
-    let mut stream = UnixStream::from_raw_fd(fd);
+async unsafe fn transferred_job_output(
+    driver: &mut RoleDriver,
+    job: *mut TmuxJob,
+) -> (Vec<u8>, c_int) {
+    let transfer = loop {
+        if let Some(transfer) =
+            job_transfer(&mut driver.io_context(), job).expect("job handoff failed")
+        {
+            break transfer;
+        }
+        driver
+            .wait_for_progress()
+            .await
+            .expect("job handoff made no progress");
+        dispatch_job_test_turn(driver);
+    };
+    let mut child = OwnedChild::new(transfer.pid);
+    let HandoffEndpoint::Stream(stream) = transfer.endpoint else {
+        panic!("socket job returned a non-stream endpoint");
+    };
+    let mut stream = stream.into_std().expect("failed to recover std job stream");
     crate::app::tmux::setblocking(stream.as_raw_fd(), 1);
     stream.set_read_timeout(Some(CHILD_DEADLINE)).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
-    let mut output = Vec::new();
+    let mut output = transfer.output;
     stream.read_to_end(&mut output).unwrap();
     (output, child.wait_exited())
+}
+
+unsafe fn dispatch_job_test_turn(driver: &mut RoleDriver) {
+    driver
+        .dispatch_signal_turn(|_, _| {})
+        .expect("job test signal dispatch failed");
+    driver
+        .dispatch_io_turn()
+        .expect("job test I/O dispatch failed");
+    job_dispatch(driver);
 }
 
 fn make_executable(path: &std::path::Path, contents: &[u8], mode: u32) {
@@ -1247,75 +1344,96 @@ fn job_raw_exec_contracts() {
     unsafe {
         let global = initialize_job_globals();
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        let arguments = [
-            CString::new("sh").unwrap(),
-            CString::new("-c").unwrap(),
-            CString::new("printf '%s' \"$1\"").unwrap(),
-            CString::new("sh").unwrap(),
-            CString::new(b"raw-\xff".as_slice()).unwrap(),
-        ];
-        let (output, status) = run_raw_job(&arguments, std::ptr::null_mut(), std::ptr::null());
-        assert_eq!(exit_code(status), Some(0));
-        assert_eq!(output, b"raw-\xff");
+        run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start job test driver");
+            let arguments = [
+                CString::new("sh").unwrap(),
+                CString::new("-c").unwrap(),
+                CString::new("printf '%s' \"$1\"").unwrap(),
+                CString::new("sh").unwrap(),
+                CString::new(b"raw-\xff".as_slice()).unwrap(),
+            ];
+            let (output, status) = run_raw_job(
+                &mut driver,
+                &arguments,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+            .await;
+            assert_eq!(exit_code(status), Some(0));
+            assert_eq!(output, b"raw-\xff");
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("_ref/tmp")
-            .join(format!("wp3-job-path-{}", getpid()));
-        std::fs::create_dir(&root).unwrap();
-        let bin = root.join("relative-bin");
-        std::fs::create_dir(&bin).unwrap();
-        make_executable(
-            &root.join("empty-path-probe"),
-            b"#!/bin/sh\nprintf empty-path",
-            0o755,
-        );
-        make_executable(
-            &bin.join("relative-probe"),
-            b"#!/bin/sh\nprintf relative-path",
-            0o755,
-        );
-        make_executable(
-            &bin.join("enoexec-probe"),
-            b"printf enoexec-fallback",
-            0o755,
-        );
-        make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
-        let cwd = CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
-
-        let empty_path = environ_create();
-        set_environment_entry(empty_path, b"PATH", Some(b""), 0);
-        let args = [CString::new("empty-path-probe").unwrap()];
-        let (output, status) = run_raw_job(&args, empty_path, cwd.as_ptr());
-        assert_eq!(exit_code(status), Some(0));
-        assert_eq!(output, b"empty-path");
-        environ_free(empty_path);
-
-        let relative_path = environ_create();
-        set_environment_entry(relative_path, b"PATH", Some(b"relative-bin"), 0);
-        for (program, expected, expected_status) in [
-            ("relative-probe", b"relative-path".as_slice(), 0),
-            ("enoexec-probe", b"enoexec-fallback".as_slice(), 0),
-            ("denied-probe", b"".as_slice(), 1),
-        ] {
-            let args = [CString::new(program).unwrap()];
-            let (output, status) = run_raw_job(&args, relative_path, cwd.as_ptr());
-            assert_eq!(
-                exit_code(status),
-                Some(expected_status),
-                "program {program}"
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("_ref/tmp")
+                .join(format!("wp3-job-path-{}", getpid()));
+            std::fs::create_dir(&root).unwrap();
+            let bin = root.join("relative-bin");
+            std::fs::create_dir(&bin).unwrap();
+            make_executable(
+                &root.join("empty-path-probe"),
+                b"#!/bin/sh\nprintf empty-path",
+                0o755,
             );
-            assert_eq!(output, expected, "program {program}");
-        }
-        environ_free(relative_path);
-        std::fs::remove_dir_all(&root).unwrap();
+            make_executable(
+                &bin.join("relative-probe"),
+                b"#!/bin/sh\nprintf relative-path",
+                0o755,
+            );
+            make_executable(
+                &bin.join("enoexec-probe"),
+                b"printf enoexec-fallback",
+                0o755,
+            );
+            make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
+            let cwd = CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
+
+            let empty_path = environ_create();
+            set_environment_entry(empty_path, b"PATH", Some(b""), 0);
+            let args = [CString::new("empty-path-probe").unwrap()];
+            let (output, status) = run_raw_job(&mut driver, &args, empty_path, cwd.as_ptr()).await;
+            assert_eq!(exit_code(status), Some(0));
+            assert_eq!(output, b"empty-path");
+            environ_free(empty_path);
+
+            let relative_path = environ_create();
+            set_environment_entry(relative_path, b"PATH", Some(b"relative-bin"), 0);
+            for (program, expected, expected_status) in [
+                ("relative-probe", b"relative-path".as_slice(), 0),
+                ("enoexec-probe", b"enoexec-fallback".as_slice(), 0),
+                ("denied-probe", b"".as_slice(), 1),
+            ] {
+                let args = [CString::new(program).unwrap()];
+                let (output, status) =
+                    run_raw_job(&mut driver, &args, relative_path, cwd.as_ptr()).await;
+                assert_eq!(
+                    exit_code(status),
+                    Some(expected_status),
+                    "program {program}"
+                );
+                assert_eq!(output, expected, "program {program}");
+            }
+            environ_free(relative_path);
+            std::fs::remove_dir_all(&root).unwrap();
+            driver
+                .shutdown()
+                .await
+                .expect("job test driver shutdown failed");
+            crate::runtime::backend::shutdown();
+        })
+        .expect("failed to create job test runtime");
         release_job_globals(global);
     }
 }
 
-unsafe fn start_preparation_failure_job(cwd: &CStr) -> *mut TmuxJob {
-    fail_preparation_allocation_at(JOB_REQUESTED_PWD_BACKING_ALLOCATION);
+unsafe fn start_preparation_failure_job(
+    io: &mut crate::app::driver::IoContext<'_>,
+    cwd: &CStr,
+    allocation: usize,
+) -> *mut TmuxJob {
+    fail_preparation_allocation_at(allocation);
     let _allocator_trap = ForkAllocatorTrapGuard::enable();
     let job = job_run(
+        io,
         c"printf unselected-candidate-ok".as_ptr(),
         0,
         std::ptr::null_mut(),
@@ -1334,30 +1452,43 @@ unsafe fn start_preparation_failure_job(cwd: &CStr) -> *mut TmuxJob {
     job
 }
 
-fn job_unselected_environment_oom_is_ignored() {
+fn job_unselected_environment_oom_is_ignored(allocation: usize) {
     unsafe {
         assert_eq!(
             crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1),
             0
         );
         let global = initialize_job_globals();
-        let job = start_preparation_failure_job(c"/definitely-missing-wp3-job-cwd");
-        assert!(!job.is_null(), "parent reported an unselected prep failure");
-        let (output, status) = transferred_job_output(job);
+        let (output, status) = run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start OOM job driver");
+            let job = start_preparation_failure_job(
+                &mut driver.io_context(),
+                c"/definitely-missing-wp3-job-cwd",
+                allocation,
+            );
+            assert!(!job.is_null(), "parent reported an unselected prep failure");
+            let result = transferred_job_output(&mut driver, job).await;
+            driver
+                .shutdown()
+                .await
+                .expect("OOM job driver shutdown failed");
+            crate::runtime::backend::shutdown();
+            result
+        })
+        .expect("failed to create OOM job runtime");
         assert_eq!(output, b"unselected-candidate-ok");
         assert_eq!(exit_code(status), Some(0));
         release_job_globals(global);
     }
 }
 
-unsafe extern "C" fn record_job_completion(job: *mut TmuxJob) {
+unsafe fn record_job_completion(job: *mut TmuxJob, _io: &mut crate::app::driver::IoContext<'_>) {
     JOB_COMPLETION_STATUS.store(job_get_status(job) as usize, Ordering::SeqCst);
-    let input = test_bufferevent_get_input(job_get_event(job));
-    JOB_COMPLETION_OUTPUT_LENGTH.store(test_evbuffer_get_length(input), Ordering::SeqCst);
+    JOB_COMPLETION_OUTPUT_LENGTH.store(job_take_output(job).len(), Ordering::SeqCst);
     JOB_COMPLETED.store(true, Ordering::SeqCst);
 }
 
-fn job_selected_environment_oom_is_asynchronous() {
+fn job_selected_environment_oom_is_asynchronous(allocation: usize) {
     unsafe {
         assert_eq!(
             crate::platform::libc_bindings::setenv(c"HOME".as_ptr(), c"/".as_ptr(), 1),
@@ -1369,41 +1500,52 @@ fn job_selected_environment_oom_is_asynchronous() {
         JOB_COMPLETION_OUTPUT_LENGTH.store(usize::MAX, Ordering::SeqCst);
 
         let parent_environment = parent_environment_snapshot();
-        fail_preparation_allocation_at(JOB_REQUESTED_PWD_BACKING_ALLOCATION);
-        let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        let job = job_run(
-            c"printf selected-command-ran".as_ptr(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            c"/".as_ptr(),
-            None,
-            Some(record_job_completion),
-            None,
-            std::ptr::null_mut(),
-            0,
-            80,
-            24,
-        );
-        clear_preparation_allocation_failure();
-        assert!(
-            !job.is_null(),
-            "selected prep OOM became a synchronous startup error"
-        );
-
-        let pid = (*job).pid;
-        let mut child = OwnedChild::new(pid);
-        let status = child.wait_exited();
-        assert_eq!(exit_code(status), Some(1));
-        assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
-        job_check_died(pid, status);
-
-        let deadline = Instant::now() + CHILD_DEADLINE;
-        while !JOB_COMPLETED.load(Ordering::SeqCst) && Instant::now() < deadline {
-            assert_ne!(test_event_loop(EVLOOP_ONCE | EVLOOP_NONBLOCK), -1);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start selected OOM driver");
+            fail_preparation_allocation_at(allocation);
+            let _allocator_trap = ForkAllocatorTrapGuard::enable();
+            let job = job_run(
+                &mut driver.io_context(),
+                c"printf selected-command-ran".as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                c"/".as_ptr(),
+                None,
+                Some(record_job_completion),
+                None,
+                std::ptr::null_mut(),
+                0,
+                80,
+                24,
+            );
+            clear_preparation_allocation_failure();
+            assert!(
+                !job.is_null(),
+                "selected prep OOM became a synchronous startup error"
+            );
+            let pid = (*job).pid;
+            let mut child = OwnedChild::new(pid);
+            let status = child.wait_exited();
+            assert_eq!(exit_code(status), Some(1));
+            assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
+            job_check_died(&mut driver.io_context(), pid, status);
+            let deadline = tokio::time::Instant::now() + CHILD_DEADLINE;
+            while !JOB_COMPLETED.load(Ordering::SeqCst) {
+                tokio::time::timeout_at(deadline, driver.wait_for_progress())
+                    .await
+                    .expect("job EOF completion timed out")
+                    .expect("job EOF wait failed");
+                dispatch_job_test_turn(&mut driver);
+            }
+            driver
+                .shutdown()
+                .await
+                .expect("selected OOM driver shutdown failed");
+            crate::runtime::backend::shutdown();
+        })
+        .expect("failed to create selected OOM runtime");
         assert!(
             JOB_COMPLETED.load(Ordering::SeqCst),
             "job EOF completion did not run"
@@ -1418,16 +1560,154 @@ fn job_selected_environment_oom_is_asynchronous() {
     }
 }
 
+fn job_selected_argv_oom_is_asynchronous() {
+    unsafe {
+        let global = initialize_job_globals();
+        let argument = CString::new("/bin/true").unwrap();
+        let mut argv = [argument.as_ptr().cast_mut()];
+        let parent_environment = parent_environment_snapshot();
+        let (output, status) = run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start argv OOM driver");
+            fail_preparation_allocation_at(0);
+            let _allocator_trap = ForkAllocatorTrapGuard::enable();
+            let job = job_run(
+                &mut driver.io_context(),
+                std::ptr::null(),
+                argv.len() as c_int,
+                argv.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                None,
+                None,
+                None,
+                std::ptr::null_mut(),
+                0,
+                80,
+                24,
+            );
+            clear_preparation_allocation_failure();
+            assert!(
+                !job.is_null(),
+                "argv pointer preparation OOM became a synchronous startup error"
+            );
+            let result = transferred_job_output(&mut driver, job).await;
+            driver
+                .shutdown()
+                .await
+                .expect("argv OOM driver shutdown failed");
+            crate::runtime::backend::shutdown();
+            result
+        })
+        .expect("failed to create argv OOM runtime");
+        assert!(output.is_empty());
+        assert_eq!(exit_code(status), Some(1));
+        assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
+        assert_parent_environment_unchanged(parent_environment);
+        release_job_globals(global);
+    }
+}
+
+fn prepared_exec_oom_matrix() {
+    unsafe {
+        let environment = environ_create();
+        set_environment_entry(environment, b"PATH", Some(b"/bin"), 0);
+        let prepared_environment = PreparedEnvironment::prepare(environment).unwrap();
+        let selected_environment = prepared_environment.variant(PwdMode::Preserve).unwrap();
+        let argument = CString::new("/bin/true").unwrap();
+        let mut raw = [argument.as_ptr().cast_mut()];
+        let prepared_argv = PreparedArgv::prepare(1, raw.as_mut_ptr()).unwrap();
+        let argv = prepared_argv.child_view();
+        let envp = selected_environment.child_view();
+        let shell = CStr::from_ptr(_PATH_BSHELL.as_ptr());
+
+        fail_preparation_allocation_at(usize::MAX);
+        let counted_path = PreparedExec::prepare_path(argv, envp).unwrap();
+        let counted_exec = PreparedExec::prepare(argv, envp, &counted_path, shell).unwrap();
+        let allocation_count = preparation_allocation_count();
+        clear_preparation_allocation_failure();
+        assert_eq!(
+            allocation_count, 4,
+            "path storage, candidate metadata, and shell fallback must remain fallible"
+        );
+
+        let selected_path = PreparedExec::prepare_path(argv, envp).unwrap();
+        let selected_exec = PreparedExec::prepare(argv, envp, &selected_path, shell).unwrap();
+        for allocation in 0..allocation_count {
+            fail_preparation_allocation_at(allocation);
+            let failed_path = PreparedExec::prepare_path(argv, envp);
+            let failed_exec = failed_path
+                .as_ref()
+                .ok()
+                .and_then(|path| PreparedExec::prepare(argv, envp, path, shell).ok());
+            clear_preparation_allocation_failure();
+            assert!(
+                failed_exec.is_none(),
+                "prepared exec allocation {allocation} unexpectedly succeeded"
+            );
+
+            assert_eq!(
+                exit_code(run_child_exec(ChildExec::failed())),
+                Some(1),
+                "selected prepared-exec OOM {allocation} was not asynchronous"
+            );
+            assert_eq!(
+                exit_code(run_child_exec(ChildExec::borrowed(&selected_exec))),
+                Some(0),
+                "unselected prepared-exec OOM {allocation} changed the selected branch"
+            );
+        }
+        drop(counted_exec);
+        environ_free(environment);
+    }
+}
+
+unsafe fn run_child_exec(exec: ChildExec) -> c_int {
+    let _allocator_trap = ForkAllocatorTrapGuard::enable();
+    let pid = fork();
+    if pid == 0 {
+        exec.exec_in_child();
+        _exit(1);
+    }
+    assert_ne!(pid, -1, "prepared-exec fork failed, errno {}", last_errno());
+    OwnedChild::new(pid).wait_exited()
+}
+
 fn job_socket_stderr_contract() {
     unsafe {
         let global = initialize_job_globals();
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        let (output, status) = run_command_job(c"printf stdout; printf stderr >&2", JOB_SHOWSTDERR);
-        assert_eq!(exit_code(status), Some(0));
-        assert_eq!(output, b"stdoutstderr");
-        let (output, status) = run_command_job(c"printf stdout; printf hidden >&2", 0);
-        assert_eq!(exit_code(status), Some(0));
-        assert_eq!(output, b"stdout");
+        run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start command job driver");
+            let (output, status) = run_command_job(
+                &mut driver,
+                c"printf stdout; printf stderr >&2",
+                JOB_SHOWSTDERR,
+                None,
+            )
+            .await;
+            assert_eq!(exit_code(status), Some(0));
+            assert_eq!(output, b"stdoutstderr");
+            let (output, status) =
+                run_command_job(&mut driver, c"printf stdout; printf hidden >&2", 0, None).await;
+            assert_eq!(exit_code(status), Some(0));
+            assert_eq!(output, b"stdout");
+            let (output, status) = run_command_job(
+                &mut driver,
+                c"IFS= read -r line; printf 'reply:%s' \"$line\"",
+                0,
+                Some(b"queued-input\n"),
+            )
+            .await;
+            assert_eq!(exit_code(status), Some(0));
+            assert_eq!(output, b"reply:queued-input");
+            driver
+                .shutdown()
+                .await
+                .expect("command job driver shutdown failed");
+            crate::runtime::backend::shutdown();
+        })
+        .expect("failed to create command job runtime");
         release_job_globals(global);
     }
 }
@@ -1436,56 +1716,78 @@ fn job_pty_contract() {
     unsafe {
         let global = initialize_job_globals();
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        let job = job_run(
-            c"printf pty-output".as_ptr(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            None,
-            None,
-            None,
-            std::ptr::null_mut(),
-            JOB_PTY,
-            80,
-            24,
-        );
-        assert!(!job.is_null(), "PTY job startup failed");
-        let mut pid = 0;
-        let mut tty = [0; 32];
-        let fd = job_transfer(job, &raw mut pid, tty.as_mut_ptr(), tty.len());
-        let mut child = OwnedChild::new(pid);
-        let mut file = File::from_raw_fd(fd);
-        assert!(
-            CStr::from_ptr(tty.as_ptr())
-                .to_bytes()
-                .starts_with(b"/dev/pts/")
-        );
-        let mut output = Vec::new();
-        let deadline = Instant::now() + CHILD_DEADLINE;
-        while Instant::now() < deadline
-            && !output
-                .windows(b"pty-output".len())
-                .any(|w| w == b"pty-output")
-        {
-            let mut bytes = [0; 128];
-            match file.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(count) => output.extend_from_slice(&bytes[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
+        run_role(|| async {
+            let mut driver = RoleDriver::start().expect("failed to start PTY job driver");
+            let job = job_run(
+                &mut driver.io_context(),
+                c"printf pty-output".as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                None,
+                None,
+                None,
+                std::ptr::null_mut(),
+                JOB_PTY,
+                80,
+                24,
+            );
+            assert!(!job.is_null(), "PTY job startup failed");
+            let transfer = loop {
+                if let Some(transfer) =
+                    job_transfer(&mut driver.io_context(), job).expect("PTY handoff failed")
+                {
+                    break transfer;
                 }
-                Err(error) if error.raw_os_error() == Some(5) => break,
-                Err(error) => panic!("PTY read failed: {error}"),
+                driver
+                    .wait_for_progress()
+                    .await
+                    .expect("PTY handoff wait failed");
+                dispatch_job_test_turn(&mut driver);
+            };
+            assert!(
+                CStr::from_ptr(transfer.tty.as_ptr())
+                    .to_bytes()
+                    .starts_with(b"/dev/pts/")
+            );
+            let HandoffEndpoint::PollableFd(descriptor) = transfer.endpoint else {
+                panic!("PTY job returned a non-pollable endpoint");
+            };
+            let mut child = OwnedChild::new(transfer.pid);
+            let mut file = File::from(descriptor);
+            let mut output = transfer.output;
+            let deadline = Instant::now() + CHILD_DEADLINE;
+            while Instant::now() < deadline
+                && !output
+                    .windows(b"pty-output".len())
+                    .any(|w| w == b"pty-output")
+            {
+                let mut bytes = [0; 128];
+                match file.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(count) => output.extend_from_slice(&bytes[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) if error.raw_os_error() == Some(5) => break,
+                    Err(error) => panic!("PTY read failed: {error}"),
+                }
             }
-        }
-        assert_eq!(exit_code(child.wait_exited()), Some(0));
-        assert!(
-            output
-                .windows(b"pty-output".len())
-                .any(|w| w == b"pty-output")
-        );
+            assert_eq!(exit_code(child.wait_exited()), Some(0));
+            assert!(
+                output
+                    .windows(b"pty-output".len())
+                    .any(|w| w == b"pty-output")
+            );
+            driver
+                .shutdown()
+                .await
+                .expect("PTY job driver shutdown failed");
+            crate::runtime::backend::shutdown();
+        })
+        .expect("failed to create PTY job runtime");
         release_job_globals(global);
     }
 }

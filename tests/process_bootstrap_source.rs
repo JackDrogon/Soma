@@ -48,13 +48,13 @@ fn process_preparation_is_state_only_and_start_keeps_logging_order() {
         );
     }
     for required in [
-        "xcalloc(",
+        "Box::new(Process {",
         "xstrdup(name)",
         "sigprocmask(",
         "SIG_SETMASK",
-        "&raw mut (*tp).original_signal_mask",
-        "(*tp).peers.tqh_first",
-        "(*tp).peers.tqh_last",
+        "&raw mut tp.original_signal_mask",
+        "peers: Vec::new()",
+        "retired_resources: Vec::new()",
     ] {
         assert!(
             prepare.contains(required),
@@ -89,9 +89,9 @@ fn process_preparation_is_state_only_and_start_keeps_logging_order() {
 }
 
 #[test]
-fn signal_disposition_preparation_is_separate_from_backend_watchers() {
+fn signal_disposition_preparation_is_separate_from_driver_receivers() {
     let prepare = function(PROC, "fn proc_prepare_signals(");
-    assert!(prepare.contains("(*tp).signalcb = signalcb"));
+    assert!(prepare.contains("(*tp.cast::<Process>()).signalcb = signalcb"));
     for signal in ["SIGPIPE", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGQUIT"] {
         assert!(
             prepare.contains(&format!("sigaction({signal}")),
@@ -105,32 +105,16 @@ fn signal_disposition_preparation_is_separate_from_backend_watchers() {
         );
     }
 
-    let activate = function(PROC, "fn proc_activate_signals(");
-    assert_eq!(activate.matches("event_set(").count(), 8);
-    assert_eq!(activate.matches("event_add(").count(), 8);
-    assert!(!activate.contains("sigaction("));
-    assert_order(
-        activate,
-        &[
-            "ev_sigint",
-            "ev_sighup",
-            "ev_sigchld",
-            "ev_sigcont",
-            "ev_sigterm",
-            "ev_sigusr1",
-            "ev_sigusr2",
-            "ev_sigwinch",
-        ],
-    );
-
-    let compatibility_wrapper = function(PROC, "fn proc_set_signals(");
-    assert_order(
-        compatibility_wrapper,
-        &[
-            "proc_prepare_signals(tp, signalcb)",
-            "proc_activate_signals(tp)",
-        ],
-    );
+    for retired in [
+        "proc_signal_cb",
+        "proc_activate_signals",
+        "proc_set_signals",
+    ] {
+        assert!(
+            !PROC.contains(retired),
+            "retired signal path remains: {retired}"
+        );
+    }
 }
 
 #[test]
@@ -145,11 +129,7 @@ fn client_and_server_keep_tokio_bootstrap_and_error_order() {
             "proc_prepare_signals(",
             "client_flags =",
             "client_connect(socket_path, client_flags)",
-            "crate::runtime::backend::start()",
-            "proc_activate_signals(client_proc as *mut crate::process::proc::tmuxproc)",
-            "client_signal(SIGCHLD)",
-            "crate::runtime::bootstrap::restore_signals()",
-            "proc_add_peer(",
+            "run_role(|| client_role_main(",
         ],
     );
     let connect_failure = client
@@ -168,26 +148,43 @@ fn client_and_server_keep_tokio_bootstrap_and_error_order() {
         ],
     );
 
+    let client_role = function(CLIENT, "async unsafe fn client_role_main(");
+    assert_order(
+        client_role,
+        &[
+            "RoleDriver::start()",
+            "client_signal(SIGCHLD, &mut driver.io_context())",
+            "crate::runtime::bootstrap::restore_signals()",
+            "proc_add_peer(",
+        ],
+    );
+
     let server = function(SERVER, "fn server_start(");
     assert_order(
         server,
         &[
             "proc_fork_and_daemon(&raw mut fd)",
             "proc_clear_signals(client, 0",
-            "crate::runtime::backend::start()",
+            "run_role(|| server_role_main(",
+        ],
+    );
+    let server_role = function(SERVER, "async unsafe fn server_role_main(");
+    assert_order(
+        server_role,
+        &[
+            "RoleDriver::start()",
             "server_proc = proc_start(",
             "proc_set_original_signal_mask(",
             "proc_prepare_signals(",
-            "proc_activate_signals(server_proc as *mut crate::process::proc::tmuxproc)",
-            "server_signal(SIGCHLD)",
+            "server_signal(SIGCHLD, &mut driver.io_context())",
             "crate::runtime::bootstrap::restore_signals()",
             "tty_create_log()",
             "server_create_socket(",
-            "server_client_create(fd)",
+            "listener.install(",
+            "server_client_create(fd, &mut driver)",
             "unlink(lockfile)",
             "free(lockfile",
             "close(lockfd)",
-            "server_add_accept(",
             "proc_loop(",
         ],
     );
@@ -243,7 +240,7 @@ fn self_exec_restores_the_saved_mask_without_changing_exec_failure_flow() {
         &[
             "sigprocmask(",
             "SIG_SETMASK",
-            "&raw mut (*tp).original_signal_mask",
+            "&raw mut (*tp.cast::<Process>()).original_signal_mask",
         ],
     );
     for forbidden in ["sigemptyset", "sigfillset", "event_", "runtime", "tokio"] {

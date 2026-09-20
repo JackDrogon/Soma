@@ -29,9 +29,11 @@ usdt-probes = ["dep:usdt"]
 
 [dependencies]
 c2rust-bitfields = "0.22.1"
+nix = { version = "=0.31.3", default-features = false, features = ["fs", "ioctl", "term"] }
 signal-hook-registry = "=1.4.8"
+rustix = { version = "=1.1.5", default-features = false, features = ["std", "net", "time", "use-libc"] }
 terminfokit = { version = "=0.1.0", default-features = false }
-tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal", "sync", "macros"] }
 usdt = { version = "=0.6.0", default-features = false, optional = true }
 
 [dev-dependencies]

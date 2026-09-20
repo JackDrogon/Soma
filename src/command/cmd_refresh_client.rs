@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_set_flags;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp, strlen, strtonum};
@@ -10,7 +11,9 @@ pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::events::monitor::monitor_type;
 pub use crate::format::format_tree;
+use crate::mux::PaneId;
 pub use crate::mux::session::session;
+use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
@@ -42,11 +45,9 @@ unsafe extern "C" {
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_set_flags(_: *mut client, _: *const ::core::ffi::c_char);
     unsafe fn server_redraw_client(_: *mut client);
     unsafe fn server_status_client(_: *mut client);
     unsafe fn recalculate_sizes_now(_: ::core::ffi::c_int);
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn monitor_parse(
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
@@ -711,10 +712,7 @@ pub static mut cmd_refresh_client_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_TFLAG,
-    exec: Some(
-        cmd_refresh_client_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_refresh_client_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_refresh_client_update_subscription(
     mut tc: *mut client,
@@ -742,6 +740,7 @@ unsafe extern "C" fn cmd_refresh_client_update_subscription(
 unsafe extern "C" fn cmd_refresh_client_control_client_size(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -856,7 +855,7 @@ unsafe extern "C" fn cmd_refresh_client_update_offset(
             &raw mut pane,
         ) == 1 as ::core::ffi::c_int
         {
-            wp = window_pane_find_by_id(pane);
+            wp = window_pane_find_by_id(PaneId::new(pane));
             if !wp.is_null() {
                 if strcmp(split, b"on\0".as_ptr() as *const ::core::ffi::c_char)
                     == 0 as ::core::ffi::c_int
@@ -903,7 +902,7 @@ unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::c
             &raw mut pane,
         ) == 1 as ::core::ffi::c_int
         {
-            wp = window_pane_find_by_id(pane);
+            wp = window_pane_find_by_id(PaneId::new(pane));
             if !wp.is_null() {
                 fg = (*wp).control_fg;
                 bg = (*wp).control_bg;
@@ -930,6 +929,7 @@ unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::c
 unsafe extern "C" fn cmd_refresh_client_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -1032,7 +1032,7 @@ unsafe extern "C" fn cmd_refresh_client_exec(
         }
     } else if args_has(args, 'C' as u_char) != 0 {
         if !(*tc).flags & CLIENT_CONTROL as uint64_t == 0 {
-            return cmd_refresh_client_control_client_size(self_0, item);
+            return cmd_refresh_client_control_client_size(self_0, item, io);
         }
     } else {
         if args_has(args, 'S' as u_char) != 0 {

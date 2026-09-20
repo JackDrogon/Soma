@@ -14,20 +14,20 @@ const LINUX_ZERO_MINOR: c_uint = 5;
 const LINUX_FULL_MINOR: c_uint = 7;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum FdClass {
+pub(crate) enum FdClass {
     Pollable,
     Immediate(ImmediateKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ImmediateKind {
+pub(crate) enum ImmediateKind {
     RegularFile,
     Null,
     Full,
     Zero,
 }
 
-pub(super) fn classify(fd: RawFd) -> io::Result<FdClass> {
+pub(crate) fn classify(fd: RawFd) -> io::Result<FdClass> {
     let mut metadata = MaybeUninit::<stat>::uninit();
     // SAFETY: fstat borrows fd and initializes metadata on success. It neither
     // takes descriptor ownership nor changes descriptor status flags or offset.

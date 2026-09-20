@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_unref;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd::{cmd, cmd_entry, cmds};
 pub use crate::command::cmd_find::cmd_find_state;
@@ -76,7 +77,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_unref(_: *mut client);
     unsafe fn utf8_stravis(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,

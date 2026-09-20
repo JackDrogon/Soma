@@ -16,13 +16,9 @@ pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty_term::tty_code;
 
+use crate::mux::window::window_pane_write_raw;
+
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xsnprintf(
@@ -3221,7 +3217,7 @@ pub unsafe extern "C" fn input_key_pane(
             b"writing key 0x%llx (%s) to %%%u\0".as_ptr() as *const ::core::ffi::c_char,
             key,
             key_string_lookup_key(key, 1 as ::core::ffi::c_int),
-            (*wp).id,
+            (*wp).id.get(),
         );
     }
     if key & KEYC_MASK_KEY == C2Rust_Unnamed_36::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
@@ -3234,16 +3230,22 @@ pub unsafe extern "C" fn input_key_pane(
                     as ::core::ffi::c_ulonglong)
                     << 32 as ::core::ffi::c_int
     {
-        if !m.is_null() && (*m).wp != -1 as ::core::ffi::c_int && (*m).wp as u_int == (*wp).id {
+        if !m.is_null() && (*m).wp != -1 as ::core::ffi::c_int && (*m).wp as u_int == (*wp).id.get()
+        {
             input_key_mouse(wp, m);
         }
         return 0 as ::core::ffi::c_int;
     }
-    return input_key((*wp).screen, (*wp).event, key);
+    input_key_to((*wp).screen, &mut InputKeyOutput::Pane(wp), key)
 }
-unsafe extern "C" fn input_key_write(
+enum InputKeyOutput<'a> {
+    Pane(*mut window_pane),
+    Bytes(&'a mut Vec<u8>),
+}
+
+unsafe fn input_key_write(
     mut from: *const ::core::ffi::c_char,
-    mut bev: *mut bufferevent,
+    output: &mut InputKeyOutput<'_>,
     mut data: *const ::core::ffi::c_char,
     mut size: size_t,
 ) {
@@ -3253,10 +3255,17 @@ unsafe extern "C" fn input_key_write(
         size as ::core::ffi::c_int,
         data,
     );
-    bufferevent_write(bev, data as *const ::core::ffi::c_void, size);
+    match output {
+        InputKeyOutput::Pane(wp) => {
+            window_pane_write_raw(*wp, data as *const ::core::ffi::c_void, size);
+        }
+        InputKeyOutput::Bytes(bytes) => {
+            bytes.extend_from_slice(::core::slice::from_raw_parts(data.cast::<u8>(), size));
+        }
+    }
 }
-unsafe extern "C" fn input_key_extended(
-    mut bev: *mut bufferevent,
+unsafe fn input_key_extended(
+    output: &mut InputKeyOutput<'_>,
     mut key: key_code,
 ) -> ::core::ffi::c_int {
     let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
@@ -3329,14 +3338,14 @@ unsafe extern "C" fn input_key_extended(
     }
     input_key_write(
         b"input_key_extended\0".as_ptr() as *const ::core::ffi::c_char,
-        bev,
+        output,
         &raw mut tmp as *mut ::core::ffi::c_char,
         strlen(&raw mut tmp as *mut ::core::ffi::c_char),
     );
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn input_key_vt10x(
-    mut bev: *mut bufferevent,
+unsafe fn input_key_vt10x(
+    output: &mut InputKeyOutput<'_>,
     mut key: key_code,
 ) -> ::core::ffi::c_int {
     let mut ud: utf8_data = utf8_data {
@@ -3359,7 +3368,7 @@ unsafe extern "C" fn input_key_vt10x(
     if key & KEYC_META != 0 {
         input_key_write(
             b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-            bev,
+            output,
             b"\x1B\0".as_ptr() as *const ::core::ffi::c_char,
             1 as size_t,
         );
@@ -3372,7 +3381,7 @@ unsafe extern "C" fn input_key_vt10x(
         utf8_to_data(key as utf8_char, &raw mut ud);
         input_key_write(
             b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-            bev,
+            output,
             &raw mut ud.data as *mut u_char as *const ::core::ffi::c_char,
             ud.size as size_t,
         );
@@ -3404,14 +3413,14 @@ unsafe extern "C" fn input_key_vt10x(
     ud.data[0usize] = (key & 0x7f as key_code) as u_char;
     input_key_write(
         b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-        bev,
+        output,
         (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
         1 as size_t,
     );
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn input_key_mode1(
-    mut bev: *mut bufferevent,
+unsafe fn input_key_mode1(
+    output: &mut InputKeyOutput<'_>,
     mut key: key_code,
 ) -> ::core::ffi::c_int {
     let mut onlykey: key_code = 0;
@@ -3421,7 +3430,7 @@ unsafe extern "C" fn input_key_mode1(
         key,
     );
     if key & (KEYC_CTRL | KEYC_META) == KEYC_META {
-        return input_key_vt10x(bev, key);
+        return input_key_vt10x(output, key);
     }
     onlykey = (key & KEYC_MASK_KEY) as key_code;
     if key & KEYC_CTRL != 0
@@ -3432,14 +3441,13 @@ unsafe extern "C" fn input_key_mode1(
             || onlykey >= '2' as key_code && onlykey <= '8' as key_code
             || onlykey >= '@' as key_code && onlykey <= '~' as key_code)
     {
-        return input_key_vt10x(bev, key);
+        return input_key_vt10x(output, key);
     }
     return -1 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_key(
+unsafe fn input_key_to(
     mut s: *mut screen,
-    mut bev: *mut bufferevent,
+    output: &mut InputKeyOutput<'_>,
     mut key: key_code,
 ) -> ::core::ffi::c_int {
     let mut ike: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
@@ -3466,7 +3474,7 @@ pub unsafe extern "C" fn input_key(
         ud.data[0usize] = key as u_char;
         input_key_write(
             b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            bev,
+            output,
             (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
             1 as size_t,
         );
@@ -3500,7 +3508,7 @@ pub unsafe extern "C" fn input_key(
             if ud.data[0usize] as ::core::ffi::c_int != 255 as ::core::ffi::c_int {
                 input_key_write(
                     b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                    bev,
+                    output,
                     (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
                     1 as size_t,
                 );
@@ -3526,7 +3534,7 @@ pub unsafe extern "C" fn input_key(
             ud.data[0usize] = key as u_char;
             input_key_write(
                 b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                bev,
+                output,
                 (&raw mut ud.data as *mut u_char).offset(0isize) as *const ::core::ffi::c_char,
                 1 as size_t,
             );
@@ -3541,7 +3549,7 @@ pub unsafe extern "C" fn input_key(
             utf8_to_data(key as utf8_char, &raw mut ud);
             input_key_write(
                 b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                bev,
+                output,
                 &raw mut ud.data as *mut u_char as *const ::core::ffi::c_char,
                 ud.size as size_t,
             );
@@ -3588,14 +3596,14 @@ pub unsafe extern "C" fn input_key(
         if key & KEYC_META != 0 && !key & KEYC_IMPLIED_META != 0 {
             input_key_write(
                 b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                bev,
+                output,
                 b"\x1B\0".as_ptr() as *const ::core::ffi::c_char,
                 1 as size_t,
             );
         }
         input_key_write(
             b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            bev,
+            output,
             (*ike).data,
             strlen((*ike).data),
         );
@@ -3626,15 +3634,21 @@ pub unsafe extern "C" fn input_key(
         return 0 as ::core::ffi::c_int;
     }
     match (*s).mode & EXTENDED_KEY_MODES {
-        MODE_KEYS_EXTENDED_2 => return input_key_extended(bev, key),
+        MODE_KEYS_EXTENDED_2 => return input_key_extended(output, key),
         MODE_KEYS_EXTENDED => {
-            if input_key_mode1(bev, key) == -1 as ::core::ffi::c_int {
-                return input_key_extended(bev, key);
+            if input_key_mode1(output, key) == -1 as ::core::ffi::c_int {
+                return input_key_extended(output, key);
             }
             return 0 as ::core::ffi::c_int;
         }
-        _ => return input_key_vt10x(bev, key),
+        _ => return input_key_vt10x(output, key),
     };
+}
+
+pub unsafe fn input_key_bytes(s: *mut screen, key: key_code) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    input_key_to(s, &mut InputKeyOutput::Bytes(&mut bytes), key);
+    bytes
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_key_get_mouse(
@@ -3767,11 +3781,12 @@ unsafe extern "C" fn input_key_mouse(mut wp: *mut window_pane, mut m: *mut mouse
         b"writing mouse %.*s to %%%u\0".as_ptr() as *const ::core::ffi::c_char,
         len as ::core::ffi::c_int,
         buf,
-        (*wp).id,
+        (*wp).id.get(),
     );
+    let mut output = InputKeyOutput::Pane(wp);
     input_key_write(
         b"input_key_mouse\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).event,
+        &mut output,
         buf,
         len,
     );

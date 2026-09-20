@@ -5,7 +5,10 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+use crate::mux::{PaneId, SessionId, WindowId};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
@@ -53,10 +56,7 @@ unsafe extern "C" {
     unsafe fn args_print(_: *mut args) -> *mut ::core::ffi::c_char;
     unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_find_by_id(_: u_int) -> *mut window;
     unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
-    unsafe fn session_find_by_id(_: u_int) -> *mut session;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
     static cmd_attach_session_entry: cmd_entry;
@@ -720,7 +720,13 @@ pub struct cmd_entry {
     pub source: cmd_entry_flag,
     pub target: cmd_entry_flag,
     pub flags: ::core::ffi::c_int,
-    pub exec: Option<unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval>,
+    pub exec: Option<
+        unsafe extern "C" fn(
+            *mut cmd,
+            *mut cmdq_item,
+            &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval,
+    >,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1610,7 +1616,7 @@ pub unsafe extern "C" fn cmd_mouse_window(
         return ::core::ptr::null_mut::<winlink>();
     }
     if (*m).s == -1 as ::core::ffi::c_int || {
-        s = session_find_by_id((*m).s as u_int);
+        s = session_find_by_id(SessionId::new((*m).s as u_int));
         s.is_null()
     } {
         return ::core::ptr::null_mut::<winlink>();
@@ -1618,7 +1624,7 @@ pub unsafe extern "C" fn cmd_mouse_window(
     if (*m).w == -1 as ::core::ffi::c_int {
         wl = (*s).curw;
     } else {
-        w = window_find_by_id((*m).w as u_int);
+        w = window_find_by_id(WindowId::new((*m).w as u_int));
         if w.is_null() {
             return ::core::ptr::null_mut::<winlink>();
         }
@@ -1644,7 +1650,7 @@ pub unsafe extern "C" fn cmd_mouse_pane(
     if (*m).wp == -1 as ::core::ffi::c_int {
         wp = (*(*wl).window).active;
     } else {
-        wp = window_pane_find_by_id((*m).wp as u_int);
+        wp = window_pane_find_by_id(PaneId::new((*m).wp as u_int));
         if wp.is_null() {
             return ::core::ptr::null_mut::<window_pane>();
         }

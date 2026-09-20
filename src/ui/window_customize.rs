@@ -9,9 +9,11 @@ pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
+use crate::mux::PaneId;
 pub use crate::mux::session::session;
 pub use crate::mux::spawn::spawn_editor_state;
 pub use crate::mux::window::window_mode_entry;
+use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
@@ -249,7 +251,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     );
     unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     unsafe fn window_pane_reset_mode(_: *mut window_pane);
     unsafe fn mode_tree_count_tagged(_: *mut mode_tree_data) -> u_int;
     unsafe fn mode_tree_get_current(_: *mut mode_tree_data) -> *mut ::core::ffi::c_void;
@@ -6442,7 +6443,7 @@ unsafe extern "C" fn window_customize_edit_close_cb(
         ::core::ptr::null_mut::<window_customize_modedata>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    wp = window_pane_find_by_id((*ed).wp_id);
+    wp = window_pane_find_by_id(PaneId::new((*ed).wp_id));
     if !wp.is_null() {
         wme = (*wp).modes.tqh_first;
         if !wme.is_null()
@@ -6590,7 +6591,7 @@ unsafe extern "C" fn window_customize_start_edit(
         1 as size_t,
         ::core::mem::size_of::<window_customize_editdata>(),
     ) as *mut window_customize_editdata;
-    (*ed).wp_id = (*(*data).wp).id;
+    (*ed).wp_id = (*(*data).wp).id.get();
     (*ed).edit_type = edit_type;
     (*ed).item = window_customize_copy_item(item);
     buf = value;

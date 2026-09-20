@@ -55,41 +55,89 @@ fn pipe_pane_post_fork_branch_is_only_the_private_trampoline() {
 
 #[test]
 fn parent_prepares_spawn_data_and_keeps_existing_cleanup_stages() {
-    let function = section(
+    let exec = section(
         CMD_PIPE_PANE,
         "unsafe extern \"C\" fn cmd_pipe_pane_exec",
-        "unsafe extern \"C\" fn cmd_pipe_pane_read_callback",
+        "pub(crate) struct OwnedPipePaneRequest",
     );
-
     assert_order(
-        function,
+        exec,
         &[
+            "let old_fd = (*wp).pipe_fd;",
             "format_expand_time(",
+            "CStr::from_ptr(formatted).to_owned()",
+            "free(formatted.cast());",
+            "prepare_pipe_pane_request(item, wp, command, out, r#in)",
+            "if old_fd != -1",
+            "cmdq_defer_completion(item)",
+            "window_pane_request_pipe_command(wp, request)",
+            "CMD_RETURN_WAIT",
+            "commit_pipe_pane_request_now(request, wp, io)",
+        ],
+    );
+    assert!(!exec.contains("fork()"));
+    assert!(!exec.contains("pipe_pane_child_exec"));
+    assert!(CMD_PIPE_PANE.contains("command: Option<CString>"));
+
+    let spawn = section(
+        CMD_PIPE_PANE,
+        "unsafe fn run_pipe_pane_request",
+        "pub(crate) unsafe fn commit_pipe_pane_request_now",
+    );
+    assert_order(
+        spawn,
+        &[
+            "let Some(command) = request.command.as_ref()",
+            "socketpair(",
+            "PreparedArgv::prepare(",
+            "PreparedExec::prepare_path_for(",
+            "PreparedExec::prepare(",
             "sigfillset(&raw mut set)",
             "sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset)",
             "PipePaneSpawnData::prepare(",
             "fork() as pid_t",
         ],
     );
-    assert_eq!(function.matches("free(cmd as *mut").count(), 2);
     assert_order(
-        function,
+        spawn,
         &[
             "-1 =>",
             "sigprocmask(",
             "cmdq_error(",
             "close(pipe_fd[0usize])",
             "close(pipe_fd[1usize])",
-            "free(cmd as *mut",
             "0 =>",
+            "pipe_pane_child_exec(&spawn_data)",
             "_ =>",
             "sigprocmask(",
             "close(pipe_fd[1usize])",
             "(*wp).pipe_fd = pipe_fd[0usize]",
             "memcpy(",
-            "setblocking(",
-            "bufferevent_new(",
-            "free(cmd as *mut",
+            "(*wp).pipe_endpoint = EndpointHandle::new(NativeEndpoint::create(",
+            "OwnedFd::from_raw_fd((*wp).pipe_fd)",
+            "ModelLink::Pane((*wp).id)",
+            ".open(io)",
+            "CMD_RETURN_NORMAL",
+        ],
+    );
+
+    let immediate_commit = section(
+        CMD_PIPE_PANE,
+        "pub(crate) unsafe fn commit_pipe_pane_request_now",
+        "pub(crate) unsafe fn commit_pipe_pane_request(",
+    );
+    assert!(immediate_commit.contains("run_pipe_pane_request(&request, wp, io)"));
+    let deferred_commit = section(
+        CMD_PIPE_PANE,
+        "pub(crate) unsafe fn commit_pipe_pane_request(",
+        "pub(crate) unsafe fn complete_pipe_pane_request(",
+    );
+    assert_order(
+        deferred_commit,
+        &[
+            "run_pipe_pane_request(&request, wp, io)",
+            "drop(request)",
+            "cmdq_complete_pending(item, retval, io)",
         ],
     );
 }
@@ -121,8 +169,7 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
             "child trampoline contains forbidden work `{forbidden}`:\n{trampoline}"
         );
     }
-    assert!(spawn.contains("command: *const c_char"));
-    assert!(spawn.contains("caller-owned C buffer copied by fork"));
+    assert!(spawn.contains("exec: ChildExec"));
     assert!(spawn.contains("sa_mask: __sigset_t { __val: [0; 16] }"));
     assert!(spawn.contains("sa_flags: SA_RESTART"));
     assert!(spawn.contains("sa_handler: SIG_DFL"));
@@ -138,7 +185,7 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
         "open(",
         "dup2(",
         "closefrom(",
-        "execl(",
+        "exec_in_child()",
         "_exit(",
     ] {
         assert!(
@@ -186,12 +233,11 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
         clear,
         &[
             "reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND",
-            "event_del(&raw mut (*tp).ev_sigint)",
-            "event_del(&raw mut (*tp).ev_sigwinch)",
             "if defaults != 0",
             "reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND",
         ],
     );
+    assert!(!clear.contains("event_"));
 
     assert!(PROC.contains(
         "PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[::core::ffi::c_int] = &[SIGPIPE, SIGTSTP]"
@@ -209,11 +255,7 @@ fn trampoline_source_is_audited_and_signal_policy_has_one_truth() {
 
 #[test]
 fn job_post_fork_branch_is_only_the_private_trampoline() {
-    let function = section(
-        JOB,
-        "pub unsafe extern \"C\" fn job_run",
-        "pub unsafe extern \"C\" fn job_transfer",
-    );
+    let function = section(JOB, "pub unsafe fn job_run", "pub unsafe fn job_transfer");
     let child = section(function, "            0 => {", "            _ => {");
 
     for forbidden in [
@@ -246,6 +288,8 @@ fn job_post_fork_branch_is_only_the_private_trampoline() {
             "PreparedArgv::prepare(",
             "find_home_candidate()",
             "PreparedEnvironment::prepare(",
+            "PreparedExec::prepare_path_for(",
+            "PreparedExec::prepare(",
             "sigprocmask(SIG_BLOCK",
             "JobSpawnData::prepare(",
             "fork() as pid_t",
@@ -256,7 +300,8 @@ fn job_post_fork_branch_is_only_the_private_trampoline() {
             "sigprocmask(",
             "environ_free(env)",
             "free(argv0 as *mut ::core::ffi::c_void)",
-            "job = xcalloc(",
+            "Box::new(job {",
+            "job = io.jobs.insert(native_job)",
         ],
     );
     assert_eq!(function.matches("free(argv0 as *mut").count(), 2);
@@ -331,48 +376,10 @@ fn job_trampoline_is_all_syscalls_and_keeps_the_original_order() {
             "reset_dispositions()",
             "restore_mask()",
             "chdir(",
-            "install()",
             "dup2(",
             "closefrom(",
-            "install()",
-            "execl(",
-            "execvp(",
+            "exec_in_child()",
             "_exit(1)",
         ],
     );
-
-    assert_eq!(spawn.matches("libc_environ =").count(), 1);
-    let install = section(&spawn, "pub(crate) unsafe fn install", "\n}");
-    assert_order(
-        install,
-        &[
-            "if self.prep_failed",
-            "return false",
-            "libc_environ =",
-            "true",
-        ],
-    );
-    for forbidden in [
-        "event_",
-        "bufferevent_",
-        "runtime",
-        "tokio",
-        "log",
-        "Vec",
-        "String",
-        "CString",
-        "Box",
-        "alloc",
-        "drop",
-        "free(",
-        "unwrap",
-        "expect",
-        "panic",
-        "format!",
-    ] {
-        assert!(
-            !install.contains(forbidden),
-            "environment install contains forbidden work `{forbidden}`:\n{install}"
-        );
-    }
 }

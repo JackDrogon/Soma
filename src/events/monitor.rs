@@ -9,7 +9,10 @@ pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+use crate::mux::{PaneId, WindowId};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
@@ -65,11 +68,8 @@ unsafe extern "C" {
     static mut current_time: time_t;
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
     unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn window_find_by_id(_: u_int) -> *mut window;
-    unsafe fn window_pane_find_by_id(_: u_int) -> *mut window_pane;
     static mut sessions: sessions;
     unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
-    unsafe fn session_find_by_id(_: u_int) -> *mut session;
     unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
@@ -1228,7 +1228,7 @@ unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut m
             rbe_color: 0,
         },
     };
-    wp = window_pane_find_by_id((*me).id);
+    wp = window_pane_find_by_id(PaneId::new((*me).id));
     if wp.is_null() || (*wp).fd == -1 as ::core::ffi::c_int {
         return;
     }
@@ -1239,13 +1239,13 @@ unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut m
             ft = monitor_create_formats(c, s, wl, wp);
             value = format_expand(ft, (*me).format);
             format_free(ft);
-            find.pane = (*wp).id;
+            find.pane = (*wp).id.get();
             find.idx = (*wl).idx as u_int;
             mp = monitor_panes_RB_FIND(&raw mut (*me).panes, &raw mut find);
             if mp.is_null() {
                 mp = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_pane>())
                     as *mut monitor_pane;
-                (*mp).pane = (*wp).id;
+                (*mp).pane = (*wp).id.get();
                 (*mp).idx = (*wl).idx as u_int;
                 monitor_panes_RB_INSERT(&raw mut (*me).panes, mp);
             }
@@ -1277,12 +1277,12 @@ unsafe extern "C" fn monitor_check_all_panes_one(
         },
     };
     value = format_expand(ft, (*me).format);
-    find.pane = (*wp).id;
+    find.pane = (*wp).id.get();
     find.idx = (*wl).idx as u_int;
     mp = monitor_panes_RB_FIND(&raw mut (*me).panes, &raw mut find);
     if mp.is_null() {
         mp = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_pane>()) as *mut monitor_pane;
-        (*mp).pane = (*wp).id;
+        (*mp).pane = (*wp).id.get();
         (*mp).idx = (*wl).idx as u_int;
         monitor_panes_RB_INSERT(&raw mut (*me).panes, mp);
     }
@@ -1325,7 +1325,7 @@ unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut
             rbe_color: 0,
         },
     };
-    w = window_find_by_id((*me).id);
+    w = window_find_by_id(WindowId::new((*me).id));
     if w.is_null() {
         return;
     }
@@ -1335,13 +1335,13 @@ unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut
             ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
             value = format_expand(ft, (*me).format);
             format_free(ft);
-            find.window = (*w).id;
+            find.window = (*w).id.get();
             find.idx = (*wl).idx as u_int;
             mw = monitor_windows_RB_FIND(&raw mut (*me).windows, &raw mut find);
             if mw.is_null() {
                 mw = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_window>())
                     as *mut monitor_window;
-                (*mw).window = (*w).id;
+                (*mw).window = (*w).id.get();
                 (*mw).idx = (*wl).idx as u_int;
                 monitor_windows_RB_INSERT(&raw mut (*me).windows, mw);
             }
@@ -1381,12 +1381,12 @@ unsafe extern "C" fn monitor_check_all_windows_one(
         },
     };
     value = format_expand(ft, (*me).format);
-    find.window = (*w).id;
+    find.window = (*w).id.get();
     find.idx = (*wl).idx as u_int;
     mw = monitor_windows_RB_FIND(&raw mut (*me).windows, &raw mut find);
     if mw.is_null() {
         mw = xcalloc(1 as size_t, ::core::mem::size_of::<monitor_window>()) as *mut monitor_window;
-        (*mw).window = (*w).id;
+        (*mw).window = (*w).id.get();
         (*mw).idx = (*wl).idx as u_int;
         monitor_windows_RB_INSERT(&raw mut (*me).windows, mw);
     }

@@ -1,6 +1,10 @@
-pub use crate::app::server_client::{
-    client, client_file, client_file_cb, client_files, mouse_event,
+use crate::app::driver::{RoleDriver, run_role};
+pub use crate::app::file::{client_file, client_files};
+use crate::app::file::{
+    file_dispatch, file_read_cancel, file_read_open, file_write_close, file_write_data,
+    file_write_left, file_write_open,
 };
+pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -18,14 +22,12 @@ use crate::platform::libc_bindings::{
     sigemptyset, socket, stderr, stdout, strerror, strlcpy, strlen, strsignal, system, tcgetattr,
     tcsetattr, ttyname, unlink, waitpid,
 };
-pub use crate::process::proc::tmuxpeer;
+pub use crate::process::proc::{msgtype, tmuxpeer, tmuxproc};
 use crate::process::proc::{
-    proc_activate_signals, proc_prepare_signals, proc_restore_signal_mask,
-    proc_set_original_signal_mask,
+    proc_add_peer, proc_clear_signals, proc_exit, proc_flush_peer, proc_loop, proc_prepare_signals,
+    proc_restore_signal_mask, proc_send, proc_set_original_signal_mask, proc_shutdown, proc_start,
 };
 pub use crate::terminal::screen::screen;
-
-pub use crate::process::proc::tmuxproc;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -55,24 +57,6 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn find_cwd() -> *const ::core::ffi::c_char;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn proc_send(
-        _: *mut tmuxpeer,
-        _: msgtype,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn proc_start(_: *const ::core::ffi::c_char) -> *mut tmuxproc;
-    unsafe fn proc_loop(_: *mut tmuxproc, _: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>);
-    unsafe fn proc_exit(_: *mut tmuxproc);
-    unsafe fn proc_clear_signals(_: *mut tmuxproc, _: ::core::ffi::c_int);
-    unsafe fn proc_add_peer(
-        _: *mut tmuxproc,
-        _: ::core::ffi::c_int,
-        _: Option<unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()>,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut tmuxpeer;
-    unsafe fn proc_flush_peer(_: *mut tmuxpeer);
     unsafe fn options_free(_: *mut options);
     unsafe fn tty_term_read_list(
         _: *const ::core::ffi::c_char,
@@ -100,28 +84,6 @@ unsafe extern "C" {
         _: u_int,
         _: *mut cmd_parse_input,
     ) -> *mut cmd_parse_result;
-    unsafe fn file_write_left(_: *mut client_files) -> ::core::ffi::c_int;
-    unsafe fn file_write_open(
-        _: *mut client_files,
-        _: *mut tmuxpeer,
-        _: *mut imsg,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: client_file_cb,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn file_write_data(_: *mut client_files, _: *mut imsg);
-    unsafe fn file_write_close(_: *mut client_files, _: *mut imsg);
-    unsafe fn file_read_open(
-        _: *mut client_files,
-        _: *mut tmuxpeer,
-        _: *mut imsg,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: client_file_cb,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn file_read_cancel(_: *mut client_files, _: *mut imsg);
     unsafe fn server_start(
         _: *mut tmuxproc,
         _: uint64_t,
@@ -166,53 +128,6 @@ pub struct imsg_hdr {
     pub pid: uint32_t,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct msg_command {
@@ -438,6 +353,11 @@ static mut client_attached: ::core::ffi::c_int = 0;
 static mut client_files: client_files = client_files {
     rbh_root: ::core::ptr::null_mut::<client_file>(),
 };
+
+enum ClientRoleExit {
+    Finished(::core::ffi::c_int),
+    Exec(termios),
+}
 unsafe extern "C" fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> ::core::ffi::c_int {
     let mut lockfd: ::core::ffi::c_int = 0;
     log_debug(
@@ -645,39 +565,8 @@ pub unsafe extern "C" fn client_main(
     mut feat: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
-    let mut data: *mut msg_command = ::core::ptr::null_mut::<msg_command>();
     let mut fd: ::core::ffi::c_int = 0;
-    let mut i: ::core::ffi::c_int = 0;
-    let mut ttynam: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut termname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cwd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ppid: pid_t = 0;
     let mut msg: msgtype = msgtype(0);
-    let mut tio: termios = termios {
-        c_iflag: 0,
-        c_oflag: 0,
-        c_cflag: 0,
-        c_lflag: 0,
-        c_line: 0,
-        c_cc: [0; 32],
-        c2rust_unnamed: C2Rust_Unnamed_12 { __ispeed: 0 },
-        c2rust_unnamed_0: C2Rust_Unnamed_11 { __ospeed: 0 },
-    };
-    let mut saved_tio: termios = termios {
-        c_iflag: 0,
-        c_oflag: 0,
-        c_cflag: 0,
-        c_lflag: 0,
-        c_line: 0,
-        c_cc: [0; 32],
-        c2rust_unnamed: C2Rust_Unnamed_12 { __ispeed: 0 },
-        c2rust_unnamed_0: C2Rust_Unnamed_11 { __ospeed: 0 },
-    };
-    let mut size: size_t = 0;
-    let mut caps: *mut *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ncaps: u_int = 0 as u_int;
     let mut values: *mut args_value = ::core::ptr::null_mut::<args_value>();
     if !shell_command.is_null() {
         msg = msgtype::MSG_SHELL;
@@ -718,7 +607,7 @@ pub unsafe extern "C" fn client_main(
     );
     proc_prepare_signals(
         client_proc as *mut crate::process::proc::tmuxproc,
-        Some(client_signal as unsafe extern "C" fn(::core::ffi::c_int) -> ()),
+        Some(client_signal),
     );
     client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
     log_debug(
@@ -748,169 +637,31 @@ pub unsafe extern "C" fn client_main(
         }
         return 1 as ::core::ffi::c_int;
     }
-    #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_CLIENT);
-    {
-        if let Err(error) = crate::runtime::backend::start() {
+    let role_exit = match run_role(|| client_role_main(argc, argv, fd, msg, feat)) {
+        Ok(Ok(role_exit)) => role_exit,
+        Ok(Err(exitval)) => return exitval,
+        Err(error) => {
             *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
-            fatal(b"starting Tokio client backend failed\0".as_ptr() as *const ::core::ffi::c_char);
+            fatal(b"creating Tokio client runtime failed\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        proc_activate_signals(client_proc as *mut crate::process::proc::tmuxproc);
-        client_signal(SIGCHLD);
-        if let Err(error) = crate::runtime::bootstrap::restore_signals() {
-            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
-            fatal(b"restoring Tokio client signals failed\0".as_ptr() as *const ::core::ffi::c_char);
+    };
+    match role_exit {
+        ClientRoleExit::Finished(exitval) => exitval,
+        ClientRoleExit::Exec(mut saved_tio) => {
+            if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+                tcsetattr(
+                    STDOUT_FILENO,
+                    TCSAFLUSH,
+                    &raw mut saved_tio as *const termios,
+                );
+            }
+            client_exec(client_execshell, client_execcmd);
         }
     }
-    #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_CLIENT);
-    client_peer = proc_add_peer(
-        client_proc,
-        fd,
-        Some(client_dispatch as unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()),
-        NULL,
-    );
-    cwd = find_cwd();
-    if cwd.is_null() && {
-        cwd = find_home();
-        cwd.is_null()
-    } {
-        cwd = b"/\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    ttynam = ttyname(STDIN_FILENO);
-    if ttynam.is_null() {
-        ttynam = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    termname = getenv(b"TERM\0".as_ptr() as *const ::core::ffi::c_char);
-    if termname.is_null() {
-        termname = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    if isatty(STDIN_FILENO) != 0
-        && *termname as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-        && tty_term_read_list(
-            termname,
-            STDIN_FILENO,
-            &raw mut caps,
-            &raw mut ncaps,
-            &raw mut cause,
-        ) != 0 as ::core::ffi::c_int
-    {
-        fprintf(
-            stderr,
-            b"%s\n\0".as_ptr() as *const ::core::ffi::c_char,
-            cause,
-        );
-        free(cause as *mut ::core::ffi::c_void);
-        return 1 as ::core::ffi::c_int;
-    }
-    if ptm_fd != -1 as ::core::ffi::c_int {
-        close(ptm_fd);
-    }
-    options_free(global_options);
-    options_free(global_s_options);
-    options_free(global_w_options);
-    environ_free(global_environ);
-    if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-        if tcgetattr(STDIN_FILENO, &raw mut saved_tio) != 0 as ::core::ffi::c_int {
-            fprintf(
-                stderr,
-                b"tcgetattr failed: %s\n\0".as_ptr() as *const ::core::ffi::c_char,
-                strerror(*__errno_location()),
-            );
-            return 1 as ::core::ffi::c_int;
-        }
-        cfmakeraw(&raw mut tio);
-        tio.c_iflag = (ICRNL | IXANY) as tcflag_t;
-        tio.c_oflag = (OPOST | ONLCR) as tcflag_t;
-        tio.c_cflag = (CREAD | CS8 | HUPCL) as tcflag_t;
-        tio.c_cc[VMIN as usize] = 1 as cc_t;
-        tio.c_cc[VTIME as usize] = 0 as cc_t;
-        cfsetispeed(
-            &raw mut tio,
-            cfgetispeed(&raw mut saved_tio as *const termios),
-        );
-        cfsetospeed(
-            &raw mut tio,
-            cfgetospeed(&raw mut saved_tio as *const termios),
-        );
-        tcsetattr(STDIN_FILENO, TCSANOW, &raw mut tio as *const termios);
-    }
-    client_send_identify(ttynam, termname, caps, ncaps, cwd, feat);
-    tty_term_free_list(caps, ncaps);
-    proc_flush_peer(client_peer);
-    if msg.0 == msgtype::MSG_COMMAND.0 {
-        size = 0 as size_t;
-        i = 0 as ::core::ffi::c_int;
-        while i < argc {
-            size = size.wrapping_add(strlen(*argv.offset(i as isize)).wrapping_add(1 as size_t));
-            i += 1;
-        }
-        if size > (MAX_IMSGSIZE as usize).wrapping_sub(::core::mem::size_of::<msg_command>()) {
-            fprintf(
-                stderr,
-                b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            return 1 as ::core::ffi::c_int;
-        }
-        data =
-            xmalloc(::core::mem::size_of::<msg_command>().wrapping_add(size)) as *mut msg_command;
-        (*data).argc = argc;
-        if cmd_pack_argv(
-            argc,
-            argv,
-            data.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_char,
-            size,
-        ) != 0 as ::core::ffi::c_int
-        {
-            fprintf(
-                stderr,
-                b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            free(data as *mut ::core::ffi::c_void);
-            return 1 as ::core::ffi::c_int;
-        }
-        size = (size as ::core::ffi::c_ulong)
-            .wrapping_add(::core::mem::size_of::<msg_command>() as ::core::ffi::c_ulong)
-            as size_t;
-        if proc_send(
-            client_peer,
-            msg,
-            -1 as ::core::ffi::c_int,
-            data as *const ::core::ffi::c_void,
-            size,
-        ) != 0 as ::core::ffi::c_int
-        {
-            fprintf(
-                stderr,
-                b"failed to send command\n\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            free(data as *mut ::core::ffi::c_void);
-            return 1 as ::core::ffi::c_int;
-        }
-        free(data as *mut ::core::ffi::c_void);
-    } else if msg.0 == msgtype::MSG_SHELL.0 {
-        proc_send(
-            client_peer,
-            msg,
-            -1 as ::core::ffi::c_int,
-            ::core::ptr::null::<::core::ffi::c_void>(),
-            0 as size_t,
-        );
-    }
-    proc_loop(client_proc, None);
-    if client_exittype.0 == msgtype::MSG_EXEC.0 {
-        if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-            tcsetattr(
-                STDOUT_FILENO,
-                TCSAFLUSH,
-                &raw mut saved_tio as *const termios,
-            );
-        }
-        client_exec(client_execshell, client_execcmd);
-    }
+}
+
+unsafe fn client_finish(mut saved_tio: termios) -> ::core::ffi::c_int {
+    let mut ppid: pid_t = 0;
     if client_attached != 0 {
         if client_exitreason.0 != C2Rust_Unnamed_50::CLIENT_EXIT_NONE.0 {
             printf(
@@ -954,8 +705,237 @@ pub unsafe extern "C" fn client_main(
     setblocking(STDIN_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDOUT_FILENO, 1 as ::core::ffi::c_int);
     setblocking(STDERR_FILENO, 1 as ::core::ffi::c_int);
-    return client_exitval;
+    client_exitval
 }
+
+async unsafe fn client_role_main(
+    argc: ::core::ffi::c_int,
+    argv: *mut *mut ::core::ffi::c_char,
+    fd: ::core::ffi::c_int,
+    msg: msgtype,
+    feat: ::core::ffi::c_int,
+) -> Result<ClientRoleExit, ::core::ffi::c_int> {
+    #[cfg(feature = "usdt-probes")]
+    crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_CLIENT);
+    let mut driver = match RoleDriver::start() {
+        Ok(driver) => driver,
+        Err(error) => {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"starting Tokio client backend failed\0".as_ptr() as *const ::core::ffi::c_char);
+        }
+    };
+    client_signal(SIGCHLD, &mut driver.io_context());
+    if let Err(error) = crate::runtime::bootstrap::restore_signals() {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"restoring Tokio client signals failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    #[cfg(feature = "usdt-probes")]
+    crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_CLIENT);
+
+    client_peer = proc_add_peer(client_proc, fd, Some(client_dispatch), NULL, &mut driver);
+    let role_result: Result<termios, ::core::ffi::c_int> = async {
+        let mut cwd = find_cwd();
+        if cwd.is_null() && {
+            cwd = find_home();
+            cwd.is_null()
+        } {
+            cwd = b"/\0".as_ptr() as *const ::core::ffi::c_char;
+        }
+        let mut ttynam: *const ::core::ffi::c_char = ttyname(STDIN_FILENO);
+        if ttynam.is_null() {
+            ttynam = b"\0".as_ptr() as *const ::core::ffi::c_char;
+        }
+        let mut termname: *const ::core::ffi::c_char =
+            getenv(b"TERM\0".as_ptr() as *const ::core::ffi::c_char);
+        if termname.is_null() {
+            termname = b"\0".as_ptr() as *const ::core::ffi::c_char;
+        }
+        if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+            fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
+        }
+
+        let mut caps = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+        let mut cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
+        let mut ncaps = 0 as u_int;
+        if isatty(STDIN_FILENO) != 0
+            && *termname as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+            && tty_term_read_list(
+                termname,
+                STDIN_FILENO,
+                &raw mut caps,
+                &raw mut ncaps,
+                &raw mut cause,
+            ) != 0 as ::core::ffi::c_int
+        {
+            fprintf(
+                stderr,
+                b"%s\n\0".as_ptr() as *const ::core::ffi::c_char,
+                cause,
+            );
+            free(cause as *mut ::core::ffi::c_void);
+            return Err(1);
+        }
+        if ptm_fd != -1 as ::core::ffi::c_int {
+            close(ptm_fd);
+        }
+        options_free(global_options);
+        options_free(global_s_options);
+        options_free(global_w_options);
+        environ_free(global_environ);
+
+        let mut tio = termios {
+            c_iflag: 0,
+            c_oflag: 0,
+            c_cflag: 0,
+            c_lflag: 0,
+            c_line: 0,
+            c_cc: [0; 32],
+            c2rust_unnamed: C2Rust_Unnamed_12 { __ispeed: 0 },
+            c2rust_unnamed_0: C2Rust_Unnamed_11 { __ospeed: 0 },
+        };
+        let mut saved_tio = tio;
+        if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+            if tcgetattr(STDIN_FILENO, &raw mut saved_tio) != 0 as ::core::ffi::c_int {
+                fprintf(
+                    stderr,
+                    b"tcgetattr failed: %s\n\0".as_ptr() as *const ::core::ffi::c_char,
+                    strerror(*__errno_location()),
+                );
+                return Err(1);
+            }
+            cfmakeraw(&raw mut tio);
+            tio.c_iflag = (ICRNL | IXANY) as tcflag_t;
+            tio.c_oflag = (OPOST | ONLCR) as tcflag_t;
+            tio.c_cflag = (CREAD | CS8 | HUPCL) as tcflag_t;
+            tio.c_cc[VMIN as usize] = 1 as cc_t;
+            tio.c_cc[VTIME as usize] = 0 as cc_t;
+            cfsetispeed(
+                &raw mut tio,
+                cfgetispeed(&raw mut saved_tio as *const termios),
+            );
+            cfsetospeed(
+                &raw mut tio,
+                cfgetospeed(&raw mut saved_tio as *const termios),
+            );
+            tcsetattr(STDIN_FILENO, TCSANOW, &raw mut tio as *const termios);
+        }
+
+        client_send_identify(ttynam, termname, caps, ncaps, cwd, feat);
+        tty_term_free_list(caps, ncaps);
+        if let Err(error) = proc_flush_peer(client_peer, &mut driver).await {
+            if error.kind() == std::io::ErrorKind::BrokenPipe
+                && client_exitreason.0 == C2Rust_Unnamed_50::CLIENT_EXIT_LOST_SERVER.0
+            {
+                return Ok(saved_tio);
+            }
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"flushing client identify messages failed\0".as_ptr()
+                as *const ::core::ffi::c_char);
+        }
+
+        if msg.0 == msgtype::MSG_COMMAND.0 {
+            let mut size = 0 as size_t;
+            let mut i = 0 as ::core::ffi::c_int;
+            while i < argc {
+                size =
+                    size.wrapping_add(strlen(*argv.offset(i as isize)).wrapping_add(1 as size_t));
+                i += 1;
+            }
+            if size > (MAX_IMSGSIZE as usize).wrapping_sub(::core::mem::size_of::<msg_command>()) {
+                fprintf(
+                    stderr,
+                    b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+                return Err(1);
+            }
+            let data = xmalloc(::core::mem::size_of::<msg_command>().wrapping_add(size))
+                as *mut msg_command;
+            (*data).argc = argc;
+            if cmd_pack_argv(
+                argc,
+                argv,
+                data.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_char,
+                size,
+            ) != 0 as ::core::ffi::c_int
+            {
+                fprintf(
+                    stderr,
+                    b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+                free(data as *mut ::core::ffi::c_void);
+                return Err(1);
+            }
+            size = size.wrapping_add(::core::mem::size_of::<msg_command>());
+            if proc_send(
+                client_peer,
+                msg,
+                -1 as ::core::ffi::c_int,
+                data as *const ::core::ffi::c_void,
+                size,
+            ) != 0 as ::core::ffi::c_int
+            {
+                fprintf(
+                    stderr,
+                    b"failed to send command\n\0".as_ptr() as *const ::core::ffi::c_char,
+                );
+                free(data as *mut ::core::ffi::c_void);
+                return Err(1);
+            }
+            free(data as *mut ::core::ffi::c_void);
+        } else if msg.0 == msgtype::MSG_SHELL.0 {
+            proc_send(
+                client_peer,
+                msg,
+                -1 as ::core::ffi::c_int,
+                ::core::ptr::null::<::core::ffi::c_void>(),
+                0 as size_t,
+            );
+        }
+
+        if let Err(error) = proc_loop(client_proc, &mut driver, |driver| {
+            file_dispatch(driver);
+            0
+        })
+        .await
+        {
+            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            fatal(b"Tokio client role loop failed\0".as_ptr() as *const ::core::ffi::c_char);
+        }
+        Ok(saved_tio)
+    }
+    .await;
+    let shutdown_result = proc_shutdown(client_proc, &mut driver).await;
+    if let Err(error) = driver.shutdown().await {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"joining Tokio client tasks failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    if let Err(error) = shutdown_result
+        && (client_exitreason.0 != C2Rust_Unnamed_50::CLIENT_EXIT_LOST_SERVER.0
+            || error.kind() != std::io::ErrorKind::BrokenPipe)
+    {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"flushing Tokio client role failed\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    match role_result {
+        Err(exitval) => {
+            crate::process::proc::proc_free(client_proc);
+            client_proc = core::ptr::null_mut();
+            crate::runtime::backend::shutdown();
+            Err(exitval)
+        }
+        Ok(saved_tio) if client_exittype.0 == msgtype::MSG_EXEC.0 => {
+            Ok(ClientRoleExit::Exec(saved_tio))
+        }
+        Ok(saved_tio) => {
+            let exitval = client_finish(saved_tio);
+            crate::process::proc::proc_free(client_proc);
+            client_proc = core::ptr::null_mut();
+            crate::runtime::backend::shutdown();
+            Ok(ClientRoleExit::Finished(exitval))
+        }
+    }
+}
+
 unsafe extern "C" fn client_send_identify(
     mut ttynam: *const ::core::ffi::c_char,
     mut termname: *const ::core::ffi::c_char,
@@ -1109,7 +1089,7 @@ unsafe extern "C" fn client_exec(
     );
     fatal(b"execl failed\0".as_ptr() as *const ::core::ffi::c_char);
 }
-unsafe extern "C" fn client_signal(mut sig: ::core::ffi::c_int) {
+unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut sigact: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_10 { sa_handler: None },
         sa_mask: __sigset_t { __val: [0; 16] },
@@ -1224,7 +1204,11 @@ unsafe extern "C" fn client_file_check_cb(
         client_exit();
     }
 }
-unsafe extern "C" fn client_dispatch(mut imsg: *mut imsg, _arg: *mut ::core::ffi::c_void) {
+unsafe fn client_dispatch(
+    mut imsg: *mut imsg,
+    _arg: *mut ::core::ffi::c_void,
+    _driver: &mut RoleDriver,
+) {
     if imsg.is_null() {
         if client_exitflag == 0 {
             client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_LOST_SERVER;
@@ -1236,7 +1220,7 @@ unsafe extern "C" fn client_dispatch(mut imsg: *mut imsg, _arg: *mut ::core::ffi
     if client_attached != 0 {
         client_dispatch_attached(imsg);
     } else {
-        client_dispatch_wait(imsg);
+        client_dispatch_wait(imsg, _driver);
     };
 }
 unsafe extern "C" fn client_dispatch_exit_message(
@@ -1271,7 +1255,7 @@ unsafe extern "C" fn client_dispatch_exit_message(
         client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_MESSAGE_PROVIDED;
     }
 }
-unsafe extern "C" fn client_dispatch_wait(mut imsg: *mut imsg) {
+unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut datalen: ssize_t = 0;
     static mut pledge_applied: ::core::ffi::c_int = 0;
@@ -1353,6 +1337,7 @@ unsafe extern "C" fn client_dispatch_wait(mut imsg: *mut imsg) {
         }
         300 => {
             file_read_open(
+                &mut driver.io_context(),
                 &raw mut client_files,
                 client_peer,
                 imsg,
@@ -1373,10 +1358,11 @@ unsafe extern "C" fn client_dispatch_wait(mut imsg: *mut imsg) {
             );
         }
         307 => {
-            file_read_cancel(&raw mut client_files, imsg);
+            file_read_cancel(&mut driver.io_context(), &raw mut client_files, imsg);
         }
         303 => {
             file_write_open(
+                &mut driver.io_context(),
                 &raw mut client_files,
                 client_peer,
                 imsg,
@@ -1397,10 +1383,10 @@ unsafe extern "C" fn client_dispatch_wait(mut imsg: *mut imsg) {
             );
         }
         304 => {
-            file_write_data(&raw mut client_files, imsg);
+            file_write_data(&mut driver.io_context(), &raw mut client_files, imsg);
         }
         306 => {
-            file_write_close(&raw mut client_files, imsg);
+            file_write_close(&mut driver.io_context(), &raw mut client_files, imsg);
         }
         211 | 212 | 213 => {
             fprintf(

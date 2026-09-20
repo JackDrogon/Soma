@@ -1,52 +1,24 @@
-pub use crate::ipc::imsg::{ibuf as imsg_ibuf, imsg, imsg_hdr};
+use std::collections::VecDeque;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::net::UnixStream as StdUnixStream;
+
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, watch};
+
+use crate::app::driver::{CoreStep, PeerDriverEvent, RoleDriver};
+pub use crate::ipc::imsg::{imsg, imsg_hdr};
+use crate::ipc::imsg_buffer::{ibuf_add, ibuf_data, ibuf_fd_set, ibuf_free, ibuf_open, ibuf_skip};
+use crate::ipc::owned::{AcceptedConnection, PeerCredentials, PeerMessage, PeerMessageHeader};
+use crate::ipc::transport::{
+    PeerOutputSender, PeerTerminalCause, PeerTransport, peer_output_channel,
+};
+use crate::runtime::flow::ResourceFlowProducer;
+use crate::runtime::identity::ResourceId;
+use crate::runtime::io::{
+    IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
+};
 
 unsafe extern "C" {
-    pub type msgbuf;
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_pending"]
-    unsafe fn event_pending(
-        ev: *const event,
-        events: ::core::ffi::c_short,
-        timeout: *mut timeval,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_loop"]
-    unsafe fn event_loop(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn imsgbuf_init(_: *mut imsgbuf, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_allow_fdpass(imsgbuf: *mut imsgbuf);
-    unsafe fn imsgbuf_read_event(_: *mut imsgbuf, _: *const event) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_write_event(_: *mut imsgbuf, _: *const event) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_flush(_: *mut imsgbuf) -> ::core::ffi::c_int;
-    unsafe fn imsgbuf_clear(_: *mut imsgbuf);
-    unsafe fn imsgbuf_queuelen(_: *mut imsgbuf) -> uint32_t;
-    unsafe fn imsgbuf_get(_: *mut imsgbuf, _: *mut imsg) -> ::core::ffi::c_int;
-    unsafe fn imsg_compose(
-        _: *mut imsgbuf,
-        _: uint32_t,
-        _: uint32_t,
-        _: pid_t,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn imsg_free(_: *mut imsg);
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn getversion() -> *const ::core::ffi::c_char;
@@ -59,41 +31,12 @@ pub use crate::platform::libc_bindings::{
     __sighandler_t, __sigset_t, __socket_type, AF_UNIX, PF_UNSPEC, SA_RESTART, SIG_DFL,
     SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN,
     SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, gid_t, pid_t, sigaction,
-    sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, timeval, uid_t, uint32_t, utsname,
+    sigaction_handler as C2Rust_Unnamed_9, sigset_t, size_t, uid_t, uint32_t, utsname,
 };
 use crate::platform::libc_bindings::{
-    close, daemon, fork, free, getpeereid, getpid, intptr_t, libc_sigaction as sigaction, memset,
-    setproctitle, sigemptyset, sigprocmask, socketpair, uname,
+    close, daemon, fork, free, getpid, intptr_t, libc_sigaction as sigaction, memset, setproctitle,
+    sigemptyset, sigprocmask, socketpair, uname,
 };
-use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::runtime::event;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ibuf {
-    pub entry: C2Rust_Unnamed_19,
-    pub buf: *mut ::core::ffi::c_uchar,
-    pub size: size_t,
-    pub max: size_t,
-    pub wpos: size_t,
-    pub rpos: size_t,
-    pub fd: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_19 {
-    pub tqe_next: *mut ibuf,
-    pub tqe_prev: *mut *mut ibuf,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsgbuf {
-    pub w: *mut msgbuf,
-    pub pid: pid_t,
-    pub maxsize: uint32_t,
-    pub fd: ::core::ffi::c_int,
-    pub flags: ::core::ffi::c_int,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);
@@ -141,47 +84,38 @@ impl msgtype {
     pub const MSG_READ_CANCEL: Self = Self(307);
     pub const MSG_WRITE_DONE: Self = Self(308);
 }
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tmuxpeer {
+    _private: [u8; 0],
+}
+struct Peer {
     pub parent: *mut tmuxproc,
-    pub ibuf: imsgbuf,
-    pub event: event,
     pub uid: uid_t,
     pub gid: gid_t,
     pub flags: ::core::ffi::c_int,
-    pub dispatchcb: Option<unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()>,
+    pub dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
     pub arg: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_20,
+    resource: ResourceId,
+    output: Option<PeerOutputSender>,
+    backlog: VecDeque<PeerMessage>,
+    cancel: watch::Sender<bool>,
+    writes_completed: watch::Receiver<u64>,
+    shutdown_wr: watch::Receiver<bool>,
+    writes_accepted: u64,
+    terminal: bool,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_20 {
-    pub tqe_next: *mut tmuxpeer,
-    pub tqe_prev: *mut *mut tmuxpeer,
-}
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tmuxproc {
+    _private: [u8; 0],
+}
+struct Process {
     pub name: *const ::core::ffi::c_char,
     pub exit: ::core::ffi::c_int,
-    pub signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
-    pub ev_sigint: event,
-    pub ev_sighup: event,
-    pub ev_sigchld: event,
-    pub ev_sigcont: event,
-    pub ev_sigterm: event,
-    pub ev_sigusr1: event,
-    pub ev_sigusr2: event,
-    pub ev_sigwinch: event,
+    pub signalcb:
+        Option<unsafe fn(::core::ffi::c_int, &mut crate::app::driver::IoContext<'_>) -> ()>,
     pub original_signal_mask: sigset_t,
-    pub peers: C2Rust_Unnamed_21,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_21 {
-    pub tqh_first: *mut tmuxpeer,
-    pub tqh_last: *mut *mut tmuxpeer,
+    peers: Vec<Box<Peer>>,
+    retired_resources: Vec<ResourceId>,
 }
 pub const EVLOOP_ONCE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -190,85 +124,18 @@ pub const EV_SIGNAL: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const EV_PERSIST: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PEER_BAD: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-unsafe extern "C" fn proc_event_cb(
-    _fd: ::core::ffi::c_int,
-    mut events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut peer: *mut tmuxpeer = arg as *mut tmuxpeer;
-    let mut n: ::core::ffi::c_int = 0;
-    let mut imsg: imsg = imsg {
-        hdr: imsg_hdr {
-            r#type: 0,
-            len: 0,
-            peerid: 0,
-            pid: 0,
-        },
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        buf: ::core::ptr::null_mut::<imsg_ibuf>(),
-    };
-    if (*peer).flags & PEER_BAD == 0 && events as ::core::ffi::c_int & EV_READ != 0 {
-        let read_result = imsgbuf_read_event(&raw mut (*peer).ibuf, &raw const (*peer).event);
-        if read_result != 1 as ::core::ffi::c_int {
-            (*peer).dispatchcb.expect("non-null function pointer")(
-                ::core::ptr::null_mut::<imsg>(),
-                (*peer).arg,
-            );
-            return;
-        }
-        loop {
-            n = imsgbuf_get(&raw mut (*peer).ibuf, &raw mut imsg);
-            if n == -1 as ::core::ffi::c_int {
-                (*peer).dispatchcb.expect("non-null function pointer")(
-                    ::core::ptr::null_mut::<imsg>(),
-                    (*peer).arg,
-                );
-                return;
-            }
-            if n == 0 as ::core::ffi::c_int {
-                break;
-            }
-            log_debug(
-                b"peer %p message %d\0".as_ptr() as *const ::core::ffi::c_char,
-                peer,
-                imsg.hdr.r#type,
-            );
-            if peer_check_version(peer, &raw mut imsg) != 0 as ::core::ffi::c_int {
-                imsg_free(&raw mut imsg);
-                break;
-            } else {
-                (*peer).dispatchcb.expect("non-null function pointer")(&raw mut imsg, (*peer).arg);
-                imsg_free(&raw mut imsg);
-            }
-        }
-    }
-    if events as ::core::ffi::c_int & EV_WRITE != 0 {
-        let write_result = imsgbuf_write_event(&raw mut (*peer).ibuf, &raw const (*peer).event);
-        if write_result == -1 as ::core::ffi::c_int {
-            (*peer).dispatchcb.expect("non-null function pointer")(
-                ::core::ptr::null_mut::<imsg>(),
-                (*peer).arg,
-            );
-            return;
-        }
-    }
-    if (*peer).flags & PEER_BAD != 0 && imsgbuf_queuelen(&raw mut (*peer).ibuf) == 0 as uint32_t {
-        (*peer).dispatchcb.expect("non-null function pointer")(
-            ::core::ptr::null_mut::<imsg>(),
-            (*peer).arg,
-        );
-        return;
-    }
-    proc_update_event(peer);
+
+pub(crate) unsafe fn proc_dispatch_peer_message(
+    peer: *mut tmuxpeer,
+    message: *mut imsg,
+    driver: &mut RoleDriver,
+) -> CoreStep {
+    (*peer.cast::<Peer>())
+        .dispatchcb
+        .expect("non-null function pointer")(message, (*peer.cast::<Peer>()).arg, driver);
+    CoreStep::Complete
 }
-unsafe extern "C" fn proc_signal_cb(
-    mut signo: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut tp: *mut tmuxproc = arg as *mut tmuxproc;
-    (*tp).signalcb.expect("non-null function pointer")(signo);
-}
+
 unsafe extern "C" fn peer_check_version(
     mut peer: *mut tmuxpeer,
     mut imsg: *mut imsg,
@@ -290,78 +157,74 @@ unsafe extern "C" fn peer_check_version(
             ::core::ptr::null::<::core::ffi::c_void>(),
             0 as size_t,
         );
-        (*peer).flags |= PEER_BAD;
+        (*peer.cast::<Peer>()).flags |= PEER_BAD;
         return -1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn proc_update_event(mut peer: *mut tmuxpeer) {
-    let mut events: ::core::ffi::c_short = 0;
-    event_del(&raw mut (*peer).event);
-    events = EV_READ as ::core::ffi::c_short;
-    if imsgbuf_queuelen(&raw mut (*peer).ibuf) > 0 as uint32_t {
-        events = (events as ::core::ffi::c_int | EV_WRITE) as ::core::ffi::c_short;
-    }
-    event_set(
-        &raw mut (*peer).event,
-        (*peer).ibuf.fd,
-        events,
-        Some(
-            proc_event_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        peer as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*peer).event, ::core::ptr::null::<timeval>());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_send(
+pub unsafe fn proc_send(
     mut peer: *mut tmuxpeer,
     mut r#type: msgtype,
     mut fd: ::core::ffi::c_int,
     mut buf: *const ::core::ffi::c_void,
     mut len: size_t,
 ) -> ::core::ffi::c_int {
-    let mut ibuf: *mut imsgbuf = &raw mut (*peer).ibuf;
-    let mut vp: *mut ::core::ffi::c_void = buf as *mut ::core::ffi::c_void;
-    let mut retval: ::core::ffi::c_int = 0;
-    if (*peer).flags & PEER_BAD != 0 {
+    if peer.is_null()
+        || (*peer.cast::<Peer>()).flags & PEER_BAD != 0
+        || (*peer.cast::<Peer>()).terminal
+        || (*peer.cast::<Peer>())
+            .output
+            .as_ref()
+            .is_none_or(PeerOutputSender::is_closed)
+    {
         return -1 as ::core::ffi::c_int;
     }
-    let queue_was_empty = imsgbuf_queuelen(ibuf) == 0;
     log_debug(
         b"sending message %d to peer %p (%zu bytes)\0".as_ptr() as *const ::core::ffi::c_char,
         r#type.0,
         peer,
         len,
     );
-    retval = imsg_compose(
-        ibuf,
-        r#type.0 as uint32_t,
-        PROTOCOL_VERSION as uint32_t,
-        -1 as pid_t,
-        fd,
-        vp,
-        len,
-    );
-    if retval != 1 as ::core::ffi::c_int {
+    if (*peer.cast::<Peer>()).backlog.try_reserve(1).is_err() {
         return -1 as ::core::ffi::c_int;
     }
-    // Reuse existing write interest, but preserve recovery from a failed event_add.
-    if queue_was_empty
-        || event_pending(
-            &raw const (*peer).event,
-            EV_WRITE as ::core::ffi::c_short,
-            ::core::ptr::null_mut(),
-        ) == 0
+    let payload = if len == 0 {
+        &[][..]
+    } else {
+        ::core::slice::from_raw_parts(buf.cast::<u8>(), len)
+    };
+    let header = PeerMessageHeader {
+        message_type: r#type.0,
+        encoded_len: 0,
+        peer_id: PROTOCOL_VERSION as u32,
+        process_id: getpid() as u32,
+    };
+    let Ok(message) = PeerMessage::try_copy(header, payload, None) else {
+        return -1;
+    };
+    let (header, payload, _) = message.into_parts();
+    let descriptor = (fd >= 0).then(|| OwnedFd::from_raw_fd(fd));
+    let message = PeerMessage::from_parts(header, payload, descriptor);
+    (*peer.cast::<Peer>()).writes_accepted = (*peer.cast::<Peer>()).writes_accepted.wrapping_add(1);
+    if !(*peer.cast::<Peer>()).backlog.is_empty() {
+        (*peer.cast::<Peer>()).backlog.push_back(message);
+    } else if let Err(error) = (*peer.cast::<Peer>())
+        .output
+        .as_ref()
+        .expect("active peer has no output route")
+        .try_send(message)
     {
-        proc_update_event(peer);
+        match error {
+            mpsc::error::TrySendError::Full(message) => {
+                (*peer.cast::<Peer>()).backlog.push_back(message)
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                (*peer.cast::<Peer>()).terminal = true;
+                return -1;
+            }
+        }
     }
-    return 0 as ::core::ffi::c_int;
+    0
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_start(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
@@ -405,60 +268,228 @@ pub unsafe extern "C" fn proc_start(mut name: *const ::core::ffi::c_char) -> *mu
     return proc_prepare(name);
 }
 unsafe fn proc_prepare(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
-    let mut tp: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
-    tp = xcalloc(1 as size_t, ::core::mem::size_of::<tmuxproc>()) as *mut tmuxproc;
-    (*tp).name = xstrdup(name);
+    let mut tp = Box::new(Process {
+        name: xstrdup(name),
+        exit: 0,
+        signalcb: None,
+        original_signal_mask: ::core::mem::zeroed(),
+        peers: Vec::new(),
+        retired_resources: Vec::new(),
+    });
     sigprocmask(
         SIG_SETMASK,
         ::core::ptr::null::<sigset_t>(),
-        &raw mut (*tp).original_signal_mask,
+        &raw mut tp.original_signal_mask,
     );
-    (*tp).peers.tqh_first = ::core::ptr::null_mut::<tmuxpeer>();
-    (*tp).peers.tqh_last = &raw mut (*tp).peers.tqh_first;
-    return tp;
+    Box::into_raw(tp).cast()
 }
 pub(crate) unsafe fn proc_set_original_signal_mask(mut tp: *mut tmuxproc, mask: sigset_t) {
-    (*tp).original_signal_mask = mask;
+    (*tp.cast::<Process>()).original_signal_mask = mask;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_restore_signal_mask(mut tp: *mut tmuxproc) {
     sigprocmask(
         SIG_SETMASK,
-        &raw mut (*tp).original_signal_mask,
+        &raw mut (*tp.cast::<Process>()).original_signal_mask,
         ::core::ptr::null_mut::<sigset_t>(),
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_loop(
-    mut tp: *mut tmuxproc,
-    mut loopcb: Option<unsafe extern "C" fn() -> ::core::ffi::c_int>,
+unsafe fn proc_dispatch_signals(
+    tp: *mut tmuxproc,
+    driver: &mut RoleDriver,
+) -> std::io::Result<usize> {
+    let signalcb = (*tp.cast::<Process>())
+        .signalcb
+        .expect("non-null function pointer");
+    driver.dispatch_signal_turn(|io, signum| unsafe { signalcb(signum, io) })
+}
+
+unsafe fn proc_pump_peer_output(tp: *mut tmuxproc) {
+    for peer in &mut (*tp.cast::<Process>()).peers {
+        while let Some(message) = peer.backlog.pop_front() {
+            let Some(output) = peer.output.as_ref() else {
+                peer.backlog.push_front(message);
+                break;
+            };
+            match output.try_send(message) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(message)) => {
+                    peer.backlog.push_front(message);
+                    break;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    peer.terminal = true;
+                    peer.backlog.clear();
+                    break;
+                }
+            }
+        }
+    }
+}
+
+unsafe fn proc_find_peer(tp: *mut tmuxproc, resource: ResourceId) -> Option<*mut tmuxpeer> {
+    (*tp.cast::<Process>())
+        .peers
+        .iter_mut()
+        .find(|peer| peer.resource == resource)
+        .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
+}
+
+unsafe fn proc_dispatch_owned_message(
+    peer: *mut tmuxpeer,
+    message: PeerMessage,
+    driver: &mut RoleDriver,
 ) {
+    let (header, payload, descriptor) = message.into_parts();
+    let total = ::core::mem::size_of::<imsg_hdr>() + payload.len();
+    let buffer = ibuf_open(total);
+    if buffer.is_null() {
+        (*peer.cast::<Peer>()).terminal = true;
+        proc_dispatch_peer_message(peer, ::core::ptr::null_mut(), driver);
+        return;
+    }
+    let header = imsg_hdr {
+        r#type: header.message_type,
+        len: header.encoded_len,
+        peerid: header.peer_id,
+        pid: header.process_id,
+    };
+    if ibuf_add(
+        buffer,
+        (&raw const header).cast::<core::ffi::c_void>(),
+        ::core::mem::size_of::<imsg_hdr>(),
+    ) == -1
+        || ibuf_add(
+            buffer,
+            payload.as_ptr().cast::<core::ffi::c_void>(),
+            payload.len(),
+        ) == -1
+    {
+        ibuf_free(buffer);
+        (*peer.cast::<Peer>()).terminal = true;
+        proc_dispatch_peer_message(peer, ::core::ptr::null_mut(), driver);
+        return;
+    }
+    if let Some(descriptor) = descriptor {
+        ibuf_fd_set(buffer, descriptor.into_raw_fd());
+    }
+    let _ = ibuf_skip(buffer, ::core::mem::size_of::<imsg_hdr>());
+    let mut legacy = imsg {
+        hdr: header,
+        data: if payload.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            ibuf_data(buffer)
+        },
+        buf: buffer,
+    };
+    log_debug(
+        b"peer %p message %d\0".as_ptr() as *const core::ffi::c_char,
+        peer,
+        legacy.hdr.r#type,
+    );
+    if peer_check_version(peer, &raw mut legacy) == 0 {
+        let _ = proc_dispatch_peer_message(peer, &raw mut legacy, driver);
+    }
+    ibuf_free(buffer);
+}
+
+unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) {
+    for _ in 0..64 {
+        let Some(event) = driver.take_peer_event() else {
+            break;
+        };
+        match event {
+            PeerDriverEvent::Message(input) => {
+                if let Some(peer) = proc_find_peer(tp, input.source.resource()) {
+                    if (*peer.cast::<Peer>()).flags & PEER_BAD == 0 {
+                        proc_dispatch_owned_message(peer, input.message, driver);
+                    }
+                }
+            }
+            PeerDriverEvent::Terminal(terminal) => {
+                {
+                    let mut io = driver.io_context();
+                    if matches!(
+                        io.resources().lifecycle(terminal.source.resource()),
+                        Ok(ResourceLifecycle::Active)
+                    ) {
+                        let _ = io
+                            .resources_mut()
+                            .begin_quiesce(terminal.source.resource(), QuiesceIntent::Close);
+                    }
+                }
+                if let Some(peer) = proc_find_peer(tp, terminal.source.resource()) {
+                    (*peer.cast::<Peer>()).terminal = true;
+                    if !matches!(terminal.cause, PeerTerminalCause::Cancelled) {
+                        let _ = proc_dispatch_peer_message(peer, core::ptr::null_mut(), driver);
+                    }
+                }
+            }
+        }
+    }
+    proc_pump_peer_output(tp);
+    let drained_bad: Vec<*mut tmuxpeer> = (*tp.cast::<Process>())
+        .peers
+        .iter_mut()
+        .filter(|peer| {
+            peer.flags & PEER_BAD != 0
+                && !peer.terminal
+                && peer.backlog.is_empty()
+                && *peer.writes_completed.borrow() == peer.writes_accepted
+        })
+        .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
+        .collect();
+    for peer in drained_bad {
+        (*peer.cast::<Peer>()).terminal = true;
+        let _ = proc_dispatch_peer_message(peer, core::ptr::null_mut(), driver);
+    }
+    (*tp.cast::<Process>())
+        .retired_resources
+        .retain(|resource| {
+            !matches!(
+                driver
+                    .io_context()
+                    .resources_mut()
+                    .finish_quiesce(*resource),
+                Ok(crate::runtime::io::QuiesceOutcome::Closed)
+            )
+        });
+}
+pub async unsafe fn proc_loop<F>(
+    mut tp: *mut tmuxproc,
+    driver: &mut RoleDriver,
+    mut loopcb: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&mut RoleDriver) -> ::core::ffi::c_int,
+{
     log_debug(
         b"%s loop enter\0".as_ptr() as *const ::core::ffi::c_char,
-        (*tp).name,
+        (*tp.cast::<Process>()).name,
     );
     loop {
-        event_loop(EVLOOP_ONCE);
-        if !((*tp).exit == 0
-            && (loopcb.is_none() || loopcb.expect("non-null function pointer")() == 0))
-        {
+        if (*tp.cast::<Process>()).exit != 0 {
+            break;
+        }
+        driver.wait_for_progress().await?;
+        proc_dispatch_signals(tp, driver)?;
+        proc_dispatch_peer_events(tp, driver);
+        driver.dispatch_legacy_turn()?;
+        driver.dispatch_io_turn()?;
+        if (*tp.cast::<Process>()).exit != 0 || loopcb(driver) != 0 {
             break;
         }
     }
     log_debug(
         b"%s loop exit\0".as_ptr() as *const ::core::ffi::c_char,
-        (*tp).name,
+        (*tp.cast::<Process>()).name,
     );
+    Ok(())
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_exit(mut tp: *mut tmuxproc) {
-    let mut peer: *mut tmuxpeer = ::core::ptr::null_mut::<tmuxpeer>();
-    peer = (*tp).peers.tqh_first as *mut tmuxpeer;
-    while !peer.is_null() {
-        imsgbuf_flush(&raw mut (*peer).ibuf);
-        peer = (*peer).entry.tqe_next;
-    }
-    (*tp).exit = 1 as ::core::ffi::c_int;
+    (*tp.cast::<Process>()).exit = 1 as ::core::ffi::c_int;
 }
 pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[::core::ffi::c_int] = &[SIGPIPE, SIGTSTP];
 pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[::core::ffi::c_int] = &[
@@ -473,18 +504,11 @@ pub(crate) unsafe fn reset_signal_dispositions(signals: &[::core::ffi::c_int], a
         signal = signal.add(1);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_set_signals(
+pub unsafe fn proc_prepare_signals(
     mut tp: *mut tmuxproc,
-    mut signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
-) {
-    proc_prepare_signals(tp, signalcb);
-    proc_activate_signals(tp);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_prepare_signals(
-    mut tp: *mut tmuxproc,
-    mut signalcb: Option<unsafe extern "C" fn(::core::ffi::c_int) -> ()>,
+    mut signalcb: Option<
+        unsafe fn(::core::ffi::c_int, &mut crate::app::driver::IoContext<'_>) -> (),
+    >,
 ) {
     let mut sa: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_9 { sa_handler: None },
@@ -492,7 +516,7 @@ pub unsafe extern "C" fn proc_prepare_signals(
         sa_flags: 0,
         sa_restorer: None,
     };
-    (*tp).signalcb = signalcb;
+    (*tp.cast::<Process>()).signalcb = signalcb;
     memset(
         &raw mut sa as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
@@ -509,133 +533,7 @@ pub unsafe extern "C" fn proc_prepare_signals(
     sigaction(SIGQUIT, &raw mut sa, ::core::ptr::null_mut::<sigaction>());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_activate_signals(mut tp: *mut tmuxproc) {
-    event_set(
-        &raw mut (*tp).ev_sigint,
-        2 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigint, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sighup,
-        1 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sighup, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigchld,
-        17 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigchld, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigcont,
-        18 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigcont, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigterm,
-        15 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigterm, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigusr1,
-        10 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigusr1, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigusr2,
-        12 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigusr2, ::core::ptr::null::<timeval>());
-    event_set(
-        &raw mut (*tp).ev_sigwinch,
-        28 as ::core::ffi::c_int,
-        (EV_SIGNAL | EV_PERSIST) as ::core::ffi::c_short,
-        Some(
-            proc_signal_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        tp as *mut ::core::ffi::c_void,
-    );
-    event_add(&raw mut (*tp).ev_sigwinch, ::core::ptr::null::<timeval>());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_clear_signals(
-    mut tp: *mut tmuxproc,
-    mut defaults: ::core::ffi::c_int,
-) {
+pub unsafe extern "C" fn proc_clear_signals(_tp: *mut tmuxproc, mut defaults: ::core::ffi::c_int) {
     let mut sa: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_9 { sa_handler: None },
         sa_mask: __sigset_t { __val: [0; 16] },
@@ -651,93 +549,218 @@ pub unsafe extern "C" fn proc_clear_signals(
     sa.sa_flags = SA_RESTART;
     sa.__sigaction_handler.sa_handler = SIG_DFL;
     reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &sa);
-    event_del(&raw mut (*tp).ev_sigint);
-    event_del(&raw mut (*tp).ev_sighup);
-    event_del(&raw mut (*tp).ev_sigchld);
-    event_del(&raw mut (*tp).ev_sigcont);
-    event_del(&raw mut (*tp).ev_sigterm);
-    event_del(&raw mut (*tp).ev_sigusr1);
-    event_del(&raw mut (*tp).ev_sigusr2);
-    event_del(&raw mut (*tp).ev_sigwinch);
     if defaults != 0 {
         reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &sa);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_add_peer(
+pub unsafe fn proc_add_peer(
     mut tp: *mut tmuxproc,
     mut fd: ::core::ffi::c_int,
-    mut dispatchcb: Option<unsafe extern "C" fn(*mut imsg, *mut ::core::ffi::c_void) -> ()>,
+    mut dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
     mut arg: *mut ::core::ffi::c_void,
+    driver: &mut RoleDriver,
 ) -> *mut tmuxpeer {
-    let mut peer: *mut tmuxpeer = ::core::ptr::null_mut::<tmuxpeer>();
-    peer = xcalloc(1 as size_t, ::core::mem::size_of::<tmuxpeer>()) as *mut tmuxpeer;
-    (*peer).parent = tp;
-    (*peer).dispatchcb = dispatchcb;
-    (*peer).arg = arg;
-    if imsgbuf_init(&raw mut (*peer).ibuf, fd) == -1 as ::core::ffi::c_int {
-        fatal(b"imsgbuf_init\0".as_ptr() as *const ::core::ffi::c_char);
+    let std_stream = StdUnixStream::from_raw_fd(fd);
+    if std_stream.set_nonblocking(true).is_err() {
+        fatal(b"set peer nonblocking\0".as_ptr().cast());
     }
-    imsgbuf_allow_fdpass(&raw mut (*peer).ibuf);
-    event_set(
-        &raw mut (*peer).event,
-        fd,
-        EV_READ as ::core::ffi::c_short,
-        Some(
-            proc_event_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        peer as *mut ::core::ffi::c_void,
+    let stream = UnixStream::from_std(std_stream)
+        .unwrap_or_else(|_| fatal(b"register peer stream\0".as_ptr().cast()));
+    let connection = AcceptedConnection::new(stream);
+    proc_add_peer_connection(tp, connection, dispatchcb, arg, driver)
+}
+
+pub(crate) unsafe fn proc_add_peer_connection(
+    tp: *mut tmuxproc,
+    connection: AcceptedConnection,
+    dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
+    arg: *mut ::core::ffi::c_void,
+    driver: &mut RoleDriver,
+) -> *mut tmuxpeer {
+    let (resource, source, lease, input, terminal, data, credentials) = {
+        let mut io = driver.io_context();
+        let resource = io
+            .resources_mut()
+            .try_register(UnregisteredResource::Accepted(connection), ModelLink::Role)
+            .unwrap_or_else(|_| fatal(b"register peer root\0".as_ptr().cast()));
+        let source = io
+            .resources()
+            .source(resource)
+            .expect("new peer root has no epoch");
+        let lease = io
+            .resources()
+            .try_lease_transport(resource)
+            .unwrap_or_else(|_| fatal(b"lease peer root\0".as_ptr().cast()));
+        let credentials = io.resources().credentials(resource).ok().flatten();
+        (
+            resource,
+            source,
+            lease,
+            io.peer_input(),
+            io.peer_terminal(),
+            io.data_entry(),
+            credentials,
+        )
+    };
+    let (uid, gid) = match credentials.unwrap_or(PeerCredentials::Unavailable) {
+        PeerCredentials::Known { uid, gid } => (uid, gid),
+        PeerCredentials::Unavailable => (!0, !0),
+    };
+    let (output, output_receiver) = peer_output_channel();
+    let (cancel, cancel_receiver) = watch::channel(false);
+    let (writes_sender, writes_completed) = watch::channel(0);
+    let (shutdown_sender, shutdown_wr) = watch::channel(false);
+    let transport = PeerTransport::new(
+        source,
+        lease,
+        output_receiver,
+        input,
+        terminal,
+        cancel_receiver,
+        writes_sender,
+        shutdown_sender,
+        ResourceFlowProducer::new(source, data),
     );
-    if getpeereid(fd, &raw mut (*peer).uid, &raw mut (*peer).gid) != 0 as ::core::ffi::c_int {
-        (*peer).uid = -1 as ::core::ffi::c_int as uid_t;
-        (*peer).gid = -1 as ::core::ffi::c_int as gid_t;
-    }
+    driver
+        .try_spawn_io_task(
+            TaskMetadata::new(source, IoTaskKind::Transport),
+            transport.run(),
+        )
+        .unwrap_or_else(|_| fatal(b"spawn peer transport\0".as_ptr().cast()));
+    let mut peer = Box::new(Peer {
+        parent: tp,
+        uid,
+        gid,
+        flags: 0,
+        dispatchcb,
+        arg,
+        resource,
+        output: Some(output),
+        backlog: VecDeque::new(),
+        cancel,
+        writes_completed,
+        shutdown_wr,
+        writes_accepted: 0,
+        terminal: false,
+    });
+    let peer_ptr = (&mut *peer as *mut Peer).cast::<tmuxpeer>();
+    (*tp.cast::<Process>()).peers.push(peer);
     log_debug(
-        b"add peer %p: %d (%p)\0".as_ptr() as *const ::core::ffi::c_char,
-        peer,
-        fd,
+        b"add peer %p (%p)\0".as_ptr() as *const ::core::ffi::c_char,
+        peer_ptr,
         arg,
     );
-    (*peer).entry.tqe_next = ::core::ptr::null_mut::<tmuxpeer>();
-    (*peer).entry.tqe_prev = (*tp).peers.tqh_last as *mut *mut tmuxpeer;
-    *(*tp).peers.tqh_last = peer as *mut tmuxpeer;
-    (*tp).peers.tqh_last = &raw mut (*peer).entry.tqe_next as *mut *mut tmuxpeer;
-    proc_update_event(peer);
-    return peer;
+    peer_ptr
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
-    if !(*peer).entry.tqe_next.is_null() {
-        (*(*peer).entry.tqe_next).entry.tqe_prev = (*peer).entry.tqe_prev;
-    } else {
-        (*(*peer).parent).peers.tqh_last = (*peer).entry.tqe_prev as *mut *mut tmuxpeer;
+    if peer.is_null() {
+        return;
     }
-    *(*peer).entry.tqe_prev = (*peer).entry.tqe_next;
+    let parent = (*peer.cast::<Peer>()).parent;
+    let Some(index) = (*parent.cast::<Process>())
+        .peers
+        .iter()
+        .position(|candidate| core::ptr::eq(&**candidate, peer.cast::<Peer>()))
+    else {
+        return;
+    };
     log_debug(
         b"remove peer %p\0".as_ptr() as *const ::core::ffi::c_char,
         peer,
     );
-    event_release(&raw mut (*peer).event);
-    imsgbuf_clear(&raw mut (*peer).ibuf);
-    close((*peer).ibuf.fd);
-    free(peer as *mut ::core::ffi::c_void);
+    let removed = (*parent.cast::<Process>()).peers.swap_remove(index);
+    removed.cancel.send_replace(true);
+    (*parent.cast::<Process>())
+        .retired_resources
+        .push(removed.resource);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_kill_peer(mut peer: *mut tmuxpeer) {
-    (*peer).flags |= PEER_BAD;
+    (*peer.cast::<Peer>()).flags |= PEER_BAD;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_flush_peer(mut peer: *mut tmuxpeer) {
-    imsgbuf_flush(&raw mut (*peer).ibuf);
+pub async unsafe fn proc_flush_peer(
+    mut peer: *mut tmuxpeer,
+    driver: &mut RoleDriver,
+) -> std::io::Result<()> {
+    proc_flush_peer_inner(peer, driver, true).await
+}
+
+async unsafe fn proc_flush_peer_inner(
+    mut peer: *mut tmuxpeer,
+    driver: &mut RoleDriver,
+    stop_on_exit: bool,
+) -> std::io::Result<()> {
+    loop {
+        proc_pump_peer_output((*peer.cast::<Peer>()).parent);
+        if (*peer.cast::<Peer>()).backlog.is_empty()
+            && *(*peer.cast::<Peer>()).writes_completed.borrow()
+                == (*peer.cast::<Peer>()).writes_accepted
+        {
+            break;
+        }
+        if (*peer.cast::<Peer>()).terminal {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "peer transport terminated with pending output",
+            ));
+        }
+        if stop_on_exit && (*(*peer.cast::<Peer>()).parent.cast::<Process>()).exit != 0 {
+            break;
+        }
+        driver.wait_for_progress().await?;
+        proc_dispatch_signals((*peer.cast::<Peer>()).parent, driver)?;
+        proc_dispatch_peer_events((*peer.cast::<Peer>()).parent, driver);
+        driver.dispatch_legacy_turn()?;
+        driver.dispatch_io_turn()?;
+    }
+    Ok(())
+}
+
+pub(crate) async unsafe fn proc_shutdown(
+    tp: *mut tmuxproc,
+    driver: &mut RoleDriver,
+) -> std::io::Result<()> {
+    let peers: Vec<*mut tmuxpeer> = (*tp.cast::<Process>())
+        .peers
+        .iter_mut()
+        .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
+        .collect();
+    for peer in peers {
+        proc_flush_peer_inner(peer, driver, false).await?;
+    }
+    for peer in &mut (*tp.cast::<Process>()).peers {
+        peer.output.take();
+    }
+    while (*tp.cast::<Process>())
+        .peers
+        .iter()
+        .any(|peer| !*peer.shutdown_wr.borrow() && !peer.terminal)
+    {
+        tokio::task::yield_now().await;
+        proc_dispatch_peer_events(tp, driver);
+        driver.dispatch_io_turn()?;
+    }
+    for peer in &(*tp.cast::<Process>()).peers {
+        peer.cancel.send_replace(true);
+    }
+    Ok(())
+}
+
+pub(crate) unsafe fn proc_free(tp: *mut tmuxproc) {
+    if tp.is_null() {
+        return;
+    }
+    let process = Box::from_raw(tp.cast::<Process>());
+    for peer in &process.peers {
+        peer.cancel.send_replace(true);
+    }
+    free(process.name.cast_mut().cast());
+    drop(process);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_toggle_log(mut tp: *mut tmuxproc) {
-    log_toggle((*tp).name);
+    log_toggle((*tp.cast::<Process>()).name);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_fork_and_daemon(mut fd: *mut ::core::ffi::c_int) -> pid_t {
@@ -774,9 +797,9 @@ pub unsafe extern "C" fn proc_fork_and_daemon(mut fd: *mut ::core::ffi::c_int) -
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_get_peer_uid(mut peer: *mut tmuxpeer) -> uid_t {
-    return (*peer).uid;
+    return (*peer.cast::<Peer>()).uid;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_get_peer_gid(mut peer: *mut tmuxpeer) -> gid_t {
-    return (*peer).gid;
+    return (*peer.cast::<Peer>()).gid;
 }

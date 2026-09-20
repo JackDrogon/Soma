@@ -17,7 +17,7 @@ struct ActiveBackend {
 impl ActiveBackend {
     fn new() -> io::Result<Self> {
         shutdown();
-        let backend = Backend::new()?;
+        let backend = Backend::new_for_direct_test()?;
         ACTIVE.with(|active| *active.borrow_mut() = Some(Rc::clone(&backend)));
         Ok(Self { backend })
     }

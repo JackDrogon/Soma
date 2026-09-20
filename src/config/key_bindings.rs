@@ -1,5 +1,7 @@
+use crate::app::server_client::server_client_set_key_table;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::platform::libc_bindings::{free, strcmp};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
@@ -38,11 +40,6 @@ unsafe extern "C" {
     ) -> *mut cmdq_state;
     unsafe fn cmdq_free_state(_: *mut cmdq_state);
     unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
-    unsafe fn cmdq_get_callback1(
-        _: *const ::core::ffi::c_char,
-        _: cmdq_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut cmdq_item;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
@@ -51,7 +48,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
     static mut clients: clients;
-    unsafe fn server_client_set_key_table(_: *mut client, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
@@ -655,8 +651,6 @@ pub struct cmd_parse_input {
     pub c: *mut client,
     pub fs: cmd_find_state,
 }
-pub type cmdq_cb =
-    Option<unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct clients {
@@ -1121,6 +1115,7 @@ pub unsafe extern "C" fn key_bindings_reset_table(mut name: *const ::core::ffi::
 unsafe extern "C" fn key_bindings_init_done(
     _item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
@@ -1796,7 +1791,11 @@ pub unsafe extern "C" fn key_bindings_init() {
             b"key_bindings_init_done\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 key_bindings_init_done
-                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                    as unsafe extern "C" fn(
+                        *mut cmdq_item,
+                        *mut ::core::ffi::c_void,
+                        &mut crate::app::driver::IoContext<'_>,
+                    ) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         ),
@@ -1805,6 +1804,7 @@ pub unsafe extern "C" fn key_bindings_init() {
 unsafe extern "C" fn key_bindings_read_only(
     mut item: *mut cmdq_item,
     _data: *mut ::core::ffi::c_void,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     cmdq_error(
         item,
@@ -1834,7 +1834,11 @@ pub unsafe extern "C" fn key_bindings_dispatch(
             b"key_bindings_read_only\0".as_ptr() as *const ::core::ffi::c_char,
             Some(
                 key_bindings_read_only
-                    as unsafe extern "C" fn(*mut cmdq_item, *mut ::core::ffi::c_void) -> cmd_retval,
+                    as unsafe extern "C" fn(
+                        *mut cmdq_item,
+                        *mut ::core::ffi::c_void,
+                        &mut crate::app::driver::IoContext<'_>,
+                    ) -> cmd_retval,
             ),
             ::core::ptr::null_mut::<::core::ffi::c_void>(),
         );

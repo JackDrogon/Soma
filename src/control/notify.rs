@@ -9,7 +9,8 @@ pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::window::winlink_find_by_window_id;
+pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
@@ -66,7 +67,6 @@ unsafe extern "C" {
         _: *mut ::core::ffi::c_void,
     ) -> *mut events_sink;
     static mut clients: clients;
-    unsafe fn winlink_find_by_window_id(_: *mut winlinks, _: u_int) -> *mut winlink;
     unsafe fn control_notify_write(_: *mut client, _: *const ::core::ffi::c_char, ...);
 }
 pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
@@ -688,7 +688,7 @@ unsafe extern "C" fn control_pane_mode_changed_cb(
                 control_notify_write(
                     c,
                     b"%%pane-mode-changed %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                 );
             }
             c = (*c).entry.tqe_next;
@@ -785,8 +785,8 @@ unsafe extern "C" fn control_window_pane_changed_cb(
             control_notify_write(
                 c,
                 b"%%window-pane-changed @%u %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id,
-                (*(*w).active).id,
+                (*w).id.get(),
+                (*(*w).active).id.get(),
             );
         }
         c = (*c).entry.tqe_next;
@@ -817,13 +817,13 @@ unsafe extern "C" fn control_window_unlinked_cb(
                 control_notify_write(
                     c,
                     b"%%window-close @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                 );
             } else {
                 control_notify_write(
                     c,
                     b"%%unlinked-window-close @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                 );
             }
         }
@@ -855,13 +855,13 @@ unsafe extern "C" fn control_window_linked_cb(
                 control_notify_write(
                     c,
                     b"%%window-add @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                 );
             } else {
                 control_notify_write(
                     c,
                     b"%%unlinked-window-add @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                 );
             }
         }
@@ -893,14 +893,14 @@ unsafe extern "C" fn control_window_renamed_cb(
                 control_notify_write(
                     c,
                     b"%%window-renamed @%u %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                     (*w).name,
                 );
             } else {
                 control_notify_write(
                     c,
                     b"%%unlinked-window-renamed @%u %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*w).id,
+                    (*w).id.get(),
                     (*w).name,
                 );
             }
@@ -933,7 +933,7 @@ unsafe extern "C" fn control_client_session_changed_cb(
                 control_notify_write(
                     c,
                     b"%%session-changed $%u %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*s).id,
+                    (*s).id.get(),
                     (*s).name,
                 );
             } else {
@@ -941,7 +941,7 @@ unsafe extern "C" fn control_client_session_changed_cb(
                     c,
                     b"%%client-session-changed %s $%u %s\0".as_ptr() as *const ::core::ffi::c_char,
                     (*cc).name,
-                    (*s).id,
+                    (*s).id.get(),
                     (*s).name,
                 );
             }
@@ -997,7 +997,7 @@ unsafe extern "C" fn control_session_renamed_cb(
             control_notify_write(
                 c,
                 b"%%session-renamed $%u %s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*s).id,
+                (*s).id.get(),
                 (*s).name,
             );
         }
@@ -1067,8 +1067,8 @@ unsafe extern "C" fn control_session_window_changed_cb(
             control_notify_write(
                 c,
                 b"%%session-window-changed $%u @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*s).id,
-                (*(*(*s).curw).window).id,
+                (*s).id.get(),
+                (*(*(*s).curw).window).id.get(),
             );
         }
         c = (*c).entry.tqe_next;

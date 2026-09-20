@@ -1,5 +1,8 @@
 pub mod client;
+pub(crate) mod driver;
+pub(crate) mod endpoint;
 pub mod file;
+pub(crate) mod file_driver;
 pub mod log;
 pub mod paste;
 pub mod server;

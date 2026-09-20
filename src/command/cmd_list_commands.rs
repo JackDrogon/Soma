@@ -664,7 +664,14 @@ pub static mut cmd_list_commands_entry: cmd_entry = cmd_entry {
         flags: 0,
     },
     flags: CMD_STARTSERVER | CMD_AFTERHOOK,
-    exec: Some(cmd_list_commands as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_list_commands
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_list_single_command(
     mut entry: *const cmd_entry,
@@ -711,6 +718,7 @@ unsafe extern "C" fn cmd_list_single_command(
 unsafe extern "C" fn cmd_list_commands(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut entryp: *mut *const cmd_entry = ::core::ptr::null_mut::<*const cmd_entry>();

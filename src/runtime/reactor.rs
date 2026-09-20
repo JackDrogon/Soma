@@ -43,17 +43,23 @@ use core::ffi::{c_int, c_short, c_void};
 
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
+#[cfg(test)]
 use tokio::runtime::Runtime;
 use tokio::time::{Instant, Sleep, sleep_until};
 
+#[cfg(test)]
+use crate::platform::libc_bindings::SIGCHLD;
 use crate::platform::libc_bindings::{
-    __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, SIGCHLD, SIGCONT,
-    SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, iovec, poll, pollfd, readv, write,
+    __errno_location, EBADF, EINTR, ENOMEM, EOVERFLOW, POLLIN, POLLNVAL, POLLOUT, iovec, poll,
+    pollfd, readv, write,
 };
-use crate::runtime::{EventCallback, EventToken, build_current_thread, event};
+#[cfg(test)]
+use crate::runtime::build_current_thread;
+use crate::runtime::{EventCallback, EventToken, event};
 
 use super::fd::{FdClass, ImmediateKind, classify};
-use super::signal::SignalReceiver;
+#[cfg(test)]
+use super::signal::{ROLE_SIGNALS, SignalReceiver};
 use super::slots::TokenSlots;
 
 pub(super) const EV_TIMEOUT: c_short = 0x01;
@@ -63,10 +69,6 @@ pub(super) const EV_SIGNAL: c_short = 0x08;
 pub(super) const EV_PERSIST: c_short = 0x10;
 
 const IO_EVENTS: c_short = EV_READ | EV_WRITE;
-const ROLE_SIGNALS: [c_int; 8] = [
-    SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGTERM, SIGCHLD, SIGCONT, SIGWINCH,
-];
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum WaitMode {
     Block,
@@ -290,6 +292,7 @@ struct PreparedPersistentTimerRearm {
     binding: Option<PreparedFdBinding>,
 }
 
+#[cfg(test)]
 struct RoleSignalSource {
     signum: c_int,
     receiver: SignalReceiver,
@@ -363,6 +366,7 @@ struct HostCore {
     ready: VecDeque<EventToken>,
     activations: Vec<(EventToken, u64, c_short, usize)>,
     timers: Vec<(Instant, EventToken, u64)>,
+    #[cfg(test)]
     role_signals: Option<Vec<RoleSignalSource>>,
     in_loop: bool,
     turn_now: Option<Instant>,
@@ -650,15 +654,20 @@ impl HostCore {
     }
 
     fn has_poll_sources(&self) -> bool {
+        #[cfg(test)]
+        let has_role_signals = self.role_signals.is_some()
+            && self.events.tokens().any(|token| {
+                self.events
+                    .get(token)
+                    .is_some_and(|event| event.signal_pending)
+            });
+        #[cfg(not(test))]
+        let has_role_signals = false;
+
         self.registrations
             .values()
             .any(|registration| registration.watches(IO_EVENTS))
-            || (self.role_signals.is_some()
-                && self.events.tokens().any(|token| {
-                    self.events
-                        .get(token)
-                        .is_some_and(|event| event.signal_pending)
-                }))
+            || has_role_signals
             || self.events.tokens().any(|token| {
                 self.events
                     .get(token)
@@ -666,6 +675,7 @@ impl HostCore {
             })
     }
 
+    #[cfg(test)]
     fn signal_configuration_error(&self) -> Option<io::Error> {
         let mut pending_signals = self.events.tokens().filter_map(|token| {
             self.events
@@ -698,6 +708,7 @@ impl HostCore {
         self.activations.clear();
         self.timers.clear();
         while self.events.take_next().is_some() {}
+        #[cfg(test)]
         drop(self.role_signals.take());
     }
 
@@ -812,13 +823,13 @@ impl HostCore {
     }
 }
 
-/// Isolated, synchronous-dispatch host for Tokio migration components.
-///
-/// It owns one current-thread runtime and optional process-role signal receivers
-/// outside all C-allocated PODs. Production does not use this host yet.
+/// Isolated collection and synchronous-dispatch host for legacy resources.
 pub(super) struct EventHost {
     core: Rc<RefCell<HostCore>>,
-    runtime: Runtime,
+    // Unit tests may drive an isolated host directly. Production always uses
+    // the role runtime and never reaches this convenience driver.
+    #[cfg(test)]
+    runtime: Option<Runtime>,
     #[cfg(test)]
     fd_source_creations: Cell<usize>,
     #[cfg(test)]
@@ -826,16 +837,28 @@ pub(super) struct EventHost {
 }
 
 impl EventHost {
-    pub(super) fn new() -> io::Result<Self> {
+    #[cfg(not(test))]
+    pub(super) fn new_for_role() -> io::Result<Self> {
+        let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
+        Ok(Self { core })
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_role() -> io::Result<Self> {
         let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
         Ok(Self {
             core,
-            runtime: build_current_thread()?,
-            #[cfg(test)]
+            runtime: None,
             fd_source_creations: Cell::new(0),
-            #[cfg(test)]
             next_readiness_error: Cell::new(None),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn new() -> io::Result<Self> {
+        let mut host = Self::new_for_role()?;
+        host.runtime = Some(build_current_thread()?);
+        Ok(host)
     }
 
     #[cfg(test)]
@@ -850,7 +873,7 @@ impl EventHost {
         let core = Rc::try_new(RefCell::new(HostCore::default())).map_err(|_| out_of_memory())?;
         Ok(Self {
             core,
-            runtime,
+            runtime: Some(runtime),
             fd_source_creations: Cell::new(0),
             next_readiness_error: Cell::new(None),
         })
@@ -861,7 +884,8 @@ impl EventHost {
     /// Production must call this exactly once after the final daemon fork and
     /// before blocking on signal events. Dropping the host unregisters this
     /// component's delivery counters; it does not restore OS signal dispositions.
-    pub(super) fn install_role_signals(&self) -> io::Result<()> {
+    #[cfg(test)]
+    pub(super) fn install_role_signals_for_test(&self) -> io::Result<()> {
         {
             let core = self.core.borrow();
             if core.role_signals.is_some() {
@@ -881,15 +905,23 @@ impl EventHost {
         sources
             .try_reserve_exact(ROLE_SIGNALS.len())
             .map_err(|_| out_of_memory())?;
-        let _entered = self.runtime.enter();
-        for signum in ROLE_SIGNALS {
-            sources.push(RoleSignalSource {
-                signum,
-                receiver: SignalReceiver::new(signum)?,
-            });
-        }
+        self.with_runtime_context(|| {
+            for signum in ROLE_SIGNALS {
+                sources.push(RoleSignalSource {
+                    signum,
+                    receiver: SignalReceiver::new(signum)?,
+                });
+            }
+            Ok::<(), io::Error>(())
+        })?;
         self.core.borrow_mut().role_signals = Some(sources);
         Ok(())
+    }
+
+    fn with_runtime_context<R>(&self, operation: impl FnOnce() -> R) -> R {
+        #[cfg(test)]
+        let _entered = self.runtime.as_ref().map(Runtime::enter);
+        operation()
     }
 
     /// Assigns callback and source metadata to an event owner.
@@ -1133,8 +1165,7 @@ impl EventHost {
         };
         let source = match class {
             FdClass::Pollable => {
-                let _entered = self.runtime.enter();
-                AsyncFd::new(RawFdRef(fd)).map(FdSource::Pollable)
+                self.with_runtime_context(|| AsyncFd::new(RawFdRef(fd)).map(FdSource::Pollable))
             }
             FdClass::Immediate(kind) => Ok(FdSource::Immediate {
                 fd: RawFdRef(fd),
@@ -1208,20 +1239,16 @@ impl EventHost {
         let needs_signal = signal_pending
             || (!queued && self.core.borrow().event(token)?.config.events & EV_SIGNAL != 0);
 
-        let base_now = cached_now.unwrap_or_else(|| {
-            let _entered = self.runtime.enter();
-            Instant::now()
-        });
+        let base_now = cached_now.unwrap_or_else(|| self.with_runtime_context(Instant::now));
 
         if timeout.is_some() {
             self.core.borrow().fail_capacity_if_requested()?;
         }
-        let prepared_timer = {
-            let _entered = self.runtime.enter();
+        let prepared_timer = self.with_runtime_context(|| {
             timeout
                 .map(|delay| make_timer(base_now, delay, persistent))
-                .transpose()?
-        };
+                .transpose()
+        })?;
 
         let prepared_binding = needs_registration
             .then(|| self.prepare_fd_binding(fd, token, next_revision, interests))
@@ -1530,7 +1557,23 @@ impl EventHost {
         })
     }
 
-    pub(super) fn event_loop(&self, mode: WaitMode) -> io::Result<LoopOutcome> {
+    pub(super) async fn wait_for_progress(&self, mode: WaitMode) -> io::Result<()> {
+        #[cfg(feature = "usdt-probes")]
+        crate::runtime::trace::probes::wait__start!(|| match mode {
+            WaitMode::Block => crate::runtime::trace::WAIT_BLOCK,
+            WaitMode::NonBlock => crate::runtime::trace::WAIT_NONBLOCK,
+        });
+        let result = wait_batch(&self.core, mode).await;
+        #[cfg(feature = "usdt-probes")]
+        crate::runtime::trace::probes::wait__done!(|| if result.is_ok() {
+            crate::runtime::trace::WAIT_COMPLETED
+        } else {
+            crate::runtime::trace::WAIT_ERROR
+        });
+        result
+    }
+
+    pub(super) fn dispatch_ready_bounded(&self, limit: usize) -> io::Result<LoopOutcome> {
         {
             let mut core = self.core.borrow_mut();
             if core.in_loop {
@@ -1538,23 +1581,7 @@ impl EventHost {
             }
             core.in_loop = true;
         }
-
-        #[cfg(feature = "usdt-probes")]
-        crate::runtime::trace::probes::wait__start!(|| match mode {
-            WaitMode::Block => crate::runtime::trace::WAIT_BLOCK,
-            WaitMode::NonBlock => crate::runtime::trace::WAIT_NONBLOCK,
-        });
-        let wait_result = self.runtime.block_on(wait_batch(&self.core, mode));
-        #[cfg(feature = "usdt-probes")]
-        crate::runtime::trace::probes::wait__done!(|| if wait_result.is_ok() {
-            crate::runtime::trace::WAIT_COMPLETED
-        } else {
-            crate::runtime::trace::WAIT_ERROR
-        });
-        let result = match wait_result {
-            Ok(()) => self.dispatch_ready(),
-            Err(error) => Err(error),
-        };
+        let result = self.dispatch_ready(limit);
         let mut core = self.core.borrow_mut();
         #[cfg(test)]
         if result
@@ -1568,9 +1595,38 @@ impl EventHost {
         result
     }
 
-    fn dispatch_ready(&self) -> io::Result<LoopOutcome> {
+    #[cfg(test)]
+    pub(super) fn event_loop(&self, mode: WaitMode) -> io::Result<LoopOutcome> {
+        {
+            let mut core = self.core.borrow_mut();
+            if core.in_loop {
+                return Err(io::Error::other("recursive event loop invocation"));
+            }
+            core.in_loop = true;
+        }
+        let wait_result = self
+            .runtime
+            .as_ref()
+            .expect("direct event loop has no test runtime")
+            .block_on(self.wait_for_progress(mode));
+        let result = wait_result.and_then(|()| self.dispatch_ready(usize::MAX));
+        let mut core = self.core.borrow_mut();
+        #[cfg(test)]
+        if result
+            .as_ref()
+            .is_ok_and(|outcome| *outcome == LoopOutcome::Idle)
+        {
+            core.capture_idle_snapshot();
+        }
+        core.turn_now = None;
+        core.in_loop = false;
+        result
+    }
+
+    fn dispatch_ready(&self, limit: usize) -> io::Result<LoopOutcome> {
         let mut dispatched = false;
-        loop {
+        let mut dispatches = 0;
+        while dispatches < limit {
             let token = {
                 let mut core = self.core.borrow_mut();
                 let Some(token) = core.ready.pop_front() else {
@@ -1586,7 +1642,7 @@ impl EventHost {
             dispatched = true;
 
             if dispatch.counted {
-                self.dispatch_counted(token, dispatch)?;
+                dispatches += self.dispatch_counted(token, dispatch, limit - dispatches)?;
             } else {
                 if let Some(callback) = dispatch.callback {
                     if let Some(errno) = dispatch.callback_errno {
@@ -1605,6 +1661,7 @@ impl EventHost {
                     });
                 }
                 self.finish_dispatch(token, dispatch);
+                dispatches += 1;
             }
         }
         Ok(if dispatched {
@@ -1758,8 +1815,10 @@ impl EventHost {
         &self,
         token: EventToken,
         mut dispatch: DispatchSnapshot,
-    ) -> io::Result<()> {
-        loop {
+        limit: usize,
+    ) -> io::Result<usize> {
+        let mut dispatched = 0;
+        while dispatched < limit {
             let snapshot = {
                 let mut core = self.core.borrow_mut();
                 let Some(event) = core.events.get_mut(token) else {
@@ -1795,9 +1854,32 @@ impl EventHost {
                     crate::runtime::trace::pack_token(token)
                 });
             }
+            dispatched += 1;
         }
-        self.finish_dispatch(token, dispatch);
-        Ok(())
+
+        let mut core = self.core.borrow_mut();
+        let Some(event) = core.events.get_mut(token) else {
+            return Ok(dispatched);
+        };
+        if event.inflight_calls == 0 {
+            event.inflight_mask = 0;
+            drop(core);
+            self.finish_dispatch(token, dispatch);
+            return Ok(dispatched);
+        }
+
+        let already_queued = event.queued_mask != 0;
+        event.queued_mask |= event.inflight_mask;
+        event.queued_calls = event
+            .queued_calls
+            .checked_add(event.inflight_calls)
+            .ok_or_else(delivery_count_overflow)?;
+        event.inflight_mask = 0;
+        event.inflight_calls = 0;
+        if !already_queued {
+            core.ready.push_back(token);
+        }
+        Ok(dispatched)
     }
 
     fn finish_dispatch(&self, token: EventToken, dispatch: DispatchSnapshot) {
@@ -1913,7 +1995,10 @@ impl EventHost {
 
     #[cfg(test)]
     fn advance_for_test(&self, duration: Duration) {
-        self.runtime.block_on(tokio::time::advance(duration));
+        self.runtime
+            .as_ref()
+            .expect("time advance has no test runtime")
+            .block_on(tokio::time::advance(duration));
     }
 
     #[cfg(test)]
@@ -1985,6 +2070,7 @@ async fn wait_batch(core: &RefCell<HostCore>, mode: WaitMode) -> io::Result<()> 
     if !core.borrow().ready.is_empty() || mode == WaitMode::NonBlock {
         return Ok(());
     }
+    #[cfg(test)]
     if let Some(error) = core.borrow().signal_configuration_error() {
         return Err(error);
     }
@@ -2112,6 +2198,7 @@ fn scan_and_queue(core: &RefCell<HostCore>, cx: &mut Context<'_>) -> io::Result<
         }
     }
 
+    #[cfg(test)]
     scan_role_signals(&mut core, cx)?;
 
     core.timers.clear();
@@ -2147,6 +2234,7 @@ fn scan_and_queue(core: &RefCell<HostCore>, cx: &mut Context<'_>) -> io::Result<
     Ok(!core.ready.is_empty())
 }
 
+#[cfg(test)]
 fn scan_role_signals(core: &mut HostCore, cx: &mut Context<'_>) -> io::Result<()> {
     let Some(sources) = core.role_signals.as_mut() else {
         return Ok(());

@@ -2077,7 +2077,7 @@ unsafe extern "C" fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene 
         b"%s: building @%u scene (%ux%u %u,%u; generation %llu)\0".as_ptr()
             as *const ::core::ffi::c_char,
         (*c).name,
-        (*w).id,
+        (*w).id.get(),
         bctx.sx,
         bctx.sy,
         bctx.ox,
@@ -2135,7 +2135,7 @@ unsafe extern "C" fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene 
     log_debug(
         b"%s: finished building @%u scene\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        (*w).id,
+        (*w).id.get(),
     );
     return scene;
 }
@@ -2213,7 +2213,7 @@ unsafe extern "C" fn redraw_get_scene(mut c: *mut client) -> *mut redraw_scene {
         log_debug(
             b"%s: @%u scene invalid: %s\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
-            (*w).id,
+            (*w).id.get(),
             reason,
         );
         redraw_free_scene(scene);
@@ -3148,7 +3148,7 @@ unsafe extern "C" fn redraw_draw(
         log_debug(
             b"%s: starting @%u redraw (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
-            (*w).id,
+            (*w).id.get(),
             redraw_flags_to_string(flags),
         );
     }
@@ -3284,7 +3284,7 @@ unsafe extern "C" fn redraw_draw(
     log_debug(
         b"%s: finished @%u redraw\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        (*(*scene).w).id,
+        (*(*scene).w).id.get(),
     );
 }
 #[unsafe(no_mangle)]

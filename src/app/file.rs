@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{
     __errno_location, close, dup, fclose, ferror, fopen, fread, free, fwrite, memcpy, open, strcmp,
@@ -6,8 +7,25 @@ use crate::platform::libc_bindings::{
 };
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
+
+use crate::platform::opaque::OpaqueBox;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+
+use nix::unistd::{read as fd_read, write as fd_write};
+use tokio::sync::watch;
+
+use crate::app::driver::IoContext;
+use crate::app::file_driver::{
+    FileDriverEvent, FileOutputSender, FileTaskMode, FileTransport, file_output_channel,
+};
+use crate::runtime::fd::{FdClass, classify};
+use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
+use crate::runtime::identity::ResourceId;
+use crate::runtime::io::{
+    IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, UnregisteredResource,
+};
 
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -16,25 +34,12 @@ pub use crate::format::format_tree;
 pub use crate::ipc::imsg::imsg;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
+use crate::process::proc::proc_send;
+pub use crate::process::proc::{msgtype, tmuxpeer};
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
-    #[link_name = "soma_event_once"]
-    unsafe fn event_once(
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-        _: *const timeval,
-    ) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_new"]
     unsafe fn evbuffer_new() -> *mut evbuffer;
     #[link_name = "soma_evbuffer_free"]
@@ -57,31 +62,6 @@ unsafe extern "C" {
     unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     #[link_name = "soma_evbuffer_pullup"]
     unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_bufferevent_free"]
-    unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[link_name = "soma_bufferevent_get_input"]
-    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_get_output"]
-    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_enable"]
-    unsafe fn bufferevent_enable(
-        bufev: *mut bufferevent,
-        event: ::core::ffi::c_short,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_new"]
-    unsafe fn bufferevent_new(
-        fd: ::core::ffi::c_int,
-        readcb: bufferevent_data_cb,
-        writecb: bufferevent_data_cb,
-        errorcb: bufferevent_event_cb,
-        cbarg: *mut ::core::ffi::c_void,
-    ) -> *mut bufferevent;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
@@ -92,22 +72,13 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn proc_send(
-        _: *mut tmuxpeer,
-        _: msgtype,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::{
     FILE, size_t, ssize_t, timeval, u_char, u_int, u_short, uint32_t, uint64_t,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer, event};
+pub use crate::runtime::{evbuffer, event};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct ibuf {
@@ -134,53 +105,6 @@ pub struct imsg_hdr {
     pub pid: uint32_t,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct msg_read_open {
@@ -237,7 +161,6 @@ pub struct msg_write_done {
 pub struct client_files {
     pub rbh_root: *mut client_file,
 }
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct client_file {
     pub c: *mut client,
@@ -247,13 +170,142 @@ pub struct client_file {
     pub stream: ::core::ffi::c_int,
     pub path: *mut ::core::ffi::c_char,
     pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
     pub error: ::core::ffi::c_int,
     pub closed: ::core::ffi::c_int,
     pub cb: client_file_cb,
     pub data: *mut ::core::ffi::c_void,
     pub entry: C2Rust_Unnamed_12,
+    // Behind OpaqueBox: generated extern declarations still reference
+    // client_file by pointer, so its native I/O state keeps a C-safe layout.
+    native: OpaqueBox<Option<ClientFileIo>>,
+    done_pending: bool,
+    push_pending: bool,
+}
+
+enum ClientFileIo {
+    ImmediateRead {
+        resource: ResourceId,
+    },
+    ImmediateWrite {
+        resource: ResourceId,
+        pending: VecDeque<(Vec<u8>, usize)>,
+        close_requested: bool,
+    },
+    PollableRead {
+        resource: ResourceId,
+        source: ResourceEpoch,
+        cancel: watch::Sender<bool>,
+    },
+    PollableWrite {
+        resource: ResourceId,
+        source: ResourceEpoch,
+        output: Option<FileOutputSender>,
+        cancel: watch::Sender<bool>,
+        // Chunks the bounded task channel could not take yet; flushed on every
+        // write progress. `None` output means close was requested.
+        backlog: VecDeque<Vec<u8>>,
+        close_requested: bool,
+        // Bytes accepted but not yet written to the fd; the upstream
+        // equivalent is EVBUFFER_LENGTH(cf->event->output).
+        unwritten: usize,
+    },
+}
+
+// Move backlog chunks into the task channel; drop the sender once close was
+// requested and nothing is left, so the task sees end-of-output.
+unsafe fn file_pollable_write_flush(cf: *mut client_file) {
+    let Some(ClientFileIo::PollableWrite {
+        output,
+        backlog,
+        close_requested,
+        ..
+    }) = (*(*cf).native).as_mut()
+    else {
+        return;
+    };
+    let Some(sender) = output.as_ref() else {
+        return;
+    };
+    while let Some(chunk) = backlog.pop_front() {
+        match sender.try_send(chunk) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(chunk)) => {
+                backlog.push_front(chunk);
+                return;
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                (*cf).error = EIO;
+                backlog.clear();
+                break;
+            }
+        }
+    }
+    if *close_requested {
+        output.take();
+    }
+}
+
+impl client_file {
+    fn lookup(stream: ::core::ffi::c_int) -> Self {
+        Self {
+            c: ::core::ptr::null_mut(),
+            peer: ::core::ptr::null_mut(),
+            tree: ::core::ptr::null_mut(),
+            references: 0,
+            stream,
+            path: ::core::ptr::null_mut(),
+            buffer: ::core::ptr::null_mut(),
+            error: 0,
+            closed: 0,
+            cb: None,
+            data: ::core::ptr::null_mut(),
+            entry: C2Rust_Unnamed_12 {
+                rbe_left: ::core::ptr::null_mut(),
+                rbe_right: ::core::ptr::null_mut(),
+                rbe_parent: ::core::ptr::null_mut(),
+                rbe_color: 0,
+            },
+            native: OpaqueBox::new(None),
+            done_pending: false,
+            push_pending: false,
+        }
+    }
+
+    unsafe fn new(
+        c: *mut client,
+        peer: *mut tmuxpeer,
+        tree: *mut client_files,
+        stream: ::core::ffi::c_int,
+        cb: client_file_cb,
+        data: *mut ::core::ffi::c_void,
+    ) -> Self {
+        let buffer = evbuffer_new();
+        if buffer.is_null() {
+            fatalx(b"out of memory\0".as_ptr().cast());
+        }
+        Self {
+            c,
+            peer,
+            tree,
+            references: 1,
+            stream,
+            path: ::core::ptr::null_mut(),
+            buffer,
+            error: 0,
+            closed: 0,
+            cb,
+            data,
+            entry: C2Rust_Unnamed_12 {
+                rbe_left: ::core::ptr::null_mut(),
+                rbe_right: ::core::ptr::null_mut(),
+                rbe_parent: ::core::ptr::null_mut(),
+                rbe_color: 0,
+            },
+            native: OpaqueBox::new(None),
+            done_pending: false,
+            push_pending: false,
+        }
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -947,19 +999,14 @@ pub unsafe extern "C" fn file_create_with_peer(
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) -> *mut client_file {
-    let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
-    cf = xcalloc(1 as size_t, ::core::mem::size_of::<client_file>()) as *mut client_file;
-    (*cf).c = ::core::ptr::null_mut::<client>();
-    (*cf).references = 1 as ::core::ffi::c_int;
-    (*cf).stream = stream;
-    (*cf).buffer = evbuffer_new() as *mut evbuffer;
-    if (*cf).buffer.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    (*cf).cb = cb;
-    (*cf).data = cbdata;
-    (*cf).peer = peer;
-    (*cf).tree = files as *mut client_files;
+    let cf = Box::into_raw(Box::new(client_file::new(
+        ::core::ptr::null_mut(),
+        peer,
+        files,
+        stream,
+        cb,
+        cbdata,
+    )));
     client_files_RB_INSERT(files, cf);
     return cf;
 }
@@ -970,24 +1017,21 @@ pub unsafe extern "C" fn file_create_with_client(
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) -> *mut client_file {
-    let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if !c.is_null() && (*c).flags & CLIENT_ATTACHED as uint64_t != 0 {
         c = ::core::ptr::null_mut::<client>();
     }
-    cf = xcalloc(1 as size_t, ::core::mem::size_of::<client_file>()) as *mut client_file;
-    (*cf).c = c as *mut client;
-    (*cf).references = 1 as ::core::ffi::c_int;
-    (*cf).stream = stream;
-    (*cf).buffer = evbuffer_new() as *mut evbuffer;
-    if (*cf).buffer.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    (*cf).cb = cb;
-    (*cf).data = cbdata;
+    let cf = Box::into_raw(Box::new(client_file::new(
+        c,
+        ::core::ptr::null_mut(),
+        ::core::ptr::null_mut(),
+        stream,
+        cb,
+        cbdata,
+    )));
     if !(*cf).c.is_null() {
         (*cf).peer = (*(*cf).c).peer;
-        (*cf).tree = &raw mut (*(*cf).c).files as *mut client_files;
-        client_files_RB_INSERT(&raw mut (*(*cf).c).files as *mut client_files, cf);
+        (*cf).tree = &raw mut (*(*cf).c).files;
+        client_files_RB_INSERT(&raw mut (*(*cf).c).files, cf);
         (*(*cf).c).references += 1;
     }
     return cf;
@@ -1006,45 +1050,31 @@ pub unsafe extern "C" fn file_free(mut cf: *mut client_file) {
     if !(*cf).c.is_null() {
         server_client_unref((*cf).c);
     }
-    free(cf as *mut ::core::ffi::c_void);
-}
-unsafe extern "C" fn file_fire_done_cb(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    let mut c: *mut client = (*cf).c;
-    if (*cf).cb.is_some()
-        && ((*cf).closed != 0 || c.is_null() || !(*c).flags & CLIENT_DEAD as uint64_t != 0)
-    {
-        (*cf).cb.expect("non-null function pointer")(
-            c,
-            (*cf).path,
-            (*cf).error,
-            1 as ::core::ffi::c_int,
-            (*cf).buffer,
-            (*cf).data,
-        );
-    }
-    file_free(cf);
+    drop(Box::from_raw(cf));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_fire_done(mut cf: *mut client_file) {
-    event_once(
-        -1 as ::core::ffi::c_int,
-        EV_TIMEOUT as ::core::ffi::c_short,
-        Some(
-            file_fire_done_cb
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        cf as *mut ::core::ffi::c_void,
-        ::core::ptr::null::<timeval>(),
-    );
+    // Upstream fires the done callback from a one-shot timer on the next loop
+    // turn. It must not ride the cmdq: the waiting command (e.g. source-file)
+    // is the one waiting for this callback. Both role loops drain this list.
+    (*(&raw mut PENDING_DONE)).push(cf);
+}
+
+static mut PENDING_DONE: Vec<*mut client_file> = Vec::new();
+
+pub(crate) unsafe fn file_fire_pending_done() -> bool {
+    let pending = ::core::mem::take(&mut *(&raw mut PENDING_DONE));
+    let dispatched = !pending.is_empty();
+    for cf in pending {
+        let c = (*cf).c;
+        if let Some(callback) = (*cf).cb
+            && ((*cf).closed != 0 || c.is_null() || !(*c).flags & CLIENT_DEAD as uint64_t != 0)
+        {
+            callback(c, (*cf).path, (*cf).error, 1, (*cf).buffer, (*cf).data);
+        }
+        file_free(cf);
+    }
+    dispatched
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_fire_read(mut cf: *mut client_file) {
@@ -1086,27 +1116,7 @@ pub unsafe extern "C" fn file_vprint(
     mut fmt: *const ::core::ffi::c_char,
     mut ap: ::core::ffi::VaList,
 ) {
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut msg: msg_write_open = msg_write_open {
         stream: 0,
@@ -1117,7 +1127,7 @@ pub unsafe extern "C" fn file_vprint(
         return;
     }
     find.stream = 1 as ::core::ffi::c_int;
-    cf = client_files_RB_FIND(&raw mut (*c).files as *mut client_files, &raw mut find);
+    cf = client_files_RB_FIND(&raw mut (*c).files, &raw mut find);
     if cf.is_null() {
         cf = file_create_with_client(c, 1 as ::core::ffi::c_int, None, NULL);
         (*cf).path = xstrdup(b"-\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1143,27 +1153,7 @@ pub unsafe extern "C" fn file_print_buffer(
     mut data: *mut ::core::ffi::c_void,
     mut size: size_t,
 ) {
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut msg: msg_write_open = msg_write_open {
         stream: 0,
@@ -1174,7 +1164,7 @@ pub unsafe extern "C" fn file_print_buffer(
         return;
     }
     find.stream = 1 as ::core::ffi::c_int;
-    cf = client_files_RB_FIND(&raw mut (*c).files as *mut client_files, &raw mut find);
+    cf = client_files_RB_FIND(&raw mut (*c).files, &raw mut find);
     if cf.is_null() {
         cf = file_create_with_client(c, 1 as ::core::ffi::c_int, None, NULL);
         (*cf).path = xstrdup(b"-\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1200,27 +1190,7 @@ pub unsafe extern "C" fn file_error(
     mut fmt: *const ::core::ffi::c_char,
     mut c2rust_args: ...
 ) {
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut msg: msg_write_open = msg_write_open {
         stream: 0,
@@ -1233,7 +1203,7 @@ pub unsafe extern "C" fn file_error(
     }
     ap = c2rust_args.clone();
     find.stream = 2 as ::core::ffi::c_int;
-    cf = client_files_RB_FIND(&raw mut (*c).files as *mut client_files, &raw mut find);
+    cf = client_files_RB_FIND(&raw mut (*c).files, &raw mut find);
     if cf.is_null() {
         cf = file_create_with_client(c, 2 as ::core::ffi::c_int, None, NULL);
         (*cf).path = xstrdup(b"-\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1467,17 +1437,6 @@ pub unsafe extern "C" fn file_cancel(mut cf: *mut client_file) {
         ::core::mem::size_of::<msg_read_cancel>(),
     );
 }
-unsafe extern "C" fn file_push_cb(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    if (*cf).c.is_null() || !(*(*cf).c).flags & CLIENT_DEAD as uint64_t != 0 {
-        file_push(cf);
-    }
-    file_free(cf);
-}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_push(mut cf: *mut client_file) {
     let mut msg: *mut msg_write_data = ::core::ptr::null_mut::<msg_write_data>();
@@ -1527,21 +1486,7 @@ pub unsafe extern "C" fn file_push(mut cf: *mut client_file) {
         );
     }
     if left != 0 as size_t {
-        (*cf).references += 1;
-        event_once(
-            -1 as ::core::ffi::c_int,
-            EV_TIMEOUT as ::core::ffi::c_short,
-            Some(
-                file_push_cb
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            cf as *mut ::core::ffi::c_void,
-            ::core::ptr::null::<timeval>(),
-        );
+        (*cf).push_pending = true;
     } else if (*cf).stream > 2 as ::core::ffi::c_int {
         close_0.stream = (*cf).stream;
         proc_send(
@@ -1562,40 +1507,46 @@ pub unsafe extern "C" fn file_push(mut cf: *mut client_file) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_write_left(mut files: *mut client_files) -> ::core::ffi::c_int {
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
-    let mut left: size_t = 0;
     let mut waiting: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     cf = client_files_RB_MINMAX(files, RB_NEGINF);
     while !cf.is_null() {
-        if !(*cf).event.is_null() {
-            left = evbuffer_get_length(bufferevent_get_output((*cf).event) as *const evbuffer);
-            if left != 0 as size_t {
-                waiting += 1;
-                log_debug(
-                    b"file %u %zu bytes left\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*cf).stream,
-                    left,
-                );
-            }
+        if matches!(
+            &*(*cf).native,
+            Some(ClientFileIo::PollableWrite { unwritten, .. }) if *unwritten != 0
+        ) {
+            waiting += 1;
         }
         cf = client_files_RB_NEXT(cf);
     }
     return (waiting != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
-unsafe extern "C" fn file_write_finished(mut cf: *mut client_file) {
+unsafe fn file_close_resource(io: &mut IoContext<'_>, cf: *mut client_file) {
+    let Some(native) = (*(*cf).native).take() else {
+        return;
+    };
+    let resource = match native {
+        ClientFileIo::ImmediateRead { resource }
+        | ClientFileIo::ImmediateWrite { resource, .. }
+        | ClientFileIo::PollableRead { resource, .. }
+        | ClientFileIo::PollableWrite { resource, .. } => resource,
+    };
+    if matches!(
+        io.resources().lifecycle(resource),
+        Ok(crate::runtime::io::ResourceLifecycle::Active)
+    ) {
+        let _ = io
+            .resources_mut()
+            .begin_quiesce(resource, QuiesceIntent::Close);
+    }
+    let _ = io.resources_mut().finish_quiesce(resource);
+}
+
+unsafe fn file_write_finished(io: &mut IoContext<'_>, cf: *mut client_file) {
     let mut msg: msg_write_done = msg_write_done {
         stream: 0,
         error: 0,
     };
-    if !(*cf).event.is_null() {
-        bufferevent_free((*cf).event);
-        (*cf).event = ::core::ptr::null_mut::<bufferevent>();
-    }
-    if (*cf).fd != -1 as ::core::ffi::c_int {
-        if close((*cf).fd) != 0 as ::core::ffi::c_int && (*cf).error == 0 as ::core::ffi::c_int {
-            (*cf).error = *__errno_location();
-        }
-        (*cf).fd = -1 as ::core::ffi::c_int;
-    }
+    file_close_resource(io, cf);
     msg.stream = (*cf).stream;
     msg.error = (*cf).error;
     proc_send(
@@ -1617,70 +1568,156 @@ unsafe extern "C" fn file_write_finished(mut cf: *mut client_file) {
     }
     file_free(cf);
 }
-unsafe extern "C" fn file_write_error_callback(
-    _bev: *mut bufferevent,
-    mut what: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    let mut error: ::core::ffi::c_int = 0;
-    if what as ::core::ffi::c_int & EVBUFFER_ERROR != 0 {
-        error = *__errno_location();
-    } else {
-        error = EIO;
+
+unsafe fn file_immediate_write_turn(io: &mut IoContext<'_>, cf: *mut client_file) -> bool {
+    let Some(ClientFileIo::ImmediateWrite {
+        resource,
+        pending,
+        close_requested,
+    }) = (*(*cf).native).as_mut()
+    else {
+        return false;
+    };
+    let Some((bytes, cursor)) = pending.front_mut() else {
+        return *close_requested;
+    };
+    let Ok(descriptor) = io.resources().descriptor(*resource) else {
+        (*cf).error = EIO;
+        pending.clear();
+        return *close_requested;
+    };
+    match fd_write(descriptor, &bytes[*cursor..]) {
+        Ok(0) => {
+            (*cf).error = EIO;
+            pending.clear();
+        }
+        Ok(written) => {
+            *cursor += written;
+            if *cursor == bytes.len() {
+                pending.pop_front();
+            }
+        }
+        Err(error) => {
+            (*cf).error = error as i32;
+            pending.clear();
+        }
     }
-    if error == 0 as ::core::ffi::c_int {
-        error = EIO;
-    }
-    log_debug(
-        b"write error file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
-    (*cf).error = error;
-    bufferevent_free((*cf).event);
-    (*cf).event = ::core::ptr::null_mut::<bufferevent>();
-    close((*cf).fd);
-    (*cf).fd = -1 as ::core::ffi::c_int;
-    if (*cf).closed != 0 {
-        file_write_finished(cf);
-    } else if (*cf).cb.is_some() {
-        (*cf).cb.expect("non-null function pointer")(
-            ::core::ptr::null_mut::<client>(),
-            ::core::ptr::null::<::core::ffi::c_char>(),
-            0 as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<evbuffer>(),
-            (*cf).data,
-        );
+    *close_requested && pending.is_empty()
+}
+
+unsafe fn file_immediate_read_turn(io: &mut IoContext<'_>, cf: *mut client_file) -> bool {
+    let Some(ClientFileIo::ImmediateRead { resource }) = (*(*cf).native).as_ref() else {
+        return false;
+    };
+    let Ok(descriptor) = io.resources().descriptor(*resource) else {
+        (*cf).error = EIO;
+        return true;
+    };
+    let mut bytes = vec![0; 16 * 1024];
+    match fd_read(descriptor, &mut bytes) {
+        Ok(0) => true,
+        Ok(length) => {
+            file_send_read(cf, &bytes[..length]);
+            false
+        }
+        Err(error) => {
+            (*cf).error = error as i32;
+            true
+        }
     }
 }
-unsafe extern "C" fn file_write_callback(
-    _bev: *mut bufferevent,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    log_debug(
-        b"write check file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
+
+unsafe fn file_read_finished(io: &mut IoContext<'_>, cf: *mut client_file) {
+    let mut done = msg_read_done {
+        stream: (*cf).stream,
+        error: (*cf).error,
+    };
+    proc_send(
+        (*cf).peer,
+        msgtype::MSG_READ_DONE,
+        -1,
+        (&raw mut done).cast(),
+        ::core::mem::size_of::<msg_read_done>(),
     );
-    if (*cf).closed != 0
-        && evbuffer_get_length(bufferevent_get_output((*cf).event) as *const evbuffer)
-            == 0 as size_t
-    {
-        file_write_finished(cf);
-    } else if (*cf).cb.is_some() {
-        (*cf).cb.expect("non-null function pointer")(
-            ::core::ptr::null_mut::<client>(),
-            ::core::ptr::null::<::core::ffi::c_char>(),
-            0 as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<evbuffer>(),
-            (*cf).data,
-        );
+    file_close_resource(io, cf);
+    file_free(cf);
+}
+
+unsafe fn file_install_io(
+    io: &mut IoContext<'_>,
+    cf: *mut client_file,
+    descriptor: OwnedFd,
+    read_mode: bool,
+) -> Result<(), ::core::ffi::c_int> {
+    let class = classify(descriptor.as_fd().as_raw_fd())
+        .map_err(|error| error.raw_os_error().unwrap_or(EIO))?;
+    let resource = io
+        .resources_mut()
+        .try_register(
+            UnregisteredResource::Fd(descriptor),
+            ModelLink::File((*cf).stream),
+        )
+        .map_err(|error| {
+            drop(error.into_resource());
+            EIO
+        })?;
+    if matches!(class, FdClass::Immediate(_)) {
+        *(*cf).native = Some(if read_mode {
+            ClientFileIo::ImmediateRead { resource }
+        } else {
+            ClientFileIo::ImmediateWrite {
+                resource,
+                pending: VecDeque::new(),
+                close_requested: false,
+            }
+        });
+        return Ok(());
     }
+
+    let source = io.resources().source(resource).map_err(|_| EIO)?;
+    let lease = io
+        .resources()
+        .try_lease_pollable(resource)
+        .map_err(|_| EIO)?;
+    let (cancel, cancel_receiver) = watch::channel(false);
+    let (mode, output) = if read_mode {
+        (FileTaskMode::Read, None)
+    } else {
+        let (sender, receiver) = file_output_channel();
+        (FileTaskMode::Write(receiver), Some(sender))
+    };
+    let task = FileTransport::new(
+        source,
+        lease,
+        mode,
+        io.file_events(),
+        cancel_receiver,
+        ResourceFlowProducer::new(source, io.data_entry()),
+    );
+    io.try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Pollable), task.run())
+        .map_err(|_| EIO)?;
+    *(*cf).native = Some(if read_mode {
+        ClientFileIo::PollableRead {
+            resource,
+            source,
+            cancel,
+        }
+    } else {
+        ClientFileIo::PollableWrite {
+            resource,
+            source,
+            output,
+            cancel,
+            backlog: VecDeque::new(),
+            close_requested: false,
+            unwritten: 0,
+        }
+    });
+    Ok(())
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_write_open(
+    io: &mut IoContext<'_>,
     mut files: *mut client_files,
     mut peer: *mut tmuxpeer,
     mut imsg: *mut imsg,
@@ -1696,30 +1733,11 @@ pub unsafe extern "C" fn file_write_open(
         stream: 0,
         error: 0,
     };
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let flags: ::core::ffi::c_int = O_NONBLOCK | O_WRONLY | O_CREAT;
     let mut error: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+    let mut fd = -1;
     if msglen < ::core::mem::size_of::<msg_write_open>() {
         fatalx(b"bad MSG_WRITE_OPEN size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1741,14 +1759,13 @@ pub unsafe extern "C" fn file_write_open(
         if (*cf).closed != 0 {
             error = EBADF;
         } else {
-            (*cf).fd = -1 as ::core::ffi::c_int;
             if (*msg).fd == -1 as ::core::ffi::c_int {
-                (*cf).fd = open(path, (*msg).flags | flags, 0o644 as ::core::ffi::c_int);
+                fd = open(path, (*msg).flags | flags, 0o644 as ::core::ffi::c_int);
             } else if allow_streams != 0 {
                 if (*msg).fd != STDOUT_FILENO && (*msg).fd != STDERR_FILENO {
                     *__errno_location() = EBADF;
                 } else {
-                    (*cf).fd = dup((*msg).fd);
+                    fd = dup((*msg).fd);
                     if close_received != 0 {
                         close((*msg).fd);
                     }
@@ -1756,33 +1773,10 @@ pub unsafe extern "C" fn file_write_open(
             } else {
                 *__errno_location() = EBADF;
             }
-            if (*cf).fd == -1 as ::core::ffi::c_int {
+            if fd == -1 as ::core::ffi::c_int {
                 error = *__errno_location();
-            } else {
-                (*cf).event = bufferevent_new(
-                    (*cf).fd,
-                    None,
-                    Some(
-                        file_write_callback
-                            as unsafe extern "C" fn(
-                                *mut bufferevent,
-                                *mut ::core::ffi::c_void,
-                            ) -> (),
-                    ),
-                    Some(
-                        file_write_error_callback
-                            as unsafe extern "C" fn(
-                                *mut bufferevent,
-                                ::core::ffi::c_short,
-                                *mut ::core::ffi::c_void,
-                            ) -> (),
-                    ),
-                    cf as *mut ::core::ffi::c_void,
-                );
-                if (*cf).event.is_null() {
-                    fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-                }
-                bufferevent_enable((*cf).event, EV_WRITE as ::core::ffi::c_short);
+            } else if let Err(io_error) = file_install_io(io, cf, OwnedFd::from_raw_fd(fd), false) {
+                error = io_error;
             }
         }
     }
@@ -1797,30 +1791,14 @@ pub unsafe extern "C" fn file_write_open(
     );
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn file_write_data(mut files: *mut client_files, mut imsg: *mut imsg) {
+pub unsafe fn file_write_data(
+    io: &mut IoContext<'_>,
+    mut files: *mut client_files,
+    mut imsg: *mut imsg,
+) {
     let mut msg: *mut msg_write_data = (*imsg).data as *mut msg_write_data;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut size: size_t = msglen.wrapping_sub(::core::mem::size_of::<msg_write_data>());
     if msglen < ::core::mem::size_of::<msg_write_data>() {
@@ -1836,39 +1814,34 @@ pub unsafe extern "C" fn file_write_data(mut files: *mut client_files, mut imsg:
         size,
         (*cf).stream,
     );
-    if !(*cf).event.is_null() {
-        bufferevent_write(
-            (*cf).event,
-            msg.offset(1 as ::core::ffi::c_int as isize) as *const ::core::ffi::c_void,
-            size,
-        );
+    let bytes = ::core::slice::from_raw_parts(msg.offset(1).cast::<u8>(), size);
+    match (*(*cf).native).as_mut() {
+        Some(ClientFileIo::ImmediateWrite { pending, .. }) => {
+            pending.push_back((bytes.to_vec(), 0));
+            let _ = file_immediate_write_turn(io, cf);
+        }
+        Some(ClientFileIo::PollableWrite {
+            output: Some(_),
+            backlog,
+            unwritten,
+            ..
+        }) => {
+            backlog.push_back(bytes.to_vec());
+            *unwritten += bytes.len();
+            file_pollable_write_flush(cf);
+        }
+        _ => {}
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn file_write_close(mut files: *mut client_files, mut imsg: *mut imsg) {
+pub unsafe fn file_write_close(
+    io: &mut IoContext<'_>,
+    mut files: *mut client_files,
+    mut imsg: *mut imsg,
+) {
     let mut msg: *mut msg_write_close = (*imsg).data as *mut msg_write_close;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if msglen != ::core::mem::size_of::<msg_write_close>() {
         fatalx(b"bad MSG_WRITE_CLOSE size\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1883,95 +1856,54 @@ pub unsafe extern "C" fn file_write_close(mut files: *mut client_files, mut imsg
         (*cf).stream,
     );
     (*cf).closed = 1 as ::core::ffi::c_int;
-    if (*cf).event.is_null()
-        || evbuffer_get_length(bufferevent_get_output((*cf).event) as *const evbuffer)
-            == 0 as size_t
-    {
-        file_write_finished(cf);
+    match (*(*cf).native).as_mut() {
+        Some(ClientFileIo::ImmediateWrite {
+            close_requested, ..
+        }) => {
+            *close_requested = true;
+            if file_immediate_write_turn(io, cf) {
+                file_write_finished(io, cf);
+            }
+        }
+        Some(ClientFileIo::ImmediateRead { .. }) | None => file_write_finished(io, cf),
+        Some(ClientFileIo::PollableWrite {
+            close_requested, ..
+        }) => {
+            *close_requested = true;
+            file_pollable_write_flush(cf);
+        }
+        Some(ClientFileIo::PollableRead { .. }) => {}
     }
 }
-unsafe extern "C" fn file_read_error_callback(
-    _bev: *mut bufferevent,
-    mut what: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    let mut msg: msg_read_done = msg_read_done {
-        stream: 0,
-        error: 0,
-    };
-    log_debug(
-        b"read error file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
-    msg.stream = (*cf).stream;
-    msg.error = if what as ::core::ffi::c_int & EVBUFFER_ERROR != 0 {
-        EIO
-    } else {
-        0 as ::core::ffi::c_int
-    };
-    proc_send(
-        (*cf).peer,
-        msgtype::MSG_READ_DONE,
-        -1 as ::core::ffi::c_int,
-        &raw mut msg as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<msg_read_done>(),
-    );
-    bufferevent_free((*cf).event);
-    close((*cf).fd);
-    client_files_RB_REMOVE((*cf).tree, cf);
-    file_free(cf);
-}
-unsafe extern "C" fn file_read_callback(_bev: *mut bufferevent, mut arg: *mut ::core::ffi::c_void) {
-    let mut cf: *mut client_file = arg as *mut client_file;
-    let mut bdata: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    let mut bsize: size_t = 0;
-    let mut msg: *mut msg_read_data = ::core::ptr::null_mut::<msg_read_data>();
-    let mut msglen: size_t = 0;
-    msg = xmalloc(::core::mem::size_of::<msg_read_data>()) as *mut msg_read_data;
-    loop {
-        bdata = evbuffer_pullup(bufferevent_get_input((*cf).event), -1 as ssize_t)
-            as *mut ::core::ffi::c_void;
-        bsize = evbuffer_get_length(bufferevent_get_input((*cf).event) as *const evbuffer);
-        if bsize == 0 as size_t {
-            break;
-        }
-        if bsize
-            > (MAX_IMSGSIZE as usize)
-                .wrapping_sub(IMSG_HEADER_SIZE)
-                .wrapping_sub(::core::mem::size_of::<msg_read_data>())
-        {
-            bsize = (MAX_IMSGSIZE as usize)
-                .wrapping_sub(IMSG_HEADER_SIZE)
-                .wrapping_sub(::core::mem::size_of::<msg_read_data>())
-                as size_t;
-        }
+unsafe fn file_send_read(cf: *mut client_file, bytes: &[u8]) {
+    // Each MSG_READ frame must fit in one imsg (upstream file_read_callback);
+    // a larger payload is rejected by the peer transport and drops the peer.
+    let chunk_limit = (MAX_IMSGSIZE as usize)
+        .wrapping_sub(IMSG_HEADER_SIZE)
+        .wrapping_sub(::core::mem::size_of::<msg_read_data>());
+    for chunk in bytes.chunks(chunk_limit) {
         log_debug(
             b"read %zu from file %d\0".as_ptr() as *const ::core::ffi::c_char,
-            bsize,
+            chunk.len(),
             (*cf).stream,
         );
-        msglen = ::core::mem::size_of::<msg_read_data>().wrapping_add(bsize) as size_t;
-        msg = xrealloc(msg as *mut ::core::ffi::c_void, msglen) as *mut msg_read_data;
-        (*msg).stream = (*cf).stream;
-        memcpy(
-            msg.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_void,
-            bdata,
-            bsize,
-        );
+        let message_size = ::core::mem::size_of::<msg_read_data>() + chunk.len();
+        let mut message = vec![0u8; message_size];
+        let header = message.as_mut_ptr().cast::<msg_read_data>();
+        (*header).stream = (*cf).stream;
+        message[::core::mem::size_of::<msg_read_data>()..].copy_from_slice(chunk);
         proc_send(
             (*cf).peer,
             msgtype::MSG_READ,
-            -1 as ::core::ffi::c_int,
-            msg as *const ::core::ffi::c_void,
-            msglen,
+            -1,
+            message.as_ptr().cast(),
+            message.len(),
         );
-        evbuffer_drain(bufferevent_get_input((*cf).event), bsize);
     }
-    free(msg as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_read_open(
+    io: &mut IoContext<'_>,
     mut files: *mut client_files,
     mut peer: *mut tmuxpeer,
     mut imsg: *mut imsg,
@@ -1987,30 +1919,11 @@ pub unsafe extern "C" fn file_read_open(
         stream: 0,
         error: 0,
     };
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let flags: ::core::ffi::c_int = O_NONBLOCK | O_RDONLY;
     let mut error: ::core::ffi::c_int = 0;
+    let mut fd = -1;
     if msglen < ::core::mem::size_of::<msg_read_open>() {
         fatalx(b"bad MSG_READ_OPEN size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -2032,14 +1945,13 @@ pub unsafe extern "C" fn file_read_open(
         if (*cf).closed != 0 {
             error = EBADF;
         } else {
-            (*cf).fd = -1 as ::core::ffi::c_int;
             if (*msg).fd == -1 as ::core::ffi::c_int {
-                (*cf).fd = open(path, flags);
+                fd = open(path, flags);
             } else if allow_streams != 0 {
                 if (*msg).fd != STDIN_FILENO {
                     *__errno_location() = EBADF;
                 } else {
-                    (*cf).fd = dup((*msg).fd);
+                    fd = dup((*msg).fd);
                     if close_received != 0 {
                         close((*msg).fd);
                     }
@@ -2047,33 +1959,17 @@ pub unsafe extern "C" fn file_read_open(
             } else {
                 *__errno_location() = EBADF;
             }
-            if (*cf).fd == -1 as ::core::ffi::c_int {
+            if fd == -1 as ::core::ffi::c_int {
                 error = *__errno_location();
-            } else {
-                (*cf).event = bufferevent_new(
-                    (*cf).fd,
-                    Some(
-                        file_read_callback
-                            as unsafe extern "C" fn(
-                                *mut bufferevent,
-                                *mut ::core::ffi::c_void,
-                            ) -> (),
-                    ),
-                    None,
-                    Some(
-                        file_read_error_callback
-                            as unsafe extern "C" fn(
-                                *mut bufferevent,
-                                ::core::ffi::c_short,
-                                *mut ::core::ffi::c_void,
-                            ) -> (),
-                    ),
-                    cf as *mut ::core::ffi::c_void,
-                );
-                if (*cf).event.is_null() {
-                    fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
+            } else if let Err(io_error) = file_install_io(io, cf, OwnedFd::from_raw_fd(fd), true) {
+                error = io_error;
+            } else if matches!(*(*cf).native, Some(ClientFileIo::ImmediateRead { .. })) {
+                if !file_immediate_read_turn(io, cf) {
+                    return;
                 }
-                bufferevent_enable((*cf).event, EV_READ as ::core::ffi::c_short);
+                error = (*cf).error;
+                file_close_resource(io, cf);
+            } else {
                 return;
             }
         }
@@ -2087,32 +1983,19 @@ pub unsafe extern "C" fn file_read_open(
         &raw mut reply as *const ::core::ffi::c_void,
         ::core::mem::size_of::<msg_read_done>(),
     );
+    if !cf.is_null() && (*(*cf).native).is_none() {
+        file_free(cf);
+    }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn file_read_cancel(mut files: *mut client_files, mut imsg: *mut imsg) {
+pub unsafe fn file_read_cancel(
+    io: &mut IoContext<'_>,
+    mut files: *mut client_files,
+    mut imsg: *mut imsg,
+) {
     let mut msg: *mut msg_read_cancel = (*imsg).data as *mut msg_read_cancel;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if msglen != ::core::mem::size_of::<msg_read_cancel>() {
         fatalx(b"bad MSG_READ_CANCEL size\0".as_ptr() as *const ::core::ffi::c_char);
@@ -2126,11 +2009,23 @@ pub unsafe extern "C" fn file_read_cancel(mut files: *mut client_files, mut imsg
         b"cancel file %d\0".as_ptr() as *const ::core::ffi::c_char,
         (*cf).stream,
     );
-    file_read_error_callback(
-        ::core::ptr::null_mut::<bufferevent>(),
-        0 as ::core::ffi::c_short,
-        cf as *mut ::core::ffi::c_void,
-    );
+    if let Some(ClientFileIo::PollableRead { cancel, .. }) = (*(*cf).native).as_ref() {
+        let _ = cancel.send(true);
+    } else {
+        file_close_resource(io, cf);
+        let mut done = msg_read_done {
+            stream: (*cf).stream,
+            error: 0,
+        };
+        proc_send(
+            (*cf).peer,
+            msgtype::MSG_READ_DONE,
+            -1,
+            (&raw mut done).cast(),
+            ::core::mem::size_of::<msg_read_done>(),
+        );
+        file_free(cf);
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn file_write_ready(
@@ -2139,27 +2034,7 @@ pub unsafe extern "C" fn file_write_ready(
 ) -> ::core::ffi::c_int {
     let mut msg: *mut msg_write_ready = (*imsg).data as *mut msg_write_ready;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if msglen != ::core::mem::size_of::<msg_write_ready>() {
         return -1 as ::core::ffi::c_int;
@@ -2184,27 +2059,7 @@ pub unsafe extern "C" fn file_write_done(
 ) -> ::core::ffi::c_int {
     let mut msg: *mut msg_write_done = (*imsg).data as *mut msg_write_done;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if msglen != ::core::mem::size_of::<msg_write_done>() {
         return -1 as ::core::ffi::c_int;
@@ -2232,27 +2087,7 @@ pub unsafe extern "C" fn file_read_data(
 ) -> ::core::ffi::c_int {
     let mut msg: *mut msg_read_data = (*imsg).data as *mut msg_read_data;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     let mut bdata: *mut ::core::ffi::c_void =
         msg.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_void;
@@ -2287,27 +2122,7 @@ pub unsafe extern "C" fn file_read_done(
 ) -> ::core::ffi::c_int {
     let mut msg: *mut msg_read_done = (*imsg).data as *mut msg_read_done;
     let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
-    let mut find: client_file = client_file {
-        c: ::core::ptr::null_mut::<client>(),
-        peer: ::core::ptr::null_mut::<tmuxpeer>(),
-        tree: ::core::ptr::null_mut::<client_files>(),
-        references: 0,
-        stream: 0,
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        buffer: ::core::ptr::null_mut::<evbuffer>(),
-        event: ::core::ptr::null_mut::<bufferevent>(),
-        fd: 0,
-        error: 0,
-        closed: 0,
-        cb: None,
-        data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        entry: C2Rust_Unnamed_12 {
-            rbe_left: ::core::ptr::null_mut::<client_file>(),
-            rbe_right: ::core::ptr::null_mut::<client_file>(),
-            rbe_parent: ::core::ptr::null_mut::<client_file>(),
-            rbe_color: 0,
-        },
-    };
+    let mut find: client_file = client_file::lookup(0);
     let mut cf: *mut client_file = ::core::ptr::null_mut::<client_file>();
     if msglen != ::core::mem::size_of::<msg_read_done>() {
         return -1 as ::core::ffi::c_int;
@@ -2324,4 +2139,119 @@ pub unsafe extern "C" fn file_read_done(
     (*cf).error = (*msg).error;
     file_fire_done(cf);
     return 0 as ::core::ffi::c_int;
+}
+
+pub(crate) unsafe fn file_dispatch(driver: &mut crate::app::driver::RoleDriver) {
+    file_fire_pending_done();
+    driver.dispatch_file_turn(|_io, event| unsafe {
+        let source = match &event {
+            FileDriverEvent::Data { source, .. }
+            | FileDriverEvent::WriteProgress { source, .. }
+            | FileDriverEvent::Done { source, .. } => *source,
+        };
+        let cf = file_find_source(source);
+        if cf.is_null() {
+            return;
+        }
+        match event {
+            FileDriverEvent::Data { bytes, .. } => file_send_read(cf, &bytes),
+            FileDriverEvent::WriteProgress { bytes, .. } => {
+                if let Some(ClientFileIo::PollableWrite { unwritten, .. }) =
+                    (*(*cf).native).as_mut()
+                {
+                    *unwritten = unwritten.saturating_sub(bytes);
+                }
+                file_pollable_write_flush(cf);
+                if let Some(callback) = (*cf).cb {
+                    callback(
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null(),
+                        0,
+                        -1,
+                        ::core::ptr::null_mut(),
+                        (*cf).data,
+                    );
+                }
+            }
+            FileDriverEvent::Done { error, .. } => {
+                (*cf).error = error.unwrap_or(0);
+                (*cf).done_pending = true;
+            }
+        }
+    });
+
+    let files = (*(&raw mut CLIENT_FILE_TREES))
+        .values()
+        .flat_map(|tree| tree.values().copied())
+        .collect::<Vec<_>>();
+    for cf in files {
+        if matches!(*(*cf).native, Some(ClientFileIo::ImmediateRead { .. }))
+            && file_immediate_read_turn(&mut driver.io_context(), cf)
+        {
+            file_read_finished(&mut driver.io_context(), cf);
+            continue;
+        }
+        if matches!(*(*cf).native, Some(ClientFileIo::ImmediateWrite { .. }))
+            && file_immediate_write_turn(&mut driver.io_context(), cf)
+        {
+            file_write_finished(&mut driver.io_context(), cf);
+            continue;
+        }
+        if (*cf).push_pending {
+            (*cf).push_pending = false;
+            if (*cf).c.is_null() || !(*(*cf).c).flags & CLIENT_DEAD as uint64_t != 0 {
+                file_push(cf);
+            }
+        }
+        if !(*cf).done_pending {
+            continue;
+        }
+        let source = match (*(*cf).native).as_ref() {
+            Some(ClientFileIo::PollableRead { source, .. })
+            | Some(ClientFileIo::PollableWrite { source, .. }) => Some(*source),
+            _ => None,
+        };
+        if source.is_some_and(|source| driver.io_context().resources().has_task(source)) {
+            continue;
+        }
+        (*cf).done_pending = false;
+        let write_mode = matches!(*(*cf).native, Some(ClientFileIo::PollableWrite { .. }));
+        if write_mode {
+            file_write_finished(&mut driver.io_context(), cf);
+        } else {
+            let mut done = msg_read_done {
+                stream: (*cf).stream,
+                error: (*cf).error,
+            };
+            proc_send(
+                (*cf).peer,
+                msgtype::MSG_READ_DONE,
+                -1,
+                (&raw mut done).cast(),
+                ::core::mem::size_of::<msg_read_done>(),
+            );
+            file_close_resource(&mut driver.io_context(), cf);
+            file_free(cf);
+        }
+    }
+}
+
+unsafe fn file_find_source(source: ResourceEpoch) -> *mut client_file {
+    for tree in (*(&raw mut CLIENT_FILE_TREES)).values() {
+        for cf in tree.values().copied() {
+            let matches = match (*(*cf).native).as_ref() {
+                Some(ClientFileIo::PollableRead {
+                    source: candidate, ..
+                })
+                | Some(ClientFileIo::PollableWrite {
+                    source: candidate, ..
+                }) => *candidate == source,
+                _ => false,
+            };
+            if matches {
+                return cf;
+            }
+        }
+    }
+    ::core::ptr::null_mut()
 }

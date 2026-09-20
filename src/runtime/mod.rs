@@ -1,4 +1,4 @@
-use std::io;
+use std::io as std_io;
 
 use core::ffi::{c_int, c_short, c_uint, c_void};
 
@@ -7,14 +7,20 @@ use tokio::runtime::{Builder, Runtime};
 pub(crate) mod backend;
 pub(crate) mod bootstrap;
 mod buffer;
-mod fd;
+pub(crate) mod deadline;
+pub(crate) mod fd;
+pub(crate) mod flow;
+pub(crate) mod identity;
+pub(crate) mod io;
 #[cfg(soma_internal_resource_probe)]
 pub(crate) mod probe;
 pub(crate) mod reactor;
 mod signal;
-mod slots;
+pub(crate) mod slots;
 #[cfg(feature = "usdt-probes")]
 pub(crate) mod trace;
+
+pub(crate) use signal::RoleSignalReceivers;
 
 pub(super) type EventCallback = Option<unsafe extern "C" fn(c_int, c_short, *mut c_void)>;
 
@@ -81,7 +87,7 @@ impl evbuffer_eol_style {
     pub const EVBUFFER_EOL_NUL: Self = Self(4);
 }
 
-pub(crate) fn build_current_thread() -> io::Result<Runtime> {
+pub(crate) fn build_current_thread() -> std_io::Result<Runtime> {
     Builder::new_current_thread()
         .enable_io()
         .enable_time()

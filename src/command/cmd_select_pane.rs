@@ -745,7 +745,12 @@ pub static mut cmd_select_pane_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_select_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_select_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -771,7 +776,12 @@ pub static mut cmd_last_pane_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_select_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_select_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_select_pane_redraw(mut w: *mut window) {
@@ -796,6 +806,7 @@ unsafe extern "C" fn cmd_select_pane_redraw(mut w: *mut window) {
 unsafe extern "C" fn cmd_select_pane_marked_pane(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -897,6 +908,7 @@ unsafe extern "C" fn cmd_select_pane_marked_pane(
 unsafe extern "C" fn cmd_select_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut entry: *const cmd_entry = cmd_get_entry(self_0);
@@ -967,7 +979,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'm' as u_char) != 0 || args_has(args, 'M' as u_char) != 0 {
-        return cmd_select_pane_marked_pane(self_0, item);
+        return cmd_select_pane_marked_pane(self_0, item, io);
     }
     style = args_get(args, 'P' as u_char);
     if !style.is_null() {

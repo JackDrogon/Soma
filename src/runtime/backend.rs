@@ -50,6 +50,7 @@ use super::buffer::Buffer;
 use super::reactor::{
     EV_READ, EV_WRITE, EventHost, IoAttempt, IoDirection, LoopOutcome, RegistrationLease, WaitMode,
 };
+use super::signal::RoleSignalReceivers;
 use super::slots::TokenSlots;
 use super::{
     EventCallback, EventToken, bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer,
@@ -264,7 +265,15 @@ thread_local! {
 
 impl Backend {
     fn new() -> io::Result<Rc<Self>> {
-        let host = EventHost::new()?;
+        Self::with_host(EventHost::new_for_role()?)
+    }
+
+    #[cfg(test)]
+    fn new_for_direct_test() -> io::Result<Rc<Self>> {
+        Self::with_host(EventHost::new()?)
+    }
+
+    fn with_host(host: EventHost) -> io::Result<Rc<Self>> {
         Rc::try_new(Self {
             host,
             objects: RefCell::new(TokenSlots::default()),
@@ -573,6 +582,44 @@ enum AllocationStage {
 
 fn active() -> Option<Rc<Backend>> {
     ACTIVE.with(|active| active.borrow().as_ref().map(Rc::clone))
+}
+
+/// Finite wrapper around the existing resource wait and callback dispatch.
+///
+/// WP3a moves only the runtime driver. Every resource remains owned by the
+/// existing backend until its later family-specific migration.
+pub(crate) struct LegacyTail {
+    backend: Rc<Backend>,
+}
+
+impl LegacyTail {
+    pub(crate) fn active() -> io::Result<Self> {
+        active()
+            .map(|backend| Self { backend })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "runtime is not active"))
+    }
+
+    pub(crate) async fn wait_for_progress(&self) -> io::Result<()> {
+        self.backend.host.wait_for_progress(WaitMode::Block).await
+    }
+
+    pub(crate) async fn collect_progress(&self) -> io::Result<()> {
+        self.backend
+            .host
+            .wait_for_progress(WaitMode::NonBlock)
+            .await
+    }
+
+    pub(crate) fn dispatch_bounded(&self, limit: usize) -> io::Result<bool> {
+        self.backend
+            .host
+            .dispatch_ready_bounded(limit)
+            .map(|outcome| outcome == LoopOutcome::Dispatched)
+    }
+
+    pub(crate) fn has_pending_sources(&self) -> bool {
+        self.backend.host.has_pending_sources()
+    }
 }
 
 pub(crate) fn try_io_event<R>(
@@ -1218,7 +1265,7 @@ fn process_buffered_write(backend: &Backend, sidecar: Rc<BufferedIoSidecar>) {
 }
 
 /// Called once after the last non-exec fork, with role signals still blocked.
-pub(crate) fn start() -> io::Result<()> {
+pub(crate) fn start() -> io::Result<(LegacyTail, RoleSignalReceivers)> {
     if active().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -1226,7 +1273,23 @@ pub(crate) fn start() -> io::Result<()> {
         ));
     }
     let backend = Backend::new()?;
-    backend.host.install_role_signals()?;
+    let signals = RoleSignalReceivers::install()?;
+    let legacy = LegacyTail {
+        backend: Rc::clone(&backend),
+    };
+    ACTIVE.with(|active| *active.borrow_mut() = Some(backend));
+    Ok((legacy, signals))
+}
+
+#[cfg(test)]
+pub(crate) fn start_legacy_for_test() -> io::Result<()> {
+    if active().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "runtime already active",
+        ));
+    }
+    let backend = Backend::new_for_direct_test()?;
     ACTIVE.with(|active| *active.borrow_mut() = Some(backend));
     Ok(())
 }
@@ -1359,6 +1422,7 @@ pub unsafe extern "C" fn soma_event_pending(
     })
 }
 
+#[cfg(test)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn soma_event_loop(flags: c_int) -> c_int {
     let Some(backend) = active() else {

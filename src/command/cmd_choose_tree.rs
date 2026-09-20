@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_how_many;
 pub use crate::app::server_client::{client, key_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -25,7 +26,6 @@ unsafe extern "C" {
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_how_many() -> u_int;
     unsafe fn window_pane_set_mode(
         _: *mut window_pane,
         _: *mut window_pane,
@@ -619,10 +619,7 @@ pub static mut cmd_choose_tree_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_choose_client_entry: cmd_entry = cmd_entry {
@@ -654,10 +651,7 @@ pub static mut cmd_choose_client_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_choose_buffer_entry: cmd_entry = cmd_entry {
@@ -689,10 +683,7 @@ pub static mut cmd_choose_buffer_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_customize_mode_entry: cmd_entry = cmd_entry {
@@ -718,7 +709,12 @@ pub static mut cmd_customize_mode_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_choose_tree_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -752,7 +748,12 @@ pub static mut cmd_switch_mode_entry: cmd_entry = cmd_entry {
     },
     flags: 0 as ::core::ffi::c_int,
     exec: Some(
-        cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_choose_tree_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 #[unsafe(no_mangle)]
@@ -786,7 +787,12 @@ pub static mut cmd_display_panes_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_choose_tree_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_choose_tree_args_parse(
@@ -799,6 +805,7 @@ unsafe extern "C" fn cmd_choose_tree_args_parse(
 unsafe extern "C" fn cmd_choose_tree_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);

@@ -671,7 +671,7 @@ unsafe extern "C" fn name_time_callback(
     let mut w: *mut window = arg as *mut window;
     log_debug(
         b"@%u name timer expired\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
     );
 }
 unsafe extern "C" fn name_time_expired(
@@ -718,13 +718,13 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
     if !(*(*w).active).flags & PANE_CHANGED != 0 {
         log_debug(
             b"@%u active pane not changed\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
         );
         return;
     }
     log_debug(
         b"@%u active pane changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
     );
     gettimeofday(&raw mut tv, NULL);
     left = name_time_expired(w, &raw mut tv);
@@ -753,7 +753,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
         {
             log_debug(
                 b"@%u name timer queued (%d left)\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id,
+                (*w).id.get(),
                 left,
             );
             next.tv_usec = 0 as __suseconds_t;
@@ -763,7 +763,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
         } else {
             log_debug(
                 b"@%u name timer already queued (%d left)\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id,
+                (*w).id.get(),
                 left,
             );
         }
@@ -782,7 +782,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
     if strcmp(name, (*w).name) != 0 as ::core::ffi::c_int {
         log_debug(
             b"@%u new name %s (was %s)\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
             name,
             (*w).name,
         );
@@ -792,7 +792,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
     } else {
         log_debug(
             b"@%u name not changed (still %s)\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
             (*w).name,
         );
     }
@@ -821,7 +821,7 @@ unsafe extern "C" fn format_window_name(mut w: *mut window) -> *mut ::core::ffi:
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_WINDOW | (*w).id) as ::core::ffi::c_int,
+        (FORMAT_WINDOW | (*w).id.get()) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
     format_defaults_window(ft, w);

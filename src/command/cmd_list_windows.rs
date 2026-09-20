@@ -690,12 +690,18 @@ pub static mut cmd_list_windows_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK,
     exec: Some(
-        cmd_list_windows_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_list_windows_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_list_windows_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -736,7 +742,7 @@ unsafe extern "C" fn cmd_list_windows_exec(
         l = sort_get_winlinks_session((*target).s, &raw mut n, &raw mut sort_crit);
         if template.is_null() {
             template = b"#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] [layout #{window_layout}] #{window_id}#{?window_active, (active),}\0"
-                .as_ptr() as *const ::core::ffi::c_char;
+            .as_ptr() as *const ::core::ffi::c_char;
         }
     }
     i = 0 as u_int;

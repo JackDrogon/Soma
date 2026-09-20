@@ -25,11 +25,17 @@
   逐域聚合、封装和转换，同时保持固定 tmux 的用户可见语义。
 - 每个领域迁移先建立唯一类型 owner 和窄 Rust API，再替换私有表示与资源所有权，最后删除旧实现和 临时
   bridge。只移动文件、增加 wrapper 或降低 `pub` 可见性，不能单独算作完成。
-- Rust visibility 与链接符号分别治理：本 crate 内没有真实外部消费者的调用改为普通 Rust 路径；
-  `no_mangle`、foreign declaration 或 C-layout 壳只为确认过的 ABI/过渡消费者保留，并登记退休任务。
-- libc-family 类型、常量和声明统一在 `src/libc_bindings.rs`，包括 system libc、libm、libresolv 和
-  `src/compat` 提供的兼容接口，不替换为第三方 `libc` crate 定义。匿名类型按父结构和字段
-  对应，不能仅凭生成名称合并；共享类型改动须核对 C/Rust ABI。
+- Rust visibility 与链接符号分别治理：本 crate 内的调用一律走普通 Rust 路径和领域自有类型。
+  应用自身的 `no_mangle`、foreign declaration 和 C-layout 壳随相应调用方闭包一起删除， 不再以外部 C
+  ABI 消费者确认为退休前置；增量迁移期间的存量声明要登记退休任务。 应用 C ABI
+  与内存布局不是兼容承诺，迁移也不得新建长期存在的 FFI 适配层。
+- libc-family 类型、常量和声明统一在 `src/platform/libc_bindings.rs`，包括 system
+  libc、libm、libresolv 和 `src/platform/compat`
+  提供的兼容接口；尚未转换的调用方不得另起声明或改用第三方 `libc` crate 定义。
+  匿名类型按父结构和字段对应，不能仅凭生成名称合并；仍跨真实系统 ABI 的绑定须核对布局。
+  应用内部的重复类型则收敛为唯一 Rust 定义，不继续冻结 C 偏移。这些过渡规则不限制已迁移领域 改用
+  std、Tokio 或契约吻合的 typed Rust crate API；process child trampoline 经审计的单一
+  `nix::libc::execve` 调用属于该 OS 边界，不允许据此增加其他 direct libc 引用或手写声明。
 - 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
   `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
   后端选择开关或运行时 fallback；`tests/tokio_event_facade_source.rs` 会固定这一点。 使用原版
@@ -39,8 +45,9 @@
 - 兼容性以固定 C 版的用户可见行为为准，不要求内部接口、缓存、回调次数或分配步骤逐项相同。 不改变
   CLI、配置、按键、control mode 协议、数据顺序、终端表现、生命周期、错误、水位、
   超时、公平性或退出策略；正常 WouldBlock/Pending 不得变成断连或丢数据，真实错误不得吞掉。
-- 相关资源优先 RAII/Drop，但不强制全面改造；不得向仍由 calloc/free 管理的对象嵌入需 Drop
-  的字段。不能保证语义时保留原实现，不借迁移重写无关业务算法。
+- 相关资源以原生容器和 RAII/Drop 为终态，按领域闭包增量转换；不得向仍由 calloc/free 管理的对象
+  嵌入需 Drop 的字段。同一对象的分配、使用与销毁整体迁移，不得长期混用两套管理方式。
+  不能保证语义的切片保持未完成，不把旧实现的长期包装当作 Rust 化完成，也不借迁移重写无关业务算法。
 - 普通 Rust 模块允许必要的协作回边；只有提取 crate 时才要求依赖图无环。不得为拆环建立全局
   `types`/`shared` 大杂烩、trait 空壳或到处使用 `Arc<Mutex<_>>`。
 - 迁移中每个 bridge 必须记录现存消费者、负责删除的任务和验收方法；不能保留双实现或用新的 全局

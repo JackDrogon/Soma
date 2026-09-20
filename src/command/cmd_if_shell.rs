@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd::{cmd, cmd_retval};
@@ -18,6 +19,7 @@ pub use crate::environment::environ;
 pub use crate::command::cmd_queue::cmdq_state;
 
 pub use crate::process::job::job;
+use crate::process::job::{job_get_data, job_get_status, job_run};
 
 pub use crate::command::arguments::args_command_state;
 
@@ -31,23 +33,6 @@ unsafe extern "C" {
         _: *mut cmdq_item,
         _: *const ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn job_run(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut environ,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: job_update_cb,
-        _: job_complete_cb,
-        _: job_free_cb,
-        _: *mut ::core::ffi::c_void,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut job;
-    unsafe fn job_get_status(_: *mut job) -> ::core::ffi::c_int;
-    unsafe fn job_get_data(_: *mut job) -> *mut ::core::ffi::c_void;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_count(_: *mut args) -> u_int;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
@@ -83,8 +68,6 @@ unsafe extern "C" {
     unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_unref(_: *mut client);
-    unsafe fn server_client_get_cwd(_: *mut client, _: *mut session) -> *const ::core::ffi::c_char;
     unsafe fn status_message_set(
         _: *mut client,
         _: ::core::ffi::c_int,
@@ -714,7 +697,14 @@ pub static mut cmd_if_shell_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_CANFAIL,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_if_shell_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_if_shell_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_if_shell_args_parse(
     _args: *mut args,
@@ -729,6 +719,7 @@ unsafe extern "C" fn cmd_if_shell_args_parse(
 unsafe extern "C" fn cmd_if_shell_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -791,6 +782,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
         (*(*cdata).client).references += 1;
     }
     if job_run(
+        io,
         shellcmd,
         0 as ::core::ffi::c_int,
         ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
@@ -798,7 +790,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
         s,
         server_client_get_cwd(cmdq_get_client(item), s),
         None,
-        Some(cmd_if_shell_callback as unsafe extern "C" fn(*mut job) -> ()),
+        Some(cmd_if_shell_callback),
         Some(cmd_if_shell_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         cdata as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
@@ -822,7 +814,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
     }
     return cmd_retval::CMD_RETURN_WAIT;
 }
-unsafe extern "C" fn cmd_if_shell_callback(mut job: *mut job) {
+unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut cdata: *mut cmd_if_shell_data = job_get_data(job) as *mut cmd_if_shell_data;
     let mut c: *mut client = (*cdata).client;
     let mut item: *mut cmdq_item = (*cdata).item;

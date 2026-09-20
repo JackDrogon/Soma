@@ -447,7 +447,14 @@ fn has_direct_libc_dependency(manifest: &str) -> bool {
     false
 }
 
-fn contains_direct_libc_reference(source: &str) -> bool {
+const APPROVED_NIX_LIBC_EXECVE: &str = "nix::libc::execve";
+
+fn contains_direct_libc_reference(source: &str, allow_nix_execve: bool) -> bool {
+    let source = if allow_nix_execve {
+        source.replacen(APPROVED_NIX_LIBC_EXECVE, "", 1)
+    } else {
+        source.to_owned()
+    };
     ["::libc::", "use ::libc", "extern crate libc", "libc::"]
         .into_iter()
         .any(|forbidden| source.contains(forbidden))
@@ -623,8 +630,17 @@ fn cargo_and_rust_sources_do_not_reference_the_third_party_libc_crate_directly()
     for path in rust_sources(&manifest.join("src")) {
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let allow_nix_execve = path.ends_with("process/exec.rs");
+        if allow_nix_execve {
+            assert_eq!(
+                source.matches(APPROVED_NIX_LIBC_EXECVE).count(),
+                1,
+                "{} must contain exactly one approved nix libc execve boundary",
+                path.display()
+            );
+        }
         assert!(
-            !contains_direct_libc_reference(&source),
+            !contains_direct_libc_reference(&source, allow_nix_execve),
             "{} contains a forbidden direct third-party libc reference",
             path.display()
         );
@@ -730,9 +746,21 @@ fn cargo_dependency_audit_catches_direct_and_renamed_libc_dependencies() {
     assert!(!has_direct_libc_dependency(
         "[dependencies]\nc2rust-bitfields = \"0.22\"\n"
     ));
-    assert!(contains_direct_libc_reference("use ::libc::malloc;"));
-    assert!(contains_direct_libc_reference("libc::free(pointer);"));
+    assert!(contains_direct_libc_reference("use ::libc::malloc;", false));
+    assert!(contains_direct_libc_reference(
+        "libc::free(pointer);",
+        false
+    ));
     assert!(!contains_direct_libc_reference(
-        "use crate::platform::libc_bindings::{malloc, free};"
+        "use crate::platform::libc_bindings::{malloc, free};",
+        false
+    ));
+    assert!(!contains_direct_libc_reference(
+        "unsafe { nix::libc::execve(path, argv, envp) };",
+        true
+    ));
+    assert!(contains_direct_libc_reference(
+        "unsafe { nix::libc::execve(path, argv, envp); nix::libc::free(ptr) };",
+        true
     ));
 }

@@ -1,6 +1,9 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_queue::cmdq_defer_completion;
 use crate::environment::{environ, environ_create, environ_free, environ_put};
+use crate::mux::spawn::{RespawnTarget, commit_respawn_request_now, prepare_respawn_request};
+use crate::mux::window::{window_request_respawn, window_respawn_needs_close};
 use crate::platform::libc_bindings::free;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
@@ -11,7 +14,7 @@ pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
 pub use crate::terminal::tty_term::tty_code;
@@ -35,9 +38,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn spawn_window(_: *mut spawn_context, _: *mut *mut ::core::ffi::c_char)
-    -> *mut winlink;
 }
 pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
 pub use crate::runtime::{bufferevent, evbuffer, event};
@@ -686,14 +686,12 @@ pub static mut cmd_respawn_window_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_respawn_window_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_respawn_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_respawn_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -741,23 +739,53 @@ unsafe extern "C" fn cmd_respawn_window_exec(
     if args_has(args, 'k' as u_char) != 0 {
         sc.flags |= SPAWN_KILL;
     }
-    if spawn_window(&raw mut sc, &raw mut cause).is_null() {
+    let request = match prepare_respawn_request(
+        item,
+        sc.s,
+        sc.wl,
+        sc.wp0,
+        sc.argc,
+        sc.argv,
+        sc.environ,
+        sc.cwd,
+        sc.flags,
+        RespawnTarget::Window,
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            cause = error;
+            cmdq_error(
+                item,
+                b"respawn window failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
+                cause,
+            );
+            free(cause as *mut ::core::ffi::c_void);
+            if !sc.argv.is_null() {
+                cmd_free_argv(sc.argc, sc.argv);
+            }
+            environ_free(sc.environ);
+            return cmd_retval::CMD_RETURN_ERROR;
+        }
+    };
+    sc.argc = 0;
+    sc.argv = ::core::ptr::null_mut();
+    sc.environ = ::core::ptr::null_mut();
+    if !window_respawn_needs_close((*wl).window) {
+        return commit_respawn_request_now(request);
+    }
+    if !cmdq_defer_completion(item) {
         cmdq_error(
             item,
-            b"respawn window failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            cause,
+            b"respawn window failed: command completion unavailable\0".as_ptr()
+                as *const ::core::ffi::c_char,
         );
-        free(cause as *mut ::core::ffi::c_void);
+        drop(request);
         if !sc.argv.is_null() {
             cmd_free_argv(sc.argc, sc.argv);
         }
         environ_free(sc.environ);
         return cmd_retval::CMD_RETURN_ERROR;
     }
-    server_redraw_window((*wl).window);
-    if !sc.argv.is_null() {
-        cmd_free_argv(sc.argc, sc.argv);
-    }
-    environ_free(sc.environ);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    window_request_respawn((*wl).window, request);
+    cmd_retval::CMD_RETURN_WAIT
 }

@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -10,6 +11,7 @@ pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_geometry;
+use crate::mux::window::window_create;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::input::input_request;
@@ -58,7 +60,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_current(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn server_redraw_session(_: *mut session);
     unsafe fn server_status_session_group(_: *mut session);
     unsafe fn server_redraw_window(_: *mut window);
@@ -76,7 +77,6 @@ unsafe extern "C" {
     unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
     unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_create(_: u_int, _: u_int, _: u_int, _: u_int) -> *mut window;
     unsafe fn window_set_active_pane(
         _: *mut window,
         _: *mut window_pane,
@@ -722,10 +722,7 @@ pub static mut cmd_break_pane_entry: cmd_entry = cmd_entry {
         flags: CMD_FIND_WINDOW_INDEX,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_break_pane_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_break_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_break_pane_float(
     mut item: *mut cmdq_item,
@@ -794,6 +791,7 @@ unsafe extern "C" fn cmd_break_pane_float(
 unsafe extern "C" fn cmd_break_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
@@ -898,7 +896,15 @@ unsafe extern "C" fn cmd_break_pane_exec(
         server_client_remove_pane(wp);
         window_lost_pane(w, wp);
         layout_close_pane(wp);
-        (*wp).window = window_create((*w).sx, (*w).sy, (*w).xpixel, (*w).ypixel) as *mut window;
+        (*wp).window = window_create(
+            (*old_w)
+                .model
+                .expect("source window must have a model owner"),
+            (*w).sx,
+            (*w).sy,
+            (*w).xpixel,
+            (*w).ypixel,
+        );
         w = (*wp).window as *mut window;
         window_add_ref(
             w,

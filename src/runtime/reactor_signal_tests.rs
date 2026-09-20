@@ -219,7 +219,7 @@ unsafe fn initialize_marker(
 
 fn signal_only_block_wakes() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut record = Record::default();
     let mut marker = Marker {
         record: &raw mut record,
@@ -288,7 +288,7 @@ unsafe extern "C" fn drain_one_hot_byte(_: c_int, _: c_short, argument: *mut c_v
 
 fn hot_fd_does_not_starve_counted_signal() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let (hot_reader, mut hot_writer) = UnixStream::pair()?;
     hot_reader.set_nonblocking(true)?;
     hot_writer.set_nonblocking(true)?;
@@ -382,7 +382,7 @@ fn mixed_sources_follow_role_order() -> io::Result<()> {
     ];
 
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut record = Record::default();
     let mut owners = [event::ZERO; 8];
     let mut markers: [Marker; 8] = std::array::from_fn(|index| Marker {
@@ -492,7 +492,7 @@ unsafe extern "C" fn cancel_old_generation(_: c_int, _: c_short, argument: *mut 
 
 fn completed_deliveries_obey_generation_cancellation() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut observations = Vec::new();
     for action in [
         CancelAction::Delete,
@@ -541,7 +541,7 @@ fn completed_deliveries_obey_generation_cancellation() -> io::Result<()> {
 fn coalescing_residual_and_disarmed_delivery_are_safe() -> io::Result<()> {
     assert_eq!(std::env::var("SOMA_WP7_PREBLOCK").as_deref(), Ok("12"));
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut record = Record::default();
     let mut marker = Marker {
         record: &raw mut record,
@@ -595,7 +595,7 @@ fn coalescing_residual_and_disarmed_delivery_are_safe() -> io::Result<()> {
 
 fn sigchld_is_one_uncounted_wake() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut record = Record::default();
     let mut marker = Marker {
         record: &raw mut record,
@@ -627,7 +627,7 @@ fn sigchld_is_one_uncounted_wake() -> io::Result<()> {
 
 fn overflow_returns_from_event_loop() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let mut record = Record::default();
     let mut marker = Marker {
         record: &raw mut record,
@@ -661,9 +661,9 @@ fn overflow_returns_from_event_loop() -> io::Result<()> {
 
 fn shutdown_unregisters_and_cancels_old_callbacks() -> io::Result<()> {
     let host = EventHost::new()?;
-    host.install_role_signals()?;
+    host.install_role_signals_for_test()?;
     let repeat = host
-        .install_role_signals()
+        .install_role_signals_for_test()
         .expect_err("role signal installation repeated in one process");
     assert_eq!(repeat.kind(), io::ErrorKind::AlreadyExists);
     let mut record = Record::default();

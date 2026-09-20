@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::strtonum;
@@ -50,7 +51,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_event(_: *mut cmdq_item) -> *mut key_event;
     unsafe fn cmdq_get_current(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn server_redraw_session(_: *mut session);
     unsafe fn server_status_session(_: *mut session);
     unsafe fn server_redraw_window(_: *mut window);
@@ -696,7 +696,14 @@ pub static mut cmd_join_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_join_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_join_pane_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_move_pane_entry: cmd_entry = cmd_entry {
@@ -722,10 +729,7 @@ pub static mut cmd_move_pane_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_join_pane_exec
-            as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
-    ),
+    exec: Some(cmd_join_pane_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
 };
 unsafe extern "C" fn cmd_join_pane_place(
     mut item: *mut cmdq_item,
@@ -1356,6 +1360,7 @@ unsafe extern "C" fn cmd_join_pane_tile(
 unsafe extern "C" fn cmd_join_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);

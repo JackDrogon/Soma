@@ -50,6 +50,11 @@ termios、FD 与 exec 顺序取自固定基线 `spawn.c`，复用上述共享准
 `spawn.c` 的版权行为 `Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>`，
 许可正文为 4.1 节的 ISC-TMUX-A；原 `src/spawn.rs` 的 TSV 映射保持不变。
 
+`src/terminal/tty_driver.rs` 是从固定基线 `tty.c` 的终端读写、恢复顺序与 raw 写重试规则
+提取的 Rust-native owner/task 实现，不是新的 C2Rust 翻译单元，也不计入 157 项映射。
+文件头保留 `tty.c` 的 `Copyright (c) 2007 Nicholas Marriott` 与 ISC-TMUX-A 全文；
+原 `src/terminal/tty.rs` 的 TSV 映射保持不变。
+
 `src/runtime/reactor.rs` 的事件队列、persistent timeout 重排和同 FD watcher 顺序语义
 改编自固定 libevent `2.1.13-stable` 的 `event.c` 与 `evmap.c`。该文件头部逐字保留了
 `event.c` 的 Niels Provos / Nick Mathewson BSD 3-clause 声明（`evmap.c` 使用其中
@@ -557,6 +562,24 @@ holders shall not be used in advertising or otherwise to promote the
 sale, use or other dealings in this Software without prior written
 authorization.
 ```
+
+### rustix 1.1.5
+
+Cargo 依赖 <https://crates.io/crates/rustix/1.1.5> 仅启用基础 `std`、`net`、`net` 在固定
+Linux backend 编译所需的 `time`，以及保持现有 libc fault-injection 边界可观察的
+`use-libc` feature，用于 Unix
+socket 的 typed `sendmsg`/`recvmsg` ancillary API；没有 fork、vendoring 或源码修改。
+发布包的许可证表达式为
+`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`，完整许可文本与源码 provenance
+见 <https://github.com/bytecodealliance/rustix/tree/v1.1.5>。本记录不替 Soma 选择许可证。
+
+### nix 0.31.3
+
+Cargo 依赖 <https://crates.io/crates/nix/0.31.3> 仅启用 `fs`、`ioctl` 与 `term`，用于 typed
+`Termios` 快照、`tcgetattr`/`tcsetattr`、winsize ioctl 和描述符阻塞模式切换；process child
+trampoline 另通过该依赖公开重导出的 `libc::execve` 执行父侧已准备好的 argv/envp。没有启用
+process/socket backend，没有 vendoring 或源码修改，也没有复制 nix/libc 实现。发布包许可证表达式
+为 `MIT`，源码与许可文本见 <https://github.com/nix-rust/nix/tree/v0.31.3>。本记录不替 Soma 选择许可证。
 
 ### terminfokit 0.1.0
 

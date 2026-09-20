@@ -675,7 +675,7 @@ unsafe extern "C" fn window_set_fill_cell(
     ft = format_create(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_WINDOW | (*w).id) as ::core::ffi::c_int,
+        (FORMAT_WINDOW | (*w).id.get()) as ::core::ffi::c_int,
         FORMAT_NOJOBS,
     );
     format_defaults(
@@ -947,7 +947,7 @@ pub unsafe extern "C" fn window_make_pane_status(
     ft = format_create(
         c,
         ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_PANE | (*wp).id) as ::core::ffi::c_int,
+        (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
         FORMAT_STATUS,
     );
     format_defaults(ft, c, (*c).session, (*(*c).session).curw, wp);

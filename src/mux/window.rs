@@ -1,13 +1,30 @@
-use crate::app::server_client::server_client_unref;
-pub use crate::app::server_client::{
-    client, client_file, client_file_cb, client_theme, clients, mouse_event, prompt,
+pub use crate::app::file::client_file;
+use std::os::fd::{FromRawFd, OwnedFd};
+
+use crate::app::driver::{CoreStep, IoContext};
+use crate::app::endpoint::{
+    EndpointCloseError, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
 };
+use crate::app::file::{file_cancel, file_read};
+use crate::app::server_client::server_client_unref;
+pub use crate::app::server_client::{client, client_theme, clients, mouse_event, prompt};
+use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
+use crate::command::cmd_pipe_pane::{
+    OwnedPipePaneRequest, cancel_pipe_pane_request, commit_pipe_pane_request,
+    complete_pipe_pane_request, fail_pipe_pane_close,
+};
+use crate::mux::model::{ModelHandle, PaneKey, WindowKey};
 use crate::mux::session::session_has;
 pub use crate::mux::session::{options, session};
+use crate::mux::spawn::{OwnedRespawnRequest, cancel_respawn_request, commit_respawn_request};
+use crate::mux::{PaneId, WindowId};
 use crate::platform::libc_bindings::strtonum;
+use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
 use crate::runtime::backend::soma_event_release as event_release;
+use crate::runtime::flow::ResourceEpoch;
+use crate::runtime::io::ModelLink;
 use crate::terminal::grid::grid_cells_look_equal;
 pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
 pub use crate::terminal::screen::{
@@ -27,7 +44,7 @@ use crate::terminal::style::{
 };
 use crate::terminal::tty::{tty_default_colours, tty_update_window_offset};
 use crate::ui::status::status_at_line;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
 
 pub use crate::command::arguments::args;
@@ -35,6 +52,7 @@ pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::spawn::spawn_editor_state;
 pub use crate::terminal::input::input_ctx;
+use crate::terminal::input::{input_free, input_init, input_parse_buffer, input_parse_pane};
 pub use crate::ui::menu::menu_data;
 pub use crate::ui::prompt::{prompt_create_data, prompt_key_result, prompt_result, prompt_type};
 
@@ -166,13 +184,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
     unsafe fn alerts_queue(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn file_read(
-        _: *mut client,
-        _: *const ::core::ffi::c_char,
-        _: client_file_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut client_file;
-    unsafe fn file_cancel(_: *mut client_file);
     static mut marked_pane: cmd_find_state;
     unsafe fn server_clear_marked();
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
@@ -205,15 +216,6 @@ unsafe extern "C" {
     );
     unsafe fn prompt_closed(_: *mut prompt) -> ::core::ffi::c_int;
     unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
-    unsafe fn input_init(
-        _: *mut window_pane,
-        _: *mut bufferevent,
-        _: *mut colour_palette,
-        _: *mut client,
-    ) -> *mut input_ctx;
-    unsafe fn input_free(_: *mut input_ctx);
-    unsafe fn input_parse_pane(_: *mut window_pane);
-    unsafe fn input_parse_buffer(_: *mut window_pane, _: *const u_char, _: size_t);
     unsafe fn input_key_pane(
         _: *mut window_pane,
         _: key_code,
@@ -259,7 +261,7 @@ unsafe extern "C" {
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, close, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset, regcomp,
+    __ctype_b_loc, fnmatch, free, gethostname, gettimeofday, ioctl, memcpy, memset, regcomp,
     regexec, regfree, strcasecmp, strlen,
 };
 pub use crate::platform::libc_bindings::{
@@ -339,6 +341,7 @@ pub struct winlinks {
 pub struct winlink {
     pub idx: ::core::ffi::c_int,
     pub session: *mut session,
+    pub(crate) window_key: Option<WindowKey>,
     pub window: *mut window,
     pub flags: ::core::ffi::c_int,
     pub entry: C2Rust_Unnamed_19,
@@ -368,7 +371,10 @@ pub struct C2Rust_Unnamed_19 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window {
-    pub id: u_int,
+    pub id: WindowId,
+    pub(crate) model: Option<ModelHandle>,
+    pub(crate) key: Option<WindowKey>,
+    pending_lifecycle: *mut ::core::ffi::c_void,
     pub latest: *mut ::core::ffi::c_void,
     pub name: *mut ::core::ffi::c_char,
     pub name_event: event,
@@ -412,7 +418,6 @@ pub struct window {
     pub alerts_queued: ::core::ffi::c_int,
     pub alerts_entry: C2Rust_Unnamed_22,
     pub options: *mut options,
-    pub references: u_int,
     pub winlinks: C2Rust_Unnamed_21,
     pub entry: C2Rust_Unnamed_20,
 }
@@ -460,10 +465,12 @@ pub struct layout_cells {
     pub tqh_first: *mut layout_cell,
     pub tqh_last: *mut *mut layout_cell,
 }
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_pane {
-    pub id: u_int,
+    pub id: PaneId,
+    pub(crate) model: Option<ModelHandle>,
+    pub(crate) key: Option<PaneKey>,
+    pending_lifecycle: Option<crate::platform::opaque::OpaqueBox<PanePendingLifecycle>>,
     pub references: ::core::ffi::c_int,
     pub active_point: u_int,
     pub window: *mut window,
@@ -499,7 +506,9 @@ pub struct window_pane {
     pub cmd_end_time: time_t,
     pub cmd_status: ::core::ffi::c_int,
     pub fd: ::core::ffi::c_int,
-    pub event: *mut bufferevent,
+    // Native PTY endpoint (WP7); `fd` keeps the raw number for ioctl/osdep
+    // while the descriptor is owned by the endpoint's resource root.
+    pub endpoint: EndpointHandle,
     pub offset: window_pane_offset,
     pub base_offset: size_t,
     pub resize_queue: window_pane_resizes,
@@ -515,7 +524,7 @@ pub struct window_pane {
     pub border_status_line: style_line_entry,
     pub pipe_fd: ::core::ffi::c_int,
     pub pipe_pid: pid_t,
-    pub pipe_event: *mut bufferevent,
+    pub pipe_endpoint: EndpointHandle,
     pub pipe_offset: window_pane_offset,
     pub screen: *mut screen,
     pub base: screen,
@@ -538,6 +547,134 @@ pub struct window_pane {
     pub sentry: C2Rust_Unnamed_26,
     pub zentry: C2Rust_Unnamed_25,
     pub tree_entry: C2Rust_Unnamed_24,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneLifecycleResult {
+    Ready,
+    Pending,
+    Busy,
+}
+
+enum PaneCloseAction {
+    ServerDestroy { notify: bool },
+    FinalFree,
+    Respawn(OwnedRespawnRequest),
+    PipeClose,
+    PipeCommand(OwnedPipePaneRequest),
+}
+
+struct PaneCloseSet {
+    pane: *mut NativeEndpoint,
+    pipe: *mut NativeEndpoint,
+    started: bool,
+    failure_reported: bool,
+}
+
+impl PaneCloseSet {
+    unsafe fn from_owner(wp: *mut window_pane) -> Self {
+        Self {
+            pane: (*wp).endpoint.get(),
+            pipe: (*wp).pipe_endpoint.get(),
+            started: false,
+            failure_reported: false,
+        }
+    }
+
+    unsafe fn pipe_from_owner(wp: *mut window_pane) -> Self {
+        Self {
+            pane: ::core::ptr::null_mut(),
+            pipe: (*wp).pipe_endpoint.get(),
+            started: false,
+            failure_reported: false,
+        }
+    }
+
+    fn pointers(&self) -> Vec<*mut NativeEndpoint> {
+        [self.pane, self.pipe]
+            .into_iter()
+            .filter(|endpoint| !endpoint.is_null())
+            .collect()
+    }
+}
+
+impl PaneCloseAction {
+    unsafe fn close_set(&self, wp: *mut window_pane) -> PaneCloseSet {
+        match self {
+            Self::PipeClose | Self::PipeCommand(_) => PaneCloseSet::pipe_from_owner(wp),
+            Self::ServerDestroy { .. } | Self::FinalFree | Self::Respawn(_) => {
+                PaneCloseSet::from_owner(wp)
+            }
+        }
+    }
+}
+
+struct PanePendingLifecycle {
+    pane: PaneKey,
+    close: Option<PaneCloseSet>,
+    action: Option<PaneCloseAction>,
+    queued: VecDeque<PaneCloseAction>,
+}
+
+struct PaneLifecycleCompletion {
+    pane: *mut window_pane,
+    key: PaneKey,
+    close: PaneCloseSet,
+    release_endpoints: bool,
+    close_succeeded: bool,
+    action: PaneCloseAction,
+}
+
+struct WindowCloseOwner {
+    pane: PaneKey,
+    close: PaneCloseSet,
+}
+
+struct WindowCloseSet {
+    owners: Vec<WindowCloseOwner>,
+    started: bool,
+}
+
+impl WindowCloseSet {
+    fn pointers(&self) -> Vec<*mut NativeEndpoint> {
+        self.owners
+            .iter()
+            .flat_map(|owner| owner.close.pointers())
+            .collect()
+    }
+}
+
+enum WindowQueuedAction {
+    Pane {
+        pane: PaneKey,
+        action: PaneCloseAction,
+    },
+    Respawn(OwnedRespawnRequest),
+}
+
+struct WindowPendingLifecycle {
+    window: WindowKey,
+    close: Option<WindowCloseSet>,
+    respawn: Option<OwnedRespawnRequest>,
+    queued: VecDeque<WindowQueuedAction>,
+}
+
+unsafe fn window_pending_lifecycle(w: *mut window) -> Option<&'static mut WindowPendingLifecycle> {
+    (*w).pending_lifecycle
+        .cast::<WindowPendingLifecycle>()
+        .as_mut()
+}
+
+unsafe fn window_clear_pending_lifecycle(w: *mut window) {
+    let pending = (*w).pending_lifecycle;
+    (*w).pending_lifecycle = ::core::ptr::null_mut();
+    if !pending.is_null() {
+        drop(Box::from_raw(pending.cast::<WindowPendingLifecycle>()));
+        window_remove_ref(
+            w,
+            b"window lifecycle\0".as_ptr() as *const ::core::ffi::c_char,
+        );
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2961,8 +3098,8 @@ pub static mut all_window_panes: window_pane_tree = window_pane_tree {
     rbh_root: ::core::ptr::null_mut::<window_pane>(),
 };
 
-static mut WINDOWS: BTreeMap<u_int, *mut window> = BTreeMap::new();
-static mut ALL_WINDOW_PANES: BTreeMap<u_int, *mut window_pane> = BTreeMap::new();
+static mut WINDOWS: BTreeMap<WindowId, *mut window> = BTreeMap::new();
+static mut ALL_WINDOW_PANES: BTreeMap<PaneId, *mut window_pane> = BTreeMap::new();
 static mut WINLINK_TREES: BTreeMap<usize, BTreeMap<::core::ffi::c_int, *mut winlink>> =
     BTreeMap::new();
 static mut WINLINK_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
@@ -3250,7 +3387,7 @@ pub unsafe extern "C" fn window_cmp(
     mut w1: *mut window,
     mut w2: *mut window,
 ) -> ::core::ffi::c_int {
-    return (*w1).id.wrapping_sub((*w2).id) as ::core::ffi::c_int;
+    return (*w1).id.get().wrapping_sub((*w2).id.get()) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_fire_renamed(
     mut w: *mut window,
@@ -3472,7 +3609,7 @@ pub unsafe extern "C" fn window_pane_cmp(
     mut wp1: *mut window_pane,
     mut wp2: *mut window_pane,
 ) -> ::core::ffi::c_int {
-    return (*wp1).id.wrapping_sub((*wp2).id) as ::core::ffi::c_int;
+    return (*wp1).id.get().wrapping_sub((*wp2).id.get()) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_find_by_window(
@@ -3497,6 +3634,7 @@ pub unsafe extern "C" fn winlink_find_by_index(
     let mut wl: winlink = winlink {
         idx: 0,
         session: ::core::ptr::null_mut::<session>(),
+        window_key: None,
         window: ::core::ptr::null_mut::<window>(),
         flags: 0,
         entry: C2Rust_Unnamed_19 {
@@ -3520,11 +3658,7 @@ pub unsafe extern "C" fn winlink_find_by_index(
     wl.idx = idx;
     return winlinks_RB_FIND(wwl, &raw mut wl);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlink_find_by_window_id(
-    mut wwl: *mut winlinks,
-    mut id: u_int,
-) -> *mut winlink {
+pub unsafe fn winlink_find_by_window_id(mut wwl: *mut winlinks, id: WindowId) -> *mut winlink {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     wl = winlinks_RB_MINMAX(wwl, RB_NEGINF);
     while !wl.is_null() {
@@ -3582,22 +3716,94 @@ pub unsafe extern "C" fn winlink_add(
     } else if !winlink_find_by_index(wwl, idx).is_null() {
         return ::core::ptr::null_mut::<winlink>();
     }
-    wl = xcalloc(1 as size_t, ::core::mem::size_of::<winlink>()) as *mut winlink;
+    wl = Box::into_raw(Box::new(::core::mem::zeroed::<winlink>()));
     (*wl).idx = idx;
     winlinks_RB_INSERT(wwl, wl);
     return wl;
 }
+
+unsafe fn window_model_for_key(w: *mut window, key: WindowKey) -> ModelHandle {
+    if (*w).key != Some(key) {
+        fatalx(b"window key mismatch\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    let model = (*w)
+        .model
+        .expect("registered window must have a model owner");
+    let registered = model.with_registry(|registry| {
+        registry
+            .window(key)
+            .is_some_and(|registered| ::core::ptr::eq(registered as *const window, w.cast_const()))
+    });
+    if !registered {
+        fatalx(b"window is not registered with its model owner\0".as_ptr()
+            as *const ::core::ffi::c_char);
+    }
+    model
+}
+
+unsafe fn winlink_current_window_key(wl: *mut winlink) -> WindowKey {
+    let w = (*wl).window;
+    let key = (*wl)
+        .window_key
+        .expect("registered winlink must have a window key");
+    let _ = window_model_for_key(w, key);
+    key
+}
+
+unsafe fn window_retain_link(w: *mut window, key: WindowKey) {
+    let model = window_model_for_key(w, key);
+    let retained = model.with_registry(|registry| registry.retain_window_link(key).is_ok());
+    if !retained {
+        fatalx(b"failed to retain window link\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+}
+
+unsafe fn window_release_link(w: *mut window, key: WindowKey, from: *const ::core::ffi::c_char) {
+    let model = window_model_for_key(w, key);
+    if window_reference_count(w) == 1 {
+        events_fire_window(b"window-closed\0".as_ptr() as *const ::core::ffi::c_char, w);
+    }
+    let remaining = model.with_registry(|registry| {
+        if registry.release_window_link(key).is_err() {
+            return None;
+        }
+        registry
+            .window_usage(key)
+            .and_then(|usage| usage.links.checked_add(usage.pins))
+    });
+    let Some(remaining) = remaining else {
+        fatalx(b"failed to release window link\0".as_ptr() as *const ::core::ffi::c_char);
+    };
+    log_debug(
+        b"%s: @%u %s, now %zu\0".as_ptr() as *const ::core::ffi::c_char,
+        b"window_release_link\0".as_ptr() as *const ::core::ffi::c_char,
+        (*w).id.get(),
+        from,
+        remaining,
+    );
+    if remaining == 0 {
+        window_destroy(w);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_set_window(mut wl: *mut winlink, mut w: *mut window) {
+    let key = (*w).key.expect("registered window must have a key");
+    if (*wl).window == w {
+        let _ = winlink_current_window_key(wl);
+        return;
+    }
     if !(*wl).window.is_null() {
+        let old_key = winlink_current_window_key(wl);
         if !(*wl).wentry.tqe_next.is_null() {
             (*(*wl).wentry.tqe_next).wentry.tqe_prev = (*wl).wentry.tqe_prev;
         } else {
             (*(*wl).window).winlinks.tqh_last = (*wl).wentry.tqe_prev as *mut *mut winlink;
         }
         *(*wl).wentry.tqe_prev = (*wl).wentry.tqe_next;
-        window_remove_ref(
+        window_release_link(
             (*wl).window,
+            old_key,
             b"winlink_set_window\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
@@ -3605,29 +3811,29 @@ pub unsafe extern "C" fn winlink_set_window(mut wl: *mut winlink, mut w: *mut wi
     (*wl).wentry.tqe_prev = (*w).winlinks.tqh_last as *mut *mut winlink;
     *(*w).winlinks.tqh_last = wl as *mut winlink;
     (*w).winlinks.tqh_last = &raw mut (*wl).wentry.tqe_next as *mut *mut winlink;
+    (*wl).window_key = Some(key);
     (*wl).window = w;
-    window_add_ref(
-        w,
-        b"winlink_set_window\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    window_retain_link(w, key);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_remove(mut wwl: *mut winlinks, mut wl: *mut winlink) {
     let mut w: *mut window = (*wl).window;
     if !w.is_null() {
+        let key = winlink_current_window_key(wl);
         if !(*wl).wentry.tqe_next.is_null() {
             (*(*wl).wentry.tqe_next).wentry.tqe_prev = (*wl).wentry.tqe_prev;
         } else {
             (*w).winlinks.tqh_last = (*wl).wentry.tqe_prev as *mut *mut winlink;
         }
         *(*wl).wentry.tqe_prev = (*wl).wentry.tqe_next;
-        window_remove_ref(
+        window_release_link(
             w,
+            key,
             b"winlink_remove\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
     winlinks_RB_REMOVE(wwl, wl);
-    free(wl as *mut ::core::ffi::c_void);
+    drop(Box::from_raw(wl));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_next(mut wl: *mut winlink) -> *mut winlink {
@@ -3698,25 +3904,27 @@ pub unsafe extern "C" fn winlink_stack_remove(mut stack: *mut winlink_stack, mut
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_find_by_id_str(mut s: *const ::core::ffi::c_char) -> *mut window {
     let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: u_int = 0;
+    let mut id = WindowId::new(0);
     if *s as ::core::ffi::c_int != '@' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<window>();
     }
-    id = strtonum(
+    id = WindowId::new(strtonum(
         s.offset(1 as ::core::ffi::c_int as isize),
         0 as ::core::ffi::c_longlong,
         UINT_MAX as ::core::ffi::c_longlong,
         &raw mut errstr,
-    ) as u_int;
+    ) as u_int);
     if !errstr.is_null() {
         return ::core::ptr::null_mut::<window>();
     }
     return window_find_by_id(id);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_find_by_id(mut id: u_int) -> *mut window {
+pub unsafe fn window_find_by_id(id: WindowId) -> *mut window {
     let mut w: window = window {
-        id: 0,
+        id: WindowId::new(0),
+        model: None,
+        key: None,
+        pending_lifecycle: ::core::ptr::null_mut(),
         latest: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         name_event: event::ZERO,
@@ -3807,7 +4015,6 @@ pub unsafe extern "C" fn window_find_by_id(mut id: u_int) -> *mut window {
             tqe_prev: ::core::ptr::null_mut::<*mut window>(),
         },
         options: ::core::ptr::null_mut::<options>(),
-        references: 0,
         winlinks: C2Rust_Unnamed_21 {
             tqh_first: ::core::ptr::null_mut::<winlink>(),
             tqh_last: ::core::ptr::null_mut::<*mut winlink>(),
@@ -3827,21 +4034,34 @@ pub unsafe extern "C" fn window_update_activity(mut w: *mut window) {
     gettimeofday(&raw mut (*w).activity_time, NULL);
     alerts_queue(w, WINDOW_ACTIVITY);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_create(
+pub unsafe fn window_create(
+    model: ModelHandle,
     mut sx: u_int,
     mut sy: u_int,
     mut xpixel: u_int,
     mut ypixel: u_int,
 ) -> *mut window {
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
     if xpixel == 0 as u_int {
         xpixel = DEFAULT_XPIXEL as u_int;
     }
     if ypixel == 0 as u_int {
         ypixel = DEFAULT_YPIXEL as u_int;
     }
-    w = xcalloc(1 as size_t, ::core::mem::size_of::<window>()) as *mut window;
+    let mut root = Box::<window>::new_uninit();
+    root.as_mut_ptr().write_bytes(0, 1);
+    let mut root = root.assume_init();
+    let w = Box::as_mut(&mut root) as *mut window;
+    (*w).model = Some(model);
+    (*w).pending_lifecycle = ::core::ptr::null_mut();
+    let c2rust_fresh0 = next_window_id;
+    next_window_id = next_window_id.wrapping_add(1);
+    (*w).id = WindowId::new(c2rust_fresh0);
+    let key = model.with_registry(|registry| registry.try_insert_window(root));
+    let key = match key {
+        Ok(key) => key,
+        Err(_) => fatalx(b"failed to register window\0".as_ptr() as *const ::core::ffi::c_char),
+    };
+    (*w).key = Some(key);
     (*w).name = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     (*w).flags = 0 as ::core::ffi::c_int;
     (*w).panes.tqh_first = ::core::ptr::null_mut::<window_pane>();
@@ -3868,12 +4088,8 @@ pub unsafe extern "C" fn window_create(
         (*w).options,
         b"pane-scrollbars-position\0".as_ptr() as *const ::core::ffi::c_char,
     ) as ::core::ffi::c_int;
-    (*w).references = 0 as u_int;
     (*w).winlinks.tqh_first = ::core::ptr::null_mut::<winlink>();
     (*w).winlinks.tqh_last = &raw mut (*w).winlinks.tqh_first;
-    let c2rust_fresh0 = next_window_id;
-    next_window_id = next_window_id.wrapping_add(1);
-    (*w).id = c2rust_fresh0;
     windows_RB_INSERT(&raw mut windows, w);
     if gettimeofday(&raw mut (*w).creation_time, NULL) != 0 as ::core::ffi::c_int {
         fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
@@ -3882,7 +4098,7 @@ pub unsafe extern "C" fn window_create(
     log_debug(
         b"%s: @%u create %ux%u (%ux%u)\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_create\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         sx,
         sy,
         (*w).xpixel,
@@ -3891,10 +4107,21 @@ pub unsafe extern "C" fn window_create(
     return w;
 }
 unsafe extern "C" fn window_destroy(mut w: *mut window) {
+    let model = (*w)
+        .model
+        .expect("registered window must have a model owner");
+    let key = (*w).key.expect("registered window must have a key");
+    if !(*w).pending_lifecycle.is_null() {
+        fatalx(
+            b"destroying window with pending lifecycle\0"
+                .as_ptr()
+                .cast(),
+        );
+    }
     log_debug(
         b"window @%u destroyed (%d references)\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
-        (*w).references,
+        (*w).id.get(),
+        window_reference_count(w),
     );
     window_unzoom(w, 0 as ::core::ffi::c_int);
     windows_RB_REMOVE(&raw mut windows, w);
@@ -3914,7 +4141,15 @@ unsafe extern "C" fn window_destroy(mut w: *mut window) {
     }
     options_free((*w).options);
     free((*w).name as *mut ::core::ffi::c_void);
-    free(w as *mut ::core::ffi::c_void);
+    let removed = model.with_registry(|registry| registry.remove_window(key));
+    let root = match removed {
+        Ok(root) => root,
+        Err(_) => fatalx(b"failed to remove window root\0".as_ptr() as *const ::core::ffi::c_char),
+    };
+    if !::core::ptr::eq(Box::as_ref(&root) as *const window, w.cast_const()) {
+        fatalx(b"window root pointer mismatch\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    drop(root);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_destroy_ready(mut wp: *mut window_pane) -> ::core::ffi::c_int {
@@ -3922,15 +4157,12 @@ pub unsafe extern "C" fn window_pane_destroy_ready(mut wp: *mut window_pane) -> 
     #[cfg(soma_internal_resource_probe)]
     if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
         crate::runtime::probe::observe_pipe_queue(
-            (*wp).id,
+            (*wp).id.get(),
             "destroy_ready",
-            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
+            window_pane_pipe_queue(wp),
         );
     }
-    if (*wp).pipe_fd != -1 as ::core::ffi::c_int
-        && evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer)
-            != 0 as size_t
-    {
+    if (*wp).pipe_fd != -1 as ::core::ffi::c_int && window_pane_pipe_queue(wp) != 0 {
         return 0 as ::core::ffi::c_int;
     }
     if ioctl((*wp).fd, FIONREAD as ::core::ffi::c_ulong, &raw mut n) != -1 as ::core::ffi::c_int
@@ -3951,32 +4183,65 @@ pub unsafe extern "C" fn window_pane_destroy_ready(mut wp: *mut window_pane) -> 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_add_ref(mut w: *mut window, mut from: *const ::core::ffi::c_char) {
-    (*w).references = (*w).references.wrapping_add(1);
+    let key = (*w).key.expect("registered window must have a key");
+    let model = window_model_for_key(w, key);
+    let pinned = model.with_registry(|registry| registry.pin_window(key).is_ok());
+    if !pinned {
+        fatalx(b"failed to pin window\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    let references = window_reference_count(w);
     log_debug(
         b"%s: @%u %s, now %d\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_add_ref\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         from,
-        (*w).references,
+        references,
     );
 }
+
+pub(crate) unsafe fn window_reference_count(w: *mut window) -> u_int {
+    let key = (*w).key.expect("registered window must have a key");
+    let model = window_model_for_key(w, key);
+    let references = model.with_registry(|registry| {
+        registry
+            .window_usage(key)
+            .and_then(|usage| usage.links.checked_add(usage.pins))
+    });
+    let Some(references) = references.and_then(|count| u_int::try_from(count).ok()) else {
+        fatalx(b"invalid window reference count\0".as_ptr() as *const ::core::ffi::c_char);
+    };
+    references
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_remove_ref(
     mut w: *mut window,
     mut from: *const ::core::ffi::c_char,
 ) {
-    if (*w).references == 1 as u_int {
+    let key = (*w).key.expect("registered window must have a key");
+    let model = window_model_for_key(w, key);
+    if window_reference_count(w) == 1 as u_int {
         events_fire_window(b"window-closed\0".as_ptr() as *const ::core::ffi::c_char, w);
     }
-    (*w).references = (*w).references.wrapping_sub(1);
+    let remaining = model.with_registry(|registry| {
+        if registry.unpin_window(key).is_err() {
+            return None;
+        }
+        registry
+            .window_usage(key)
+            .and_then(|usage| usage.links.checked_add(usage.pins))
+    });
+    let Some(remaining) = remaining else {
+        fatalx(b"failed to unpin window\0".as_ptr() as *const ::core::ffi::c_char);
+    };
     log_debug(
-        b"%s: @%u %s, now %d\0".as_ptr() as *const ::core::ffi::c_char,
+        b"%s: @%u %s, now %zu\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_remove_ref\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         from,
-        (*w).references,
+        remaining,
     );
-    if (*w).references == 0 as u_int {
+    if remaining == 0 {
         window_destroy(w);
     }
 }
@@ -3989,7 +4254,7 @@ pub unsafe extern "C" fn window_pane_add_ref(
     log_debug(
         b"%s: %%%u %s, now %d\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_pane_add_ref\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         from,
         (*wp).references,
     );
@@ -4003,7 +4268,7 @@ pub unsafe extern "C" fn window_pane_remove_ref(
     log_debug(
         b"%s: %%%u %s, now %d\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_pane_remove_ref\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         from,
         (*wp).references,
     );
@@ -4045,7 +4310,7 @@ pub unsafe extern "C" fn window_resize(
     log_debug(
         b"%s: @%u resize %ux%u (%ux%u)\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_resize\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         sx,
         sy,
         if xpixel == -1 as ::core::ffi::c_int {
@@ -4092,7 +4357,7 @@ pub unsafe extern "C" fn window_pane_send_resize(
     log_debug(
         b"%s: %%%u resize to %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_pane_send_resize\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         sx,
         sy,
     );
@@ -4189,7 +4454,7 @@ pub unsafe extern "C" fn window_update_focus(mut w: *mut window) {
         log_debug(
             b"%s: @%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"window_update_focus\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
         );
         window_pane_update_focus((*w).active);
     }
@@ -4222,15 +4487,10 @@ pub unsafe extern "C" fn window_pane_update_focus(mut wp: *mut window_pane) {
             log_debug(
                 b"%s: %%%u focus out\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_update_focus\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
             if (*wp).base.mode & MODE_FOCUSON != 0 {
-                bufferevent_write(
-                    (*wp).event,
-                    b"\x1B[O\0".as_ptr() as *const ::core::ffi::c_char
-                        as *const ::core::ffi::c_void,
-                    3 as size_t,
-                );
+                window_pane_write(wp, b"\x1B[O");
             }
             events_fire_pane(
                 b"pane-focus-out\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4241,15 +4501,10 @@ pub unsafe extern "C" fn window_pane_update_focus(mut wp: *mut window_pane) {
             log_debug(
                 b"%s: %%%u focus in\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_update_focus\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
             if (*wp).base.mode & MODE_FOCUSON != 0 {
-                bufferevent_write(
-                    (*wp).event,
-                    b"\x1B[I\0".as_ptr() as *const ::core::ffi::c_char
-                        as *const ::core::ffi::c_void,
-                    3 as size_t,
-                );
+                window_pane_write(wp, b"\x1B[I");
             }
             events_fire_pane(
                 b"pane-focus-in\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4260,7 +4515,7 @@ pub unsafe extern "C" fn window_pane_update_focus(mut wp: *mut window_pane) {
             log_debug(
                 b"%s: %%%u focus unchanged\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_update_focus\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
         }
     }
@@ -4275,7 +4530,7 @@ pub unsafe extern "C" fn window_set_active_pane(
     log_debug(
         b"%s: pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_set_active_pane\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
     );
     if wp == (*w).active {
         return 0 as ::core::ffi::c_int;
@@ -4731,7 +4986,7 @@ pub unsafe extern "C" fn window_push_zoom(
     log_debug(
         b"%s: @%u %d\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_push_zoom\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         (flag != 0 && (*w).flags & WINDOW_ZOOMED != 0) as ::core::ffi::c_int,
     );
     if flag != 0 && (always != 0 || (*w).flags & WINDOW_ZOOMED != 0) {
@@ -4753,7 +5008,7 @@ pub unsafe extern "C" fn window_pop_zoom(mut w: *mut window) -> ::core::ffi::c_i
     log_debug(
         b"%s: @%u %d\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_pop_zoom\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         ((*w).flags & WINDOW_WASZOOMED != 0) as ::core::ffi::c_int,
     );
     if (*w).flags & WINDOW_WASZOOMED != 0 {
@@ -4790,7 +5045,7 @@ pub unsafe extern "C" fn window_add_pane(
         log_debug(
             b"%s: @%u at start\0".as_ptr() as *const ::core::ffi::c_char,
             b"window_add_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
         );
         (*wp).entry.tqe_next = (*w).panes.tqh_first;
         if !(*wp).entry.tqe_next.is_null() {
@@ -4804,8 +5059,8 @@ pub unsafe extern "C" fn window_add_pane(
         log_debug(
             b"%s: @%u before %%%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"window_add_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
-            (*wp).id,
+            (*w).id.get(),
+            (*wp).id.get(),
         );
         if flags & SPAWN_FULLSIZE != 0 {
             (*wp).entry.tqe_next = (*w).panes.tqh_first;
@@ -4826,8 +5081,8 @@ pub unsafe extern "C" fn window_add_pane(
         log_debug(
             b"%s: @%u after %%%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"window_add_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
-            (*wp).id,
+            (*w).id.get(),
+            (*wp).id.get(),
         );
         if flags & (SPAWN_FULLSIZE | SPAWN_FLOATING) != 0 {
             (*wp).entry.tqe_next = ::core::ptr::null_mut::<window_pane>();
@@ -4878,8 +5133,8 @@ pub unsafe extern "C" fn window_lost_pane(mut w: *mut window, mut wp: *mut windo
     log_debug(
         b"%s: @%u pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_lost_pane\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
-        (*wp).id,
+        (*w).id.get(),
+        (*wp).id.get(),
     );
     if wp == marked_pane.wp {
         server_clear_marked();
@@ -5193,25 +5448,27 @@ pub unsafe extern "C" fn window_pane_find_by_id_str(
     mut s: *const ::core::ffi::c_char,
 ) -> *mut window_pane {
     let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: u_int = 0;
+    let mut id = PaneId::new(0);
     if *s as ::core::ffi::c_int != '%' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<window_pane>();
     }
-    id = strtonum(
+    id = PaneId::new(strtonum(
         s.offset(1 as ::core::ffi::c_int as isize),
         0 as ::core::ffi::c_longlong,
         UINT_MAX as ::core::ffi::c_longlong,
         &raw mut errstr,
-    ) as u_int;
+    ) as u_int);
     if !errstr.is_null() {
         return ::core::ptr::null_mut::<window_pane>();
     }
     return window_pane_find_by_id(id);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pane {
+pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
     let mut wp: window_pane = window_pane {
-        id: 0,
+        id: PaneId::new(0),
+        model: None,
+        key: None,
+        pending_lifecycle: None,
         references: 0,
         active_point: 0,
         window: ::core::ptr::null_mut::<window>(),
@@ -5250,7 +5507,7 @@ pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pa
         cmd_end_time: 0,
         cmd_status: 0,
         fd: 0,
-        event: ::core::ptr::null_mut::<bufferevent>(),
+        endpoint: EndpointHandle::NULL,
         offset: window_pane_offset { used: 0 },
         base_offset: 0,
         resize_queue: window_pane_resizes {
@@ -5306,7 +5563,7 @@ pub unsafe extern "C" fn window_pane_find_by_id(mut id: u_int) -> *mut window_pa
         },
         pipe_fd: 0,
         pipe_pid: 0,
-        pipe_event: ::core::ptr::null_mut::<bufferevent>(),
+        pipe_endpoint: EndpointHandle::NULL,
         pipe_offset: window_pane_offset { used: 0 },
         screen: ::core::ptr::null_mut::<screen>(),
         base: screen {
@@ -5498,18 +5755,30 @@ unsafe extern "C" fn window_pane_create(
     mut sy: u_int,
     mut hlimit: u_int,
 ) -> *mut window_pane {
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut host: [::core::ffi::c_char; 65] = [0; 65];
-    wp = xcalloc(1 as size_t, ::core::mem::size_of::<window_pane>()) as *mut window_pane;
+    let model = (*w)
+        .model
+        .expect("registered window must have a model owner");
+    let mut root = Box::<window_pane>::new_uninit();
+    root.as_mut_ptr().write_bytes(0, 1);
+    let mut root = root.assume_init();
+    let wp = Box::as_mut(&mut root) as *mut window_pane;
+    (*wp).model = Some(model);
     (*wp).references = 1 as ::core::ffi::c_int;
     (*wp).window = w as *mut window;
+    let c2rust_fresh2 = next_window_pane_id;
+    next_window_pane_id = next_window_pane_id.wrapping_add(1);
+    (*wp).id = PaneId::new(c2rust_fresh2);
+    let key = model.with_registry(|registry| registry.try_insert_pane(root));
+    let key = match key {
+        Ok(key) => key,
+        Err(_) => fatalx(b"failed to register pane\0".as_ptr() as *const ::core::ffi::c_char),
+    };
+    (*wp).key = Some(key);
+    window_pane_tree_RB_INSERT(&raw mut all_window_panes, wp);
     (*wp).options = options_create((*w).options);
     (*wp).flags = PANE_STYLECHANGED;
     (*wp).cmd_status = -1 as ::core::ffi::c_int;
-    let c2rust_fresh2 = next_window_pane_id;
-    next_window_pane_id = next_window_pane_id.wrapping_add(1);
-    (*wp).id = c2rust_fresh2;
-    window_pane_tree_RB_INSERT(&raw mut all_window_panes, wp);
     (*wp).fd = -1 as ::core::ffi::c_int;
     (*wp).modes.tqh_first = ::core::ptr::null_mut::<window_mode_entry>();
     (*wp).modes.tqh_last = &raw mut (*wp).modes.tqh_first;
@@ -5644,29 +5913,21 @@ unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
     spawn_editor_finish(wp);
     window_pane_tree_RB_REMOVE(&raw mut all_window_panes, wp);
     (*wp).flags |= PANE_DESTROYED;
+    // Parent-facing callbacks and timers must finish while the window is alive.
+    window_pane_prepare_destroy(wp);
+    match window_pane_request_final_free(wp) {
+        PaneLifecycleResult::Ready => window_pane_finish_destroy(wp),
+        PaneLifecycleResult::Pending | PaneLifecycleResult::Busy => {}
+    }
+}
+
+unsafe fn window_pane_prepare_destroy(wp: *mut window_pane) {
     window_pane_clear_prompt(wp);
     window_pane_free_modes(wp);
     screen_write_clear_dirty(wp);
-    if (*wp).fd != -1 as ::core::ffi::c_int {
-        bufferevent_free((*wp).event);
-        (*wp).event = ::core::ptr::null_mut::<bufferevent>();
-        close((*wp).fd);
-        (*wp).fd = -1 as ::core::ffi::c_int;
-    }
     if !(*wp).ictx.is_null() {
         input_free((*wp).ictx);
         (*wp).ictx = ::core::ptr::null_mut::<input_ctx>();
-    }
-    if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
-        #[cfg(soma_internal_resource_probe)]
-        crate::runtime::probe::observe_pipe_before_free(
-            (*wp).id,
-            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
-        );
-        bufferevent_free((*wp).pipe_event);
-        (*wp).pipe_event = ::core::ptr::null_mut::<bufferevent>();
-        close((*wp).pipe_fd);
-        (*wp).pipe_fd = -1 as ::core::ffi::c_int;
     }
     if event_initialized(&raw mut (*wp).resize_timer as *const event) != 0 {
         event_release(&raw mut (*wp).resize_timer);
@@ -5678,15 +5939,22 @@ unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
         event_release(&raw mut (*wp).sb_auto_timer);
     }
     window_pane_clear_resizes(wp, ::core::ptr::null_mut::<window_pane_resize>());
+}
+
+unsafe fn window_pane_finish_destroy(wp: *mut window_pane) {
     window_pane_remove_ref(
         wp,
         b"window_pane_destroy\0".as_ptr() as *const ::core::ffi::c_char,
     );
 }
 unsafe extern "C" fn window_pane_free(mut wp: *mut window_pane) {
+    let model = (*wp)
+        .model
+        .expect("registered pane must have a model owner");
+    let key = (*wp).key.expect("registered pane must have a key");
     log_debug(
         b"pane %%%u freed (%d references)\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         (*wp).references,
     );
     free((*wp).searchstr as *mut ::core::ffi::c_void);
@@ -5700,16 +5968,84 @@ unsafe extern "C" fn window_pane_free(mut wp: *mut window_pane) {
     colour_palette_free(&raw mut (*wp).palette);
     style_ranges_free(&raw mut (*wp).border_status_line.ranges);
     free((*wp).border_status_line.expanded as *mut ::core::ffi::c_void);
-    free(wp as *mut ::core::ffi::c_void);
+    let root = model.with_registry(|registry| registry.remove_pane(key));
+    let Some(root) = root else {
+        fatalx(b"failed to remove pane root\0".as_ptr() as *const ::core::ffi::c_char);
+    };
+    if !::core::ptr::eq(Box::as_ref(&root) as *const window_pane, wp.cast_const()) {
+        fatalx(b"pane root pointer mismatch\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    drop(root);
 }
-unsafe extern "C" fn window_pane_read_callback(
-    _bufev: *mut bufferevent,
-    mut data: *mut ::core::ffi::c_void,
+/// Native endpoint of the pane PTY, if the pane has one.
+pub(crate) unsafe fn window_pane_endpoint<'a>(
+    wp: *mut window_pane,
+) -> Option<&'a mut NativeEndpoint> {
+    let endpoint = (*wp).endpoint.get();
+    if endpoint.is_null() {
+        None
+    } else {
+        Some(&mut *endpoint)
+    }
+}
+
+pub(crate) unsafe fn window_pane_pipe_endpoint<'a>(
+    wp: *mut window_pane,
+) -> Option<&'a mut NativeEndpoint> {
+    let endpoint = (*wp).pipe_endpoint.get();
+    if endpoint.is_null() {
+        None
+    } else {
+        Some(&mut *endpoint)
+    }
+}
+
+/// Bytes read from the PTY and not yet drained by the minimum consumer
+/// (upstream: EVBUFFER_LENGTH of the pane bufferevent input).
+pub(crate) unsafe fn window_pane_input_len(wp: *mut window_pane) -> size_t {
+    window_pane_endpoint(wp).map_or(0, |endpoint| endpoint.ingress.len())
+}
+
+pub(crate) unsafe fn window_pane_drain_input(wp: *mut window_pane, len: size_t) {
+    if let Some(endpoint) = window_pane_endpoint(wp) {
+        let len = len.min(endpoint.ingress.len());
+        endpoint.ingress.drain(..len);
+    }
+}
+
+pub(crate) unsafe fn window_pane_set_read_enabled(wp: *mut window_pane, enabled: bool) {
+    if let Some(endpoint) = window_pane_endpoint(wp) {
+        endpoint.set_read_enabled(enabled);
+    }
+}
+
+/// Queue bytes for the pane PTY (upstream: bufferevent_write(wp->event)).
+pub unsafe fn window_pane_write(wp: *mut window_pane, bytes: &[u8]) {
+    if let Some(endpoint) = window_pane_endpoint(wp) {
+        endpoint.write(bytes);
+    }
+}
+
+pub(crate) unsafe fn window_pane_write_raw(
+    wp: *mut window_pane,
+    data: *const ::core::ffi::c_void,
+    len: size_t,
 ) {
-    let mut wp: *mut window_pane = data as *mut window_pane;
-    let mut evb: *mut evbuffer = bufferevent_get_input((*wp).event);
+    if len != 0 && !data.is_null() {
+        window_pane_write(wp, ::core::slice::from_raw_parts(data.cast::<u8>(), len));
+    }
+}
+
+/// Bytes queued for the pipe-pane child but not yet written.
+pub(crate) unsafe fn window_pane_pipe_queue(wp: *mut window_pane) -> size_t {
+    window_pane_pipe_endpoint(wp).map_or(0, |endpoint| endpoint.pending_write_bytes())
+}
+
+/// One quantum of PTY output arrived: fan out to the pipe, control clients and
+/// the display, then close the read gate until the minimum consumer offset is
+/// recomputed (upstream window_pane_read_callback + bufferevent_disable).
+unsafe fn window_pane_read_turn(wp: *mut window_pane) {
     let mut wpo: *mut window_pane_offset = &raw mut (*wp).pipe_offset;
-    let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
     let mut new_data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut new_size: size_t = 0;
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
@@ -5717,27 +6053,27 @@ unsafe extern "C" fn window_pane_read_callback(
         new_data = window_pane_get_new_data(wp, wpo, &raw mut new_size) as *mut ::core::ffi::c_char;
         if new_size > 0 as size_t {
             #[cfg(soma_internal_resource_probe)]
-            let probe_pipe_before =
-                evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer);
-            bufferevent_write(
-                (*wp).pipe_event,
-                new_data as *const ::core::ffi::c_void,
-                new_size,
-            );
+            let probe_pipe_before = window_pane_pipe_queue(wp);
+            if let Some(pipe) = window_pane_pipe_endpoint(wp) {
+                pipe.write(::core::slice::from_raw_parts(
+                    new_data.cast::<u8>(),
+                    new_size,
+                ));
+            }
             #[cfg(soma_internal_resource_probe)]
             crate::runtime::probe::observe_pipe_enqueue(
-                (*wp).id,
+                (*wp).id.get(),
                 new_size,
                 probe_pipe_before,
-                evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
+                window_pane_pipe_queue(wp),
             );
             window_pane_update_used_data(wp, wpo, new_size);
         }
     }
     log_debug(
         b"%%%u has %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
-        size,
+        (*wp).id.get(),
+        window_pane_input_len(wp),
     );
     c = clients.tqh_first;
     while !c.is_null() {
@@ -5747,53 +6083,536 @@ unsafe extern "C" fn window_pane_read_callback(
         c = (*c).entry.tqe_next;
     }
     input_parse_pane(wp);
-    bufferevent_disable((*wp).event, EV_READ as ::core::ffi::c_short);
+    window_pane_set_read_enabled(wp, false);
 }
-unsafe extern "C" fn window_pane_error_callback(
-    _bufev: *mut bufferevent,
-    _what: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut wp: *mut window_pane = data as *mut window_pane;
-    log_debug(
-        b"%%%u error\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+
+/// Route an endpoint task event to the pane owning `source`. Returns false
+/// when no pane PTY matches.
+pub(crate) unsafe fn window_pane_endpoint_event(
+    io: &mut IoContext<'_>,
+    source: ResourceEpoch,
+    event: &JobDriverEvent,
+) -> bool {
+    let model = io.model_handle();
+    let panes = model.with_registry(|registry| registry.pane_pointers());
+    for wp in panes {
+        if let Some(endpoint) = window_pane_endpoint(wp)
+            && endpoint.is_source(source)
+        {
+            endpoint.observe(event);
+            match event {
+                JobDriverEvent::Output { .. } => window_pane_read_turn(wp),
+                JobDriverEvent::WriteProgress { .. } => {}
+                JobDriverEvent::Terminal { cause, .. } => {
+                    log_debug(
+                        b"%%%u error\0".as_ptr() as *const ::core::ffi::c_char,
+                        (*wp).id.get(),
+                    );
+                    // A close requested by the owner is not a pane error.
+                    if *cause != JobTerminalCause::Cancelled {
+                        (*wp).flags |= PANE_EXITED;
+                        if window_pane_destroy_ready(wp) != 0 {
+                            server_destroy_pane(wp, 1 as ::core::ffi::c_int);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn window_pane_request_final_free(wp: *mut window_pane) -> PaneLifecycleResult {
+    let action = PaneCloseAction::FinalFree;
+    let window = (*wp).window;
+    if !window.is_null()
+        && let Some(pending) = window_pending_lifecycle(window)
+    {
+        pending.queued.push_back(WindowQueuedAction::Pane {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            action,
+        });
+        return PaneLifecycleResult::Pending;
+    }
+    window_pane_enqueue_lifecycle(wp, action)
+}
+
+pub(crate) unsafe fn window_pane_request_server_destroy(
+    wp: *mut window_pane,
+    notify: bool,
+) -> PaneLifecycleResult {
+    let action = PaneCloseAction::ServerDestroy { notify };
+    let window = (*wp).window;
+    if !window.is_null()
+        && let Some(pending) = window_pending_lifecycle(window)
+    {
+        pending.queued.push_back(WindowQueuedAction::Pane {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            action,
+        });
+        return PaneLifecycleResult::Pending;
+    }
+    window_pane_enqueue_lifecycle(wp, action)
+}
+
+pub(crate) unsafe fn window_pane_request_respawn(
+    wp: *mut window_pane,
+    request: OwnedRespawnRequest,
+) -> PaneLifecycleResult {
+    let action = PaneCloseAction::Respawn(request);
+    let window = (*wp).window;
+    if let Some(pending) = window_pending_lifecycle(window) {
+        pending.queued.push_back(WindowQueuedAction::Pane {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            action,
+        });
+        return PaneLifecycleResult::Pending;
+    }
+    window_pane_enqueue_lifecycle(wp, action)
+}
+
+pub(crate) unsafe fn window_pane_request_pipe_close(wp: *mut window_pane) -> PaneLifecycleResult {
+    if (*wp).pending_lifecycle.is_some() {
+        return PaneLifecycleResult::Pending;
+    }
+    window_pane_enqueue_lifecycle(wp, PaneCloseAction::PipeClose)
+}
+
+pub(crate) unsafe fn window_pane_request_pipe_command(
+    wp: *mut window_pane,
+    request: OwnedPipePaneRequest,
+) -> PaneLifecycleResult {
+    let action = PaneCloseAction::PipeCommand(request);
+    let window = (*wp).window;
+    if !window.is_null()
+        && let Some(pending) = window_pending_lifecycle(window)
+    {
+        pending.queued.push_back(WindowQueuedAction::Pane {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            action,
+        });
+        return PaneLifecycleResult::Pending;
+    }
+    window_pane_enqueue_lifecycle(wp, action)
+}
+
+pub(crate) unsafe fn window_pane_respawn_needs_close(wp: *mut window_pane) -> bool {
+    (*wp).pending_lifecycle.is_some()
+        || !(*wp).endpoint.get().is_null()
+        || !(*wp).pipe_endpoint.get().is_null()
+        || (!(*wp).window.is_null() && !(*(*wp).window).pending_lifecycle.is_null())
+}
+
+pub(crate) unsafe fn window_respawn_needs_close(w: *mut window) -> bool {
+    if !(*w).pending_lifecycle.is_null() {
+        return true;
+    }
+    let mut pane = (*w).panes.tqh_first;
+    while !pane.is_null() {
+        if (*pane).pending_lifecycle.is_some()
+            || !(*pane).endpoint.get().is_null()
+            || !(*pane).pipe_endpoint.get().is_null()
+        {
+            return true;
+        }
+        pane = (*pane).entry.tqe_next;
+    }
+    false
+}
+
+unsafe fn window_pane_enqueue_lifecycle(
+    wp: *mut window_pane,
+    action: PaneCloseAction,
+) -> PaneLifecycleResult {
+    if let Some(pending) = (*wp).pending_lifecycle.as_mut() {
+        pending.queued.push_back(action);
+        return PaneLifecycleResult::Pending;
+    }
+    let close = action.close_set(wp);
+    (*wp).pending_lifecycle = Some(crate::platform::opaque::OpaqueBox::new(
+        PanePendingLifecycle {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            close: Some(close),
+            action: Some(action),
+            queued: VecDeque::new(),
+        },
+    ));
+    PaneLifecycleResult::Pending
+}
+
+pub(crate) unsafe fn window_request_respawn(w: *mut window, request: OwnedRespawnRequest) {
+    if let Some(pending) = window_pending_lifecycle(w) {
+        pending
+            .queued
+            .push_back(WindowQueuedAction::Respawn(request));
+        return;
+    }
+    window_add_ref(
+        w,
+        b"window lifecycle\0".as_ptr() as *const ::core::ffi::c_char,
     );
-    (*wp).flags |= PANE_EXITED;
-    if window_pane_destroy_ready(wp) != 0 {
-        server_destroy_pane(wp, 1 as ::core::ffi::c_int);
+    (*w).pending_lifecycle = Box::into_raw(Box::new(WindowPendingLifecycle {
+        window: (*w).key.expect("registered window must have a key"),
+        close: None,
+        respawn: Some(request),
+        queued: VecDeque::new(),
+    }))
+    .cast();
+}
+
+unsafe fn window_pane_finish_close_set(wp: *mut window_pane, close: PaneCloseSet) {
+    if !close.pane.is_null() {
+        if (*wp).endpoint.get() == close.pane {
+            (*wp).endpoint = EndpointHandle::NULL;
+            (*wp).fd = -1;
+        }
+        drop(Box::from_raw(close.pane));
+    }
+    if !close.pipe.is_null() && close.pipe != close.pane {
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::observe_pipe_before_free((*wp).id.get(), window_pane_pipe_queue(wp));
+        if (*wp).pipe_endpoint.get() == close.pipe {
+            (*wp).pipe_endpoint = EndpointHandle::NULL;
+            (*wp).pipe_fd = -1;
+        }
+        drop(Box::from_raw(close.pipe));
     }
 }
+
+unsafe fn window_pane_lifecycle_step(
+    wp: *mut window_pane,
+    io: &mut IoContext<'_>,
+) -> Option<PaneLifecycleCompletion> {
+    let Some(pending) = (*wp).pending_lifecycle.as_mut() else {
+        return None;
+    };
+    if (*wp).key != Some(pending.pane) {
+        fatalx(b"pane lifecycle key mismatch\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+
+    let close = pending
+        .close
+        .as_mut()
+        .expect("active pane lifecycle must retain its close set");
+    let endpoints = close.pointers();
+    let step = if close.started {
+        poll_close_set(io, &endpoints)
+    } else {
+        close.started = true;
+        begin_close_set(io, &endpoints)
+    };
+    let (release_endpoints, close_succeeded) = match step {
+        Ok(CoreStep::Complete) => (true, true),
+        Ok(CoreStep::Pending(_)) => return None,
+        Err(error) => {
+            if !close.failure_reported {
+                eprintln!("pane endpoint close failed: {error:?}");
+                close.failure_reported = true;
+            }
+            if !matches!(
+                pending.action.as_ref(),
+                Some(PaneCloseAction::PipeClose | PaneCloseAction::PipeCommand(_))
+            ) {
+                return None;
+            }
+            match error {
+                EndpointCloseError::ContinuationRegistration(_) => (false, false),
+                EndpointCloseError::ContinuationFailed(_) | EndpointCloseError::EndpointFailed => {
+                    (true, false)
+                }
+                EndpointCloseError::NullEndpoint
+                | EndpointCloseError::InvalidState
+                | EndpointCloseError::Resource(_) => return None,
+            }
+        }
+    };
+
+    let close = pending
+        .close
+        .take()
+        .expect("completed pane lifecycle lost its close set");
+    let action = pending
+        .action
+        .take()
+        .expect("completed pane lifecycle lost its action");
+    Some(PaneLifecycleCompletion {
+        pane: wp,
+        key: pending.pane,
+        close,
+        release_endpoints,
+        close_succeeded,
+        action,
+    })
+}
+
+unsafe fn window_close_set(w: *mut window) -> WindowCloseSet {
+    let mut owners = Vec::new();
+    let mut wp = (*w).panes.tqh_first;
+    while !wp.is_null() {
+        owners.push(WindowCloseOwner {
+            pane: (*wp).key.expect("registered pane must have a key"),
+            close: PaneCloseSet::from_owner(wp),
+        });
+        wp = (*wp).entry.tqe_next;
+    }
+    WindowCloseSet {
+        owners,
+        started: false,
+    }
+}
+
+unsafe fn window_finish_close_set(w: *mut window, close: WindowCloseSet) {
+    let model = (*w)
+        .model
+        .expect("registered window must have a model owner");
+    for owner in close.owners {
+        let pane = model.with_registry(|registry| {
+            registry
+                .pane_mut(owner.pane)
+                .map(|pane| pane as *mut window_pane)
+        });
+        if let Some(pane) = pane {
+            window_pane_finish_close_set(pane, owner.close);
+        }
+    }
+}
+
+unsafe fn window_has_pending_pane_lifecycle(w: *mut window) -> bool {
+    let mut wp = (*w).panes.tqh_first;
+    while !wp.is_null() {
+        if (*wp).pending_lifecycle.is_some() {
+            return true;
+        }
+        wp = (*wp).entry.tqe_next;
+    }
+    false
+}
+
+unsafe fn window_advance_lifecycle(w: *mut window, io: &mut IoContext<'_>) {
+    loop {
+        let next = window_pending_lifecycle(w).and_then(|pending| pending.queued.pop_front());
+        match next {
+            Some(WindowQueuedAction::Respawn(request)) => {
+                let pending = window_pending_lifecycle(w)
+                    .expect("window lifecycle disappeared while advancing");
+                pending.respawn = Some(request);
+                pending.close = None;
+                return;
+            }
+            Some(WindowQueuedAction::Pane { pane, action }) => {
+                let model = (*w)
+                    .model
+                    .expect("registered window must have a model owner");
+                let pane = model.with_registry(|registry| {
+                    registry.pane_mut(pane).map(|pane| pane as *mut window_pane)
+                });
+                if let Some(pane) = pane {
+                    let _ = window_pane_enqueue_lifecycle(pane, action);
+                } else {
+                    match action {
+                        PaneCloseAction::Respawn(request) => {
+                            let _ = commit_respawn_request(request, io);
+                        }
+                        PaneCloseAction::PipeCommand(request) => {
+                            let _ = cancel_pipe_pane_request(request, io);
+                        }
+                        PaneCloseAction::ServerDestroy { .. }
+                        | PaneCloseAction::FinalFree
+                        | PaneCloseAction::PipeClose => {}
+                    }
+                }
+            }
+            None => {
+                window_clear_pending_lifecycle(w);
+                return;
+            }
+        }
+    }
+}
+
+unsafe fn window_respawn_lifecycle_step(w: *mut window, io: &mut IoContext<'_>) {
+    let Some(pending) = window_pending_lifecycle(w) else {
+        return;
+    };
+    if (*w).key != Some(pending.window) {
+        fatalx(b"window lifecycle key mismatch\0".as_ptr() as *const ::core::ffi::c_char);
+    }
+    if pending.respawn.is_none() || window_has_pending_pane_lifecycle(w) {
+        return;
+    }
+    if pending.close.is_none() {
+        pending.close = Some(window_close_set(w));
+    }
+    let close = pending
+        .close
+        .as_mut()
+        .expect("window respawn must retain its close set");
+    let endpoints = close.pointers();
+    let step = if close.started {
+        poll_close_set(io, &endpoints)
+    } else {
+        close.started = true;
+        begin_close_set(io, &endpoints)
+    };
+    let Ok(CoreStep::Complete) = step else {
+        return;
+    };
+
+    let close = pending
+        .close
+        .take()
+        .expect("completed window lifecycle lost its close set");
+    let request = pending
+        .respawn
+        .take()
+        .expect("completed window lifecycle lost its respawn request");
+    window_finish_close_set(w, close);
+    let _ = commit_respawn_request(request, io);
+    window_advance_lifecycle(w, io);
+}
+
+unsafe fn window_pane_advance_lifecycle(wp: *mut window_pane) {
+    let next = (*wp)
+        .pending_lifecycle
+        .as_mut()
+        .and_then(|pending| pending.queued.pop_front());
+    if let Some(action) = next {
+        let close = action.close_set(wp);
+        let pending = (*wp)
+            .pending_lifecycle
+            .as_mut()
+            .expect("pane lifecycle disappeared while advancing");
+        pending.close = Some(close);
+        pending.action = Some(action);
+    } else {
+        (*wp).pending_lifecycle = None;
+    }
+}
+
+unsafe fn window_pane_finish_destroyed_lifecycle(wp: *mut window_pane, io: &mut IoContext<'_>) {
+    let pending = (*wp)
+        .pending_lifecycle
+        .take()
+        .expect("destroyed pane lifecycle must remain owner-visible")
+        .into_inner();
+    for action in pending.queued {
+        match action {
+            PaneCloseAction::Respawn(request) => {
+                let _ = cancel_respawn_request(request, io);
+            }
+            PaneCloseAction::PipeCommand(request) => {
+                let _ = cancel_pipe_pane_request(request, io);
+            }
+            PaneCloseAction::ServerDestroy { .. }
+            | PaneCloseAction::FinalFree
+            | PaneCloseAction::PipeClose => {}
+        }
+    }
+    window_pane_finish_destroy(wp);
+}
+
+/// Drive pane-owned endpoint close barriers outside the registry borrow.
+pub(crate) unsafe fn window_pane_lifecycle_dispatch(io: &mut IoContext<'_>) {
+    let model = io.model_handle();
+    let window_roots: Vec<_> = (*(&raw const WINDOWS)).values().copied().collect();
+    for window in window_roots {
+        window_respawn_lifecycle_step(window, io);
+    }
+    let panes = model.with_registry(|registry| registry.pane_pointers());
+    let mut completed = Vec::new();
+    for wp in panes {
+        if (*wp).flags & PANE_DESTROYED == 0
+            && (*wp).pending_lifecycle.is_none()
+            && ((*wp).window.is_null() || (*(*wp).window).pending_lifecycle.is_null())
+        {
+            if let Some(endpoint) = window_pane_endpoint(wp) {
+                endpoint.open(io);
+            }
+            if let Some(endpoint) = window_pane_pipe_endpoint(wp) {
+                endpoint.open(io);
+            }
+        }
+        if let Some(completion) = window_pane_lifecycle_step(wp, io) {
+            completed.push(completion);
+        }
+    }
+    for completion in completed {
+        let still_owned = model.with_registry(|registry| {
+            registry.pane(completion.key).is_some_and(|pane| {
+                ::core::ptr::eq(pane as *const window_pane, completion.pane.cast_const())
+            })
+        });
+        if !still_owned {
+            continue;
+        }
+        if completion.release_endpoints {
+            window_pane_finish_close_set(completion.pane, completion.close);
+        }
+        let mut destroyed = false;
+        match completion.action {
+            PaneCloseAction::ServerDestroy { notify } => {
+                crate::app::server_fn::server_destroy_pane_after_close(
+                    completion.pane,
+                    notify as ::core::ffi::c_int,
+                );
+                destroyed = (*completion.pane).flags & PANE_DESTROYED != 0;
+            }
+            PaneCloseAction::FinalFree => destroyed = true,
+            PaneCloseAction::Respawn(request) => {
+                let _ = commit_respawn_request(request, io);
+            }
+            PaneCloseAction::PipeClose => {
+                if completion.close_succeeded && window_pane_destroy_ready(completion.pane) != 0 {
+                    crate::app::server_fn::server_destroy_pane_after_close(completion.pane, 1);
+                    destroyed = (*completion.pane).flags & PANE_DESTROYED != 0;
+                }
+            }
+            PaneCloseAction::PipeCommand(request) => {
+                if !completion.close_succeeded {
+                    let _ = fail_pipe_pane_close(request, io);
+                } else if window_pane_destroy_ready(completion.pane) != 0 {
+                    crate::app::server_fn::server_destroy_pane_after_close(completion.pane, 1);
+                    destroyed = (*completion.pane).flags & PANE_DESTROYED != 0;
+                    let _ = complete_pipe_pane_request(request, cmd_retval::CMD_RETURN_NORMAL, io);
+                } else {
+                    let _ = commit_pipe_pane_request(request, completion.pane, io);
+                }
+            }
+        }
+        let still_owned = model.with_registry(|registry| {
+            registry.pane(completion.key).is_some_and(|pane| {
+                ::core::ptr::eq(pane as *const window_pane, completion.pane.cast_const())
+            })
+        });
+        if still_owned && destroyed {
+            window_pane_finish_destroyed_lifecycle(completion.pane, io);
+        } else if still_owned {
+            window_pane_advance_lifecycle(completion.pane);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_set_event(mut wp: *mut window_pane) {
-    setblocking((*wp).fd, 0 as ::core::ffi::c_int);
-    (*wp).event = bufferevent_new(
-        (*wp).fd,
-        Some(
-            window_pane_read_callback
-                as unsafe extern "C" fn(*mut bufferevent, *mut ::core::ffi::c_void) -> (),
-        ),
-        None,
-        Some(
-            window_pane_error_callback
-                as unsafe extern "C" fn(
-                    *mut bufferevent,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        wp as *mut ::core::ffi::c_void,
-    );
-    if (*wp).event.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
+    // Empty panes have parser state but no descriptor or endpoint.
+    if (*wp).fd != -1 {
+        // The endpoint owns the descriptor from here; `fd` stays as the raw number
+        // for ioctl/osdep lookups until the endpoint is retired.
+        let descriptor = OwnedFd::from_raw_fd((*wp).fd);
+        (*wp).endpoint = EndpointHandle::new(NativeEndpoint::create(
+            descriptor,
+            ModelLink::Pane((*wp).id),
+            true,
+            true,
+        ));
     }
     (*wp).ictx = input_init(
         wp,
-        (*wp).event,
+        ::core::ptr::null_mut::<bufferevent>(),
         &raw mut (*wp).palette,
         ::core::ptr::null_mut::<client>(),
     );
-    bufferevent_enable((*wp).event, (EV_READ | EV_WRITE) as ::core::ffi::c_short);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_clear_resizes(
@@ -5855,7 +6674,7 @@ pub unsafe extern "C" fn window_pane_resize(
     log_debug(
         b"%s: %%%u resize %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_pane_resize\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id,
+        (*wp).id.get(),
         sx,
         sy,
     );
@@ -6080,7 +6899,7 @@ unsafe extern "C" fn window_pane_prompt_input_callback(
 unsafe extern "C" fn window_pane_prompt_free_callback(mut data: *mut ::core::ffi::c_void) {
     let mut wpp: *mut window_pane_prompt = data as *mut window_pane_prompt;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    wp = window_pane_find_by_id((*wpp).wp_id);
+    wp = window_pane_find_by_id(PaneId::new((*wpp).wp_id));
     if !wp.is_null() && (*wp).prompt_data == wpp {
         (*wp).prompt_data = ::core::ptr::null_mut::<window_pane_prompt>();
     }
@@ -6159,7 +6978,7 @@ pub unsafe extern "C" fn window_pane_set_prompt(
     window_pane_clear_prompt(wp);
     wpp = xcalloc(1 as size_t, ::core::mem::size_of::<window_pane_prompt>())
         as *mut window_pane_prompt;
-    (*wpp).wp_id = (*wp).id;
+    (*wpp).wp_id = (*wp).id.get();
     (*wpp).c = c;
     (*wpp).inputcb = inputcb;
     (*wpp).freecb = freecb;
@@ -6244,7 +7063,7 @@ pub unsafe extern "C" fn window_pane_prompt_key(
     let mut prompt: *mut prompt = (*wp).prompt;
     let mut wpp: *mut window_pane_prompt = (*wp).prompt_data;
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
-    let mut wp_id: u_int = (*wp).id;
+    let mut wp_id: u_int = (*wp).id.get();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     let mut py: u_int = 0;
@@ -6288,7 +7107,7 @@ pub unsafe extern "C" fn window_pane_prompt_key(
     } else {
         result = prompt_key(prompt, key, &raw mut redraw);
     }
-    wp = window_pane_find_by_id(wp_id);
+    wp = window_pane_find_by_id(PaneId::new(wp_id));
     if wp.is_null() {
         return result;
     }
@@ -6329,7 +7148,7 @@ unsafe extern "C" fn window_pane_copy_paste(
                 len as ::core::ffi::c_int,
                 buf,
             );
-            bufferevent_write((*r#loop).event, buf as *const ::core::ffi::c_void, len);
+            window_pane_write_raw(r#loop, buf as *const ::core::ffi::c_void, len);
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
@@ -6383,7 +7202,7 @@ pub unsafe extern "C" fn window_pane_paste(
         len as ::core::ffi::c_int,
         buf,
     );
-    bufferevent_write((*wp).event, buf as *const ::core::ffi::c_void, len);
+    window_pane_write_raw(wp, buf as *const ::core::ffi::c_void, len);
     if options_get_number(
         (*wp).options,
         b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char,
@@ -6961,7 +7780,7 @@ unsafe extern "C" fn window_pane_input_callback(
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut buf: *mut u_char = evbuffer_pullup(buffer, -1 as ssize_t);
     let mut len: size_t = evbuffer_get_length(buffer as *const evbuffer);
-    wp = window_pane_find_by_id((*cdata).wp);
+    wp = window_pane_find_by_id(PaneId::new((*cdata).wp));
     if !(*cdata).file.is_null() && (wp.is_null() || (*c).flags & CLIENT_DEAD as uint64_t != 0) {
         if wp.is_null() {
             (*c).retval = 1 as ::core::ffi::c_int;
@@ -6998,7 +7817,7 @@ pub unsafe extern "C" fn window_pane_start_input(
     cdata =
         xmalloc(::core::mem::size_of::<window_pane_input_data>()) as *mut window_pane_input_data;
     (*cdata).item = item;
-    (*cdata).wp = (*wp).id;
+    (*cdata).wp = (*wp).id.get();
     (*cdata).file = file_read(
         c,
         b"-\0".as_ptr() as *const ::core::ffi::c_char,
@@ -7025,10 +7844,13 @@ pub unsafe extern "C" fn window_pane_get_new_data(
     mut size: *mut size_t,
 ) -> *mut ::core::ffi::c_void {
     let mut used: size_t = (*wpo).used.wrapping_sub((*wp).base_offset);
-    *size = evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
-        .wrapping_sub(used);
-    return evbuffer_pullup(bufferevent_get_input((*wp).event), -1 as ssize_t).offset(used as isize)
-        as *mut ::core::ffi::c_void;
+    let Some(endpoint) = window_pane_endpoint(wp) else {
+        *size = 0;
+        return ::core::ptr::null_mut();
+    };
+    let used = used.min(endpoint.ingress.len());
+    *size = endpoint.ingress.len().wrapping_sub(used);
+    return endpoint.ingress.as_mut_ptr().add(used) as *mut ::core::ffi::c_void;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_update_used_data(
@@ -7037,12 +7859,9 @@ pub unsafe extern "C" fn window_pane_update_used_data(
     mut size: size_t,
 ) {
     let mut used: size_t = (*wpo).used.wrapping_sub((*wp).base_offset);
-    if size
-        > evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
-            .wrapping_sub(used)
-    {
-        size = evbuffer_get_length(bufferevent_get_input((*wp).event) as *const evbuffer)
-            .wrapping_sub(used);
+    let available = window_pane_input_len(wp).wrapping_sub(used);
+    if size > available {
+        size = available;
     }
     (*wpo).used = (*wpo).used.wrapping_add(size);
 }
@@ -7325,33 +8144,23 @@ pub unsafe extern "C" fn window_pane_send_theme_update(mut wp: *mut window_pane)
             log_debug(
                 b"%s: %%%u light theme\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
-            bufferevent_write(
-                (*wp).event,
-                b"\x1B[?997;2n\0".as_ptr() as *const ::core::ffi::c_char
-                    as *const ::core::ffi::c_void,
-                9 as size_t,
-            );
+            window_pane_write(wp, b"\x1B[?997;2n");
         }
         client_theme::THEME_DARK => {
             log_debug(
                 b"%s: %%%u dark theme\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
-            bufferevent_write(
-                (*wp).event,
-                b"\x1B[?997;1n\0".as_ptr() as *const ::core::ffi::c_char
-                    as *const ::core::ffi::c_void,
-                9 as size_t,
-            );
+            window_pane_write(wp, b"\x1B[?997;1n");
         }
         client_theme::THEME_UNKNOWN => {
             log_debug(
                 b"%s: %%%u unknown theme\0".as_ptr() as *const ::core::ffi::c_char,
                 b"window_pane_send_theme_update\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id,
+                (*wp).id.get(),
             );
         }
         _ => {}

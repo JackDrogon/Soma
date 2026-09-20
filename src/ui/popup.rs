@@ -1,4 +1,8 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{
+    server_client_clear_overlay, server_client_overlay_range, server_client_set_overlay,
+    server_client_unref,
+};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -6,11 +10,15 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{colour_palette, window_pane, winlink};
+pub use crate::mux::window::{colour_palette, visible_ranges, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::input::input_ctx;
 pub use crate::terminal::input::input_request;
+use crate::terminal::input::{
+    input_free, input_init_bytes, input_parse_screen, input_take_replies,
+};
+use crate::terminal::input_keys::input_key_bytes;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
@@ -24,22 +32,12 @@ pub use crate::environment::environ;
 pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::process::job::job;
+use crate::process::job::{
+    JobHandle, job_free, job_get_data, job_get_status, job_resize, job_run, job_take_output,
+    job_write,
+};
 
 unsafe extern "C" {
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_drain"]
-    unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_bufferevent_get_input"]
-    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_w_options: *mut options;
@@ -55,26 +53,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn job_run(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut environ,
-        _: *mut session,
-        _: *const ::core::ffi::c_char,
-        _: job_update_cb,
-        _: job_complete_cb,
-        _: job_free_cb,
-        _: *mut ::core::ffi::c_void,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut job;
-    unsafe fn job_free(_: *mut job);
-    unsafe fn job_resize(_: *mut job, _: u_int, _: u_int);
-    unsafe fn job_get_status(_: *mut job) -> ::core::ffi::c_int;
-    unsafe fn job_get_data(_: *mut job) -> *mut ::core::ffi::c_void;
-    unsafe fn job_get_event(_: *mut job) -> *mut bufferevent;
     unsafe fn tty_draw_line(
         _: *mut tty,
         _: *mut screen,
@@ -88,46 +66,7 @@ unsafe extern "C" {
     unsafe fn tty_resize(_: *mut tty);
     unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
-    unsafe fn server_client_set_overlay(
-        _: *mut client,
-        _: u_int,
-        _: crate::app::server_client::overlay_check_cb,
-        _: overlay_mode_cb,
-        _: overlay_draw_cb,
-        _: overlay_key_cb,
-        _: overlay_free_cb,
-        _: overlay_resize_cb,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn server_client_clear_overlay(_: *mut client);
-    unsafe fn server_client_overlay_range(
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: *mut visible_ranges,
-    );
-    unsafe fn server_client_unref(_: *mut client);
     unsafe fn server_redraw_client(_: *mut client);
-    unsafe fn input_init(
-        _: *mut window_pane,
-        _: *mut bufferevent,
-        _: *mut colour_palette,
-        _: *mut client,
-    ) -> *mut input_ctx;
-    unsafe fn input_free(_: *mut input_ctx);
-    unsafe fn input_parse_screen(
-        _: *mut input_ctx,
-        _: *mut screen,
-        _: screen_write_init_ctx_cb,
-        _: *mut ::core::ffi::c_void,
-        _: *const u_char,
-        _: size_t,
-    );
-    unsafe fn input_key(_: *mut screen, _: *mut bufferevent, _: key_code) -> ::core::ffi::c_int;
     unsafe fn input_key_get_mouse(
         _: *mut screen,
         _: *mut mouse_event,
@@ -186,9 +125,7 @@ unsafe extern "C" {
 }
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy};
-pub use crate::platform::libc_bindings::{
-    size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
-};
+pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short, uint64_t};
 pub use crate::runtime::{bufferevent, evbuffer, event};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -420,20 +357,6 @@ pub type overlay_check_cb = Option<
         u_int,
     ) -> *mut visible_ranges,
 >;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_cell {
@@ -2901,7 +2824,7 @@ pub struct popup_data {
     pub defaults: grid_cell,
     pub palette: colour_palette,
     pub r: visible_ranges,
-    pub job: *mut job,
+    pub job: JobHandle,
     pub ictx: *mut input_ctx,
     pub status: ::core::ffi::c_int,
     pub cb: popup_close_cb,
@@ -2966,7 +2889,7 @@ pub const POPUP_CLOSEANYKEY: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 unsafe extern "C" fn popup_free(mut pd: *mut popup_data) {
     server_client_unref((*pd).c);
     if !(*pd).job.is_null() {
-        job_free((*pd).job);
+        job_free((*pd).job.get());
     }
     if !(*pd).ictx.is_null() {
         input_free((*pd).ictx);
@@ -3368,7 +3291,7 @@ unsafe extern "C" fn popup_resize_cb(mut c: *mut client, mut data: *mut ::core::
             0 as ::core::ffi::c_int,
         );
         if !(*pd).job.is_null() {
-            job_resize((*pd).job, (*pd).sx, (*pd).sy);
+            job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
         }
     } else if (*pd).sx > 2 as u_int && (*pd).sy > 2 as u_int {
         screen_resize(
@@ -3379,7 +3302,7 @@ unsafe extern "C" fn popup_resize_cb(mut c: *mut client, mut data: *mut ::core::
         );
         if !(*pd).job.is_null() {
             job_resize(
-                (*pd).job,
+                (*pd).job.get(),
                 (*pd).sx.wrapping_sub(2 as u_int),
                 (*pd).sy.wrapping_sub(2 as u_int),
             );
@@ -3445,7 +3368,7 @@ unsafe extern "C" fn popup_handle_drag(
                 0 as ::core::ffi::c_int,
             );
             if !(*pd).job.is_null() {
-                job_resize((*pd).job, (*pd).sx, (*pd).sy);
+                job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
             }
         } else {
             screen_resize(
@@ -3456,7 +3379,7 @@ unsafe extern "C" fn popup_handle_drag(
             );
             if !(*pd).job.is_null() {
                 job_resize(
-                    (*pd).job,
+                    (*pd).job.get(),
                     (*pd).sx.wrapping_sub(2 as u_int),
                     (*pd).sy.wrapping_sub(2 as u_int),
                 );
@@ -3593,26 +3516,21 @@ unsafe extern "C" fn popup_key_cb(
             if input_key_get_mouse(&raw mut (*pd).s, m, px, py, &raw mut buf, &raw mut len) == 0 {
                 return 0 as ::core::ffi::c_int;
             }
-            bufferevent_write(
-                job_get_event((*pd).job),
-                buf as *const ::core::ffi::c_void,
-                len,
-            );
+            let bytes = ::core::slice::from_raw_parts(buf.cast::<u8>(), len);
+            let _ = job_write((*pd).job.get(), bytes);
             return 0 as ::core::ffi::c_int;
         }
-        input_key(&raw mut (*pd).s, job_get_event((*pd).job), (*event).key);
+        let bytes = input_key_bytes(&raw mut (*pd).s, (*event).key);
+        let _ = job_write((*pd).job.get(), &bytes);
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
+unsafe fn popup_job_update_cb(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut pd: *mut popup_data = job_get_data(job) as *mut popup_data;
-    let mut evb: *mut evbuffer = bufferevent_get_input(job_get_event(job));
     let mut c: *mut client = (*pd).c;
     let mut s: *mut screen = &raw mut (*pd).s;
-    let mut data: *mut ::core::ffi::c_void =
-        evbuffer_pullup(evb, -1 as ssize_t) as *mut ::core::ffi::c_void;
-    let mut size: size_t = evbuffer_get_length(evb as *const evbuffer);
-    if size == 0 as size_t {
+    let bytes = job_take_output(job);
+    if bytes.is_empty() {
         return;
     }
     (*c).overlay_check = None;
@@ -3622,8 +3540,8 @@ unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
         s,
         Some(popup_init_ctx_cb as unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()),
         pd as *mut ::core::ffi::c_void,
-        data as *const u_char,
-        size,
+        bytes.as_ptr(),
+        bytes.len(),
     );
     (*c).overlay_check = Some(
         popup_check_cb
@@ -3636,12 +3554,15 @@ unsafe extern "C" fn popup_job_update_cb(mut job: *mut job) {
             ) -> *mut crate::mux::window::visible_ranges,
     );
     (*c).overlay_data = pd as *mut ::core::ffi::c_void;
-    evbuffer_drain(evb, size);
+    let replies = input_take_replies((*pd).ictx);
+    if !replies.is_empty() {
+        let _ = job_write(job, &replies);
+    }
 }
-unsafe extern "C" fn popup_job_complete_cb(mut job: *mut job) {
+unsafe fn popup_job_complete_cb(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut pd: *mut popup_data = job_get_data(job) as *mut popup_data;
     let mut status: ::core::ffi::c_int = 0;
-    status = job_get_status((*pd).job);
+    status = job_get_status((*pd).job.get());
     if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         (*pd).status = (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int;
     } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
@@ -3653,7 +3574,7 @@ unsafe extern "C" fn popup_job_complete_cb(mut job: *mut job) {
     } else {
         (*pd).status = 0 as ::core::ffi::c_int;
     }
-    (*pd).job = ::core::ptr::null_mut::<job>();
+    (*pd).job = JobHandle::NULL;
     if (*pd).flags & POPUP_CLOSEEXIT != 0
         || (*pd).flags & POPUP_CLOSEEXITZERO != 0 && (*pd).status == 0 as ::core::ffi::c_int
     {
@@ -3668,6 +3589,14 @@ pub unsafe extern "C" fn popup_present(mut c: *mut client) -> ::core::ffi::c_int
             popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
         )
     })) as ::core::ffi::c_int;
+}
+
+pub(crate) unsafe fn popup_input_ctx(c: *mut client) -> *mut input_ctx {
+    if popup_present(c) == 0 || (*c).overlay_data.is_null() {
+        return ::core::ptr::null_mut();
+    }
+    let popup = (*c).overlay_data.cast::<popup_data>();
+    (*popup).ictx
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn popup_modify(
@@ -3742,7 +3671,7 @@ pub unsafe extern "C" fn popup_modify(
                 (*pd).sy,
                 1 as ::core::ffi::c_int,
             );
-            job_resize((*pd).job, (*pd).sx, (*pd).sy);
+            job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
         } else if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0
             && (*pd).border_lines.0 != lines.0
         {
@@ -3753,7 +3682,7 @@ pub unsafe extern "C" fn popup_modify(
                 1 as ::core::ffi::c_int,
             );
             job_resize(
-                (*pd).job,
+                (*pd).job.get(),
                 (*pd).sx.wrapping_sub(2 as u_int),
                 (*pd).sy.wrapping_sub(2 as u_int),
             );
@@ -3769,6 +3698,7 @@ pub unsafe extern "C" fn popup_modify(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn popup_display(
+    io: &mut crate::app::driver::IoContext<'_>,
     mut flags: ::core::ffi::c_int,
     mut lines: box_lines,
     mut item: *mut cmdq_item,
@@ -3919,28 +3849,28 @@ pub unsafe extern "C" fn popup_display(
     (*pd).ppy = py;
     (*pd).psx = sx;
     (*pd).psy = sy;
-    (*pd).job = job_run(
+    (*pd).job = JobHandle::new(job_run(
+        io,
         shellcmd,
         argc,
         argv,
         env,
         s,
         cwd,
-        Some(popup_job_update_cb as unsafe extern "C" fn(*mut job) -> ()),
-        Some(popup_job_complete_cb as unsafe extern "C" fn(*mut job) -> ()),
+        Some(popup_job_update_cb),
+        Some(popup_job_complete_cb),
         None,
         pd as *mut ::core::ffi::c_void,
         JOB_NOWAIT | JOB_PTY | JOB_KEEPWRITE | JOB_DEFAULTSHELL,
         jx as ::core::ffi::c_int,
         jy as ::core::ffi::c_int,
-    );
+    ));
     if (*pd).job.is_null() {
         popup_free(pd);
         return -1 as ::core::ffi::c_int;
     }
-    (*pd).ictx = input_init(
+    (*pd).ictx = input_init_bytes(
         ::core::ptr::null_mut::<window_pane>(),
-        job_get_event((*pd).job),
         &raw mut (*pd).palette,
         c,
     );

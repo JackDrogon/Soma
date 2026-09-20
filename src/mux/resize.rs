@@ -771,7 +771,7 @@ pub unsafe extern "C" fn resize_window(
     log_debug(
         b"%s: @%u resized to %ux%u; layout %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"resize_window\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         sx,
         sy,
         (*(*w).layout_root).g.sx,
@@ -907,7 +907,7 @@ unsafe extern "C" fn clients_calculate_size(
                 );
             } else {
                 if w.is_null()
-                    || control_get_window_size(r#loop, (*w).id, &raw mut cx, &raw mut cy) == 0
+                    || control_get_window_size(r#loop, (*w).id.get(), &raw mut cx, &raw mut cy) == 0
                     || cx == 0 as u_int
                     || cy == 0 as u_int
                 {
@@ -970,13 +970,15 @@ unsafe extern "C" fn clients_calculate_size(
                 {
                     if !(*r#loop).flags as ::core::ffi::c_ulonglong & CLIENT_WINDOWSIZECHANGED == 0
                     {
-                        if control_get_window_size(r#loop, (*w).id, &raw mut cx, &raw mut cy) != 0 {
+                        if control_get_window_size(r#loop, (*w).id.get(), &raw mut cx, &raw mut cy)
+                            != 0
+                        {
                             log_debug(
                                 b"%s: %s size for @%u is %ux%u\0".as_ptr()
                                     as *const ::core::ffi::c_char,
                                 b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
                                 (*r#loop).name,
-                                (*w).id,
+                                (*w).id.get(),
                                 cx,
                                 cy,
                             );
@@ -1175,7 +1177,7 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
     log_debug(
         b"%s: @%u is %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"recalculate_size\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         (*w).sx,
         (*w).sy,
     );
@@ -1219,7 +1221,7 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
         log_debug(
             b"%s: @%u no size change\0".as_ptr() as *const ::core::ffi::c_char,
             b"recalculate_size\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id,
+            (*w).id.get(),
         );
         tty_update_window_offset(w);
         return;
@@ -1227,7 +1229,7 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
     log_debug(
         b"%s: @%u new size %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"recalculate_size\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id,
+        (*w).id.get(),
         sx,
         sy,
     );

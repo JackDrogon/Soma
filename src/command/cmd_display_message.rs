@@ -1,3 +1,4 @@
+use crate::app::server_client::server_client_print;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
@@ -77,7 +78,6 @@ unsafe extern "C" {
     unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn server_client_print(_: *mut client, _: ::core::ffi::c_int, _: *mut evbuffer);
     unsafe fn status_message_set(
         _: *mut client,
         _: ::core::ffi::c_int,
@@ -718,7 +718,12 @@ pub static mut cmd_display_message_entry: cmd_entry = cmd_entry {
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG | CMD_CLIENT_CANFAIL,
     exec: Some(
-        cmd_display_message_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval,
+        cmd_display_message_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
     ),
 };
 unsafe extern "C" fn cmd_display_message_each(
@@ -737,6 +742,7 @@ unsafe extern "C" fn cmd_display_message_each(
 unsafe extern "C" fn cmd_display_message_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);

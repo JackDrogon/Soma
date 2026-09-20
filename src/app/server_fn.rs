@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -13,34 +14,23 @@ pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 pub use crate::terminal::tty::tty;
+use crate::terminal::tty::tty_stop_tty;
 pub use crate::terminal::tty_term::tty_code;
+use std::ffi::CStr;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::events::payload::event_payload;
 
+use crate::mux::window::{PaneLifecycleResult, window_pane_request_server_destroy};
+
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_free"]
-    unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[cfg(soma_internal_resource_probe)]
-    #[link_name = "soma_bufferevent_get_output"]
-    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[cfg(soma_internal_resource_probe)]
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn sig2name(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn proc_send(
-        _: *mut tmuxpeer,
-        _: msgtype,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_void,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn format_single(
         _: *mut cmdq_item,
         _: *const ::core::ffi::c_char,
@@ -90,12 +80,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn tty_raw(_: *mut tty, _: *const ::core::ffi::c_char);
-    unsafe fn tty_stop_tty(_: *mut tty);
-    unsafe fn tty_term_string(
-        _: *mut crate::terminal::tty::tty_term,
-        _: tty_code_code,
-    ) -> *const ::core::ffi::c_char;
     unsafe fn cmd_find_from_pane(
         _: *mut cmd_find_state,
         _: *mut window_pane,
@@ -103,8 +87,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut clients: clients;
     static mut marked_pane: cmd_find_state;
-    unsafe fn server_client_set_session(_: *mut client, _: *mut session);
-    unsafe fn server_client_remove_pane(_: *mut window_pane);
     unsafe fn recalculate_sizes();
     static grid_default_cell: grid_cell;
     unsafe fn screen_write_start_pane(
@@ -160,7 +142,7 @@ unsafe extern "C" {
     unsafe fn session_group_count(_: *mut session_group) -> u_int;
     unsafe fn session_renumber_windows(_: *mut session);
 }
-use crate::platform::libc_bindings::{close, free, gettimeofday, memcpy, strlen};
+use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strlen};
 pub use crate::platform::libc_bindings::{
     size_t, timeval, u_char, u_int, u_short, uint32_t, uint64_t,
 };
@@ -172,53 +154,6 @@ pub struct imsg_hdr {
     pub len: uint32_t,
     pub peerid: uint32_t,
     pub pid: uint32_t,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1342,26 +1277,7 @@ pub unsafe extern "C" fn server_lock_client(mut c: *mut client) {
         return;
     }
     tty_stop_tty(&raw mut (*c).tty);
-    tty_raw(
-        &raw mut (*c).tty,
-        tty_term_string((*c).tty.term, tty_code_code::TTYC_SMCUP),
-    );
-    tty_raw(
-        &raw mut (*c).tty,
-        tty_term_string((*c).tty.term, tty_code_code::TTYC_CLEAR),
-    );
-    tty_raw(
-        &raw mut (*c).tty,
-        tty_term_string((*c).tty.term, tty_code_code::TTYC_E3),
-    );
-    (*c).flags |= CLIENT_SUSPENDED as uint64_t;
-    proc_send(
-        (*c).peer,
-        msgtype::MSG_LOCK,
-        -1 as ::core::ffi::c_int,
-        cmd as *const ::core::ffi::c_void,
-        strlen(cmd).wrapping_add(1 as size_t),
-    );
+    (*(*c).tty.native).pending_lock = Some(CStr::from_ptr(cmd).to_bytes_with_nul().to_vec());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_kill_pane(mut wp: *mut window_pane) {
@@ -1529,6 +1445,16 @@ pub unsafe extern "C" fn server_destroy_pane(
     mut wp: *mut window_pane,
     mut notify: ::core::ffi::c_int,
 ) {
+    match window_pane_request_server_destroy(wp, notify != 0) {
+        PaneLifecycleResult::Ready => server_destroy_pane_after_close(wp, notify),
+        PaneLifecycleResult::Pending | PaneLifecycleResult::Busy => {}
+    }
+}
+
+pub(crate) unsafe fn server_destroy_pane_after_close(
+    mut wp: *mut window_pane,
+    mut notify: ::core::ffi::c_int,
+) {
     let mut w: *mut window = (*wp).window;
     let mut ctx: screen_write_ctx = screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
@@ -1559,23 +1485,6 @@ pub unsafe extern "C" fn server_destroy_pane(
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut sx: u_int = (*(*wp).base.grid).sx;
     let mut sy: u_int = (*(*wp).base.grid).sy;
-    if (*wp).fd != -1 as ::core::ffi::c_int {
-        bufferevent_free((*wp).event);
-        (*wp).event = ::core::ptr::null_mut::<bufferevent>();
-        close((*wp).fd);
-        (*wp).fd = -1 as ::core::ffi::c_int;
-    }
-    if (*wp).pipe_fd != -1 as ::core::ffi::c_int {
-        #[cfg(soma_internal_resource_probe)]
-        crate::runtime::probe::observe_pipe_before_free(
-            (*wp).id,
-            evbuffer_get_length(bufferevent_get_output((*wp).pipe_event) as *const evbuffer),
-        );
-        bufferevent_free((*wp).pipe_event);
-        (*wp).pipe_event = ::core::ptr::null_mut::<bufferevent>();
-        close((*wp).pipe_fd);
-        (*wp).pipe_fd = -1 as ::core::ffi::c_int;
-    }
     if !(*wp).flags & PANE_STATUSREADY != 0 {
         return;
     }

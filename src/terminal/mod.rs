@@ -13,6 +13,7 @@ pub mod terminfo;
 pub mod tty;
 pub mod tty_acs;
 pub mod tty_draw;
+pub(crate) mod tty_driver;
 pub mod tty_features;
 pub mod tty_keys;
 pub mod tty_term;

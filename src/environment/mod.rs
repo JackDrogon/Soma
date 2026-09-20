@@ -981,7 +981,7 @@ pub unsafe extern "C" fn environ_for_session(
         );
     }
     if !s.is_null() {
-        idx = (*s).id as ::core::ffi::c_int;
+        idx = (*s).id.get() as ::core::ffi::c_int;
     } else {
         idx = -1 as ::core::ffi::c_int;
     }

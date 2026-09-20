@@ -1,4 +1,5 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_client::{server_client_handle_key, server_client_handle_key_after};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, memset, strtol};
 pub use crate::terminal::screen::screen;
@@ -65,13 +66,6 @@ unsafe extern "C" {
         _: *mut cmd_find_state,
     ) -> *mut cmdq_item;
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    unsafe fn server_client_handle_key(_: *mut client, _: *mut key_event) -> ::core::ffi::c_int;
-    unsafe fn server_client_handle_key_after(
-        _: *mut client,
-        _: *mut key_event,
-        _: *mut cmdq_item,
-        _: *mut *mut cmdq_item,
-    ) -> ::core::ffi::c_int;
     unsafe fn input_reset(_: *mut input_ctx, _: ::core::ffi::c_int);
     unsafe fn colour_palette_clear(_: *mut colour_palette);
     unsafe fn window_pane_key(
@@ -2738,7 +2732,14 @@ pub static mut cmd_send_keys_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG | CMD_CLIENT_CANFAIL | CMD_READONLY,
-    exec: Some(cmd_send_keys_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_send_keys_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 #[unsafe(no_mangle)]
 pub static mut cmd_send_prefix_entry: cmd_entry = cmd_entry {
@@ -2762,7 +2763,14 @@ pub static mut cmd_send_prefix_entry: cmd_entry = cmd_entry {
         flags: 0 as ::core::ffi::c_int,
     },
     flags: CMD_AFTERHOOK,
-    exec: Some(cmd_send_keys_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item) -> cmd_retval),
+    exec: Some(
+        cmd_send_keys_exec
+            as unsafe extern "C" fn(
+                *mut cmd,
+                *mut cmdq_item,
+                &mut crate::app::driver::IoContext<'_>,
+            ) -> cmd_retval,
+    ),
 };
 unsafe extern "C" fn cmd_send_keys_inject_key(
     mut item: *mut cmdq_item,
@@ -2888,6 +2896,7 @@ unsafe extern "C" fn cmd_send_keys_inject_string(
 unsafe extern "C" fn cmd_send_keys_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);

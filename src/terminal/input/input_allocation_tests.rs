@@ -2,7 +2,10 @@ use std::process::Command;
 
 use crate::app::log::{log_add_level, log_open};
 
-use super::{INPUT_CTX_ALIGNMENT, free, input_calloc, input_ctx, input_free, input_init};
+use super::{
+    INPUT_CTX_ALIGNMENT, InputContextAllocation, input_calloc, input_ctx, input_dealloc,
+    input_free, input_init,
+};
 
 const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
 const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
@@ -16,7 +19,7 @@ fn input_ctx_allocation_is_aligned_and_zeroed() {
         core::slice::from_raw_parts(allocation.cast::<u8>(), core::mem::size_of::<input_ctx>())
     };
     assert!(bytes.iter().all(|byte| *byte == 0));
-    unsafe { free(allocation.cast()) };
+    unsafe { input_dealloc(allocation) };
 }
 
 #[test]
@@ -45,7 +48,7 @@ fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
         ])
         .arg(format!(
             "-DINPUT_CTX_SIZE={}",
-            core::mem::size_of::<input_ctx>()
+            core::mem::size_of::<InputContextAllocation>()
         ))
         .arg(root.join("tests/fixtures/input_posix_memalign_failure.c"))
         .arg("-o")
@@ -95,7 +98,7 @@ fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
     );
     let expected = format!(
         "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-        core::mem::size_of::<input_ctx>(),
+        core::mem::size_of::<InputContextAllocation>(),
     );
     assert!(
         fatal_log.contains(&expected),

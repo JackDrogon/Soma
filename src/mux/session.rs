@@ -1,15 +1,16 @@
-pub use crate::app::server_client::tmuxpeer;
 pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
 pub use crate::config::options::options;
 use crate::environment::{environ, environ_free};
+use crate::mux::SessionId;
+use crate::mux::model::{ModelHandle, SessionKey};
 pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
 use crate::mux::window::{
-    window_update_activity, window_update_focus, winlink_add, winlink_clear_flags,
-    winlink_find_by_index, winlink_find_by_window, winlink_find_by_window_id, winlink_next,
-    winlink_previous, winlink_remove, winlink_set_window, winlink_stack_push, winlink_stack_remove,
-    winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
+    window_reference_count, window_update_activity, window_update_focus, winlink_add,
+    winlink_clear_flags, winlink_find_by_index, winlink_find_by_window, winlink_find_by_window_id,
+    winlink_next, winlink_previous, winlink_remove, winlink_set_window, winlink_stack_push,
+    winlink_stack_remove, winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
 };
 use crate::platform::libc_bindings::strtonum;
 use crate::runtime::backend::soma_event_release as event_release;
@@ -168,7 +169,9 @@ pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct session {
-    pub id: u_int,
+    pub id: SessionId,
+    pub(crate) model: Option<ModelHandle>,
+    pub(crate) key: Option<SessionKey>,
     pub name: *mut ::core::ffi::c_char,
     pub cwd: *const ::core::ffi::c_char,
     pub creation_time: timeval,
@@ -189,6 +192,59 @@ pub struct session {
     pub references: ::core::ffi::c_int,
     pub gentry: C2Rust_Unnamed_15,
     pub entry: C2Rust_Unnamed_14,
+}
+
+fn zeroed_session() -> session {
+    session {
+        id: SessionId::new(0),
+        model: None,
+        key: None,
+        name: ::core::ptr::null_mut(),
+        cwd: ::core::ptr::null(),
+        creation_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        last_attached_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        last_activity_time: timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        lock_timer: event::ZERO,
+        curw: ::core::ptr::null_mut(),
+        lastw: winlink_stack {
+            tqh_first: ::core::ptr::null_mut(),
+            tqh_last: ::core::ptr::null_mut(),
+        },
+        windows: winlinks {
+            rbh_root: ::core::ptr::null_mut(),
+        },
+        statusat: 0,
+        statuslines: 0,
+        options: ::core::ptr::null_mut(),
+        flags: 0,
+        attached: 0,
+        tio: ::core::ptr::null_mut(),
+        environ: ::core::ptr::null_mut(),
+        references: 0,
+        gentry: C2Rust_Unnamed_15 {
+            tqe_next: ::core::ptr::null_mut(),
+            tqe_prev: ::core::ptr::null_mut(),
+        },
+        entry: C2Rust_Unnamed_14 {
+            rbe_left: ::core::ptr::null_mut(),
+            rbe_right: ::core::ptr::null_mut(),
+            rbe_parent: ::core::ptr::null_mut(),
+            rbe_color: 0,
+        },
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -534,77 +590,29 @@ pub unsafe extern "C" fn session_alive(mut s: *mut session) -> ::core::ffi::c_in
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_find(mut name: *const ::core::ffi::c_char) -> *mut session {
-    let mut s: session = session {
-        id: 0,
-        name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        cwd: ::core::ptr::null::<::core::ffi::c_char>(),
-        creation_time: timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        },
-        last_attached_time: timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        },
-        activity_time: timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        },
-        last_activity_time: timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        },
-        lock_timer: event::ZERO,
-        curw: ::core::ptr::null_mut::<winlink>(),
-        lastw: winlink_stack {
-            tqh_first: ::core::ptr::null_mut::<winlink>(),
-            tqh_last: ::core::ptr::null_mut::<*mut winlink>(),
-        },
-        windows: winlinks {
-            rbh_root: ::core::ptr::null_mut::<winlink>(),
-        },
-        statusat: 0,
-        statuslines: 0,
-        options: ::core::ptr::null_mut::<options>(),
-        flags: 0,
-        attached: 0,
-        tio: ::core::ptr::null_mut::<termios>(),
-        environ: ::core::ptr::null_mut::<environ>(),
-        references: 0,
-        gentry: C2Rust_Unnamed_15 {
-            tqe_next: ::core::ptr::null_mut::<session>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut session>(),
-        },
-        entry: C2Rust_Unnamed_14 {
-            rbe_left: ::core::ptr::null_mut::<session>(),
-            rbe_right: ::core::ptr::null_mut::<session>(),
-            rbe_parent: ::core::ptr::null_mut::<session>(),
-            rbe_color: 0,
-        },
-    };
+    let mut s = zeroed_session();
     s.name = name as *mut ::core::ffi::c_char;
     return sessions_RB_FIND(&raw mut sessions, &raw mut s);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_find_by_id_str(mut s: *const ::core::ffi::c_char) -> *mut session {
     let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: u_int = 0;
+    let mut id = SessionId::new(0);
     if *s as ::core::ffi::c_int != '$' as ::core::ffi::c_int {
         return ::core::ptr::null_mut::<session>();
     }
-    id = strtonum(
+    id = SessionId::new(strtonum(
         s.offset(1 as ::core::ffi::c_int as isize),
         0 as ::core::ffi::c_longlong,
         UINT_MAX as ::core::ffi::c_longlong,
         &raw mut errstr,
-    ) as u_int;
+    ) as u_int);
     if !errstr.is_null() {
         return ::core::ptr::null_mut::<session>();
     }
     return session_find_by_id(id);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_find_by_id(mut id: u_int) -> *mut session {
+pub unsafe fn session_find_by_id(id: SessionId) -> *mut session {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
     while !s.is_null() {
@@ -615,8 +623,8 @@ pub unsafe extern "C" fn session_find_by_id(mut id: u_int) -> *mut session {
     }
     return ::core::ptr::null_mut::<session>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_create(
+pub unsafe fn session_create(
+    model: ModelHandle,
     mut prefix: *const ::core::ffi::c_char,
     mut name: *const ::core::ffi::c_char,
     mut cwd: *const ::core::ffi::c_char,
@@ -624,8 +632,9 @@ pub unsafe extern "C" fn session_create(
     mut oo: *mut options,
     mut tio: *mut termios,
 ) -> *mut session {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    s = xcalloc(1 as size_t, ::core::mem::size_of::<session>()) as *mut session;
+    let mut owner = Box::new(zeroed_session());
+    owner.model = Some(model);
+    let s = owner.as_mut() as *mut session;
     (*s).references = 1 as ::core::ffi::c_int;
     (*s).flags = 0 as ::core::ffi::c_int;
     (*s).cwd = xstrdup(cwd);
@@ -648,25 +657,25 @@ pub unsafe extern "C" fn session_create(
         (*s).name = xstrdup(name);
         let c2rust_fresh0 = next_session_id;
         next_session_id = next_session_id.wrapping_add(1);
-        (*s).id = c2rust_fresh0;
+        (*s).id = SessionId::new(c2rust_fresh0);
     } else {
         loop {
             let c2rust_fresh1 = next_session_id;
             next_session_id = next_session_id.wrapping_add(1);
-            (*s).id = c2rust_fresh1;
+            (*s).id = SessionId::new(c2rust_fresh1);
             free((*s).name as *mut ::core::ffi::c_void);
             if !prefix.is_null() {
                 xasprintf(
                     &raw mut (*s).name,
                     b"%s-%u\0".as_ptr() as *const ::core::ffi::c_char,
                     prefix,
-                    (*s).id,
+                    (*s).id.get(),
                 );
             } else {
                 xasprintf(
                     &raw mut (*s).name,
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*s).id,
+                    (*s).id.get(),
                 );
             }
             if sessions_RB_FIND(&raw mut sessions, s).is_null() {
@@ -674,11 +683,23 @@ pub unsafe extern "C" fn session_create(
             }
         }
     }
+    let key = model.with_registry(|registry| {
+        let key = registry
+            .try_insert_session(owner)
+            .unwrap_or_else(|_| fatalx(b"session registry full\0".as_ptr().cast()));
+        registry
+            .session_mut(key)
+            .expect("newly registered session disappeared")
+            .key = Some(key);
+        key
+    });
+    debug_assert_eq!((*s).key, Some(key));
+
     sessions_RB_INSERT(&raw mut sessions, s);
     log_debug(
         b"new session %s $%u\0".as_ptr() as *const ::core::ffi::c_char,
         (*s).name,
-        (*s).id,
+        (*s).id.get(),
     );
     if gettimeofday(&raw mut (*s).creation_time, NULL) != 0 as ::core::ffi::c_int {
         fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
@@ -742,10 +763,16 @@ unsafe extern "C" fn session_free(
         (*s).references,
     );
     if (*s).references == 0 as ::core::ffi::c_int {
+        let model = (*s).model.expect("registered session has no model handle");
+        let key = (*s).key.expect("registered session has no model key");
         environ_free((*s).environ);
         options_free((*s).options);
         free((*s).name as *mut ::core::ffi::c_void);
-        free(s as *mut ::core::ffi::c_void);
+        let owner = model
+            .with_registry(|registry| registry.remove_session(key))
+            .expect("session registry entry disappeared before final free");
+        assert_eq!(owner.as_ref() as *const session, s as *const session);
+        drop(owner);
     }
 }
 #[unsafe(no_mangle)]
@@ -827,7 +854,7 @@ pub unsafe extern "C" fn session_update_activity(mut s: *mut session, mut from: 
     }
     log_debug(
         b"session $%u %s activity %lld.%06d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*s).id,
+        (*s).id.get(),
         (*s).name,
         (*s).activity_time.tv_sec as ::core::ffi::c_longlong,
         (*s).activity_time.tv_usec as ::core::ffi::c_int,
@@ -997,9 +1024,9 @@ pub unsafe extern "C" fn session_is_linked(
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     sg = session_group_contains(s);
     if !sg.is_null() {
-        return ((*w).references != session_group_count(sg)) as ::core::ffi::c_int;
+        return (window_reference_count(w) != session_group_count(sg)) as ::core::ffi::c_int;
     }
-    return ((*w).references != 1 as u_int) as ::core::ffi::c_int;
+    return (window_reference_count(w) != 1 as u_int) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn session_next_alert(mut wl: *mut winlink) -> *mut winlink {
     while !wl.is_null() {
@@ -1544,7 +1571,7 @@ pub unsafe extern "C" fn session_update_history(mut s: *mut session) {
                 log_debug(
                     b"%s: %%%u %u -> %u\0".as_ptr() as *const ::core::ffi::c_char,
                     b"session_update_history\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id,
+                    (*wp).id.get(),
                     osize,
                     (*gd).hsize,
                 );

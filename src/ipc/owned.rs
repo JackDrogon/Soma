@@ -1,0 +1,219 @@
+use std::os::fd::{AsRawFd, OwnedFd};
+
+use tokio::net::UnixStream;
+
+use crate::platform::libc_bindings::{getpeereid, gid_t, uid_t};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PeerCredentials {
+    Known { uid: uid_t, gid: gid_t },
+    Unavailable,
+}
+
+impl PeerCredentials {
+    fn read(stream: &UnixStream) -> Self {
+        let mut uid = 0;
+        let mut gid = 0;
+        // SAFETY: getpeereid only borrows the live stream descriptor and writes
+        // the two supplied scalar outputs. Failure preserves the old tmux
+        // behavior by recording unavailable credentials rather than rejecting.
+        if unsafe { getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0 {
+            Self::Known { uid, gid }
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AcceptedConnection {
+    stream: UnixStream,
+    credentials: PeerCredentials,
+}
+
+impl AcceptedConnection {
+    pub(crate) fn new(stream: UnixStream) -> Self {
+        let credentials = PeerCredentials::read(&stream);
+        Self {
+            stream,
+            credentials,
+        }
+    }
+
+    pub(crate) const fn credentials(&self) -> PeerCredentials {
+        self.credentials
+    }
+
+    pub(crate) fn into_parts(self) -> (UnixStream, PeerCredentials) {
+        (self.stream, self.credentials)
+    }
+
+    pub(crate) const fn from_parts(stream: UnixStream, credentials: PeerCredentials) -> Self {
+        Self {
+            stream,
+            credentials,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PeerMessageHeader {
+    pub(crate) message_type: u32,
+    pub(crate) encoded_len: u32,
+    pub(crate) peer_id: u32,
+    pub(crate) process_id: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct PeerMessage {
+    header: PeerMessageHeader,
+    payload: Vec<u8>,
+    descriptor: Option<OwnedFd>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PeerMessageAllocationErrorKind {
+    StorageUnavailable,
+}
+
+#[derive(Debug)]
+pub(crate) struct PeerMessageAllocationError {
+    kind: PeerMessageAllocationErrorKind,
+    descriptor: Option<OwnedFd>,
+}
+
+impl PeerMessageAllocationError {
+    pub(crate) const fn kind(&self) -> PeerMessageAllocationErrorKind {
+        self.kind
+    }
+
+    pub(crate) fn into_descriptor(self) -> Option<OwnedFd> {
+        self.descriptor
+    }
+}
+
+impl PeerMessage {
+    pub(crate) const fn from_parts(
+        header: PeerMessageHeader,
+        payload: Vec<u8>,
+        descriptor: Option<OwnedFd>,
+    ) -> Self {
+        Self {
+            header,
+            payload,
+            descriptor,
+        }
+    }
+
+    pub(crate) fn try_copy(
+        header: PeerMessageHeader,
+        payload: &[u8],
+        descriptor: Option<OwnedFd>,
+    ) -> Result<Self, PeerMessageAllocationError> {
+        Self::try_copy_with(header, payload, descriptor, |bytes, length| {
+            bytes.try_reserve_exact(length).map_err(|_| ())
+        })
+    }
+
+    fn try_copy_with(
+        header: PeerMessageHeader,
+        payload: &[u8],
+        descriptor: Option<OwnedFd>,
+        reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), ()>,
+    ) -> Result<Self, PeerMessageAllocationError> {
+        let mut bytes = Vec::new();
+        if reserve(&mut bytes, payload.len()).is_err() {
+            return Err(PeerMessageAllocationError {
+                kind: PeerMessageAllocationErrorKind::StorageUnavailable,
+                descriptor,
+            });
+        }
+        bytes.extend_from_slice(payload);
+        Ok(Self {
+            header,
+            payload: bytes,
+            descriptor,
+        })
+    }
+
+    pub(crate) const fn header(&self) -> PeerMessageHeader {
+        self.header
+    }
+
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub(crate) fn descriptor(&self) -> Option<&OwnedFd> {
+        self.descriptor.as_ref()
+    }
+
+    pub(crate) fn into_parts(self) -> (PeerMessageHeader, Vec<u8>, Option<OwnedFd>) {
+        (self.header, self.payload, self.descriptor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream as StdUnixStream;
+
+    use super::*;
+    use crate::runtime::build_current_thread;
+
+    fn header() -> PeerMessageHeader {
+        PeerMessageHeader {
+            message_type: 17,
+            encoded_len: 20,
+            peer_id: 23,
+            process_id: 29,
+        }
+    }
+
+    #[test]
+    fn resource_ownership_accepted_connection_keeps_getpeereid_credentials() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        stream
+            .set_nonblocking(true)
+            .expect("failed to make socket nonblocking");
+        let connection = AcceptedConnection::new(
+            UnixStream::from_std(stream).expect("failed to create Tokio stream"),
+        );
+
+        assert!(matches!(
+            connection.credentials(),
+            PeerCredentials::Known { .. }
+        ));
+    }
+
+    #[test]
+    fn resource_ownership_peer_message_groups_header_payload_and_owned_fd() {
+        let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        let descriptor = Some(OwnedFd::from(descriptor));
+        let message = PeerMessage::try_copy(header(), b"data", descriptor)
+            .expect("owned message allocation failed");
+
+        assert_eq!(message.header(), header());
+        assert_eq!(message.payload(), b"data");
+        let (actual_header, payload, descriptor) = message.into_parts();
+        assert_eq!(actual_header, header());
+        assert_eq!(payload, b"data");
+        assert!(descriptor.is_some());
+    }
+
+    #[test]
+    fn resource_ownership_message_allocation_failure_returns_owned_fd() {
+        let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        let descriptor = Some(OwnedFd::from(descriptor));
+        let error = PeerMessage::try_copy_with(header(), b"data", descriptor, |_, _| Err(()))
+            .err()
+            .expect("injected allocation failure was ignored");
+
+        assert_eq!(
+            error.kind(),
+            PeerMessageAllocationErrorKind::StorageUnavailable
+        );
+        assert!(error.into_descriptor().is_some());
+    }
+}

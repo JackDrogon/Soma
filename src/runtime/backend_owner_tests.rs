@@ -1,22 +1,19 @@
-use std::ffi::CStr;
-use std::io::{self, Read, Write};
-use std::mem::size_of;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use core::ffi::{c_int, c_short, c_void};
+use core::ffi::{c_int, c_short};
 
 use crate::events::monitor::{
     monitor_add, monitor_create_session, monitor_destroy, monitor_remove, monitor_type,
 };
-use crate::platform::compat::freezero::freezero;
-use crate::platform::libc_bindings::{__errno_location, EBADF, fcntl, free};
-use crate::platform::xmalloc::{xcalloc, xstrdup};
-use crate::process::job::{C2Rust_Unnamed_37, job as TmuxJob, job_transfer, joblist, pid_t};
-use crate::process::proc::{msgtype, proc_add_peer, proc_remove_peer, proc_send, proc_start};
-use crate::terminal::input::{input_ctx, input_free, input_init, input_pending, input_reset};
+use crate::platform::libc_bindings::fcntl;
+use crate::runtime::deadline::Deadlines;
+use crate::terminal::input::{
+    InputDeadlineContexts, input_ctx, input_free, input_init, input_pending, input_reap_deadlines,
+    input_reset, input_sync_deadlines,
+};
 
 use super::*;
 
@@ -25,40 +22,6 @@ const CHILD_TEST: &str = "runtime::backend::owner_tests::wp9_real_backend_owner_
 const CYCLES: usize = 32;
 const F_GETFD: c_int = 1;
 const EV_TIMEOUT: c_short = 0x01;
-const FREE_DATA_MARKER: u64 = 0x5750_3262_4a4f_4221;
-const FIXTURE_TTY: &[u8] = b"/dev/pts/wp9\0";
-
-static FREE_CALLBACK_CALLS: AtomicUsize = AtomicUsize::new(0);
-static FREE_DATA_WAS_VALID: AtomicBool = AtomicBool::new(false);
-static OLD_CALLBACK_CALLS: AtomicUsize = AtomicUsize::new(0);
-static NEW_CALLBACK_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-#[repr(C)]
-struct FreeCallbackData {
-    marker: u64,
-}
-
-unsafe extern "C" fn free_fixture_data(data: *mut c_void) {
-    let data = data.cast::<FreeCallbackData>();
-    FREE_DATA_WAS_VALID.store(
-        unsafe { (*data).marker == FREE_DATA_MARKER },
-        Ordering::SeqCst,
-    );
-    FREE_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
-    unsafe { freezero(data.cast(), size_of::<FreeCallbackData>()) };
-}
-
-unsafe extern "C" fn count_old_data_callback(_: *mut bufferevent, _: *mut c_void) {
-    OLD_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
-}
-
-unsafe extern "C" fn count_old_event_callback(_: *mut bufferevent, _: c_short, _: *mut c_void) {
-    OLD_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
-}
-
-unsafe extern "C" fn count_new_data_callback(_: *mut bufferevent, _: *mut c_void) {
-    NEW_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct BackendCounts {
@@ -174,20 +137,16 @@ unsafe fn real_owner_lifecycles_reclaim_backend_state() -> io::Result<()> {
         "fresh child inherited an active Tokio backend"
     );
     crate::runtime::bootstrap::block_signals()?;
-    start()?;
+    start_legacy_for_test()?;
     crate::runtime::bootstrap::restore_signals()?;
 
     let baseline = backend_counts();
     assert_eq!(baseline, BackendCounts::default());
     let fd_baseline = open_fd_count();
 
-    unsafe { proc_peer_owner_cycles(baseline, fd_baseline) };
     unsafe { input_owner_cycles(baseline, fd_baseline) };
     unsafe { monitor_owner_cycles(baseline, fd_baseline) };
     unsafe { direct_backend_owner_cycles(baseline, fd_baseline) };
-    unsafe {
-        job_transfer_replaces_watcher_without_transferring_fd_ownership(baseline, fd_baseline)
-    }?;
 
     assert_eq!(
         backend_counts(),
@@ -211,290 +170,11 @@ unsafe fn real_owner_lifecycles_reclaim_backend_state() -> io::Result<()> {
     Ok(())
 }
 
-unsafe fn job_transfer_replaces_watcher_without_transferring_fd_ownership(
-    baseline: BackendCounts,
-    fd_baseline: usize,
-) -> io::Result<()> {
-    FREE_CALLBACK_CALLS.store(0, Ordering::SeqCst);
-    FREE_DATA_WAS_VALID.store(false, Ordering::SeqCst);
-    OLD_CALLBACK_CALLS.store(0, Ordering::SeqCst);
-    NEW_CALLBACK_CALLS.store(0, Ordering::SeqCst);
-
-    let (reader, mut writer) = UnixStream::pair()?;
-    reader.set_nonblocking(true)?;
-    writer.set_nonblocking(true)?;
-    assert_eq!(open_fd_count(), fd_baseline + 2);
-
-    let job = unsafe { xcalloc(1, size_of::<TmuxJob>()).cast::<TmuxJob>() };
-    let follower = unsafe { xcalloc(1, size_of::<TmuxJob>()).cast::<TmuxJob>() };
-    let free_data = unsafe { xcalloc(1, size_of::<FreeCallbackData>()).cast::<FreeCallbackData>() };
-    unsafe { (*free_data).marker = FREE_DATA_MARKER };
-
-    unsafe {
-        (*job).state = C2Rust_Unnamed_37::JOB_RUNNING;
-        (*job).cmd = xstrdup(c"job-transfer-fixture".as_ptr());
-        (*job).pid = -1;
-        std::ptr::copy_nonoverlapping(
-            FIXTURE_TTY.as_ptr().cast(),
-            (*job).tty.as_mut_ptr(),
-            FIXTURE_TTY.len(),
-        );
-        (*job).fd = reader.into_raw_fd();
-        (*job).freecb = Some(free_fixture_data);
-        (*job).data = free_data.cast();
-    }
-    let fixture_fd = unsafe { (*job).fd };
-
-    let old_buffered_io = unsafe {
-        soma_bufferevent_new(
-            fixture_fd,
-            Some(count_old_data_callback),
-            Some(count_old_data_callback),
-            Some(count_old_event_callback),
-            std::ptr::null_mut(),
-        )
-    };
-    assert!(!old_buffered_io.is_null());
-    assert_eq!(
-        unsafe { soma_bufferevent_enable(old_buffered_io, EV_READ | EV_WRITE) },
-        0,
-    );
-    let old_token = unsafe { (*old_buffered_io).token };
-    unsafe { (*job).event = old_buffered_io };
-
-    let mut jobs = joblist { lh_first: job };
-    unsafe {
-        (*job).entry.le_next = follower;
-        (*job).entry.le_prev = &raw mut jobs.lh_first;
-        (*follower).entry.le_prev = &raw mut (*job).entry.le_next;
-    }
-    writer.write_all(b"primed")?;
-
-    let mut transferred_pid: pid_t = 0;
-    let mut transferred_tty = [0; 32];
-    let transferred_fd = unsafe {
-        job_transfer(
-            job,
-            &raw mut transferred_pid,
-            transferred_tty.as_mut_ptr(),
-            transferred_tty.len(),
-        )
-    };
-
-    assert_eq!(jobs.lh_first, follower);
-    assert_eq!(unsafe { (*follower).entry.le_prev }, &raw mut jobs.lh_first);
-    assert_eq!(transferred_pid, -1);
-    assert_eq!(
-        unsafe { CStr::from_ptr(transferred_tty.as_ptr()) }.to_bytes(),
-        &FIXTURE_TTY[..FIXTURE_TTY.len() - 1],
-    );
-    assert_eq!(transferred_fd, fixture_fd);
-    assert_eq!(FREE_CALLBACK_CALLS.load(Ordering::SeqCst), 1);
-    assert!(FREE_DATA_WAS_VALID.load(Ordering::SeqCst));
-    assert!(
-        active()
-            .expect("Tokio backend disappeared after job transfer")
-            .buffered_io(old_token)
-            .is_none(),
-        "job transfer retained the old buffered-I/O watcher",
-    );
-    assert_eq!(backend_counts(), baseline);
-
-    let _ = active()
-        .expect("Tokio backend disappeared after job transfer")
-        .host
-        .event_loop(WaitMode::NonBlock)?;
-    assert_eq!(OLD_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-
-    let mut transferred = unsafe { UnixStream::from_raw_fd(transferred_fd) };
-    let mut primed = [0; 6];
-    transferred.read_exact(&mut primed)?;
-    assert_eq!(&primed, b"primed");
-    writer.write_all(b"direct")?;
-    let mut direct = [0; 6];
-    transferred.read_exact(&mut direct)?;
-    assert_eq!(&direct, b"direct");
-
-    let replacement = unsafe {
-        soma_bufferevent_new(
-            transferred.as_raw_fd(),
-            Some(count_new_data_callback),
-            None,
-            None,
-            std::ptr::null_mut(),
-        )
-    };
-    assert!(!replacement.is_null());
-    assert_eq!(unsafe { soma_bufferevent_enable(replacement, EV_READ) }, 0);
-    writer.write_all(b"new-owner")?;
-    assert_eq!(
-        active()
-            .expect("Tokio backend disappeared before replacement dispatch")
-            .host
-            .event_loop(WaitMode::NonBlock)?,
-        LoopOutcome::Dispatched,
-    );
-    assert_eq!(NEW_CALLBACK_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(OLD_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-    unsafe { soma_bufferevent_free(replacement) };
-    assert_eq!(backend_counts(), baseline);
-
-    writer.write_all(b"after")?;
-    let mut after = [0; 5];
-    transferred.read_exact(&mut after)?;
-    assert_eq!(&after, b"after");
-    assert_fd_open(
-        transferred.as_raw_fd(),
-        "replacement watcher release closed the transferred FD",
-    );
-    assert_eq!(FREE_CALLBACK_CALLS.load(Ordering::SeqCst), 1);
-    assert_eq!(OLD_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-
-    unsafe { freezero(follower.cast(), size_of::<TmuxJob>()) };
-    drop(transferred);
-    drop(writer);
-    assert_eq!(open_fd_count(), fd_baseline);
-    Ok(())
-}
-
-unsafe fn proc_peer_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
-    unsafe {
-        crate::app::tmux::socket_path = c"/tmp/work/sockets/wp9-owner.sock".as_ptr();
-    }
-
-    for cycle in 0..CYCLES {
-        assert_eq!(
-            backend_counts(),
-            baseline,
-            "cycle {cycle}: dirty proc baseline"
-        );
-        let process = unsafe { proc_start(c"wp9-owner".as_ptr()) };
-        assert!(
-            !process.is_null(),
-            "cycle {cycle}: proc_start returned NULL"
-        );
-        assert_eq!(
-            backend_counts(),
-            baseline,
-            "cycle {cycle}: proc_start created backend state"
-        );
-
-        let (peer_end, writer) =
-            UnixStream::pair().expect("failed to create owned peer socketpair");
-        peer_end
-            .set_nonblocking(true)
-            .expect("failed to make peer end nonblocking");
-        writer
-            .set_nonblocking(true)
-            .expect("failed to make writer nonblocking");
-        assert_eq!(open_fd_count(), fd_baseline + 2);
-
-        let writer_fd = writer.as_raw_fd();
-        let peer_fd = peer_end.into_raw_fd();
-        let peer = unsafe { proc_add_peer(process, peer_fd, None, std::ptr::null_mut()) };
-        assert!(
-            !peer.is_null(),
-            "cycle {cycle}: proc_add_peer returned NULL"
-        );
-        let old_event = unsafe { (*peer).event };
-        assert_eq!(
-            backend_counts(),
-            baseline.with_delta(BackendCounts {
-                events: 1,
-                registrations: 1,
-                ..BackendCounts::default()
-            }),
-            "cycle {cycle}: proc peer did not own one event and one FD registration",
-        );
-        assert_eq!(unsafe { soma_event_initialized(&raw const old_event) }, 1);
-        assert_fd_open(peer_fd, "proc peer FD was closed before owner destruction");
-
-        let fd_sources_before_send = active()
-            .expect("Tokio backend disappeared")
-            .host
-            .fd_source_creations_for_test();
-        assert_eq!(
-            unsafe { proc_send(peer, msgtype::MSG_COMMAND, -1, std::ptr::null(), 0) },
-            0,
-        );
-        let fd_sources_after_first_send = active()
-            .expect("Tokio backend disappeared")
-            .host
-            .fd_source_creations_for_test();
-        assert_eq!(fd_sources_after_first_send, fd_sources_before_send + 1);
-        for _ in 0..2 {
-            assert_eq!(
-                unsafe { proc_send(peer, msgtype::MSG_COMMAND, -1, std::ptr::null(), 0) },
-                0,
-            );
-        }
-        assert_eq!(
-            active()
-                .expect("Tokio backend disappeared")
-                .host
-                .fd_source_creations_for_test(),
-            fd_sources_after_first_send,
-            "queue-nonempty sends recreated the same peer FD source",
-        );
-
-        unsafe { soma_event_del(&raw mut (*peer).event) };
-        active()
-            .expect("Tokio backend disappeared")
-            .host
-            .fail_next_capacity_for_test();
-        assert_eq!(
-            unsafe { soma_event_add(&raw mut (*peer).event, std::ptr::null()) },
-            -1
-        );
-        assert_eq!(
-            unsafe { *__errno_location() },
-            crate::platform::libc_bindings::ENOMEM
-        );
-        assert_eq!(
-            unsafe { soma_event_pending(&raw const (*peer).event, EV_WRITE, std::ptr::null_mut()) },
-            0
-        );
-        assert_eq!(
-            unsafe { proc_send(peer, msgtype::MSG_COMMAND, -1, std::ptr::null(), 0) },
-            0
-        );
-        assert_eq!(
-            unsafe { soma_event_pending(&raw const (*peer).event, EV_WRITE, std::ptr::null_mut()) },
-            c_int::from(EV_WRITE),
-            "nonempty queue did not restore write interest after a failed arm",
-        );
-
-        unsafe { proc_remove_peer(peer) };
-        assert_eq!(
-            backend_counts(),
-            baseline,
-            "cycle {cycle}: proc peer backend state leaked"
-        );
-        assert_eq!(unsafe { soma_event_initialized(&raw const old_event) }, 0);
-        unsafe { *__errno_location() = 0 };
-        assert_eq!(unsafe { fcntl(peer_fd, F_GETFD) }, -1);
-        assert_eq!(unsafe { *__errno_location() }, EBADF);
-        assert_fd_open(
-            writer_fd,
-            "proc peer destruction closed the unowned socket end",
-        );
-        assert_eq!(open_fd_count(), fd_baseline + 1);
-
-        drop(writer);
-        assert_eq!(open_fd_count(), fd_baseline);
-        unsafe { free((*process).name.cast_mut().cast()) };
-        unsafe { free(process.cast::<c_void>()) };
-        assert_eq!(
-            backend_counts(),
-            baseline,
-            "cycle {cycle}: proc fixture cleanup changed backend state"
-        );
-    }
-}
-
 unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
     assert_eq!(core::mem::offset_of!(input_ctx, cell), 0x58);
     assert_eq!(core::mem::offset_of!(input_ctx, last), 0x310);
+    let mut contexts = InputDeadlineContexts::default();
+    let mut deadlines = Deadlines::default();
 
     for cycle in 0..CYCLES {
         let input = unsafe {
@@ -511,16 +191,14 @@ unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
             0,
             "cycle {cycle}: input_ctx is not 64-byte aligned"
         );
-        let request_event = unsafe { (*input).request_timer };
-        let ground_event = unsafe { (*input).ground_timer };
         let pending = unsafe { input_pending(input) };
+        unsafe { input_sync_deadlines(input, &mut contexts, &mut deadlines) };
         assert!(!pending.is_null());
         let buffer_token = unsafe { (*pending).token };
 
         let live = baseline.with_delta(BackendCounts {
             objects: 1,
             buffers: 1,
-            events: 2,
             ..BackendCounts::default()
         });
         assert_eq!(
@@ -529,14 +207,7 @@ unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
             "cycle {cycle}: input owner counts differ"
         );
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(
-            unsafe { soma_event_initialized(&raw const request_event) },
-            1
-        );
-        assert_eq!(
-            unsafe { soma_event_initialized(&raw const ground_event) },
-            1
-        );
+        assert_eq!(contexts.len(), 1);
         assert!(
             active()
                 .and_then(|backend| backend.buffer(buffer_token))
@@ -557,20 +228,15 @@ unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
         );
 
         unsafe { input_free(input) };
+        unsafe { input_reap_deadlines(&mut contexts, &mut deadlines) };
         assert_eq!(
             backend_counts(),
             baseline,
             "cycle {cycle}: input backend state leaked"
         );
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(
-            unsafe { soma_event_initialized(&raw const request_event) },
-            0
-        );
-        assert_eq!(
-            unsafe { soma_event_initialized(&raw const ground_event) },
-            0
-        );
+        assert_eq!(contexts.len(), 0);
+        assert!(deadlines.is_empty());
         assert!(
             active()
                 .and_then(|backend| backend.buffer(buffer_token))
