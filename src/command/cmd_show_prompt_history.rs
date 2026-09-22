@@ -1,25 +1,17 @@
 pub use crate::command::arguments::args;
+use crate::command::arguments::args_get;
 pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_print_data, cmdq_print_fmt};
 pub use crate::ui::prompt::prompt_type;
+use crate::ui::prompt::{prompt_type_0, prompt_type_string};
+use crate::ui::prompt_history::{prompt_history_clear, prompt_history_get, prompt_history_size};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
-unsafe extern "C" {
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
-    unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    #[link_name = "prompt_type"]
-    unsafe fn prompt_type_0(_: *const ::core::ffi::c_char) -> prompt_type;
-    unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
-    unsafe fn prompt_history_size(_: prompt_type) -> u_int;
-    unsafe fn prompt_history_get(_: prompt_type, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn prompt_history_clear(_: prompt_type);
-}
 pub use crate::platform::libc_bindings::{u_char, u_int};
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
@@ -106,11 +98,10 @@ unsafe extern "C" fn cmd_show_prompt_history_exec(
         } else {
             r#type = prompt_type_0(typestr);
             if r#type.0 == prompt_type::PROMPT_TYPE_INVALID.0 {
-                cmdq_error(
-                    item,
-                    b"invalid type: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    typestr,
-                );
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"invalid type: ");
+                    message.c_str(typestr);
+                });
                 return cmd_retval::CMD_RETURN_ERROR;
             }
             prompt_history_clear(r#type);
@@ -121,60 +112,54 @@ unsafe extern "C" fn cmd_show_prompt_history_exec(
         t = 0 as u_int;
         while t < PROMPT_NTYPES as u_int {
             typestr = prompt_type_string(prompt_type(t));
-            cmdq_print(
-                item,
-                b"History for %s:\n\0".as_ptr() as *const ::core::ffi::c_char,
-                typestr,
-            );
+            print_history_heading(item, typestr);
             h = 0 as u_int;
             while h < prompt_history_size(prompt_type(t)) {
                 v = prompt_history_get(prompt_type(t), h);
-                cmdq_print(
-                    item,
-                    b"%d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    h.wrapping_add(1 as u_int),
-                    v,
-                );
+                print_history_entry(item, h.wrapping_add(1 as u_int), v);
                 h = h.wrapping_add(1);
             }
-            cmdq_print(
-                item,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            cmdq_print_data(item, b"");
             t = t.wrapping_add(1);
         }
     } else {
         r#type = prompt_type_0(typestr);
         if r#type.0 == prompt_type::PROMPT_TYPE_INVALID.0 {
-            cmdq_error(
-                item,
-                b"invalid type: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                typestr,
-            );
+            cmdq_error_fmt(item, |message| {
+                message.bytes(b"invalid type: ");
+                message.c_str(typestr);
+            });
             return cmd_retval::CMD_RETURN_ERROR;
         }
-        cmdq_print(
-            item,
-            b"History for %s:\n\0".as_ptr() as *const ::core::ffi::c_char,
-            prompt_type_string(r#type),
-        );
+        print_history_heading(item, prompt_type_string(r#type));
         h = 0 as u_int;
         while h < prompt_history_size(r#type) {
             v = prompt_history_get(r#type, h);
-            cmdq_print(
-                item,
-                b"%d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                h.wrapping_add(1 as u_int),
-                v,
-            );
+            print_history_entry(item, h.wrapping_add(1 as u_int), v);
             h = h.wrapping_add(1);
         }
-        cmdq_print(
-            item,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        cmdq_print_data(item, b"");
     }
     return cmd_retval::CMD_RETURN_NORMAL;
+}
+
+unsafe fn print_history_heading(item: *mut cmdq_item, typestr: *const ::core::ffi::c_char) {
+    cmdq_print_fmt(item, |message| {
+        message.bytes(b"History for ");
+        message.c_str(typestr);
+        message.bytes(b":\n");
+    });
+}
+
+unsafe fn print_history_entry(
+    item: *mut cmdq_item,
+    position: u_int,
+    value: *const ::core::ffi::c_char,
+) {
+    cmdq_print_fmt(item, |message| {
+        // The history position was printed with `%d`, so it keeps its signed
+        // reading of the unsigned counter.
+        write!(message, "{}: ", position as ::core::ffi::c_int);
+        message.c_str(value);
+    });
 }

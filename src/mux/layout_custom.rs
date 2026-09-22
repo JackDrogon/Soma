@@ -1,25 +1,19 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::platform::libc_bindings::{__ctype_b_loc, free, memcpy, memmove, qsort, sscanf, strcmp};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
+use std::collections::TryReserveError;
+use std::ffi::CStr;
 
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
+use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::libc_bindings::{__ctype_b_loc, free, memmove, qsort, sscanf, strcmp};
+
 pub use crate::format::json::json_node;
-pub use crate::mux::session::session;
 pub use crate::mux::window::layout_cell;
+pub use crate::mux::window::layout_cells;
 pub use crate::mux::window::layout_type;
-pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{window, window_pane};
 
 unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
+    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
+    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -30,11 +24,6 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
         ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
     unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
     unsafe fn recalculate_sizes();
@@ -123,556 +112,8 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    CTypeMask as C2Rust_Unnamed, int64_t, size_t, timeval, u_char, u_int, u_short,
+    CTypeMask as C2Rust_Unnamed, int64_t, size_t, u_char, u_int, u_short,
 };
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_12,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_12 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_13,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_13 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_14,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_33,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_33 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_34(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_34 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_string {
-    pub dat: *mut ::core::ffi::c_char,
-    pub size: size_t,
-    pub capacity: size_t,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_parse_ctx {
@@ -745,50 +186,14 @@ unsafe extern "C" fn layout_parse_last_cmp(
     }
     return retval;
 }
-unsafe extern "C" fn layout_string_init(mut ls: *mut layout_string) {
-    (*ls).capacity = 1024 as size_t;
-    (*ls).dat = xmalloc((*ls).capacity) as *mut ::core::ffi::c_char;
-    *(*ls).dat.offset(0isize) = '\0' as ::core::ffi::c_char;
-    (*ls).size = 0 as size_t;
-}
-unsafe extern "C" fn layout_string_free(mut ls: *mut layout_string) {
-    free((*ls).dat as *mut ::core::ffi::c_void);
-    (*ls).dat = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    (*ls).size = 0 as size_t;
-    (*ls).capacity = 0 as size_t;
-}
-unsafe extern "C" fn layout_string_write(
-    mut ls: *mut layout_string,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut ap: ::core::ffi::VaList;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut slen: ::core::ffi::c_int = 0;
-    ap = c2rust_args.clone();
-    slen = xvasprintf(&raw mut s, fmt, ap.clone());
-    while (*ls)
-        .size
-        .wrapping_add(slen as size_t)
-        .wrapping_add(1 as size_t)
-        > (*ls).capacity
-    {
-        (*ls).dat = xreallocarray(
-            (*ls).dat as *mut ::core::ffi::c_void,
-            2 as size_t,
-            (*ls).capacity,
-        ) as *mut ::core::ffi::c_char;
-        (*ls).capacity = (*ls).capacity.wrapping_mul(2 as size_t);
-    }
-    memcpy(
-        (*ls).dat.offset((*ls).size as isize) as *mut ::core::ffi::c_void,
-        s as *const ::core::ffi::c_void,
-        slen as size_t,
-    );
-    (*ls).size = (*ls).size.wrapping_add(slen as size_t);
-    *(*ls).dat.offset((*ls).size as isize) = '\0' as ::core::ffi::c_char;
-    free(s as *mut ::core::ffi::c_void);
-}
+/// A cell that has no serialized form, so the whole dump is abandoned.
+///
+/// This is the old `-1` return of the append functions; `layout_dump` turns it
+/// back into the `NULL` its callers already expect.
+struct UnserializableCell;
+
+type AppendResult = Result<(), UnserializableCell>;
+
 unsafe extern "C" fn layout_parse_init_ctx(
     mut pctx: *mut layout_parse_ctx,
     mut cause: *mut *mut ::core::ffi::c_char,
@@ -867,193 +272,175 @@ unsafe extern "C" fn layout_find_bottomright(mut lc: *mut layout_cell) -> *mut l
     lc = *(*((*lc).cells.tqh_last as *mut layout_cells)).tqh_last as *mut layout_cell;
     return layout_find_bottomright(lc);
 }
-unsafe extern "C" fn layout_checksum(mut layout: *const ::core::ffi::c_char) -> u_short {
-    let mut csum: u_short = 0;
-    csum = 0 as u_short;
-    while *layout as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        csum = ((csum as ::core::ffi::c_int >> 1 as ::core::ffi::c_int)
-            + ((csum as ::core::ffi::c_int & 1 as ::core::ffi::c_int) << 15 as ::core::ffi::c_int))
-            as u_short;
-        csum = (csum as ::core::ffi::c_int + *layout as ::core::ffi::c_int) as u_short;
-        layout = layout.offset(1);
+/// tmux's v1 layout checksum, over the bytes a C string covered.
+fn layout_checksum(layout: &[u8]) -> u_short {
+    let mut csum: u_short = 0 as u_short;
+    for &byte in layout {
+        csum = (csum >> 1) + ((csum & 1) << 15);
+        // C summed through a signed `char`, so a byte above 0x7f subtracts.
+        // Layouts handed to `layout_parse` are arbitrary user input, not ASCII.
+        csum = (csum as ::core::ffi::c_int + byte as i8 as ::core::ffi::c_int) as u_short;
     }
-    return csum;
+    csum
 }
+
+/// Wraps a serialized cell tree in its version envelope: the v1 checksum prefix
+/// or the v2 JSON object.
+fn layout_wrap_body(body: &[u8], flags: ::core::ffi::c_int) -> Result<Vec<u8>, TryReserveError> {
+    try_build_bytes(|out| {
+        if flags & LAYOUT_CUSTOM_OLD_FORMAT != 0 {
+            write!(out, "{:04x},", layout_checksum(body));
+            out.bytes(body);
+        } else {
+            out.bytes(b"{\"V\":2,\"L\":");
+            out.bytes(body);
+            out.bytes(b"}");
+        }
+    })
+}
+
+/// Dumps a layout as a string owned by the caller, or `NULL` if the tree has no
+/// form in the requested version.
+///
+/// The returned pointer keeps the old contract: it comes from the C allocator
+/// and the caller releases it with `free`.
+///
+/// A refused allocation is fatal, as it was when this built the string through
+/// `xmalloc`/`xvasprintf`: there is no half-dumped layout worth returning, and
+/// `NULL` here already means something else. The failure is reported from the
+/// same sink under the same name so the line stays comparable with the fixed C
+/// tmux.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn layout_dump(
     _w: *mut window,
-    mut lcroot: *mut layout_cell,
-    mut flags: ::core::ffi::c_int,
+    lcroot: *mut layout_cell,
+    flags: ::core::ffi::c_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut layout_string: layout_string = layout_string {
-        dat: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        size: 0,
-        capacity: 0,
-    };
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if lcroot.is_null() {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    layout_string_init(&raw mut layout_string);
-    if layout_append(lcroot, &raw mut layout_string, flags) == 0 as ::core::ffi::c_int {
-        if flags & LAYOUT_CUSTOM_OLD_FORMAT != 0 {
-            xasprintf(
-                &raw mut out,
-                b"%04hx,%s\0".as_ptr() as *const ::core::ffi::c_char,
-                layout_checksum(layout_string.dat) as ::core::ffi::c_int,
-                layout_string.dat,
-            );
-        } else {
-            xasprintf(
-                &raw mut out,
-                b"{\"V\":2,\"L\":%s}\0".as_ptr() as *const ::core::ffi::c_char,
-                layout_string.dat,
-            );
-        }
+
+    // Step 1: serialize the tree into the body of the requested version.
+    let mut appended: AppendResult = Ok(());
+    let body = match try_build_bytes(|ls| appended = layout_append(lcroot, ls, flags)) {
+        Ok(body) => body,
+        Err(_cause) => fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char),
+    };
+    if appended.is_err() {
+        return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    layout_string_free(&raw mut layout_string);
-    return out;
+
+    // Step 2: the envelope and the checksum both saw the body through `%s`, so
+    // they stop at its first NUL byte.
+    let body = c_string_bytes(&body);
+
+    // Step 3: hand the envelope over as a C string the caller still frees.
+    match layout_wrap_body(body, flags) {
+        Ok(out) => xmemdup(out.as_ptr().cast(), out.len()),
+        Err(_cause) => fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char),
+    }
 }
-unsafe extern "C" fn layout_append_v2(
-    mut lc: *mut layout_cell,
-    mut ls: *mut layout_string,
-) -> ::core::ffi::c_int {
-    let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
-    let mut c: ::core::ffi::c_char = 0;
-    let mut i: u_int = 0;
-    let mut n: u_int = 0;
+/// Appends one cell in the JSON (v2) format.
+unsafe fn layout_append_v2(lc: *mut layout_cell, ls: &mut ByteWriter) -> AppendResult {
     if lc.is_null() {
-        return -1 as ::core::ffi::c_int;
+        return Err(UnserializableCell);
     }
-    r#type = (*lc).r#type;
-    if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
-        c = 'v' as ::core::ffi::c_char;
-    } else if r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
-        c = 'h' as ::core::ffi::c_char;
-    } else if r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
-        c = 'p' as ::core::ffi::c_char;
-    } else {
-        return -1 as ::core::ffi::c_int;
-    }
-    layout_string_write(
+    let r#type = (*lc).r#type;
+    let letter: u8 = match r#type {
+        layout_type::LAYOUT_TOPBOTTOM => b'v',
+        layout_type::LAYOUT_LEFTRIGHT => b'h',
+        layout_type::LAYOUT_WINDOWPANE => b'p',
+        _ => return Err(UnserializableCell),
+    };
+
+    ls.bytes(b"{\"t\":\"");
+    ls.bytes(&[letter]);
+    write!(
         ls,
-        b"{\"t\":\"%c\",\"w\":%u,\"h\":%u,\"x\":%d,\"y\":%d\0".as_ptr()
-            as *const ::core::ffi::c_char,
-        c as ::core::ffi::c_int,
+        "\",\"w\":{},\"h\":{},\"x\":{},\"y\":{}",
         (*lc).g.sx,
         (*lc).g.sy,
         (*lc).g.xoff,
-        (*lc).g.yoff,
+        (*lc).g.yoff
     );
-    if r#type.0 != layout_type::LAYOUT_WINDOWPANE.0 {
-        layout_string_write(ls, b",\"c\":[\0".as_ptr() as *const ::core::ffi::c_char);
-        n = 0 as u_int;
-        lcchild = (*lc).cells.tqh_first as *mut layout_cell;
-        while !lcchild.is_null() {
-            if layout_append_v2(lcchild, ls) != 0 as ::core::ffi::c_int {
-                return -1 as ::core::ffi::c_int;
-            }
-            layout_string_write(ls, b",\0".as_ptr() as *const ::core::ffi::c_char);
-            n = n.wrapping_add(1);
-            lcchild = (*lcchild).entry.tqe_next;
-        }
-        if n == 0 as u_int {
-            return -1 as ::core::ffi::c_int;
-        }
-        (*ls).size = (*ls).size.wrapping_sub(1);
-        *(*ls).dat.offset((*ls).size as isize) = '\0' as ::core::ffi::c_char;
-        layout_string_write(ls, b"]\0".as_ptr() as *const ::core::ffi::c_char);
-    } else {
-        wp = (*lc).wp;
+
+    if r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
+        let wp = (*lc).wp;
         if wp.is_null() {
-            return -1 as ::core::ffi::c_int;
+            return Err(UnserializableCell);
         }
+        let mut i: u_int = 0;
         if wp == (*(*wp).window).active {
-            layout_string_write(ls, b",\"a\":true\0".as_ptr() as *const ::core::ffi::c_char);
+            ls.bytes(b",\"a\":true");
         } else if window_pane_last_index(wp, &raw mut i) == 0 as ::core::ffi::c_int {
-            layout_string_write(ls, b",\"l\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
+            write!(ls, ",\"l\":{i}");
         }
         if window_pane_index(wp, &raw mut i) != 0 as ::core::ffi::c_int {
-            return -1 as ::core::ffi::c_int;
+            return Err(UnserializableCell);
         }
-        layout_string_write(ls, b",\"i\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
+        write!(ls, ",\"i\":{i}");
         if (*lc).flags & LAYOUT_CELL_FLOATING != 0
             && window_pane_zindex(wp, &raw mut i) == 0 as ::core::ffi::c_int
         {
-            layout_string_write(ls, b",\"z\":%u\0".as_ptr() as *const ::core::ffi::c_char, i);
+            write!(ls, ",\"z\":{i}");
         }
-        layout_string_write(
-            ls,
-            b",\"I\":\"%%%u\"\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
-        );
-    }
-    layout_string_write(ls, b"}\0".as_ptr() as *const ::core::ffi::c_char);
-    return 0 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn layout_append_v1(
-    mut lc: *mut layout_cell,
-    mut ls: *mut layout_string,
-) -> ::core::ffi::c_int {
-    let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut brackets: *const ::core::ffi::c_char = b"[]\0".as_ptr() as *const ::core::ffi::c_char;
-    if lc.is_null() {
-        return -1 as ::core::ffi::c_int;
-    }
-    if !(*lc).wp.is_null() {
-        layout_string_write(
-            ls,
-            b"%ux%u,%d,%d,%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*lc).g.sx,
-            (*lc).g.sy,
-            (*lc).g.xoff,
-            (*lc).g.yoff,
-            (*(*lc).wp).id.get(),
-        );
+        write!(ls, ",\"I\":\"{}\"", (*wp).id);
     } else {
-        layout_string_write(
-            ls,
-            b"%ux%u,%d,%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*lc).g.sx,
-            (*lc).g.sy,
-            (*lc).g.xoff,
-            (*lc).g.yoff,
-        );
-    }
-    's_81: {
-        match (*lc).r#type {
-            layout_type::LAYOUT_LEFTRIGHT => {
-                brackets = b"{}\0".as_ptr() as *const ::core::ffi::c_char;
-            }
-            layout_type::LAYOUT_TOPBOTTOM => {}
-            layout_type::LAYOUT_WINDOWPANE | _ => {
-                break 's_81;
-            }
+        ls.bytes(b",\"c\":[");
+        let mut lcchild = (*lc).cells.tqh_first as *mut layout_cell;
+        // A node without children has no v2 form; the array would be empty.
+        if lcchild.is_null() {
+            return Err(UnserializableCell);
         }
-        layout_string_write(
-            ls,
-            b"%c\0".as_ptr() as *const ::core::ffi::c_char,
-            *brackets.offset(0isize) as ::core::ffi::c_int,
-        );
-        lcchild = (*lc).cells.tqh_first as *mut layout_cell;
         while !lcchild.is_null() {
-            if layout_append_v1(lcchild, ls) != 0 as ::core::ffi::c_int {
-                return -1 as ::core::ffi::c_int;
-            }
-            layout_string_write(ls, b",\0".as_ptr() as *const ::core::ffi::c_char);
+            layout_append_v2(lcchild, ls)?;
             lcchild = (*lcchild).entry.tqe_next;
+            if !lcchild.is_null() {
+                ls.bytes(b",");
+            }
         }
-        (*ls).size = (*ls).size.wrapping_sub(1);
-        *(*ls).dat.offset((*ls).size as isize) = '\0' as ::core::ffi::c_char;
-        layout_string_write(
-            ls,
-            b"%c\0".as_ptr() as *const ::core::ffi::c_char,
-            *brackets.offset(1isize) as ::core::ffi::c_int,
-        );
+        ls.bytes(b"]");
     }
-    return 0 as ::core::ffi::c_int;
+
+    ls.bytes(b"}");
+    Ok(())
+}
+/// Appends one cell in the version 1 format.
+unsafe fn layout_append_v1(lc: *mut layout_cell, ls: &mut ByteWriter) -> AppendResult {
+    if lc.is_null() {
+        return Err(UnserializableCell);
+    }
+    write!(
+        ls,
+        "{}x{},{},{}",
+        (*lc).g.sx,
+        (*lc).g.sy,
+        (*lc).g.xoff,
+        (*lc).g.yoff
+    );
+    if !(*lc).wp.is_null() {
+        write!(ls, ",{}", (*(*lc).wp).id.get());
+    }
+
+    let brackets: &[u8; 2] = match (*lc).r#type {
+        layout_type::LAYOUT_LEFTRIGHT => b"{}",
+        layout_type::LAYOUT_TOPBOTTOM => b"[]",
+        // A pane is a leaf: it has just been written in full.
+        _ => return Ok(()),
+    };
+    ls.bytes(&brackets[..1]);
+    // Only the compat tree reaches here, and `layout_custom_copy_layout` drops
+    // any node left with fewer than two children, so the list is never empty.
+    let mut lcchild = (*lc).cells.tqh_first as *mut layout_cell;
+    while !lcchild.is_null() {
+        layout_append_v1(lcchild, ls)?;
+        lcchild = (*lcchild).entry.tqe_next;
+        if !lcchild.is_null() {
+            ls.bytes(b",");
+        }
+    }
+    ls.bytes(&brackets[1..]);
+    Ok(())
 }
 unsafe extern "C" fn layout_custom_copy_layout(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -1139,24 +526,23 @@ unsafe extern "C" fn layout_custom_free_compat(mut lcroot: *mut layout_cell) {
     layout_custom_unlink_panes(lcroot);
     layout_free_cell(lcroot, 0 as ::core::ffi::c_int);
 }
-unsafe extern "C" fn layout_append(
-    mut lcroot: *mut layout_cell,
-    mut ls: *mut layout_string,
-    mut flags: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut lccompat: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut result: ::core::ffi::c_int = 0;
-    if flags & LAYOUT_CUSTOM_OLD_FORMAT != 0 {
-        if layout_cell_is_tiled(lcroot) == 0 && layout_cell_has_tiled_child(lcroot) == 0 {
-            return -1 as ::core::ffi::c_int;
-        }
-        lccompat = layout_custom_create_compat(lcroot);
-        result = layout_append_v1(lccompat, ls);
-        layout_custom_free_compat(lccompat);
-    } else {
-        result = layout_append_v2(lcroot, ls);
+unsafe fn layout_append(
+    lcroot: *mut layout_cell,
+    ls: &mut ByteWriter,
+    flags: ::core::ffi::c_int,
+) -> AppendResult {
+    if flags & LAYOUT_CUSTOM_OLD_FORMAT == 0 {
+        return layout_append_v2(lcroot, ls);
     }
-    return result;
+    // The v1 format can only describe a tiled layout, and only after the tree
+    // has been reshaped into one it can express.
+    if layout_cell_is_tiled(lcroot) == 0 && layout_cell_has_tiled_child(lcroot) == 0 {
+        return Err(UnserializableCell);
+    }
+    let lccompat = layout_custom_create_compat(lcroot);
+    let result = layout_append_v1(lccompat, ls);
+    layout_custom_free_compat(lccompat);
+    result
 }
 unsafe extern "C" fn layout_check(mut lc: *mut layout_cell) -> ::core::ffi::c_int {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -1988,7 +1374,7 @@ unsafe extern "C" fn layout_construct(
             return -1 as ::core::ffi::c_int;
         }
         input = input.offset(n as isize);
-        if csum as ::core::ffi::c_int != layout_checksum(input) as ::core::ffi::c_int {
+        if csum != layout_checksum(CStr::from_ptr(input).to_bytes()) {
             *(*pctx).cause =
                 xstrdup(b"invalid layout checksum\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as ::core::ffi::c_int;
@@ -2200,3 +1586,7 @@ unsafe extern "C" fn layout_parse_ctx_check_indexes(
     }
     return 1 as ::core::ffi::c_int;
 }
+
+#[cfg(test)]
+#[path = "layout_custom_tests.rs"]
+mod tests;

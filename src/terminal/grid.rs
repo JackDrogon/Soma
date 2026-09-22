@@ -2,6 +2,7 @@ use crate::platform::libc_bindings::{
     free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen,
 };
 pub use crate::terminal::screen::{hyperlinks, screen};
+use crate::terminal::utf8::utf8_from_data;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -33,7 +34,6 @@ unsafe extern "C" {
     unsafe fn colour_theme_terminal_colour(_: u_int) -> ::core::ffi::c_int;
     unsafe fn utf8_has_whitespace(_: *const utf8_data) -> ::core::ffi::c_int;
     unsafe fn utf8_build_one(_: u_char) -> utf8_char;
-    unsafe fn utf8_from_data(_: *const utf8_data, _: *mut utf8_char) -> utf8_state;
     unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_cstrhas(
@@ -138,14 +138,6 @@ pub struct C2Rust_Unnamed_0 {
     pub fg: u_char,
     pub bg: u_char,
     pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct utf8_state(pub ::core::ffi::c_uint);
-impl utf8_state {
-    pub const UTF8_MORE: Self = Self(0);
-    pub const UTF8_DONE: Self = Self(1);
-    pub const UTF8_ERROR: Self = Self(2);
 }
 #[derive(Copy, Clone)]
 #[repr(C)]

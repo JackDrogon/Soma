@@ -1,32 +1,12 @@
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __errno_location, free, strcmp, strlen, strncmp, strtoll,
+    __ctype_b_loc, __errno_location, free, strcmp, strncmp, strtoll,
 };
-pub use crate::runtime::evbuffer;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::ops::Bound;
 
 unsafe extern "C" {
-    #[link_name = "soma_evbuffer_new"]
-    unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_evbuffer_free"]
-    unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_add"]
-    unsafe fn evbuffer_add(
-        buf: *mut evbuffer,
-        data: *const ::core::ffi::c_void,
-        datlen: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_add_printf"]
-    unsafe fn evbuffer_add_printf(
-        buf: *mut evbuffer,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
@@ -40,9 +20,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{
-    CTypeMask as C2Rust_Unnamed, int64_t, size_t, ssize_t, u_char,
-};
+pub use crate::platform::libc_bindings::{CTypeMask as C2Rust_Unnamed, int64_t, size_t, u_char};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct json_node {
@@ -1218,108 +1196,137 @@ unsafe extern "C" fn json_parse_boolean(
         &raw mut boolean as *mut ::core::ffi::c_void,
     );
 }
-unsafe extern "C" fn json_string_append(mut buffer: *mut evbuffer, mut node: *mut json_node) {
+unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
     let mut field: *mut json_node = ::core::ptr::null_mut::<json_node>();
     let mut member: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut comma: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     match (*node).r#type {
         json_node_type::NODE_STRING => {
-            evbuffer_add_printf(
-                buffer,
-                b"\"%s\"\0".as_ptr() as *const ::core::ffi::c_char,
-                (*node).c2rust_unnamed.str,
-            );
+            buffer.push(b'"');
+            buffer.extend_from_slice(CStr::from_ptr((*node).c2rust_unnamed.str).to_bytes());
+            buffer.push(b'"');
         }
         json_node_type::NODE_NUMBER => {
-            evbuffer_add_printf(
-                buffer,
-                b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                (*node).c2rust_unnamed.num as ::core::ffi::c_longlong,
-            );
+            buffer.extend_from_slice((*node).c2rust_unnamed.num.to_string().as_bytes());
         }
         json_node_type::NODE_BOOLEAN => {
             if (*node).c2rust_unnamed.boolean != 0 {
-                s = b"true\0".as_ptr() as *const ::core::ffi::c_char;
+                buffer.extend_from_slice(b"true");
             } else {
-                s = b"false\0".as_ptr() as *const ::core::ffi::c_char;
+                buffer.extend_from_slice(b"false");
             }
-            evbuffer_add(buffer, s as *const ::core::ffi::c_void, strlen(s));
         }
         json_node_type::NODE_OBJECT => {
-            evbuffer_add(
-                buffer,
-                b"{\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                1 as size_t,
-            );
+            buffer.push(b'{');
             field = json_fields_RB_MINMAX(&raw mut (*node).c2rust_unnamed.fields, RB_NEGINF);
             while !field.is_null() {
                 if comma != 0 {
-                    evbuffer_add(
-                        buffer,
-                        b",\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                        1 as size_t,
-                    );
+                    buffer.push(b',');
                 }
-                evbuffer_add_printf(
-                    buffer,
-                    b"\"%s\":\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*field).key,
-                );
+                buffer.push(b'"');
+                buffer.extend_from_slice(CStr::from_ptr((*field).key).to_bytes());
+                buffer.extend_from_slice(b"\":");
                 json_string_append(buffer, field);
                 comma = 1 as ::core::ffi::c_int;
                 field = json_fields_RB_NEXT(field);
             }
-            evbuffer_add(
-                buffer,
-                b"}\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                1 as size_t,
-            );
+            buffer.push(b'}');
         }
         json_node_type::NODE_ARRAY => {
-            evbuffer_add(
-                buffer,
-                b"[\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                1 as size_t,
-            );
+            buffer.push(b'[');
             member = (*node).c2rust_unnamed.members.tqh_first as *mut json_node;
             while !member.is_null() {
                 if comma != 0 {
-                    evbuffer_add(
-                        buffer,
-                        b",\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                        1 as size_t,
-                    );
+                    buffer.push(b',');
                 }
                 json_string_append(buffer, member);
                 comma = 1 as ::core::ffi::c_int;
                 member = (*member).aentry.tqe_next;
             }
-            evbuffer_add(
-                buffer,
-                b"]\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                1 as size_t,
-            );
+            buffer.push(b']');
         }
         _ => {}
     };
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn json_to_string(mut node: *mut json_node) -> *mut ::core::ffi::c_char {
-    let mut buffer: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
-    let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+pub unsafe extern "C" fn json_to_string(node: *mut json_node) -> *mut ::core::ffi::c_char {
     if node.is_null() {
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    buffer = evbuffer_new() as *mut evbuffer;
-    if buffer.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
+
+    let mut buffer = Vec::new();
+    json_string_append(&mut buffer, node);
+    return xmemdup(buffer.as_ptr().cast(), buffer.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static JSON_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn emit(input: &[u8]) -> Vec<u8> {
+        let _guard = JSON_TEST_LOCK.lock().unwrap();
+        assert_eq!(input.last(), Some(&0));
+
+        unsafe {
+            let mut cause = ::core::ptr::null_mut();
+            let node = json_parse(input.as_ptr().cast(), &raw mut cause);
+            if node.is_null() {
+                let message = if cause.is_null() {
+                    "unknown parse error".to_string()
+                } else {
+                    CStr::from_ptr(cause).to_string_lossy().into_owned()
+                };
+                free(cause.cast());
+                panic!("failed to parse test input: {message}");
+            }
+
+            let output = json_to_string(node);
+            assert!(!output.is_null());
+            let bytes = CStr::from_ptr(output).to_bytes().to_vec();
+            free(output.cast());
+            json_destroy_node(node);
+            bytes
+        }
     }
-    json_string_append(buffer, node);
-    out = xmemdup(
-        evbuffer_pullup(buffer, -1 as ssize_t) as *const ::core::ffi::c_void,
-        evbuffer_get_length(buffer as *const evbuffer),
-    );
-    evbuffer_free(buffer);
-    return out;
+
+    #[test]
+    fn emits_strings_and_booleans_without_changing_escapes() {
+        assert_eq!(
+            emit(
+                b"{\"text\":\"quote\\\" slash\\\\ newline\\n\",\"truthy\":true,\"falsey\":false}\0"
+            ),
+            b"{\"falsey\":false,\"text\":\"quote\\\" slash\\\\ newline\\n\",\"truthy\":true}"
+        );
+    }
+
+    #[test]
+    fn emits_non_utf8_string_bytes_unchanged() {
+        assert_eq!(emit(b"{\"raw\":\"\xff\"}\0"), b"{\"raw\":\"\xff\"}");
+    }
+
+    #[test]
+    fn emits_i64_extremes() {
+        assert_eq!(
+            emit(b"{\"min\":-9223372036854775808,\"max\":9223372036854775807}\0"),
+            b"{\"max\":9223372036854775807,\"min\":-9223372036854775808}"
+        );
+    }
+
+    #[test]
+    fn emits_sorted_objects_and_insertion_ordered_arrays() {
+        assert_eq!(
+            emit(b"{\"z\":0,\"items\":[{\"z\":1,\"a\":2},{\"b\":3},{\"a\":4}],\"a\":9}\0"),
+            b"{\"a\":9,\"items\":[{\"a\":2,\"z\":1},{\"b\":3},{\"a\":4}],\"z\":0}"
+        );
+    }
+
+    #[test]
+    fn null_node_has_no_output() {
+        unsafe {
+            assert!(json_to_string(::core::ptr::null_mut()).is_null());
+        }
+    }
 }

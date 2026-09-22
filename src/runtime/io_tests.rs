@@ -40,7 +40,7 @@ fn resource_ownership_join_is_the_handoff_barrier() {
         let mut resources = IoResources::default();
         let resource = resources
             .try_register(
-                UnregisteredResource::Stream(tokio_stream(stream)),
+                UnregisteredResource::stream(tokio_stream(stream)),
                 ModelLink::Role,
             )
             .expect("failed to register stream root");
@@ -106,7 +106,7 @@ fn resource_ownership_untracked_lease_faults_instead_of_dup_fallback() {
     let mut resources = IoResources::default();
     let resource = resources
         .try_register(
-            UnregisteredResource::Stream(tokio_stream(stream)),
+            UnregisteredResource::stream(tokio_stream(stream)),
             ModelLink::Role,
         )
         .expect("failed to register stream root");
@@ -138,7 +138,7 @@ fn resource_ownership_pollable_has_one_registration_and_epoch_is_separate() {
     let mut resources = IoResources::default();
     let resource = resources
         .try_register(
-            UnregisteredResource::Fd(OwnedFd::from(descriptor)),
+            UnregisteredResource::fd(OwnedFd::from(descriptor)),
             ModelLink::Role,
         )
         .expect("failed to register pollable descriptor");
@@ -176,7 +176,7 @@ fn resource_ownership_immediate_fd_never_builds_asyncfd() {
     let descriptor = OwnedFd::from(File::open("/dev/null").expect("failed to open /dev/null"));
     let mut resources = IoResources::default();
     let resource = resources
-        .try_register(UnregisteredResource::Fd(descriptor), ModelLink::Role)
+        .try_register(UnregisteredResource::fd(descriptor), ModelLink::Role)
         .expect("failed to register immediate descriptor");
 
     assert_eq!(resources.kind(resource).unwrap(), ResourceKind::ImmediateFd);
@@ -208,7 +208,7 @@ fn resource_ownership_restore_task_is_tracked_and_failure_faults_resource() {
         let mut resources = IoResources::default();
         let resource = resources
             .try_register(
-                UnregisteredResource::Fd(OwnedFd::from(descriptor)),
+                UnregisteredResource::fd(OwnedFd::from(descriptor)),
                 ModelLink::Role,
             )
             .expect("failed to register pollable descriptor");
@@ -257,7 +257,7 @@ fn active_tty_panic_retains_root_for_tracked_restore() {
         let saved_termios = tcgetattr(pty.slave.as_fd()).expect("failed to read TTY panic termios");
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::Fd(pty.slave), ModelLink::Role)
+            .try_register(UnregisteredResource::fd(pty.slave), ModelLink::Role)
             .expect("failed to register TTY descriptor");
         let source = resources.source(resource).unwrap();
 

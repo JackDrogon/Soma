@@ -8,23 +8,45 @@ use std::task::{Context, Poll};
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use super::identity::{IoEpoch, ResourceId};
-use crate::mux::{PaneId, SessionId, WindowId};
+use crate::mux::model::{ClientKey, MonitorKey, PaneKey, RunShellKey, SessionKey, WindowKey};
+
+macro_rules! deadline_owner_key {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[repr(transparent)]
+        pub(crate) struct $name(NonZeroU64);
+
+        impl $name {
+            pub(crate) const fn new(value: u64) -> Option<Self> {
+                match NonZeroU64::new(value) {
+                    Some(value) => Some(Self(value)),
+                    None => None,
+                }
+            }
+        }
+    };
+}
+
+deadline_owner_key!(ModeInstance);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum DeadlineOwner {
     Role,
-    Client(ResourceId),
-    Session(SessionId),
-    Window(WindowId),
-    Pane(PaneId),
+    Client(ClientKey),
+    Session(SessionKey),
+    Window(WindowKey),
+    Pane(PaneKey),
     Input(InputDeadlineOwner),
     Tty {
         resource: ResourceId,
         epoch: IoEpoch,
     },
-    UiMode(ResourceId),
-    Monitor(ResourceId),
-    Command(ResourceId),
+    UiMode {
+        pane: PaneKey,
+        instance: ModeInstance,
+    },
+    Monitor(MonitorKey),
+    RunShell(RunShellKey),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -98,15 +120,15 @@ impl DeadlineKind {
                 | (TtyKey | TtyStart | TtyClipboard | TtyBlock, Tty { .. })
                 | (
                     DisplayPanes | WindowClock | CopyDrag | CopyRefresh,
-                    UiMode(_)
+                    UiMode { .. }
                 )
                 | (MonitorSubscriptions, Monitor(_))
-                | (RunShell, Command(_))
+                | (DeadlineKind::RunShell, DeadlineOwner::RunShell(_))
         )
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct DeadlineRevision(u64);
 
 impl DeadlineRevision {
@@ -116,6 +138,7 @@ impl DeadlineRevision {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(transparent)]
 pub(crate) struct DeadlineDispatchOrder(NonZeroU32);
 
 impl DeadlineDispatchOrder {
@@ -264,31 +287,23 @@ impl Deadlines {
         Future::poll(sleep.as_mut(), cx)
     }
 
-    pub(crate) fn dispatch_due(
+    pub(crate) fn revision_cutoff(&self) -> DeadlineRevision {
+        DeadlineRevision(self.last_revision)
+    }
+
+    pub(crate) fn pop_due(
         &mut self,
         now: Instant,
-        budget: usize,
-        mut dispatch: impl FnMut(&mut Self, DueDeadline),
-    ) -> usize {
-        let revision_cutoff = self.last_revision;
-        let mut dispatched = 0;
-        while dispatched < budget {
-            let Some(index) = self.earliest_due_index(now, revision_cutoff) else {
-                break;
-            };
-            let record = self.records.swap_remove(index);
-            self.reset_sleep_to_earliest();
-            dispatch(
-                self,
-                DueDeadline {
-                    owner: record.owner,
-                    kind: record.kind,
-                    revision: record.revision,
-                },
-            );
-            dispatched += 1;
-        }
-        dispatched
+        revision_cutoff: DeadlineRevision,
+    ) -> Option<DueDeadline> {
+        let index = self.earliest_due_index(now, revision_cutoff)?;
+        let record = self.records.swap_remove(index);
+        self.reset_sleep_to_earliest();
+        Some(DueDeadline {
+            owner: record.owner,
+            kind: record.kind,
+            revision: record.revision,
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -297,6 +312,12 @@ impl Deadlines {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.records.is_empty()
+    }
+
+    pub(crate) fn is_armed(&self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
+        self.records
+            .iter()
+            .any(|record| record.owner == owner && record.kind == kind)
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -348,13 +369,11 @@ impl Deadlines {
             .map(|(index, _)| index)
     }
 
-    fn earliest_due_index(&self, now: Instant, revision_cutoff: u64) -> Option<usize> {
+    fn earliest_due_index(&self, now: Instant, revision_cutoff: DeadlineRevision) -> Option<usize> {
         self.records
             .iter()
             .enumerate()
-            .filter(|(_, record)| {
-                record.deadline <= now && record.revision.get() <= revision_cutoff
-            })
+            .filter(|(_, record)| record.deadline <= now && record.revision <= revision_cutoff)
             .min_by_key(|(_, record)| (record.deadline, record.dispatch_order))
             .map(|(index, _)| index)
     }
@@ -391,6 +410,24 @@ enum AllocationStage {
 
 #[cfg(test)]
 impl Deadlines {
+    pub(crate) fn dispatch_due(
+        &mut self,
+        now: Instant,
+        budget: usize,
+        mut dispatch: impl FnMut(&mut Self, DueDeadline),
+    ) -> usize {
+        let revision_cutoff = self.revision_cutoff();
+        let mut dispatched = 0;
+        while dispatched < budget {
+            let Some(due) = self.pop_due(now, revision_cutoff) else {
+                break;
+            };
+            dispatch(self, due);
+            dispatched += 1;
+        }
+        dispatched
+    }
+
     fn fail_next_allocation_for_test(&self, stage: AllocationStage) {
         self.fail_allocation.set(Some(stage));
     }

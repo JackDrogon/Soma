@@ -1,4 +1,4 @@
-use crate::app::server_client::clients as client_tree;
+use crate::app::server::clients;
 pub use crate::app::server_client::{client, key_event, mouse_event};
 use crate::environment::{self as environment, EnvironmentValue};
 pub use crate::mux::session::session;
@@ -6,8 +6,8 @@ use crate::mux::session::sessions as session_tree;
 pub use crate::mux::window::{window, window_pane, window_pane_tree, winlink, winlinks};
 use crate::platform::libc_bindings::strtonum;
 
-pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_event};
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -22,11 +22,7 @@ unsafe extern "C" {
         _: *mut *mut session,
         _: *mut *mut winlink,
     ) -> *mut window_pane;
-    unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_get_event(_: *mut cmdq_item) -> *mut key_event;
     unsafe fn cmdq_get_current(_: *mut cmdq_item) -> *mut cmd_find_state;
-    unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    static mut clients: client_tree;
     static mut marked_pane: cmd_find_state;
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
     static mut all_window_panes: window_pane_tree;
@@ -78,58 +74,10 @@ unsafe extern "C" {
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{_PATH_DEV, INT_MAX, size_t, timeval, u_int};
+pub use crate::platform::libc_bindings::{_PATH_DEV, INT_MAX, size_t, u_int};
 use crate::platform::libc_bindings::{
     fnmatch, free, memset, strchr, strcmp, strlcat, strlen, strncmp,
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-pub type key_code = ::core::ffi::c_ulonglong;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_find_state {
@@ -140,54 +88,6 @@ pub struct cmd_find_state {
     pub w: *mut window,
     pub wp: *mut window_pane,
     pub idx: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1406,10 +1306,7 @@ pub unsafe extern "C" fn cmd_find_target(
             );
         } else {
             if !flags & CMD_FIND_QUIET != 0 {
-                cmdq_error(
-                    item,
-                    b"no current target\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                cmdq_error_fmt(item, |message| message.bytes(b"no current target"));
             }
             break '_error;
         }
@@ -1432,10 +1329,7 @@ pub unsafe extern "C" fn cmd_find_target(
                     {
                         c = cmdq_get_client(item);
                         if c.is_null() || (*c).session.is_null() {
-                            cmdq_error(
-                                item,
-                                b"no current client\0".as_ptr() as *const ::core::ffi::c_char,
-                            );
+                            cmdq_error_fmt(item, |message| message.bytes(b"no current client"));
                             break '_error;
                         } else {
                             (*fs).wl = (*(*c).session).curw;
@@ -1480,10 +1374,7 @@ pub unsafe extern "C" fn cmd_find_target(
                         }
                         if (*fs).wp.is_null() {
                             if !flags & CMD_FIND_QUIET != 0 {
-                                cmdq_error(
-                                    item,
-                                    b"no mouse target\0".as_ptr() as *const ::core::ffi::c_char,
-                                );
+                                cmdq_error_fmt(item, |message| message.bytes(b"no mouse target"));
                             }
                             break '_error;
                         } else {
@@ -1496,10 +1387,7 @@ pub unsafe extern "C" fn cmd_find_target(
                     {
                         if server_check_marked() == 0 {
                             if !flags & CMD_FIND_QUIET != 0 {
-                                cmdq_error(
-                                    item,
-                                    b"no marked target\0".as_ptr() as *const ::core::ffi::c_char,
-                                );
+                                cmdq_error_fmt(item, |message| message.bytes(b"no marked target"));
                             }
                             break '_error;
                         } else {
@@ -1649,11 +1537,9 @@ pub unsafe extern "C" fn cmd_find_target(
                         }
                         if !pane.is_null() && flags & CMD_FIND_WINDOW_INDEX != 0 {
                             if !flags & CMD_FIND_QUIET != 0 {
-                                cmdq_error(
-                                    item,
-                                    b"can't specify pane here\0".as_ptr()
-                                        as *const ::core::ffi::c_char,
-                                );
+                                cmdq_error_fmt(item, |message| {
+                                    message.bytes(b"can't specify pane here")
+                                });
                             }
                             break '_error;
                         } else {
@@ -1662,12 +1548,10 @@ pub unsafe extern "C" fn cmd_find_target(
                                     if cmd_find_get_session(fs, session) != 0 as ::core::ffi::c_int
                                     {
                                         if !flags & CMD_FIND_QUIET != 0 {
-                                            cmdq_error(
-                                                item,
-                                                b"can't find session: %s\0".as_ptr()
-                                                    as *const ::core::ffi::c_char,
-                                                session,
-                                            );
+                                            cmdq_error_fmt(item, |message| {
+                                                message.bytes(b"can't find session: ");
+                                                message.c_str(session);
+                                            });
                                         }
                                         break '_error;
                                     } else if window.is_null() && pane.is_null() {
@@ -1733,22 +1617,18 @@ pub unsafe extern "C" fn cmd_find_target(
                                     break '_current;
                                 }
                                 if !flags & CMD_FIND_QUIET != 0 {
-                                    cmdq_error(
-                                        item,
-                                        b"can't find pane: %s\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                        pane,
-                                    );
+                                    cmdq_error_fmt(item, |message| {
+                                        message.bytes(b"can't find pane: ");
+                                        message.c_str(pane);
+                                    });
                                 }
                                 break '_error;
                             }
                             if !flags & CMD_FIND_QUIET != 0 {
-                                cmdq_error(
-                                    item,
-                                    b"can't find window: %s\0".as_ptr()
-                                        as *const ::core::ffi::c_char,
-                                    window,
-                                );
+                                cmdq_error_fmt(item, |message| {
+                                    message.bytes(b"can't find window: ");
+                                    message.c_str(window);
+                                });
                             }
                             break '_error;
                         }
@@ -1823,10 +1703,7 @@ unsafe extern "C" fn cmd_find_current_client(
         }
     }
     if found.is_null() && !item.is_null() && quiet == 0 {
-        cmdq_error(
-            item,
-            b"no current client\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        cmdq_error_fmt(item, |message| message.bytes(b"no current client"));
     }
     log_debug(
         b"%s: no target, return %p\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1886,11 +1763,10 @@ pub unsafe extern "C" fn cmd_find_client(
         c = (*c).entry.tqe_next;
     }
     if c.is_null() && quiet == 0 {
-        cmdq_error(
-            item,
-            b"can't find client: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            copy,
-        );
+        cmdq_error_fmt(item, |message| {
+            message.bytes(b"can't find client: ");
+            message.c_str(copy);
+        });
     }
     free(copy as *mut ::core::ffi::c_void);
     log_debug(

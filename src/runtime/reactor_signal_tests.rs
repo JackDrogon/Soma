@@ -92,8 +92,15 @@ fn private_child(case: &str) -> (ExitStatus, PathBuf) {
             "--chdir",
             "/tmp/work",
         ]);
-    if case == "coalescing-residual-disarmed" {
-        command.args(["--setenv", "SOMA_WP7_PREBLOCK", "12"]);
+    let preblocked_signal = match case {
+        "coalescing-residual-disarmed" => Some(SIGUSR2),
+        "overflow" => Some(SIGTERM),
+        _ => None,
+    };
+    if let Some(signum) = preblocked_signal {
+        command
+            .args(["--setenv", "SOMA_WP7_PREBLOCK"])
+            .arg(signum.to_string());
     }
     let status = command
         .arg("/usr/bin/python3")
@@ -626,6 +633,10 @@ fn sigchld_is_one_uncounted_wake() -> io::Result<()> {
 }
 
 fn overflow_returns_from_event_loop() -> io::Result<()> {
+    assert_eq!(
+        std::env::var("SOMA_WP7_PREBLOCK").as_deref(),
+        Ok(SIGTERM.to_string().as_str())
+    );
     let host = EventHost::new()?;
     host.install_role_signals_for_test()?;
     let mut record = Record::default();
@@ -646,7 +657,24 @@ fn overflow_returns_from_event_loop() -> io::Result<()> {
     }?;
     host.arm(&owner, None)?;
     host.set_role_signal_count_for_test(SIGTERM, usize::MAX);
-    raise_self(SIGTERM);
+    let sender = std::thread::spawn(|| {
+        let mut empty = sigset_t { __val: [0; 16] };
+        assert_eq!(
+            unsafe { sigemptyset(&raw mut empty) },
+            0,
+            "sigemptyset failed"
+        );
+        assert_eq!(
+            unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
+            0,
+            "sender failed to unblock signals"
+        );
+        // Every other thread inherited SIGTERM blocked. Linux delivers this
+        // self-directed signal to this thread before kill returns, so joining
+        // is the completion handshake for the real handler invocation.
+        raise_self(SIGTERM);
+    });
+    sender.join().expect("overflow signal sender panicked");
     let error = host
         .event_loop(WaitMode::Block)
         .expect_err("saturated delivery count was dispatched");

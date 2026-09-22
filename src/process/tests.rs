@@ -1053,13 +1053,9 @@ pub(crate) unsafe fn set_environment_entry(
     match value {
         Some(value) => {
             let value = CString::new(value).expect("test environment value contains NUL");
-            environ_set(
-                environment,
-                name.as_ptr(),
-                flags,
-                c"%s".as_ptr(),
-                value.as_ptr(),
-            );
+            environ_set(environment, name.as_ptr(), flags, |formatted| {
+                formatted.bytes(value.as_bytes())
+            });
         }
         None => environ_clear(environment, name.as_ptr()),
     }
@@ -1316,7 +1312,12 @@ async unsafe fn transferred_job_output(
     let HandoffEndpoint::Stream(stream) = transfer.endpoint else {
         panic!("socket job returned a non-stream endpoint");
     };
-    let mut stream = stream.into_std().expect("failed to recover std job stream");
+    // The test becomes the descriptor's owner and closes it itself, so the
+    // census witness is handed over here rather than carried further.
+    let mut stream = stream
+        .release_ownership()
+        .into_std()
+        .expect("failed to recover std job stream");
     crate::app::tmux::setblocking(stream.as_raw_fd(), 1);
     stream.set_read_timeout(Some(CHILD_DEADLINE)).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
@@ -1756,7 +1757,7 @@ fn job_pty_contract() {
                 panic!("PTY job returned a non-pollable endpoint");
             };
             let mut child = OwnedChild::new(transfer.pid);
-            let mut file = File::from(descriptor);
+            let mut file = File::from(descriptor.release_ownership());
             let mut output = transfer.output;
             let deadline = Instant::now() + CHILD_DEADLINE;
             while Instant::now() < deadline

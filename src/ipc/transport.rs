@@ -10,10 +10,12 @@ use tokio::io::Interest;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, sleep};
 
+use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
     IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
 };
 use crate::runtime::io::TransportTaskResource;
+use crate::runtime::witness::{Descriptor, Payload};
 
 use super::codec::{EncodedPeerFrame, PeerMessageCodec, ReceivedDescriptors};
 use super::owned::PeerMessage;
@@ -42,33 +44,57 @@ pub(crate) struct PeerTerminal {
     pub(crate) cause: PeerTerminalCause,
 }
 
-pub(crate) type PeerOutputSender = mpsc::Sender<PeerMessage>;
-pub(crate) type PeerOutputReceiver = mpsc::Receiver<PeerMessage>;
-pub(crate) type PeerInputSender = mpsc::Sender<PeerInput>;
-pub(crate) type PeerInputReceiver = mpsc::Receiver<PeerInput>;
-pub(crate) type PeerTerminalSender = mpsc::Sender<PeerTerminal>;
-pub(crate) type PeerTerminalReceiver = mpsc::Receiver<PeerTerminal>;
 pub(crate) struct AcceptedInput {
     pub(crate) source: ResourceEpoch,
     pub(crate) connection: crate::ipc::owned::AcceptedConnection,
 }
-pub(crate) type AcceptedInputSender = mpsc::Sender<AcceptedInput>;
-pub(crate) type AcceptedInputReceiver = mpsc::Receiver<AcceptedInput>;
+
+/// A decoded message on its way to the role. It left the peer backlog that used
+/// to report it, so the channel takes over answering for its payload.
+impl Queued for PeerInput {
+    fn queued_payload(&self) -> (usize, usize) {
+        self.message.queued_payload()
+    }
+}
+
+/// A lifecycle fact carries no payload.
+impl Queued for PeerTerminal {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+/// An accepted connection is a descriptor, and the descriptor carries its own
+/// witness from the moment the listener took it.
+impl Queued for AcceptedInput {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+pub(crate) type PeerOutputSender = channel::Sender<PeerMessage>;
+pub(crate) type PeerOutputReceiver = channel::Receiver<PeerMessage>;
+pub(crate) type PeerInputSender = channel::Sender<PeerInput>;
+pub(crate) type PeerInputReceiver = channel::Receiver<PeerInput>;
+pub(crate) type PeerTerminalSender = channel::Sender<PeerTerminal>;
+pub(crate) type PeerTerminalReceiver = channel::Receiver<PeerTerminal>;
+pub(crate) type AcceptedInputSender = channel::Sender<AcceptedInput>;
+pub(crate) type AcceptedInputReceiver = channel::Receiver<AcceptedInput>;
 
 pub(crate) fn peer_output_channel() -> (PeerOutputSender, PeerOutputReceiver) {
-    mpsc::channel(PEER_OUTPUT_CAPACITY)
+    channel::bounded(PEER_OUTPUT_CAPACITY)
 }
 
 pub(crate) fn peer_input_channel() -> (PeerInputSender, PeerInputReceiver) {
-    mpsc::channel(PEER_INPUT_CAPACITY)
+    channel::bounded(PEER_INPUT_CAPACITY)
 }
 
 pub(crate) fn peer_terminal_channel() -> (PeerTerminalSender, PeerTerminalReceiver) {
-    mpsc::channel(PEER_LIFECYCLE_CAPACITY)
+    channel::bounded(PEER_LIFECYCLE_CAPACITY)
 }
 
 pub(crate) fn accepted_input_channel() -> (AcceptedInputSender, AcceptedInputReceiver) {
-    mpsc::channel(ACCEPTED_CONNECTION_CAPACITY)
+    channel::bounded(ACCEPTED_CONNECTION_CAPACITY)
 }
 
 pub(crate) async fn run_listener(
@@ -160,7 +186,7 @@ pub(crate) struct PeerTransport {
     producer: ResourceFlowProducer,
     current_write: Option<EncodedPeerFrame>,
     read_batch: Option<ReadBatch>,
-    pending_input: Option<PeerMessage>,
+    pending_input: Option<PendingInput>,
     output_closed: bool,
     read_eof: bool,
     shutdown_wr_done: bool,
@@ -169,16 +195,57 @@ pub(crate) struct PeerTransport {
 
 enum TransportWake {
     Cancelled,
-    InputPermit(Result<mpsc::OwnedPermit<PeerInput>, mpsc::error::SendError<()>>),
+    InputPermit(Result<channel::OwnedPermit<PeerInput>, mpsc::error::SendError<()>>),
     Output(Option<PeerMessage>),
     Read(io::Result<tokio::io::Ready>),
     Write(io::Result<tokio::io::Ready>),
 }
 
+/// One `recvmsg` result the task is still decoding out of.
+///
+/// The witness reports the bytes the codec has not read yet over the whole
+/// receive buffer, which a short read truncates but does not shrink.
 struct ReadBatch {
     bytes: Vec<u8>,
     consumed: usize,
     descriptors: ReceivedDescriptors,
+    witness: Payload,
+}
+
+impl ReadBatch {
+    fn consume(&mut self, consumed: usize) {
+        self.consumed += consumed;
+        self.witness
+            .reshape(self.bytes.len() - self.consumed, self.bytes.capacity());
+    }
+
+    fn is_drained(&self) -> bool {
+        self.consumed == self.bytes.len()
+    }
+}
+
+/// A decoded message the input route could not take yet.
+///
+/// It has left the codec and reached no owner, so the role has no table that
+/// leads to it; the witness is what keeps it counted until the route accepts it
+/// or the task is torn down.
+struct PendingInput {
+    message: PeerMessage,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    witness: Payload,
+}
+
+impl PendingInput {
+    fn hold(message: PeerMessage) -> Self {
+        Self {
+            witness: message.hold_payload(),
+            message,
+        }
+    }
+
+    fn take(self) -> PeerMessage {
+        self.message
+    }
 }
 
 impl PeerTransport {
@@ -259,13 +326,13 @@ impl PeerTransport {
                 TransportWake::Cancelled => break PeerTerminalCause::Cancelled,
                 TransportWake::InputPermit(permit) => match permit {
                     Ok(permit) => {
-                        let message = self
+                        let pending = self
                             .pending_input
                             .take()
                             .expect("reserved input without pending frame");
                         permit.send(PeerInput {
                             source: self.source,
-                            message,
+                            message: pending.take(),
                         });
                     }
                     Err(_) => break PeerTerminalCause::Failed(io::ErrorKind::BrokenPipe, None),
@@ -348,13 +415,13 @@ impl PeerTransport {
         let Some(batch) = self.read_batch.as_mut() else {
             return Ok(());
         };
-        while batch.consumed < batch.bytes.len() && self.pending_input.is_none() {
+        while !batch.is_drained() && self.pending_input.is_none() {
             let progress = self
                 .codec
                 .decode(&batch.bytes[batch.consumed..], &mut batch.descriptors)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "malformed peer frame"))?;
             let consumed = progress.consumed();
-            batch.consumed += consumed;
+            batch.consume(consumed);
             if let Some(message) = progress.into_message() {
                 match self.input.try_send(PeerInput {
                     source: self.source,
@@ -362,7 +429,7 @@ impl PeerTransport {
                 }) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(input)) => {
-                        self.pending_input = Some(input.message);
+                        self.pending_input = Some(PendingInput::hold(input.message));
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
                         return Err(io::Error::new(
@@ -376,7 +443,7 @@ impl PeerTransport {
                 break;
             }
         }
-        if batch.consumed == batch.bytes.len() {
+        if batch.is_drained() {
             self.read_batch = None;
         }
         Ok(())
@@ -411,13 +478,19 @@ impl PeerTransport {
         }
         bytes.truncate(received.bytes);
         let truncated = received.flags.contains(ReturnFlags::CTRUNC);
+        // The kernel created these descriptors for this role during the
+        // `recvmsg` above, so this is where they are acquired. Wrapping each
+        // one before it is bound to a frame is what makes the census count it
+        // for its whole life here, including the surplus ones the frame will
+        // close and the one a malformed frame will never claim.
         let mut descriptors = Vec::new();
         for message in ancillary.drain() {
             if let RecvAncillaryMessage::ScmRights(rights) = message {
-                descriptors.extend(rights);
+                descriptors.extend(rights.map(Descriptor::owned));
             }
         }
         self.read_batch = Some(ReadBatch {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
             bytes,
             consumed: 0,
             descriptors: ReceivedDescriptors::new(descriptors, truncated),
@@ -488,7 +561,8 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream as StdUnixStream;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tokio::net::UnixStream;
@@ -502,10 +576,18 @@ mod tests {
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::data_entry;
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    use crate::runtime::witness::live_counts;
 
     static LISTENER_TEST_ID: AtomicUsize = AtomicUsize::new(0);
+    const RESET_CHILD_ENV: &str = "SOMA_WP8_PEER_RESET_CHILD";
+    const RESET_CHILD_TEST: &str =
+        "ipc::transport::tests::real_socketpair_tail_precedes_reset_child";
 
-    fn frame(message_type: u32, payload: &[u8], descriptor: Option<OwnedFd>) -> PeerMessage {
+    fn frame(
+        message_type: u32,
+        payload: &[u8],
+        descriptor: Option<Descriptor<OwnedFd>>,
+    ) -> PeerMessage {
         PeerMessage::try_copy(
             PeerMessageHeader {
                 message_type,
@@ -544,7 +626,7 @@ mod tests {
             let stream = UnixStream::from_std(stream).unwrap();
             let mut resources = IoResources::default();
             let resource = resources
-                .try_register(UnregisteredResource::Stream(stream), ModelLink::Role)
+                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
                 .unwrap();
             let source = resources.source(resource).unwrap();
             let lease = resources.try_lease_transport(resource).unwrap();
@@ -572,7 +654,11 @@ mod tests {
 
             let (passed, mut passed_peer) = StdUnixStream::pair().unwrap();
             output
-                .send(frame(11, b"out", Some(OwnedFd::from(passed))))
+                .send(frame(
+                    11,
+                    b"out",
+                    Some(Descriptor::owned(OwnedFd::from(passed))),
+                ))
                 .await
                 .unwrap();
             let mut outbound = Vec::new();
@@ -685,6 +771,436 @@ mod tests {
     }
 
     #[test]
+    fn real_socketpair_tail_precedes_reset_runs_in_bwrap() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let executable = std::env::current_exe().expect("missing unit-test executable");
+        let status = Command::new("/usr/bin/timeout")
+            .args([
+                "--signal=TERM",
+                "--kill-after=1s",
+                "10s",
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--clearenv",
+                "--setenv",
+                "PATH",
+                "/bin:/usr/bin",
+                "--setenv",
+                RESET_CHILD_ENV,
+                "1",
+                "--chdir",
+            ])
+            .arg(root)
+            .arg(executable)
+            .args([
+                "--exact",
+                RESET_CHILD_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .status()
+            .expect("failed to launch isolated peer reset child");
+        assert!(
+            status.success(),
+            "isolated peer reset child failed: {status}"
+        );
+    }
+
+    #[test]
+    fn real_socketpair_tail_precedes_reset_child() {
+        if std::env::var_os(RESET_CHILD_ENV).is_none() {
+            return;
+        }
+
+        let runtime = build_current_thread().expect("failed to build runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (mut stream, mut peer) =
+                StdUnixStream::pair().expect("failed to create socketpair");
+            let payload = b"tail\0before\xffreset";
+            let incoming = wire(21, payload, false);
+
+            // The peer leaves reverse-direction data unread, so its close must be
+            // observed as the kernel's real ECONNRESET after the queued frame.
+            stream.write_all(b"peer-unread").unwrap();
+            peer.write_all(&incoming).unwrap();
+            drop(peer);
+            stream.set_nonblocking(true).unwrap();
+
+            let stream = UnixStream::from_std(stream).unwrap();
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+                .unwrap();
+            let source = resources.source(resource).unwrap();
+            let lease = resources.try_lease_transport(resource).unwrap();
+            let (output_guard, output_receiver) = peer_output_channel();
+            let (input, mut input_receiver) = peer_input_channel();
+            let (terminal, mut terminal_receiver) = peer_terminal_channel();
+            let (cancel_guard, cancel_receiver) = watch::channel(false);
+            let (writes, _writes_receiver) = watch::channel(0);
+            let (shutdown, _shutdown_receiver) = watch::channel(false);
+            let (data, mut data_receiver) = data_entry();
+            let task = tokio::task::spawn_local(
+                PeerTransport::new(
+                    source,
+                    lease,
+                    output_receiver,
+                    input,
+                    terminal,
+                    cancel_receiver,
+                    writes,
+                    shutdown,
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+
+            let input = timeout(Duration::from_secs(2), input_receiver.recv())
+                .await
+                .expect("transport did not publish the queued frame before reset")
+                .expect("input route closed before the queued frame");
+            assert_eq!(input.source, source);
+            assert_eq!(
+                input.message.header(),
+                PeerMessageHeader {
+                    message_type: 21,
+                    encoded_len: incoming.len() as u32,
+                    peer_id: 8,
+                    process_id: 1,
+                }
+            );
+            assert_eq!(input.message.payload(), payload);
+            assert!(input.message.descriptor().is_none());
+
+            let terminal = timeout(Duration::from_secs(2), terminal_receiver.recv())
+                .await
+                .expect("transport did not publish the reset terminal")
+                .expect("terminal route closed before the reset terminal");
+            assert_eq!(terminal.source, source);
+            assert_eq!(
+                terminal.cause,
+                PeerTerminalCause::Failed(
+                    io::ErrorKind::ConnectionReset,
+                    Some(rustix::io::Errno::CONNRESET.raw_os_error()),
+                )
+            );
+
+            let exit = timeout(Duration::from_secs(2), task)
+                .await
+                .expect("peer transport join timed out")
+                .expect("peer transport task panicked");
+            assert_eq!(exit.source(), source);
+            assert!(exit.into_residuals().is_empty());
+            assert!(matches!(
+                input_receiver.try_recv(),
+                Err(mpsc::error::TryRecvError::Disconnected)
+            ));
+            assert!(matches!(
+                terminal_receiver.try_recv(),
+                Err(mpsc::error::TryRecvError::Disconnected)
+            ));
+            assert!(matches!(
+                data_receiver.try_recv_entry(),
+                crate::runtime::flow::TryDataEntry::Closed
+            ));
+            drop((output_guard, cancel_guard));
+        }));
+    }
+
+    /// Whether a passed descriptor still has an open copy somewhere.
+    fn passed_descriptor_is_open(peer: &mut StdUnixStream) -> bool {
+        peer.set_nonblocking(true)
+            .expect("failed to make the passed descriptor peer nonblocking");
+        let mut byte = [0_u8; 1];
+        matches!(peer.read(&mut byte), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    /// Cross-check a count the ledger claims to have released: only closing the
+    /// last copy of a descriptor makes the peer of its socket pair read zero
+    /// bytes. The wait is bounded rather than instantaneous because a test
+    /// child forked on another thread can briefly inherit a copy, which delays
+    /// the EOF without making the close any less real.
+    fn assert_passed_descriptor_closed(peer: &mut StdUnixStream) {
+        peer.set_nonblocking(false)
+            .expect("failed to make the passed descriptor peer blocking");
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("failed to bound the passed descriptor close observation");
+        let mut byte = [0_u8; 1];
+        assert_eq!(
+            peer.read(&mut byte)
+                .expect("passed descriptor peer read failed"),
+            0,
+            "the ledger released a descriptor that is still open"
+        );
+    }
+
+    #[test]
+    fn real_socketpair_counts_a_passed_descriptor_until_its_last_copy_closes() {
+        let runtime = build_current_thread().expect("failed to build runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, peer) = StdUnixStream::pair().expect("failed to create socketpair");
+            stream.set_nonblocking(true).unwrap();
+            peer.set_nonblocking(true).unwrap();
+            let stream = UnixStream::from_std(stream).unwrap();
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+                .unwrap();
+            let source = resources.source(resource).unwrap();
+            let lease = resources.try_lease_transport(resource).unwrap();
+            let (output, output_receiver) = peer_output_channel();
+            let (input, mut input_receiver) = peer_input_channel();
+            let (terminal, _terminal_receiver) = peer_terminal_channel();
+            let (cancel, cancel_receiver) = watch::channel(false);
+            let (writes, _writes_receiver) = watch::channel(0);
+            let (shutdown, _shutdown_receiver) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+            let task = tokio::task::spawn_local(
+                PeerTransport::new(
+                    source,
+                    lease,
+                    output_receiver,
+                    input,
+                    terminal,
+                    cancel_receiver,
+                    writes,
+                    shutdown,
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+
+            // Outbound: the role owns the queued descriptor until the write
+            // that hands the kernel a copy of it.
+            let outbound_baseline = live_counts().descriptors;
+            let (passed, mut passed_peer) = StdUnixStream::pair().unwrap();
+            output
+                .try_send(frame(
+                    11,
+                    b"out",
+                    Some(Descriptor::owned(OwnedFd::from(passed))),
+                ))
+                .expect("peer output queue rejected the descriptor frame");
+            assert_eq!(live_counts().descriptors - outbound_baseline, 1);
+
+            let mut outbound = Vec::new();
+            let mut received_fd = None;
+            timeout(Duration::from_secs(2), async {
+                while outbound.len() < WIRE_HEADER_LEN + 3 {
+                    let mut bytes = [0_u8; 64];
+                    let mut control_space =
+                        [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+                    let mut control = RecvAncillaryBuffer::new(&mut control_space);
+                    match recvmsg(
+                        peer.as_fd(),
+                        &mut [IoSliceMut::new(&mut bytes)],
+                        &mut control,
+                        RecvFlags::empty(),
+                    ) {
+                        Ok(result) => {
+                            outbound.extend_from_slice(&bytes[..result.bytes]);
+                            for message in control.drain() {
+                                if let RecvAncillaryMessage::ScmRights(mut rights) = message {
+                                    received_fd = rights.next();
+                                }
+                            }
+                        }
+                        Err(error) if error == rustix::io::Errno::AGAIN => {
+                            tokio::task::yield_now().await;
+                        }
+                        Err(error) => panic!("recvmsg failed: {error}"),
+                    }
+                }
+            })
+            .await
+            .expect("transport did not write the frame carrying the descriptor");
+            assert_eq!(
+                live_counts().descriptors - outbound_baseline,
+                0,
+                "a completed write must close the sender's own copy"
+            );
+
+            // Reaching zero closed one copy, not the descriptor: the copy the
+            // kernel made outlived the owner that was counted.
+            let received = StdUnixStream::from(received_fd.expect("missing passed descriptor"));
+            assert!(
+                passed_descriptor_is_open(&mut passed_peer),
+                "the passed descriptor was closed instead of handed over"
+            );
+            drop(received);
+            assert_passed_descriptor_closed(&mut passed_peer);
+
+            // Inbound: acquired by `recvmsg`, counted while it travels to the
+            // role, released only when the decoded message is dropped.
+            let inbound_baseline = live_counts().descriptors;
+            let (inbound_fd, mut inbound_peer) = StdUnixStream::pair().unwrap();
+            let inbound_frame = wire(12, b"in", true);
+            let borrowed = [inbound_fd.as_fd()];
+            let mut control_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            let mut control = SendAncillaryBuffer::new(&mut control_space);
+            assert!(control.push(SendAncillaryMessage::ScmRights(&borrowed)));
+            sendmsg(
+                peer.as_fd(),
+                &[IoSlice::new(&inbound_frame)],
+                &mut control,
+                SendFlags::empty(),
+            )
+            .unwrap();
+            // The sender is done with it, so once the transport has received
+            // the frame the role holds the only copy left.
+            drop(inbound_fd);
+
+            let inbound = timeout(Duration::from_secs(2), input_receiver.recv())
+                .await
+                .expect("transport did not publish the frame carrying a descriptor")
+                .expect("input route closed");
+            assert!(inbound.message.descriptor().is_some());
+            assert_eq!(live_counts().descriptors - inbound_baseline, 1);
+            assert!(
+                passed_descriptor_is_open(&mut inbound_peer),
+                "the role holds the only remaining copy"
+            );
+
+            drop(inbound);
+            assert_eq!(live_counts().descriptors - inbound_baseline, 0);
+            assert_passed_descriptor_closed(&mut inbound_peer);
+
+            cancel.send_replace(true);
+            timeout(Duration::from_secs(2), task)
+                .await
+                .expect("transport cancellation timed out")
+                .expect("transport task panicked");
+        }));
+    }
+
+    /// Bytes and storage counted on this thread beyond `baseline`.
+    fn counted_payload(baseline: (usize, usize)) -> (usize, usize) {
+        let counts = live_counts();
+        (
+            counts.payload_bytes - baseline.0,
+            counts.payload_storage - baseline.1,
+        )
+    }
+
+    fn payload_baseline() -> (usize, usize) {
+        let counts = live_counts();
+        (counts.payload_bytes, counts.payload_storage)
+    }
+
+    /// A transport parked on a full input route holds two buffers no owner can
+    /// reach: the decoded message it could not hand over, and the rest of the
+    /// read batch it has not decoded. Closing the producer does not make either
+    /// of them go away, so neither may stop counting until the task really ends.
+    #[test]
+    fn real_socketpair_keeps_counting_parked_input_and_batch_after_the_producer_closes() {
+        let runtime = build_current_thread().expect("failed to build runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, mut peer) = StdUnixStream::pair().expect("failed to create socketpair");
+            stream.set_nonblocking(true).unwrap();
+            let stream = UnixStream::from_std(stream).unwrap();
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+                .unwrap();
+            let source = resources.source(resource).unwrap();
+            let lease = resources.try_lease_transport(resource).unwrap();
+            let (output_guard, output_receiver) = peer_output_channel();
+            let (input, mut input_receiver) = peer_input_channel();
+            let (terminal, _terminal_receiver) = peer_terminal_channel();
+            let (cancel, cancel_receiver) = watch::channel(false);
+            let (writes, _writes_receiver) = watch::channel(0);
+            let (shutdown, _shutdown_receiver) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+
+            // One more frame than the route can take, plus two the task will
+            // have to leave in its batch: the first overflow parks, and the
+            // rest stay undecoded behind it.
+            const PARKED: usize = 1;
+            const UNDECODED: usize = 2;
+            let payload = b"parked!!";
+            let burst = wire(31, payload, false).repeat(PEER_INPUT_CAPACITY + PARKED + UNDECODED);
+            peer.write_all(&burst).expect("failed to send the burst");
+
+            let baseline = payload_baseline();
+            let task = tokio::task::spawn_local(
+                PeerTransport::new(
+                    source,
+                    lease,
+                    output_receiver,
+                    input,
+                    terminal,
+                    cancel_receiver,
+                    writes,
+                    shutdown,
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+            timeout(Duration::from_secs(2), async {
+                while input_receiver.len() != PEER_INPUT_CAPACITY {
+                    tokio::task::yield_now().await;
+                }
+                // Let the task reach the point where it can only wait for a
+                // permit, so what it holds has stopped changing.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("input route did not fill");
+
+            let frame_len = WIRE_HEADER_LEN + payload.len();
+            let parked_and_undecoded = (
+                payload.len() * PARKED + frame_len * UNDECODED,
+                payload.len() * PARKED + RECV_BUFFER_LEN,
+            );
+            assert_eq!(
+                counted_payload(baseline),
+                parked_and_undecoded,
+                "a parked message and an undecoded batch must both be counted"
+            );
+
+            // The producer is gone, but the bytes it already sent are not: the
+            // task still owns every one of them.
+            drop(peer);
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                counted_payload(baseline),
+                parked_and_undecoded,
+                "closing the producer must not discount bytes the task still holds"
+            );
+
+            cancel.send_replace(true);
+            timeout(Duration::from_secs(2), task)
+                .await
+                .expect("transport cancellation timed out")
+                .expect("transport task panicked");
+            assert_eq!(
+                counted_payload(baseline),
+                (0, 0),
+                "a cancelled task must release everything it was holding"
+            );
+            drop((output_guard, input_receiver));
+        }));
+    }
+
+    #[test]
     fn listener_handoff_holds_one_pending_connection_and_cancels() {
         let runtime = build_current_thread().expect("failed to build runtime");
         let local = LocalSet::new();
@@ -699,7 +1215,7 @@ mod tests {
             let listener = tokio::net::UnixListener::from_std(listener).unwrap();
             let mut resources = IoResources::default();
             let resource = resources
-                .try_register(UnregisteredResource::Listener(listener), ModelLink::Role)
+                .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
                 .unwrap();
             let source = resources.source(resource).unwrap();
             let lease = resources.try_lease_transport(resource).unwrap();

@@ -1,35 +1,35 @@
 pub mod notify;
 
-use crate::app::server_client::clients;
-use crate::app::server_client::server_client_control_closed;
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::log::fatal;
+use crate::app::server::clients as server_clients;
+pub use crate::app::server_client::{client, key_event};
+use crate::app::server_client::{client_identified, server_client_control_closed};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_parse::cmd_parse_and_append;
+pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
 use crate::command::cmd_queue::cmdq_get_callback1;
-use crate::platform::libc_bindings::{
-    __errno_location, close, free, memcpy, memset, poll, strcmp, strlen,
-};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-use std::collections::BTreeMap;
+use crate::command::cmd_queue::{cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_new_state};
+use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::libc_bindings::{__errno_location, ENOMEM, free, memcpy, poll};
+use crate::platform::opaque::OpaqueBox;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::CStr;
 use std::ops::Bound;
 
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::{cmd_retval, cmds};
+pub use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
 use crate::mux::PaneId;
 pub use crate::mux::session::session;
 use crate::mux::window::window_pane_find_by_id;
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
+pub use crate::mux::window::{window, window_pane, window_pane_offset, winlink, winlinks};
 
 pub use crate::command::cmd_queue::cmdq_state;
-pub use crate::events::monitor::{monitor_set, monitor_type};
+use crate::events::monitor::{monitor_add, monitor_create_client, monitor_destroy, monitor_remove};
+pub use crate::events::monitor::{monitor_change, monitor_set, monitor_type};
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crate::app::driver::{CoreStep, IoContext};
@@ -37,71 +37,16 @@ use crate::app::endpoint::{
     EndpointCloseError, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
 };
 use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
+use crate::runtime::buffer::Buffer;
 use crate::runtime::fd::{FdClass, classify};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
+use crate::runtime::witness::Descriptor;
 
 unsafe extern "C" {
-    #[link_name = "soma_evbuffer_new"]
-    unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_evbuffer_free"]
-    unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_add"]
-    unsafe fn evbuffer_add(
-        buf: *mut evbuffer,
-        data: *const ::core::ffi::c_void,
-        datlen: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_readln"]
-    unsafe fn evbuffer_readln(
-        buffer: *mut evbuffer,
-        n_read_out: *mut size_t,
-        eol_style: evbuffer_eol_style,
-    ) -> *mut ::core::ffi::c_char;
-    #[link_name = "soma_evbuffer_add_printf"]
-    unsafe fn evbuffer_add_printf(
-        buf: *mut evbuffer,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_read"]
-    unsafe fn evbuffer_read(
-        buffer: *mut evbuffer,
-        fd: ::core::ffi::c_int,
-        howmuch: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     unsafe fn get_timer() -> uint64_t;
-    unsafe fn cmd_parse_and_append(
-        _: *const ::core::ffi::c_char,
-        _: *mut cmd_parse_input,
-        _: *mut client,
-        _: *mut cmdq_state,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> cmd_parse_status;
-    unsafe fn cmdq_new_state(
-        _: *mut cmd_find_state,
-        _: *mut key_event,
-        _: ::core::ffi::c_int,
-    ) -> *mut cmdq_state;
-    unsafe fn cmdq_free_state(_: *mut cmdq_state);
-    unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn cmdq_guard(_: *mut cmdq_item, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
     unsafe fn window_pane_get_new_data(
@@ -114,603 +59,11 @@ unsafe extern "C" {
         _: *mut window_pane_offset,
         _: size_t,
     );
-    unsafe fn monitor_create_client(
-        _: *mut client,
-        _: monitor_cb,
-        _: *mut ::core::ffi::c_void,
-    ) -> *mut monitor_set;
-    unsafe fn monitor_destroy(_: *mut monitor_set);
-    unsafe fn monitor_add(
-        _: *mut monitor_set,
-        _: *const ::core::ffi::c_char,
-        _: monitor_type,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn monitor_remove(_: *mut monitor_set, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{
-    nfds_t, pollfd, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
-};
-pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_22,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_28,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_28 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_33(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_33 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_34,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-#[derive(Copy, Clone)]
+pub use crate::platform::libc_bindings::{nfds_t, pollfd, size_t, u_char, u_int, uint64_t};
+pub use crate::runtime::evbuffer_eol_style;
 #[repr(C)]
 pub struct control_state {
     pub panes: control_panes,
@@ -732,30 +85,25 @@ pub struct control_state {
     pub close_failure_reported: ::core::ffi::c_int,
     pub subs: *mut monitor_set,
     pub guard_depth: ::core::ffi::c_int,
-    pub deferred: C2Rust_Unnamed_35,
+    deferred: OpaqueBox<DeferredLines>,
 }
 
+/// Notification lines held back while a `%begin`/`%end` guard block is open,
+/// in the order they were produced.
+///
+/// The state that holds this queue owns it outright: it is built by
+/// [`control_state_new`] and released when that `Box` drops. `VecDeque` has no
+/// C layout and the state is still reached by pointer from generated `extern`
+/// declarations, so the field is declared through [`OpaqueBox`]; that changes
+/// the declared layout only, never the ownership.
+type DeferredLines = VecDeque<Vec<u8>>;
+
+/// A control output that is not pollable, written synchronously. The file
+/// carries its own census witness because no endpoint or resource root holds
+/// this descriptor on the client's behalf.
 struct ImmediateControlOutput {
-    file: File,
+    file: Descriptor<File>,
     failed: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub tqh_first: *mut control_line,
-    pub tqh_last: *mut *mut control_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct control_line {
-    pub line: *mut ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_36,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_36 {
-    pub tqe_next: *mut control_line,
-    pub tqe_prev: *mut *mut control_line,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -763,11 +111,14 @@ pub struct C2Rust_Unnamed_37 {
     pub tqh_first: *mut control_block,
     pub tqh_last: *mut *mut control_block,
 }
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct control_block {
     pub size: size_t,
-    pub line: *mut ::core::ffi::c_char,
+    /// The reply line this block carries, owned like the deferred queue is:
+    /// declared behind an [`OpaqueBox`] because the block is still reached by
+    /// pointer from generated `extern` declarations. `None` on a `%output`
+    /// block, which carries pane data counted by `size` instead.
+    line: Option<OpaqueBox<Vec<u8>>>,
     pub t: uint64_t,
     pub entry: C2Rust_Unnamed_39,
     pub all_entry: C2Rust_Unnamed_38,
@@ -848,36 +199,6 @@ pub struct C2Rust_Unnamed_44 {
 pub struct control_panes {
     pub rbh_root: *mut control_pane,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_parse_status(pub ::core::ffi::c_uint);
-impl cmd_parse_status {
-    pub const CMD_PARSE_ERROR: Self = Self(0);
-    pub const CMD_PARSE_SUCCESS: Self = Self(1);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_parse_input {
-    pub flags: ::core::ffi::c_int,
-    pub file: *const ::core::ffi::c_char,
-    pub line: u_int,
-    pub item: *mut cmdq_item,
-    pub c: *mut client,
-    pub fs: cmd_find_state,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_change {
-    pub name: *const ::core::ffi::c_char,
-    pub value: *const ::core::ffi::c_char,
-    pub last: *const ::core::ffi::c_char,
-    pub c: *mut client,
-    pub s: *mut session,
-    pub wl: *mut winlink,
-    pub wp: *mut window_pane,
-}
-pub type monitor_cb =
-    Option<unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> ()>;
 pub use crate::platform::libc_bindings::{EAGAIN, EINTR, INFTIM, POLLIN, SIZE_MAX};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -1064,23 +385,25 @@ unsafe extern "C" fn control_windows_RB_INSERT(
     return ::core::ptr::null_mut::<control_window>();
 }
 unsafe extern "C" fn control_free_block(mut cs: *mut control_state, mut cb: *mut control_block) {
-    let mut size: size_t = 0;
-    if (*cb).size == 0 as size_t && !(*cb).line.is_null() {
-        size = strlen((*cb).line).wrapping_add(1 as size_t);
+    let line = control_take_block_line(cb);
+    // A block still holding an unwritten reply gives its charge back; a
+    // partially written one already had `size` decremented to zero elsewhere,
+    // so only a whole line is ever refunded.
+    if let Some(line) = line.filter(|_| (*cb).size == 0 as size_t) {
+        let size = control_reply_charge(&line);
         if (*cs).queued_reply_bytes > size {
             (*cs).queued_reply_bytes = (*cs).queued_reply_bytes.wrapping_sub(size);
         } else {
             (*cs).queued_reply_bytes = 0 as size_t;
         }
     }
-    free((*cb).line as *mut ::core::ffi::c_void);
     if !(*cb).all_entry.tqe_next.is_null() {
         (*(*cb).all_entry.tqe_next).all_entry.tqe_prev = (*cb).all_entry.tqe_prev;
     } else {
         (*cs).all_blocks.tqh_last = (*cb).all_entry.tqe_prev;
     }
     *(*cb).all_entry.tqe_prev = (*cb).all_entry.tqe_next;
-    free(cb as *mut ::core::ffi::c_void);
+    drop(Box::from_raw(cb));
 }
 unsafe extern "C" fn control_get_pane(
     mut c: *mut client,
@@ -1377,11 +700,7 @@ pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut 
             &raw mut (*wp).offset as *const ::core::ffi::c_void,
             ::core::mem::size_of::<window_pane_offset>(),
         );
-        control_notify_write(
-            c,
-            b"%%continue %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
-        );
+        control_notify_fmt(c, |line| write!(line, "%continue %{}", (*wp).id.get()));
     }
 }
 #[unsafe(no_mangle)]
@@ -1391,11 +710,7 @@ pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut win
     if !(*cp).flags & CONTROL_PANE_PAUSED != 0 {
         (*cp).flags |= CONTROL_PANE_PAUSED;
         control_discard_pane(c, cp);
-        control_notify_write(
-            c,
-            b"%%pause %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
-        );
+        control_notify_fmt(c, |line| write!(line, "%pause %{}", (*wp).id.get()));
     }
 }
 #[unsafe(no_mangle)]
@@ -1449,24 +764,160 @@ unsafe extern "C" fn control_check_reply_buffer(
     (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_CONTROL_DISCARD) as uint64_t;
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::core::ffi::c_char) {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut size: size_t = strlen(line).wrapping_add(1 as size_t);
+/// Bytes one queued reply line costs against the client's reply budget.
+///
+/// Upstream measured the `xvasprintf` string including its NUL terminator, and
+/// `CONTROL_MAXIMUM_REPLY_BUFFER` is calibrated against that, so the extra byte
+/// stays in the charge even though the line no longer carries a terminator.
+fn control_reply_charge(line: &[u8]) -> size_t {
+    line.len().wrapping_add(1) as size_t
+}
+
+/// Reclaims the reply line a block carries, leaving the block without one.
+unsafe fn control_take_block_line(cb: *mut control_block) -> Option<Vec<u8>> {
+    (*cb).line.take().map(OpaqueBox::into_inner)
+}
+
+/// Reports a refused allocation the way every control object used to report
+/// one, and exits.
+///
+/// Upstream reached the heap through `xcalloc`, which never returned NULL: it
+/// logged the size it could not get and left with status 1. Rust's infallible
+/// allocators abort instead, so the control objects take the fallible form and
+/// end here, keeping the fixed C tmux's message and exit status.
+unsafe fn control_out_of_memory(bytes: usize) -> ! {
+    *__errno_location() = ENOMEM;
+    fatal(
+        b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
+        bytes,
+    )
+}
+
+/// One heap-owned control object, allocated under [`control_out_of_memory`]'s
+/// contract.
+unsafe fn control_alloc<T>(value: T) -> Box<T> {
+    Box::try_new(value).unwrap_or_else(|_| control_out_of_memory(size_of::<T>()))
+}
+
+/// The precision `%.*s` may be given for a line of `length` bytes.
+///
+/// C reads that precision as a signed `int` and ignores a negative one, which
+/// would make `printf` run on to a NUL terminator these buffers do not carry.
+/// A line too long to express is therefore logged truncated rather than read
+/// out of bounds.
+fn control_log_precision(length: usize) -> ::core::ffi::c_int {
+    length.min(::core::ffi::c_int::MAX as usize) as ::core::ffi::c_int
+}
+
+/// Reply payload one control client still owns, and the storage behind it.
+///
+/// Two buffers are counted, both invisible from the endpoint the client writes
+/// to: notifications parked behind an open guard block, and reply lines queued
+/// in blocks that have not been flushed. A line is only ever in one of the two,
+/// so handing one over from the queue to a block cannot count it twice.
+///
+/// An output block is deliberately not counted: its `size` names bytes that
+/// stay in the pane's own buffer until they are encoded, and the pane already
+/// reports them.
+#[cfg(any(test, soma_internal_resource_probe))]
+unsafe fn control_owned_payload(cs: *mut control_state) -> (usize, usize) {
+    let mut bytes = 0;
+    let mut storage = 0;
+    let mut count = |line: &Vec<u8>| {
+        bytes += line.len();
+        storage += line.capacity();
+    };
+
+    for line in (*cs).deferred.iter() {
+        count(line);
+    }
+    let mut cb = (*cs).all_blocks.tqh_first;
+    while !cb.is_null() {
+        if let Some(line) = (*cb).line.as_deref() {
+            count(line);
+        }
+        cb = (*cb).all_entry.tqe_next;
+    }
+    (bytes, storage)
+}
+
+/// Reports what the control clients hold themselves, as opposed to what they
+/// have already handed to an endpoint.
+#[cfg(any(test, soma_internal_resource_probe))]
+pub(crate) fn census(io: &mut IoContext<'_>, census: &mut crate::runtime::census::ResourceCensus) {
+    // SAFETY: the registry outlives the role, and a registered client keeps its
+    // control state until control_finalize clears the pointer; the census runs
+    // between turns.
+    unsafe {
+        let clients = io
+            .model_handle()
+            .with_registry(|registry| registry.client_pointers());
+        for c in clients {
+            let cs = (*c).control_state;
+            if cs.is_null() {
+                continue;
+            }
+            let (bytes, storage) = control_owned_payload(cs);
+            census.add_payload(bytes, storage);
+        }
+    }
+    census.cover(crate::runtime::census::OwnerFamily::Control);
+}
+
+/// Appends one block to the client's block list, which is the order every
+/// reply and every chunk of pane output leaves in.
+///
+/// A reply block carries its `line` and no `size`; an output block is the
+/// reverse, with `size` naming bytes that stay in the pane's own buffer until
+/// they are encoded.
+unsafe fn control_append_block(
+    cs: *mut control_state,
+    size: size_t,
+    line: Option<Vec<u8>>,
+) -> *mut control_block {
+    let line = line.map(|line| {
+        OpaqueBox::try_new(line).unwrap_or_else(|_| control_out_of_memory(size_of::<Vec<u8>>()))
+    });
+    let cb = Box::into_raw(control_alloc(control_block {
+        size,
+        line,
+        t: get_timer(),
+        entry: C2Rust_Unnamed_39 {
+            tqe_next: ::core::ptr::null_mut::<control_block>(),
+            tqe_prev: ::core::ptr::null_mut::<*mut control_block>(),
+        },
+        all_entry: C2Rust_Unnamed_38 {
+            tqe_next: ::core::ptr::null_mut::<control_block>(),
+            tqe_prev: (*cs).all_blocks.tqh_last,
+        },
+    }));
+    *(*cs).all_blocks.tqh_last = cb;
+    (*cs).all_blocks.tqh_last = &raw mut (*cb).all_entry.tqe_next;
+    cb
+}
+
+/// Sends one complete reply line, or parks it behind the pane output still
+/// queued so the client sees both in the order they were produced.
+///
+/// The line is owned from here on, so every exit releases it -- including the
+/// one where an over-full reply buffer drops it.
+unsafe fn control_write_line(c: *mut client, line: Vec<u8>) {
+    let cs: *mut control_state = (*c).control_state;
+    let charge = control_reply_charge(&line);
     #[cfg(soma_internal_resource_probe)]
     let probe_before = control_write_queue(cs);
-    if control_check_reply_buffer(c, size) != 0 {
-        free(line as *mut ::core::ffi::c_void);
+    if control_check_reply_buffer(c, charge) != 0 {
         return;
     }
     if (*cs).all_blocks.tqh_first.is_null() {
         log_debug(
-            b"%s: %s: writing line: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            b"%s: %s: writing line: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
             b"control_write_line\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
-            line,
+            control_log_precision(line.len()),
+            line.as_ptr(),
         );
-        control_queue_raw(cs, line.cast(), size.wrapping_sub(1 as size_t));
+        control_queue_bytes(cs, &line);
         control_queue_bytes(cs, b"\n");
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_queue(
@@ -1476,17 +927,18 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
             control_write_queue(cs),
         );
         control_request_encode(c);
-        free(line as *mut ::core::ffi::c_void);
         return;
     }
-    cb = xcalloc(1 as size_t, ::core::mem::size_of::<control_block>()) as *mut control_block;
-    (*cb).line = line;
-    (*cb).all_entry.tqe_next = ::core::ptr::null_mut::<control_block>();
-    (*cb).all_entry.tqe_prev = (*cs).all_blocks.tqh_last;
-    *(*cs).all_blocks.tqh_last = cb;
-    (*cs).all_blocks.tqh_last = &raw mut (*cb).all_entry.tqe_next;
-    (*cs).queued_reply_bytes = (*cs).queued_reply_bytes.wrapping_add(size);
-    (*cb).t = get_timer();
+
+    log_debug(
+        b"%s: %s: storing line: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
+        b"control_write_line\0".as_ptr() as *const ::core::ffi::c_char,
+        (*c).name,
+        control_log_precision(line.len()),
+        line.as_ptr(),
+    );
+    control_append_block(cs, 0 as size_t, Some(line));
+    (*cs).queued_reply_bytes = (*cs).queued_reply_bytes.wrapping_add(charge);
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_queue(
         (*c).pid,
@@ -1494,116 +946,123 @@ unsafe extern "C" fn control_write_line(mut c: *mut client, mut line: *mut ::cor
         probe_before,
         control_write_queue(cs),
     );
-    log_debug(
-        b"%s: %s: storing line: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"control_write_line\0".as_ptr() as *const ::core::ffi::c_char,
-        (*c).name,
-        (*cb).line,
-    );
     control_request_encode(c);
 }
-unsafe extern "C" fn control_flush_deferred(mut c: *mut client) {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut cl: *mut control_line = ::core::ptr::null_mut::<control_line>();
-    let mut cl1: *mut control_line = ::core::ptr::null_mut::<control_line>();
-    cl = (*cs).deferred.tqh_first;
-    while !cl.is_null() && {
-        cl1 = (*cl).entry.tqe_next;
-        1 as ::core::ffi::c_int != 0
-    } {
-        if !(*cl).entry.tqe_next.is_null() {
-            (*(*cl).entry.tqe_next).entry.tqe_prev = (*cl).entry.tqe_prev;
-        } else {
-            (*cs).deferred.tqh_last = (*cl).entry.tqe_prev;
-        }
-        *(*cl).entry.tqe_prev = (*cl).entry.tqe_next;
-        control_write_line(c, (*cl).line);
-        free(cl as *mut ::core::ffi::c_void);
-        cl = cl1;
+/// Releases the notifications a guard block held back, in the order they were
+/// produced.
+///
+/// The queue is taken first, so a line written from here cannot extend the
+/// batch it belongs to; that matches the snapshot upstream's list walk took.
+unsafe fn control_flush_deferred(c: *mut client) {
+    let cs: *mut control_state = (*c).control_state;
+    for line in ::core::mem::take(&mut *(*cs).deferred) {
+        control_write_line(c, line);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_write(
-    mut c: *mut client,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ap: ::core::ffi::VaList;
-    if cs.is_null() {
+
+/// Assembles one control line.
+///
+/// The line ends at its first NUL: `xvasprintf` produced a C string and every
+/// sink downstream measured it with `strlen`, so content carrying a NUL is cut
+/// there rather than reaching the client. A refused allocation is fatal,
+/// because there is no partial line to fall back on; naming `xvasprintf` keeps
+/// the report comparable with the fixed C tmux, which failed from there.
+fn control_build_line(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
+    match try_build_bytes(build) {
+        Ok(mut line) => {
+            line.truncate(c_string_bytes(&line).len());
+            line
+        }
+        Err(_cause) => unsafe { fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char) },
+    }
+}
+
+/// One guard line exactly as the control protocol spells it: the guard word
+/// behind a literal `%`, then the command's time, number and flags.
+fn control_guard_line(
+    guard: &[u8],
+    t: ::core::ffi::c_long,
+    number: u_int,
+    flags: ::core::ffi::c_int,
+) -> Vec<u8> {
+    control_build_line(|line| {
+        line.bytes(b"%");
+        line.bytes(guard);
+        write!(line, " {t} {number} {flags}");
+    })
+}
+
+/// Writes a line of command output or error text. This is a sink for arbitrary
+/// user-controlled text (command output, capture-pane, error messages), so it
+/// must never try to interpret the content: guard tracking is done only in
+/// [`control_write_guard`].
+pub(crate) unsafe fn control_write_fmt(c: *mut client, build: impl FnOnce(&mut ByteWriter)) {
+    if (*c).control_state.is_null() {
         return;
     }
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut line, fmt, ap.clone());
-    control_write_line(c, line);
+    control_write_line(c, control_build_line(build));
 }
+
+/// Writes a `%begin`, `%end` or `%error` guard around a command's output. This
+/// is the only place guard lines are produced, so the block depth is maintained
+/// here; when the outermost block closes any deferred notifications are flushed
+/// after it. `guard` is always one of the fixed strings from `cmdq_guard`, never
+/// user text.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_write_guard(
-    mut c: *mut client,
-    mut guard: *const ::core::ffi::c_char,
-    mut t: ::core::ffi::c_long,
-    mut number: u_int,
-    mut flags: ::core::ffi::c_int,
+    c: *mut client,
+    guard: *const ::core::ffi::c_char,
+    t: ::core::ffi::c_long,
+    number: u_int,
+    flags: ::core::ffi::c_int,
 ) {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
         return;
     }
-    if strcmp(guard, b"begin\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+    let guard = CStr::from_ptr(guard).to_bytes();
+    let opens_block = guard == b"begin";
+
+    if opens_block {
         (*cs).guard_depth += 1;
     }
-    xasprintf(
-        &raw mut line,
-        b"%%%s %ld %u %d\0".as_ptr() as *const ::core::ffi::c_char,
-        guard,
-        t,
-        number,
-        flags,
-    );
-    control_write_line(c, line);
-    if strcmp(guard, b"begin\0".as_ptr() as *const ::core::ffi::c_char) != 0 as ::core::ffi::c_int
-        && (*cs).guard_depth > 0 as ::core::ffi::c_int
-        && {
-            (*cs).guard_depth -= 1;
-            (*cs).guard_depth == 0 as ::core::ffi::c_int
+    control_write_line(c, control_guard_line(guard, t, number, flags));
+    if !opens_block && (*cs).guard_depth > 0 as ::core::ffi::c_int {
+        (*cs).guard_depth -= 1;
+        if (*cs).guard_depth == 0 as ::core::ffi::c_int {
+            control_flush_deferred(c);
         }
-    {
-        control_flush_deferred(c);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_notify_write(
-    mut c: *mut client,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut cl: *mut control_line = ::core::ptr::null_mut::<control_line>();
-    let mut ap: ::core::ffi::VaList;
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+
+/// Writes a notification line. Notifications must never appear inside a
+/// command's `%begin`/`%end` guard block, so if one is open the line waits in
+/// the deferred queue until it closes.
+pub(crate) unsafe fn control_notify_fmt(c: *mut client, build: impl FnOnce(&mut ByteWriter)) {
+    let cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
         return;
     }
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut line, fmt, ap.clone());
+    let line = control_build_line(build);
     if (*cs).guard_depth == 0 as ::core::ffi::c_int {
         control_write_line(c, line);
         return;
     }
     log_debug(
-        b"%s: %s: deferring notification: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"control_notify_write\0".as_ptr() as *const ::core::ffi::c_char,
+        b"%s: %s: deferring notification: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
+        b"control_notify_fmt\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        line,
+        control_log_precision(line.len()),
+        line.as_ptr(),
     );
-    cl = xcalloc(1 as size_t, ::core::mem::size_of::<control_line>()) as *mut control_line;
-    (*cl).line = line;
-    (*cl).entry.tqe_next = ::core::ptr::null_mut::<control_line>();
-    (*cl).entry.tqe_prev = (*cs).deferred.tqh_last;
-    *(*cs).deferred.tqh_last = cl;
-    (*cs).deferred.tqh_last = &raw mut (*cl).entry.tqe_next;
+    // Arm after the line exists so a refused reserve cannot be mistaken for
+    // the line buffer or the log formatter running out of memory.
+    #[cfg(test)]
+    allocation_tests::arm_deferred_reserve_fault();
+    if (*cs).deferred.try_reserve(1).is_err() {
+        control_out_of_memory(size_of::<Vec<u8>>());
+    }
+    (*cs).deferred.push_back(line);
 }
 unsafe extern "C" fn control_check_age(
     mut c: *mut client,
@@ -1635,11 +1094,7 @@ unsafe extern "C" fn control_check_age(
         }
         (*cp).flags |= CONTROL_PANE_PAUSED;
         control_discard_pane(c, cp);
-        control_notify_write(
-            c,
-            b"%%pause %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
-        );
+        control_notify_fmt(c, |line| write!(line, "%pause %{}", (*wp).id.get()));
     } else {
         if age < CONTROL_MAXIMUM_AGE as uint64_t {
             return 0 as ::core::ffi::c_int;
@@ -1675,14 +1130,7 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                 return;
             }
             window_pane_update_used_data(wp, &raw mut (*cp).queued, new_size);
-            cb =
-                xcalloc(1 as size_t, ::core::mem::size_of::<control_block>()) as *mut control_block;
-            (*cb).size = new_size;
-            (*cb).all_entry.tqe_next = ::core::ptr::null_mut::<control_block>();
-            (*cb).all_entry.tqe_prev = (*cs).all_blocks.tqh_last;
-            *(*cs).all_blocks.tqh_last = cb;
-            (*cs).all_blocks.tqh_last = &raw mut (*cb).all_entry.tqe_next;
-            (*cb).t = get_timer();
+            cb = control_append_block(cs, new_size, None);
             (*cb).entry.tqe_next = ::core::ptr::null_mut::<control_block>();
             (*cb).entry.tqe_prev = (*cp).blocks.tqh_last;
             *(*cp).blocks.tqh_last = cb;
@@ -1734,11 +1182,10 @@ unsafe extern "C" fn control_error(
         b"begin\0".as_ptr() as *const ::core::ffi::c_char,
         1 as ::core::ffi::c_int,
     );
-    control_write(
-        c,
-        b"parse error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        error,
-    );
+    control_write_fmt(c, |line| {
+        line.bytes(b"parse error: ");
+        line.c_str(error);
+    });
     cmdq_guard(
         item,
         b"error\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1764,8 +1211,8 @@ unsafe fn control_queue_bytes(cs: *mut control_state, bytes: &[u8]) {
     }
     let output = (*cs).write_immediate.cast::<ImmediateControlOutput>();
     if !output.is_null() {
-        let result = (*output).file.write_all(bytes);
-        if result.is_err() {
+        let mut sink: &File = &(*output).file;
+        if sink.write_all(bytes).is_err() {
             (*output).failed = true;
         }
     }
@@ -1777,7 +1224,7 @@ unsafe fn control_create_write_target(
 ) -> (EndpointHandle, *mut ::core::ffi::c_void) {
     if matches!(classify(fd.as_raw_fd()), Ok(FdClass::Immediate(_))) {
         let output = Box::new(ImmediateControlOutput {
-            file: File::from(fd),
+            file: Descriptor::owned(File::from(fd)),
             failed: false,
         });
         return (EndpointHandle::NULL, Box::into_raw(output).cast());
@@ -1786,12 +1233,6 @@ unsafe fn control_create_write_target(
         EndpointHandle::new(NativeEndpoint::create(fd, model, false, true)),
         ::core::ptr::null_mut(),
     )
-}
-
-unsafe fn control_queue_raw(cs: *mut control_state, data: *const u8, len: size_t) {
-    if len != 0 && !data.is_null() {
-        control_queue_bytes(cs, ::core::slice::from_raw_parts(data, len));
-    }
 }
 
 // Upstream enabled EV_WRITE and let the low-watermark write callback encode
@@ -1824,7 +1265,7 @@ unsafe fn unique_control_endpoints(cs: *mut control_state) -> Vec<*mut NativeEnd
 }
 
 pub(crate) unsafe fn control_dispatch() {
-    let mut c = clients.tqh_first;
+    let mut c = server_clients.tqh_first;
     while !c.is_null() {
         let next = (*c).entry.tqe_next;
         let cs = (*c).control_state;
@@ -1934,7 +1375,7 @@ unsafe fn control_report_close_failure(cs: *mut control_state, error: &EndpointC
 pub(crate) unsafe fn control_endpoint_event(
     io: &mut IoContext<'_>,
     source: ResourceEpoch,
-    event: &JobDriverEvent,
+    event: JobDriverEvent,
 ) -> bool {
     let client_pointers = io
         .model_handle()
@@ -1948,13 +1389,34 @@ pub(crate) unsafe fn control_endpoint_event(
             let is_write = !write.is_null() && (*write).is_source(source);
             if is_read || is_write {
                 if is_read {
-                    (*read).observe(event);
+                    (*read).observe(&event);
                 }
                 if is_write && !std::ptr::eq(read, write) {
-                    (*write).observe(event);
+                    (*write).observe(&event);
                 }
-                match event {
-                    JobDriverEvent::Output { .. } if is_read => control_read_lines(c),
+                #[cfg(soma_internal_resource_probe)]
+                let observes_probe_snapshot = is_read
+                    && matches!(&event, JobDriverEvent::Output { .. })
+                    && (*read)
+                        .ingress
+                        .split_inclusive(|byte| *byte == b'\n')
+                        .any(|line| {
+                            line.ends_with(b"\n")
+                                && crate::runtime::probe::is_snapshot_request(
+                                    line.strip_suffix(b"\n").unwrap_or(line),
+                                )
+                        });
+                #[cfg(soma_internal_resource_probe)]
+                if observes_probe_snapshot {
+                    // The endpoint owns its copy now. Release the transport
+                    // carrier before the probe takes a synchronous census so
+                    // the observer cannot report its own request as payload.
+                    drop(event);
+                    control_read_lines(io, c);
+                    return true;
+                }
+                match &event {
+                    JobDriverEvent::Output { .. } if is_read => control_read_lines(io, c),
                     JobDriverEvent::Output { .. } => {}
                     JobDriverEvent::WriteProgress { .. } if is_write => {
                         if control_write_queue(cs) <= CONTROL_BUFFER_LOW as size_t {
@@ -1986,7 +1448,10 @@ pub(crate) unsafe fn control_endpoint_event(
 
 /// Parse complete lines from the read endpoint (upstream control_read_callback
 /// with evbuffer_readln EOL_LF); a trailing partial line stays buffered.
-unsafe fn control_read_lines(c: *mut client) {
+unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
+    // Only the cfg-gated resource probe reads the context; keep it borrowed so
+    // ordinary builds do not report the parameter as unused.
+    let _ = &io;
     let cs = (*c).control_state;
     let read = (*cs).read_endpoint.get();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -2019,16 +1484,22 @@ unsafe fn control_read_lines(c: *mut client) {
         } else {
             #[cfg(soma_internal_resource_probe)]
             if crate::runtime::probe::is_request(std::ffi::CStr::from_ptr(line).to_bytes()) {
+                if crate::runtime::probe::is_snapshot_request(
+                    std::ffi::CStr::from_ptr(line).to_bytes(),
+                ) && (*read).ingress.is_empty()
+                {
+                    // An empty observer input buffer is not retained payload.
+                    // Release its allocation before taking the snapshot, while
+                    // preserving storage that still backs pipelined input.
+                    (*read).ingress.shrink_to_fit();
+                }
                 let response = crate::runtime::probe::handle_request(
+                    io,
                     std::ffi::CStr::from_ptr(line).to_bytes(),
                 );
                 let response = std::ffi::CString::new(response)
                     .expect("internal resource probe response contains NUL");
-                control_write(
-                    c,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    response.as_ptr(),
-                );
+                control_write_fmt(c, |line| line.bytes(response.as_bytes()));
                 free(line as *mut ::core::ffi::c_void);
                 continue;
             }
@@ -2075,6 +1546,16 @@ pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> ::core::ffi::c_
     }
     return (control_write_queue(cs) == 0 as size_t) as ::core::ffi::c_int;
 }
+
+fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections::TryReserveError> {
+    while let Some(line) = buffer.take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)? {
+        if line.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_wait_exit(mut fd: ::core::ffi::c_int) {
     let mut pfd: pollfd = pollfd {
@@ -2082,53 +1563,40 @@ pub unsafe extern "C" fn control_wait_exit(mut fd: ::core::ffi::c_int) {
         events: 0,
         revents: 0,
     };
-    let mut evb: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut n: ::core::ffi::c_int = 0;
-    evb = evbuffer_new() as *mut evbuffer;
-    if evb.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
+    let mut input = ManuallyDrop::new(File::from_raw_fd(fd));
+    let mut buffer = Buffer::new();
+    let mut bytes = [0; 8192];
     loop {
-        line = evbuffer_readln(
-            evb,
-            ::core::ptr::null_mut::<size_t>(),
-            evbuffer_eol_style::EVBUFFER_EOL_LF,
-        );
-        if !line.is_null() {
-            if *line as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                free(line as *mut ::core::ffi::c_void);
+        match control_wait_exit_line(&mut buffer) {
+            Ok(true) => break,
+            Err(_) => fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char),
+            Ok(false) => {}
+        }
+
+        pfd.fd = fd;
+        pfd.events = POLLIN as ::core::ffi::c_short;
+        pfd.revents = 0;
+        if poll(&raw mut pfd, 1 as nfds_t, INFTIM) == -1 as ::core::ffi::c_int {
+            if *__errno_location() != EINTR {
                 break;
-            } else {
-                free(line as *mut ::core::ffi::c_void);
             }
-        } else {
-            memset(
-                &raw mut pfd as *mut ::core::ffi::c_void,
-                0 as ::core::ffi::c_int,
-                ::core::mem::size_of::<pollfd>(),
-            );
-            pfd.fd = fd;
-            pfd.events = POLLIN as ::core::ffi::c_short;
-            if poll(&raw mut pfd, 1 as nfds_t, INFTIM) == -1 as ::core::ffi::c_int {
-                if *__errno_location() != EINTR {
-                    break;
-                }
-            } else {
-                n = evbuffer_read(evb, fd, -1 as ::core::ffi::c_int);
-                if n == 0 as ::core::ffi::c_int {
-                    break;
-                }
-                if n == -1 as ::core::ffi::c_int
-                    && *__errno_location() != EAGAIN
-                    && *__errno_location() != EINTR
-                {
-                    break;
+            continue;
+        }
+
+        match input.read(&mut bytes) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buffer.append(&bytes[..n]).is_err() {
+                    fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
                 }
             }
+            Err(error) if matches!(error.raw_os_error(), Some(errno) if errno == EAGAIN || errno == EINTR) =>
+            {
+                continue;
+            }
+            Err(_) => break,
         }
     }
-    evbuffer_free(evb);
 }
 unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
@@ -2144,13 +1612,17 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
         if (*cb).size != 0 as size_t {
             break;
         }
+        // Reached only while `size` is zero, which marks a reply block; those
+        // always carry a line.
+        let line: &Vec<u8> = (*cb).line.as_deref().expect("reply block without a line");
         log_debug(
-            b"%s: %s: flushing line: %s\0".as_ptr() as *const ::core::ffi::c_char,
+            b"%s: %s: flushing line: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
             b"control_flush_all_blocks\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
-            (*cb).line,
+            control_log_precision(line.len()),
+            line.as_ptr(),
         );
-        control_queue_raw(cs, (*cb).line.cast(), strlen((*cb).line));
+        control_queue_bytes(cs, line);
         control_queue_bytes(cs, b"\n");
         control_free_block(cs, cb);
         cb = cb1;
@@ -2163,38 +1635,49 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
         control_write_queue(cs),
     );
 }
-unsafe extern "C" fn control_append_data(
+fn append_control_output_bytes(message: &mut Vec<u8>, bytes: &[u8]) {
+    for &byte in bytes {
+        if byte < b' ' || byte == b'\\' {
+            message.extend_from_slice(&[
+                b'\\',
+                b'0' + ((byte >> 6) & 0o7),
+                b'0' + ((byte >> 3) & 0o7),
+                b'0' + (byte & 0o7),
+            ]);
+        } else {
+            message.push(byte);
+        }
+    }
+}
+
+fn new_control_output_message(pane: u_int, age: uint64_t, extended: bool) -> Vec<u8> {
+    let mut message = Vec::new();
+    if extended {
+        write!(&mut message, "%extended-output %{pane} {age} : ")
+            .expect("writing to a byte vector cannot fail");
+    } else {
+        write!(&mut message, "%output %{pane} ").expect("writing to a byte vector cannot fail");
+    }
+    message
+}
+
+unsafe fn control_append_data(
     mut c: *mut client,
     mut cp: *mut control_pane,
     mut age: uint64_t,
-    mut message: *mut evbuffer,
+    message: Option<Vec<u8>>,
     mut wp: *mut window_pane,
     mut size: size_t,
-) -> *mut evbuffer {
+) -> Vec<u8> {
     let mut new_data: *mut u_char = ::core::ptr::null_mut::<u_char>();
     let mut new_size: size_t = 0;
-    let mut start: size_t = 0;
-    let mut i: u_int = 0;
-    if message.is_null() {
-        message = evbuffer_new() as *mut evbuffer;
-        if message.is_null() {
-            fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_PAUSEAFTER != 0 {
-            evbuffer_add_printf(
-                message,
-                b"%%extended-output %%%u %llu : \0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id.get(),
-                age as ::core::ffi::c_ulonglong,
-            );
-        } else {
-            evbuffer_add_printf(
-                message,
-                b"%%output %%%u \0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id.get(),
-            );
-        }
-    }
+    let mut message = message.unwrap_or_else(|| {
+        new_control_output_message(
+            (*wp).id.get(),
+            age,
+            (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_PAUSEAFTER != 0,
+        )
+    });
     new_data =
         window_pane_get_new_data(wp, &raw mut (*cp).offset, &raw mut new_size) as *mut u_char;
     if new_size < size {
@@ -2204,38 +1687,11 @@ unsafe extern "C" fn control_append_data(
             size,
         );
     }
-    i = 0 as u_int;
-    while (i as size_t) < size {
-        if (*new_data.offset(i as isize) as ::core::ffi::c_int) < ' ' as ::core::ffi::c_int
-            || *new_data.offset(i as isize) as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
-        {
-            evbuffer_add_printf(
-                message,
-                b"\\%03o\0".as_ptr() as *const ::core::ffi::c_char,
-                *new_data.offset(i as isize) as ::core::ffi::c_int,
-            );
-        } else {
-            start = i as size_t;
-            while (i.wrapping_add(1 as u_int) as size_t) < size
-                && *new_data.offset(i.wrapping_add(1 as u_int) as isize) as ::core::ffi::c_int
-                    >= ' ' as ::core::ffi::c_int
-                && *new_data.offset(i.wrapping_add(1 as u_int) as isize) as ::core::ffi::c_int
-                    != '\\' as ::core::ffi::c_int
-            {
-                i = i.wrapping_add(1);
-            }
-            evbuffer_add(
-                message,
-                new_data.offset(start as isize) as *const ::core::ffi::c_void,
-                (i as size_t).wrapping_sub(start).wrapping_add(1 as size_t),
-            );
-        }
-        i = i.wrapping_add(1);
-    }
+    append_control_output_bytes(&mut message, ::core::slice::from_raw_parts(new_data, size));
     window_pane_update_used_data(wp, &raw mut (*cp).offset, size);
-    return message;
+    message
 }
-unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut evbuffer) {
+unsafe fn control_write_data(mut c: *mut client, mut message: Vec<u8>) {
     let mut cs: *mut control_state = (*c).control_state;
     #[cfg(soma_internal_resource_probe)]
     let probe_before = control_write_queue(cs);
@@ -2243,16 +1699,11 @@ unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut ev
         b"%s: %s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_write_data\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        evbuffer_get_length(message as *const evbuffer) as ::core::ffi::c_int,
-        evbuffer_pullup(message, -1 as ssize_t),
+        control_log_precision(message.len()),
+        message.as_ptr(),
     );
-    evbuffer_add(
-        message,
-        b"\n\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        1 as size_t,
-    );
-    let len = evbuffer_get_length(message as *const evbuffer);
-    control_queue_raw(cs, evbuffer_pullup(message, -1 as ssize_t), len);
+    message.push(b'\n');
+    control_queue_bytes(cs, &message);
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_queue(
         (*c).pid,
@@ -2260,7 +1711,6 @@ unsafe extern "C" fn control_write_data(mut c: *mut client, mut message: *mut ev
         probe_before,
         control_write_queue(cs),
     );
-    evbuffer_free(message);
 }
 unsafe extern "C" fn control_write_pending(
     mut c: *mut client,
@@ -2269,7 +1719,7 @@ unsafe extern "C" fn control_write_pending(
 ) -> ::core::ffi::c_int {
     let mut cs: *mut control_state = (*c).control_state;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut message: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
+    let mut message: Option<Vec<u8>> = None;
     let mut used: size_t = 0 as size_t;
     let mut size: size_t = 0;
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
@@ -2297,10 +1747,7 @@ unsafe extern "C" fn control_write_pending(
     }
     while used != limit && !(*cp).blocks.tqh_first.is_null() {
         if control_check_age(c, wp, cp) != 0 {
-            if !message.is_null() {
-                evbuffer_free(message);
-            }
-            message = ::core::ptr::null_mut::<evbuffer>();
+            message = None;
             break;
         } else {
             cb = (*cp).blocks.tqh_first;
@@ -2325,7 +1772,7 @@ unsafe extern "C" fn control_write_pending(
                 size = limit.wrapping_sub(used);
             }
             used = used.wrapping_add(size);
-            message = control_append_data(c, cp, age, message, wp, size);
+            message = Some(control_append_data(c, cp, age, message, wp, size));
             (*cb).size = (*cb).size.wrapping_sub(size);
             if (*cb).size == 0 as size_t {
                 if !(*cb).entry.tqe_next.is_null() {
@@ -2337,16 +1784,17 @@ unsafe extern "C" fn control_write_pending(
                 control_free_block(cs, cb);
                 cb = (*cs).all_blocks.tqh_first;
                 if !cb.is_null() && (*cb).size == 0 as size_t {
-                    if !wp.is_null() && !message.is_null() {
-                        control_write_data(c, message);
-                        message = ::core::ptr::null_mut::<evbuffer>();
+                    if !wp.is_null() {
+                        if let Some(message) = message.take() {
+                            control_write_data(c, message);
+                        }
                     }
                     control_flush_all_blocks(c);
                 }
             }
         }
     }
-    if !message.is_null() {
+    if let Some(message) = message {
         control_write_data(c, message);
     }
     return !(*cp).blocks.tqh_first.is_null() as ::core::ffi::c_int;
@@ -2412,59 +1860,82 @@ unsafe extern "C" fn control_sub_change(
     let mut s: *mut session = (*change).s;
     let mut wl: *mut winlink = (*change).wl;
     let mut wp: *mut window_pane = (*change).wp;
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    if !wp.is_null() {
-        w = (*wp).window as *mut window;
-        control_notify_write(
-            c,
-            b"%%subscription-changed %s $%u @%u %u %%%u : %s\0".as_ptr()
-                as *const ::core::ffi::c_char,
-            (*change).name,
-            (*s).id.get(),
-            (*w).id.get(),
-            (*wl).idx,
-            (*wp).id.get(),
-            (*change).value,
-        );
-    } else if !wl.is_null() {
-        w = (*wl).window;
-        control_notify_write(
-            c,
-            b"%%subscription-changed %s $%u @%u %u - : %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*change).name,
-            (*s).id.get(),
-            (*w).id.get(),
-            (*wl).idx,
-            (*change).value,
-        );
-    } else {
-        control_notify_write(
-            c,
-            b"%%subscription-changed %s $%u - - - : %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*change).name,
-            (*s).id.get(),
-            (*change).value,
-        );
-    };
+    control_notify_fmt(c, |line| {
+        line.bytes(b"%subscription-changed ");
+        line.c_str((*change).name);
+        write!(line, " ${} ", (*s).id.get());
+        // The target is reported as far as it is known; the unknown parts of a
+        // window/pane triple are held open with "-".
+        if !wp.is_null() {
+            let w: *mut window = (*wp).window as *mut window;
+            write!(line, "@{} {} %{}", (*w).id.get(), (*wl).idx, (*wp).id.get());
+        } else if !wl.is_null() {
+            let w: *mut window = (*wl).window;
+            write!(line, "@{} {} -", (*w).id.get(), (*wl).idx);
+        } else {
+            line.bytes(b"- - -");
+        }
+        line.bytes(b" : ");
+        line.c_str((*change).value);
+    });
 }
+/// Builds one empty control state, owned by the `Box` that produced it and
+/// released by [`control_finalize`].
+///
+/// The two TAILQ heads point back into the allocation, so they can only be
+/// linked once the state has its final address; everything else starts at the
+/// value upstream's `xcalloc` left behind.
+unsafe fn control_state_new() -> *mut control_state {
+    let deferred = OpaqueBox::try_new(DeferredLines::new())
+        .unwrap_or_else(|_| control_out_of_memory(size_of::<DeferredLines>()));
+    let cs = Box::into_raw(control_alloc(control_state {
+        panes: control_panes {
+            rbh_root: ::core::ptr::null_mut::<control_pane>(),
+        },
+        windows: control_windows {
+            rbh_root: ::core::ptr::null_mut::<control_window>(),
+        },
+        pending_list: C2Rust_Unnamed_40 {
+            tqh_first: ::core::ptr::null_mut::<control_pane>(),
+            tqh_last: ::core::ptr::null_mut::<*mut control_pane>(),
+        },
+        pending_count: 0,
+        all_blocks: C2Rust_Unnamed_37 {
+            tqh_first: ::core::ptr::null_mut::<control_block>(),
+            tqh_last: ::core::ptr::null_mut::<*mut control_block>(),
+        },
+        queued_reply_bytes: 0 as size_t,
+        read_endpoint: EndpointHandle::NULL,
+        write_endpoint: EndpointHandle::NULL,
+        write_immediate: ::core::ptr::null_mut(),
+        encode_requested: 0,
+        read_ready: 0,
+        read_eof_pending: 0,
+        lifecycle: CONTROL_LIFECYCLE_OPEN_PENDING,
+        close_failure_reported: 0,
+        subs: ::core::ptr::null_mut::<monitor_set>(),
+        guard_depth: 0,
+        deferred,
+    }));
+    (*cs).pending_list.tqh_last = &raw mut (*cs).pending_list.tqh_first;
+    (*cs).all_blocks.tqh_last = &raw mut (*cs).all_blocks.tqh_first;
+    cs
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_start(mut c: *mut client) {
     let mut cs: *mut control_state = ::core::ptr::null_mut::<control_state>();
-    if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-        close((*c).out_fd);
-        (*c).out_fd = -1 as ::core::ffi::c_int;
+    let controlcontrol = (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0;
+    let identified = client_identified(c);
+    let stdin = identified.stdin.take();
+    let mut stdout = identified.stdout.take();
+    if controlcontrol {
+        // -CC multiplexes both directions over stdin, so stdout is closed
+        // rather than becoming a write target.
+        stdout = None;
     }
-    (*c).control_state =
-        xcalloc(1 as size_t, ::core::mem::size_of::<control_state>()) as *mut control_state;
-    cs = (*c).control_state as *mut control_state;
-    (*cs).panes.rbh_root = ::core::ptr::null_mut::<control_pane>();
-    (*cs).windows.rbh_root = ::core::ptr::null_mut::<control_window>();
-    (*cs).pending_list.tqh_first = ::core::ptr::null_mut::<control_pane>();
-    (*cs).pending_list.tqh_last = &raw mut (*cs).pending_list.tqh_first;
-    (*cs).all_blocks.tqh_first = ::core::ptr::null_mut::<control_block>();
-    (*cs).all_blocks.tqh_last = &raw mut (*cs).all_blocks.tqh_first;
-    (*cs).deferred.tqh_first = ::core::ptr::null_mut::<control_line>();
-    (*cs).deferred.tqh_last = &raw mut (*cs).deferred.tqh_first;
+    cs = control_state_new();
+    (*c).control_state = cs;
     (*cs).subs = monitor_create_client(
         c,
         Some(
@@ -2475,21 +1946,25 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
     ) as *mut monitor_set;
     let key = (*c).model_key.expect("control client missing model key");
     // Reading is enabled by control_ready (upstream EV_READ enable). The owner
-    // pump opens and closes both endpoints; `fd`/`out_fd` remain non-owning raw
-    // numbers until the close barrier completes.
-    (*cs).read_endpoint = EndpointHandle::new(NativeEndpoint::create(
-        OwnedFd::from_raw_fd((*c).fd),
-        ModelLink::Control(key),
-        false,
-        true,
-    ));
-    if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+    // pump opens and closes the endpoints that exist. A direction whose
+    // descriptor identification never delivered simply has no endpoint, which
+    // is what upstream's unpollable -1 amounts to.
+    (*cs).read_endpoint = match stdin {
+        Some(stdin) => EndpointHandle::new(NativeEndpoint::create(
+            stdin.release_ownership(),
+            ModelLink::Control(key),
+            false,
+            true,
+        )),
+        None => EndpointHandle::NULL,
+    };
+    if controlcontrol {
         (*cs).write_endpoint = (*cs).read_endpoint;
-    } else {
+    } else if let Some(stdout) = stdout {
         ((*cs).write_endpoint, (*cs).write_immediate) =
-            control_create_write_target(OwnedFd::from_raw_fd((*c).out_fd), ModelLink::Control(key));
+            control_create_write_target(stdout.release_ownership(), ModelLink::Control(key));
     }
-    if (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+    if controlcontrol {
         control_queue_bytes(cs, b"\x1BP1000p");
     }
     (*cs).lifecycle = CONTROL_LIFECYCLE_OPEN_PENDING;
@@ -2567,29 +2042,12 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
     let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
     let mut cw1: *mut control_window = ::core::ptr::null_mut::<control_window>();
-    let mut cl: *mut control_line = ::core::ptr::null_mut::<control_line>();
-    let mut cl1: *mut control_line = ::core::ptr::null_mut::<control_line>();
     if cs.is_null() {
         return;
     }
     let immediate = (*cs).write_immediate.cast::<ImmediateControlOutput>();
     if !(*cs).subs.is_null() {
         monitor_destroy((*cs).subs);
-    }
-    cl = (*cs).deferred.tqh_first;
-    while !cl.is_null() && {
-        cl1 = (*cl).entry.tqe_next;
-        1 as ::core::ffi::c_int != 0
-    } {
-        if !(*cl).entry.tqe_next.is_null() {
-            (*(*cl).entry.tqe_next).entry.tqe_prev = (*cl).entry.tqe_prev;
-        } else {
-            (*cs).deferred.tqh_last = (*cl).entry.tqe_prev;
-        }
-        *(*cl).entry.tqe_prev = (*cl).entry.tqe_next;
-        free((*cl).line as *mut ::core::ffi::c_void);
-        free(cl as *mut ::core::ffi::c_void);
-        cl = cl1;
     }
     (*cs).read_endpoint = EndpointHandle::NULL;
     (*cs).write_endpoint = EndpointHandle::NULL;
@@ -2612,21 +2070,30 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
         cb = cb1;
     }
     (*c).control_state = ::core::ptr::null_mut::<control_state>();
-    free(cs as *mut ::core::ffi::c_void);
+    // Releases the state and, with it, the notifications that were still
+    // waiting on a guard block when the client died.
+    drop(Box::from_raw(cs));
     if !immediate.is_null() {
         drop(Box::from_raw(immediate));
     }
     for endpoint in endpoints {
         drop(Box::from_raw(endpoint));
     }
-    (*c).fd = -1 as ::core::ffi::c_int;
-    (*c).out_fd = -1 as ::core::ffi::c_int;
     server_client_control_closed(c);
 }
 
 #[cfg(test)]
+#[path = "allocation_tests.rs"]
+mod allocation_tests;
+#[cfg(test)]
+#[path = "bytes_tests.rs"]
+mod bytes_tests;
+#[cfg(test)]
 #[path = "immediate_output_tests.rs"]
 mod immediate_output_tests;
+#[cfg(test)]
+#[path = "line_tests.rs"]
+mod line_tests;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_add_sub(
     mut c: *mut client,

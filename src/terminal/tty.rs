@@ -1,4 +1,5 @@
-pub use crate::app::server_client::{client, client_theme, clients, mouse_event};
+use crate::app::server::clients as server_clients;
+pub use crate::app::server_client::{client, client_theme, mouse_event};
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -17,15 +18,14 @@ use tokio::time::Instant;
 use crate::app::server_client::{
     server_client_ensure_ranges, server_client_ranges_is_empty, server_client_update_theme_colours,
 };
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::app::server_fn::server_redraw_client;
+use crate::format::{format_create_no_jobs, format_defaults, format_free};
 pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{
     colour_palette, visible_range, visible_ranges, window, window_pane, winlink,
 };
 use crate::platform::libc_bindings::__b64_ntop;
-use crate::runtime::deadline::{
-    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, Deadlines, DueDeadline,
-};
+use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress};
 use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{IoTaskKind, QuiesceIntent, TaskMetadata};
@@ -35,14 +35,21 @@ use crate::terminal::screen::screen_mode_to_string;
 pub use crate::terminal::screen::{hyperlinks, progress_bar, screen, screen_cursor_style};
 use crate::terminal::style::style_add;
 pub use crate::terminal::style::{format_tree, style};
+use crate::terminal::tty_acs::{tty_acs_get, tty_acs_needed, tty_acs_reverse_get};
+use crate::terminal::tty_draw::tty_draw_line;
 use crate::terminal::tty_driver::{
     RestorePlan, TtyOutputChunk, TtyOutputSender, TtyRestore, TtyTransport, set_nonblocking,
     tty_output_channel,
 };
+use crate::terminal::tty_features::tty_apply_features;
+use crate::terminal::tty_keys::{tty_keys_build, tty_keys_free, tty_keys_next};
+use crate::terminal::tty_term::{
+    tty_term_apply_overrides, tty_term_create, tty_term_flag, tty_term_free, tty_term_has,
+    tty_term_number, tty_term_string, tty_term_string_i, tty_term_string_ii, tty_term_string_iii,
+    tty_term_string_s, tty_term_string_ss,
+};
 use crate::ui::status::status_line_size;
 
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::terminal::tty_keys::tty_key;
 pub use crate::terminal::tty_term::tty_code;
@@ -58,20 +65,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn format_create(
-        _: *mut client,
-        _: *mut cmdq_item,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut format_tree;
-    unsafe fn format_free(_: *mut format_tree);
-    unsafe fn format_defaults(
-        _: *mut format_tree,
-        _: *mut client,
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    );
     unsafe fn options_get_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -80,70 +73,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn tty_draw_line(
-        _: *mut tty,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: *const tty_style_ctx,
-    );
-    unsafe fn tty_term_apply_overrides(_: *mut tty_term);
-    unsafe fn tty_term_create(
-        _: *mut tty,
-        _: *mut ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-        _: u_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut tty_term;
-    unsafe fn tty_term_free(_: *mut tty_term);
-    unsafe fn tty_term_has(_: *mut tty_term, _: tty_code_code) -> ::core::ffi::c_int;
-    unsafe fn tty_term_string(_: *mut tty_term, _: tty_code_code) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_string_i(
-        _: *mut tty_term,
-        _: tty_code_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_string_ii(
-        _: *mut tty_term,
-        _: tty_code_code,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_string_iii(
-        _: *mut tty_term,
-        _: tty_code_code,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_string_s(
-        _: *mut tty_term,
-        _: tty_code_code,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_string_ss(
-        _: *mut tty_term,
-        _: tty_code_code,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_number(_: *mut tty_term, _: tty_code_code) -> ::core::ffi::c_int;
-    unsafe fn tty_term_flag(_: *mut tty_term, _: tty_code_code) -> ::core::ffi::c_int;
-    unsafe fn tty_apply_features(_: *mut tty_term) -> ::core::ffi::c_int;
-    unsafe fn tty_acs_needed(_: *mut tty) -> ::core::ffi::c_int;
-    unsafe fn tty_acs_get(_: *mut tty, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn tty_acs_reverse_get(
-        _: *mut tty,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tty_keys_build(_: *mut tty);
-    unsafe fn tty_keys_free(_: *mut tty);
-    unsafe fn tty_keys_next(_: *mut tty) -> ::core::ffi::c_int;
-    unsafe fn server_redraw_client(_: *mut client);
     unsafe fn colour_find_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
     unsafe fn colour_split_rgb(
         _: ::core::ffi::c_int,
@@ -172,176 +101,13 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    F_SETFD, FD_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY, TIOCGWINSZ, UINT_MAX, size_t, time_t, timeval,
-    u_char, u_int, u_short, uint64_t, winsize,
+    F_SETFD, FD_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY, TIOCGWINSZ, UINT_MAX, size_t, time_t, u_char,
+    u_int, u_short, uint64_t, winsize,
 };
 use crate::platform::libc_bindings::{
     abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp, strlen, strncmp, time,
     write,
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-pub type key_code = ::core::ffi::c_ulonglong;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_27 {
-    pub tqh_first: *mut window_mode_entry,
-    pub tqh_last: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_28,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_28 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
 #[repr(C)]
 pub struct tty {
     pub client: *mut client,
@@ -415,7 +181,7 @@ pub(crate) struct TtyNative {
     pub(crate) progress: Option<Rc<TransportProgress>>,
     pub(crate) requested_start: bool,
     pub(crate) requested_stop: Option<QuiesceIntent>,
-    pub(crate) deadline_updates: VecDeque<(DeadlineKind, Option<Instant>)>,
+    deadline_orders: Option<[DeadlineDispatchOrder; 4]>,
     pub(crate) key_expired: bool,
     pub(crate) restore_plan: Option<RestorePlan>,
     pub(crate) notify_closed: bool,
@@ -435,13 +201,58 @@ impl TtyNative {
             progress: None,
             requested_start: false,
             requested_stop: None,
-            deadline_updates: VecDeque::new(),
+            deadline_orders: None,
             key_expired: false,
             restore_plan: None,
             notify_closed: false,
             pending_lock: None,
         }
     }
+
+    /// Report the output this TTY owner still holds.
+    ///
+    /// `output_backlog_bytes` and the backlog itself must agree; a
+    /// disagreement means the owner's own accounting drifted, so it is a fault
+    /// rather than a number to trust. Bytes already submitted to the task are
+    /// counted once through the shared write progress.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
+        let backlog_bytes: usize = self.output_backlog.iter().map(Vec::len).sum();
+        if backlog_bytes != self.output_backlog_bytes {
+            census.fault("TTY backlog bytes disagree with the backlog itself");
+        }
+        census.add_payload(
+            backlog_bytes,
+            self.output_backlog.iter().map(Vec::capacity).sum(),
+        );
+        if let Some(progress) = &self.progress {
+            census.add_unbacked_payload(progress.outstanding());
+        }
+        if let Some(pending) = &self.pending_lock {
+            census.add_payload(pending.len(), pending.capacity());
+        }
+    }
+}
+
+/// Report what client TTYs own: pending input bytes and unflushed output.
+/// The TTY descriptor, its registration and its tasks belong to the resource
+/// table.
+#[cfg(any(test, soma_internal_resource_probe))]
+pub(crate) fn census(
+    io: &mut crate::app::driver::IoContext<'_>,
+    census: &mut crate::runtime::census::ResourceCensus,
+) {
+    // SAFETY: client allocations outlive the role turn taking the census.
+    let clients = unsafe {
+        io.model_handle()
+            .with_registry(|registry| registry.client_pointers())
+    };
+    for client in clients {
+        let tty = unsafe { &(*client).tty };
+        census.add_payload(tty.input.len(), tty.input.capacity());
+        tty.native.census(census);
+    }
+    census.cover(crate::runtime::census::OwnerFamily::Tty);
 }
 
 impl tty {
@@ -464,53 +275,115 @@ impl tty {
     }
 }
 
+fn tty_deadline_order_index(kind: DeadlineKind) -> usize {
+    match kind {
+        DeadlineKind::TtyKey => 0,
+        DeadlineKind::TtyStart => 1,
+        DeadlineKind::TtyClipboard => 2,
+        DeadlineKind::TtyBlock => 3,
+        _ => unreachable!("non-TTY deadline used by TTY owner"),
+    }
+}
+
+/// Returns the client-owned core handle used throughout TTY restore.
+///
+/// # Safety
+///
+/// `tty` must belong to a live client. Client teardown retains the client and
+/// its core handle until the tracked TTY restore has completed.
+unsafe fn tty_core(tty: *mut tty) -> crate::app::core::CoreHandle {
+    (*(*tty).client)
+        .core_handle
+        .expect("TTY client missing core handle")
+}
+
+/// Builds the owner for the TTY's current registered resource epoch.
+///
+/// # Safety
+///
+/// The TTY must have completed resource registration. All production arm and
+/// disarm paths run after `server_client_open` installs the resource and epoch.
+unsafe fn tty_deadline_owner(tty: *mut tty) -> DeadlineOwner {
+    let resource = (*(*tty).native)
+        .resource
+        .expect("TTY deadline operation before resource registration");
+    let source = (*(*tty).native)
+        .source
+        .expect("TTY deadline operation before epoch registration");
+    DeadlineOwner::Tty {
+        resource,
+        epoch: source.epoch(),
+    }
+}
+
+/// Returns one rank allocated once and retained across disarm and epoch changes.
+///
+/// # Safety
+///
+/// The TTY client and its role-local core must still be alive, and this call
+/// must not overlap another access to the role's deadline table.
+unsafe fn tty_deadline_order(
+    tty: *mut tty,
+    core: crate::app::core::CoreHandle,
+    kind: DeadlineKind,
+) -> DeadlineDispatchOrder {
+    let orders = if let Some(orders) = (*(*tty).native).deadline_orders {
+        orders
+    } else {
+        let orders = [(); 4].map(|()| {
+            core.allocate_deadline_order().unwrap_or_else(|_| {
+                fatal(b"TTY deadline order allocation failed\0".as_ptr().cast())
+            })
+        });
+        (*(*tty).native).deadline_orders = Some(orders);
+        orders
+    };
+    orders[tty_deadline_order_index(kind)]
+}
+
+/// Removes every deadline belonging to the TTY's current epoch.
+///
+/// # Safety
+///
+/// The TTY must belong to a live client. An unregistered TTY has no owner and
+/// is therefore a no-op; registered owners are removed synchronously.
+unsafe fn tty_remove_deadline_owner(tty: *mut tty) {
+    let (Some(resource), Some(source)) = ((*(*tty).native).resource, (*(*tty).native).source)
+    else {
+        return;
+    };
+    tty_core(tty).remove_deadline_owner(DeadlineOwner::Tty {
+        resource,
+        epoch: source.epoch(),
+    });
+}
+
+/// Arms or replaces one TTY deadline immediately through the client core.
+///
+/// # Safety
+///
+/// `tty` must belong to a live, resource-registered client on the role thread,
+/// with no overlapping access to the core deadline table.
 pub(crate) unsafe fn tty_arm_deadline(
     tty: *mut tty,
     kind: DeadlineKind,
     delay: std::time::Duration,
 ) {
-    (*(*tty).native)
-        .deadline_updates
-        .push_back((kind, Some(Instant::now() + delay)));
+    let core = tty_core(tty);
+    let owner = tty_deadline_owner(tty);
+    let order = tty_deadline_order(tty, core, kind);
+    core.try_arm(owner, kind, order, Instant::now() + delay)
+        .unwrap_or_else(|_| fatal(b"TTY deadline registration failed\0".as_ptr().cast()));
 }
 
+/// Disarms one TTY deadline without retiring the remaining owner deadlines.
+///
+/// # Safety
+///
+/// The invariants from [`tty_arm_deadline`] apply.
 pub(crate) unsafe fn tty_cancel_deadline(tty: *mut tty, kind: DeadlineKind) {
-    (*(*tty).native).deadline_updates.push_back((kind, None));
-}
-
-pub(crate) unsafe fn tty_sync_deadlines(tty: *mut tty, deadlines: &mut Deadlines) {
-    let (Some(resource), Some(source)) = ((*(*tty).native).resource, (*(*tty).native).source)
-    else {
-        (*(*tty).native).deadline_updates.clear();
-        return;
-    };
-    let owner = DeadlineOwner::Tty {
-        resource,
-        epoch: source.epoch(),
-    };
-    while let Some((kind, deadline)) = (*(*tty).native).deadline_updates.pop_front() {
-        match deadline {
-            Some(deadline) => {
-                let order = DeadlineDispatchOrder::new(match kind {
-                    DeadlineKind::TtyKey => 1,
-                    DeadlineKind::TtyStart => 2,
-                    DeadlineKind::TtyClipboard => 3,
-                    DeadlineKind::TtyBlock => 4,
-                    _ => unreachable!("non-TTY deadline queued by TTY owner"),
-                })
-                .expect("TTY deadline rank must be nonzero");
-                if deadlines
-                    .try_register(owner, kind, order, deadline)
-                    .is_err()
-                {
-                    fatal(b"out of memory\0".as_ptr().cast());
-                }
-            }
-            None => {
-                deadlines.cancel(owner, kind);
-            }
-        }
-    }
+    let core = tty_core(tty);
+    core.disarm(tty_deadline_owner(tty), kind);
 }
 
 pub(crate) unsafe fn tty_handle_deadline(tty: *mut tty, due: DueDeadline) {
@@ -1148,6 +1021,7 @@ pub(crate) unsafe fn tty_drive(
         let (source, lease, progress, events, data) = {
             let mut io = driver.io_context();
             let source = if (*(*tty).native).lifecycle == TtyNativeLifecycle::Suspended {
+                tty_remove_deadline_owner(tty);
                 match io.resources_mut().resume(resource) {
                     Ok(source) => source,
                     Err(_) => return TtyDriveOutcome::None,
@@ -1703,6 +1577,7 @@ unsafe fn tty_request_close(tty: *mut tty, notify_peer: bool) {
 }
 
 unsafe fn tty_finish_close(tty: *mut tty) {
+    tty_remove_deadline_owner(tty);
     if (*tty).flags & TTY_OPENED != 0 {
         tty_term_free((*tty).term);
         (*tty).term = ::core::ptr::null_mut();
@@ -1718,6 +1593,7 @@ unsafe fn tty_finish_close(tty: *mut tty) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
     if (*tty).flags & TTY_STARTED == 0 {
+        tty_remove_deadline_owner(tty);
         return;
     }
     (*tty).flags &= !TTY_STARTED;
@@ -1730,6 +1606,7 @@ pub unsafe extern "C" fn tty_stop_tty(mut tty: *mut tty) {
     ] {
         tty_cancel_deadline(tty, kind);
     }
+    tty_remove_deadline_owner(tty);
     (*(*tty).native).restore_plan = tty_restore_plan(tty);
     (*(*tty).native).requested_stop = Some(QuiesceIntent::Suspend);
 }
@@ -1739,6 +1616,7 @@ pub unsafe extern "C" fn tty_close(mut tty: *mut tty) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_free(mut tty: *mut tty) {
+    tty_remove_deadline_owner(tty);
     tty_request_close(tty, false);
 }
 #[unsafe(no_mangle)]
@@ -2298,7 +2176,7 @@ unsafe extern "C" fn tty_window_offset1(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_update_window_offset(mut w: *mut window) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    c = clients.tqh_first;
+    c = server_clients.tqh_first;
     while !c.is_null() {
         if !(*c).session.is_null()
             && !(*(*c).session).curw.is_null()
@@ -3041,7 +2919,7 @@ pub unsafe extern "C" fn tty_write(
     if (*ctx).set_client_cb.is_none() {
         return;
     }
-    c = clients.tqh_first;
+    c = server_clients.tqh_first;
     while !c.is_null() {
         if tty_client_ready(ctx, c) != 0 {
             state = (*ctx).set_client_cb.expect("non-null function pointer")(ctx, c);
@@ -4566,7 +4444,7 @@ unsafe extern "C" fn tty_style_changed(mut wp: *mut window_pane) {
         (*wp).id.get(),
     );
     (*wp).flags &= !PANE_STYLECHANGED;
-    ft = format_create(
+    ft = format_create_no_jobs(
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
         (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
@@ -4691,5 +4569,165 @@ pub unsafe extern "C" fn tty_set_progress_bar(mut tty: *mut tty, mut pb: *mut pr
             (*pb).state.0 as ::core::ffi::c_int,
             (*pb).progress,
         );
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use crate::app::core::CoreState;
+    use crate::runtime::identity::IoEpoch;
+
+    struct Fixture {
+        core: Box<CoreState>,
+        _client: Box<MaybeUninit<client>>,
+        tty: Box<tty>,
+    }
+
+    impl Fixture {
+        unsafe fn new() -> Self {
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let mut client = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
+            let client_ptr = client.as_mut_ptr();
+            std::ptr::addr_of_mut!((*client_ptr).core_handle).write(Some(handle));
+            std::ptr::addr_of_mut!((*client_ptr).name).write(c"tty-deadline-test".as_ptr());
+            std::ptr::addr_of_mut!((*client_ptr).flags).write(0);
+            std::ptr::addr_of_mut!((*client_ptr).discarded).write(0);
+
+            let mut tty = Box::new(super::tty::new());
+            tty.client = client_ptr;
+            let resource = ResourceId::new(1, 1).expect("test resource identity is nonzero");
+            tty.native.resource = Some(resource);
+            tty.native.source = Some(ResourceEpoch::new(resource, IoEpoch::INITIAL));
+
+            Self {
+                core,
+                _client: client,
+                tty,
+            }
+        }
+
+        fn handle(&self) -> crate::app::core::CoreHandle {
+            self.core.handle()
+        }
+
+        fn owner(&self) -> DeadlineOwner {
+            DeadlineOwner::Tty {
+                resource: self.tty.native.resource.expect("test TTY has no resource"),
+                epoch: self
+                    .tty
+                    .native
+                    .source
+                    .expect("test TTY has no source")
+                    .epoch(),
+            }
+        }
+
+        fn tty_ptr(&mut self) -> *mut tty {
+            &raw mut *self.tty
+        }
+    }
+
+    #[test]
+    fn callback_rearm_and_cancel_are_immediate() {
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let mut fixture = unsafe { Fixture::new() };
+        let owner = fixture.owner();
+        let handle = fixture.handle();
+
+        unsafe {
+            tty_arm_deadline(
+                fixture.tty_ptr(),
+                DeadlineKind::TtyBlock,
+                std::time::Duration::from_secs(1),
+            );
+            assert!(handle.is_armed(owner, DeadlineKind::TtyBlock));
+            assert!(handle.disarm(owner, DeadlineKind::TtyBlock));
+
+            let revision = handle
+                .try_arm(
+                    owner,
+                    DeadlineKind::TtyBlock,
+                    DeadlineDispatchOrder::new(99).unwrap(),
+                    Instant::now(),
+                )
+                .unwrap();
+            assert!(handle.disarm(owner, DeadlineKind::TtyBlock));
+            fixture.tty.discarded = 300;
+            tty_handle_deadline(
+                fixture.tty_ptr(),
+                DueDeadline {
+                    owner,
+                    kind: DeadlineKind::TtyBlock,
+                    revision,
+                },
+            );
+            assert!(handle.is_armed(owner, DeadlineKind::TtyBlock));
+
+            tty_cancel_deadline(fixture.tty_ptr(), DeadlineKind::TtyBlock);
+            assert!(!handle.is_armed(owner, DeadlineKind::TtyBlock));
+        }
+    }
+
+    #[test]
+    fn stop_resume_and_free_retire_each_epoch_owner() {
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let mut fixture = unsafe { Fixture::new() };
+        let first_owner = fixture.owner();
+        let handle = fixture.handle();
+
+        unsafe {
+            fixture.tty.flags |= TTY_STARTED;
+            tty_arm_deadline(
+                fixture.tty_ptr(),
+                DeadlineKind::TtyKey,
+                std::time::Duration::from_secs(1),
+            );
+            tty_arm_deadline(
+                fixture.tty_ptr(),
+                DeadlineKind::TtyClipboard,
+                std::time::Duration::from_secs(1),
+            );
+            tty_stop_tty(fixture.tty_ptr());
+            assert!(!handle.is_armed(first_owner, DeadlineKind::TtyKey));
+            assert!(!handle.is_armed(first_owner, DeadlineKind::TtyClipboard));
+
+            let resource = fixture.tty.native.resource.unwrap();
+            fixture.tty.native.source = Some(ResourceEpoch::new(
+                resource,
+                IoEpoch::INITIAL.checked_next().unwrap(),
+            ));
+            let resumed_owner = fixture.owner();
+            tty_arm_deadline(
+                fixture.tty_ptr(),
+                DeadlineKind::TtyKey,
+                std::time::Duration::from_secs(1),
+            );
+            assert!(handle.is_armed(resumed_owner, DeadlineKind::TtyKey));
+            assert!(!handle.is_armed(first_owner, DeadlineKind::TtyKey));
+
+            tty_free(fixture.tty_ptr());
+            assert!(!handle.is_armed(resumed_owner, DeadlineKind::TtyKey));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "TTY deadline operation before resource registration")]
+    fn arm_before_resource_registration_is_not_silently_discarded() {
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let mut fixture = unsafe { Fixture::new() };
+        fixture.tty.native.resource = None;
+
+        unsafe {
+            tty_arm_deadline(
+                fixture.tty_ptr(),
+                DeadlineKind::TtyKey,
+                std::time::Duration::from_secs(1),
+            );
+        }
     }
 }

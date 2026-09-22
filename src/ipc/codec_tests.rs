@@ -9,6 +9,7 @@ use super::codec::{
 };
 use super::imsg::{IMSG_FD_MARK, MAX_IMSGSIZE};
 use super::owned::{PeerMessage, PeerMessageHeader};
+use crate::runtime::witness::{Descriptor, live_counts};
 
 fn header(encoded_len: u32) -> PeerMessageHeader {
     PeerMessageHeader {
@@ -19,16 +20,24 @@ fn header(encoded_len: u32) -> PeerMessageHeader {
     }
 }
 
-fn message(payload: &[u8], descriptor: Option<OwnedFd>) -> PeerMessage {
+fn message(payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
     PeerMessage::try_copy(header(0xfeed_beef), payload, descriptor)
         .expect("test message allocation failed")
 }
 
-fn owned_descriptor() -> (OwnedFd, UnixStream) {
+/// A descriptor acquired the way a received one is, together with its peer so
+/// that a claimed close can be checked against a real EOF.
+fn owned_descriptor() -> (Descriptor<OwnedFd>, UnixStream) {
     let (owned, peer) = UnixStream::pair().expect("failed to create descriptor pair");
     peer.set_nonblocking(true)
         .expect("failed to make descriptor peer nonblocking");
-    (OwnedFd::from(owned), peer)
+    (Descriptor::owned(OwnedFd::from(owned)), peer)
+}
+
+/// Descriptors counted on this thread beyond `baseline`. Relative, so a test
+/// never depends on what else the thread already holds.
+fn counted_descriptors(baseline: usize) -> usize {
+    live_counts().descriptors - baseline
 }
 
 fn assert_descriptor_open(peer: &mut UnixStream) {
@@ -402,4 +411,191 @@ fn codec_malformed_frame_reclaims_ancillary_and_queue_full_returns_owned_frame()
     drop(returned);
     assert_descriptor_closed(&mut peer);
     drop(occupied);
+}
+
+#[test]
+fn codec_counts_a_passed_descriptor_once_until_the_write_that_closes_it() {
+    let baseline = live_counts().descriptors;
+    let (descriptor, mut peer) = owned_descriptor();
+    assert_eq!(counted_descriptors(baseline), 1, "acquiring one counts one");
+
+    // The descriptor moves into the message and then into the encoded frame.
+    // Moving is not duplicating, so the count must not change either way.
+    let mut frame = PeerMessageCodec::default()
+        .encode(message(b"x", Some(descriptor)))
+        .expect("frame encode failed");
+    assert_eq!(counted_descriptors(baseline), 1, "encoding recounted it");
+
+    frame.advance(0).expect("zero progress was rejected");
+    assert_eq!(
+        counted_descriptors(baseline),
+        1,
+        "a write that made no progress still owns the descriptor"
+    );
+    assert_descriptor_open(&mut peer);
+
+    frame.advance(1).expect("valid progress was rejected");
+    assert_eq!(counted_descriptors(baseline), 0);
+    assert_descriptor_closed(&mut peer);
+}
+
+#[test]
+fn codec_keeps_counting_a_passed_descriptor_a_failure_hands_back() {
+    let encode_baseline = live_counts().descriptors;
+    let (descriptor, mut encode_peer) = owned_descriptor();
+    let returned = PeerMessageCodec::default()
+        .encode_with_reserve(message(b"body", Some(descriptor)), |_, _| Err(()))
+        .unwrap_err()
+        .into_message();
+    assert_eq!(
+        counted_descriptors(encode_baseline),
+        1,
+        "a message returned for retry still owns its descriptor"
+    );
+    assert_descriptor_open(&mut encode_peer);
+    drop(returned);
+    assert_eq!(counted_descriptors(encode_baseline), 0);
+    assert_descriptor_closed(&mut encode_peer);
+
+    let decode_baseline = live_counts().descriptors;
+    let (descriptor, mut decode_peer) = owned_descriptor();
+    let mut descriptors = ReceivedDescriptors::new([descriptor], false);
+    let mut bytes = wire_header(1, 20 | IMSG_FD_MARK, 8, 2);
+    bytes.extend_from_slice(b"body");
+    let error = PeerMessageCodec::default()
+        .decode_with_reserve(&bytes, &mut descriptors, |_, _| Err(()))
+        .unwrap_err();
+    assert_eq!(error.kind(), DecodeErrorKind::StorageUnavailable);
+    assert_eq!(
+        counted_descriptors(decode_baseline),
+        1,
+        "a frame that never formed left its descriptor with the receiver"
+    );
+    assert_descriptor_open(&mut decode_peer);
+    drop(descriptors);
+    assert_eq!(counted_descriptors(decode_baseline), 0);
+    assert_descriptor_closed(&mut decode_peer);
+}
+
+/// Payload counted on this thread beyond `baseline`, as bytes and the storage
+/// behind them.
+fn counted_payload(baseline: (usize, usize)) -> (usize, usize) {
+    let now = live_counts();
+    (
+        now.payload_bytes - baseline.0,
+        now.payload_storage - baseline.1,
+    )
+}
+
+fn payload_baseline() -> (usize, usize) {
+    let counts = live_counts();
+    (counts.payload_bytes, counts.payload_storage)
+}
+
+/// An encoded frame is owned by the writing task alone -- the message it came
+/// from is gone -- so the frame has to answer for its own bytes until the last
+/// one reaches the peer.
+#[test]
+fn codec_counts_an_encoded_frame_until_the_write_that_finishes_it() {
+    let baseline = payload_baseline();
+    let mut frame = PeerMessageCodec::default()
+        .encode(message(b"payload!", None))
+        .expect("frame encode failed");
+    let frame_len = WIRE_HEADER_LEN + 8;
+    assert_eq!(counted_payload(baseline), (frame_len, frame_len));
+
+    frame.advance(6).expect("valid progress was rejected");
+    assert_eq!(
+        counted_payload(baseline),
+        (frame_len - 6, frame_len),
+        "a partial write must shorten the payload, not the frame allocation"
+    );
+
+    frame.advance(frame_len - 6).expect("tail was rejected");
+    assert!(frame.is_complete());
+    assert_eq!(counted_payload(baseline), (0, frame_len));
+
+    drop(frame);
+    assert_eq!(counted_payload(baseline), (0, 0));
+}
+
+/// A body split across reads lives in the codec, which no owner walk reaches.
+/// It has to keep counting while it fills, and stop counting the moment the
+/// bytes leave with the message.
+#[test]
+fn codec_counts_a_partial_body_while_it_fills_and_releases_it_to_the_message() {
+    let baseline = payload_baseline();
+    let mut codec = PeerMessageCodec::default();
+    let mut descriptors = ReceivedDescriptors::new([], false);
+    let mut frame = wire_header(3, (WIRE_HEADER_LEN + 10) as u32, 8, 4);
+    frame.extend_from_slice(b"0123456789");
+
+    let split = WIRE_HEADER_LEN + 4;
+    let progress = codec
+        .decode(&frame[..split], &mut descriptors)
+        .expect("partial decode failed");
+    assert_eq!(progress.consumed(), split);
+    assert!(progress.into_message().is_none());
+    assert_eq!(
+        counted_payload(baseline),
+        (4, 10),
+        "a partial body counts what it holds over the allocation it reserved"
+    );
+
+    let decoded = decode_one(&mut codec, &frame[split..], &mut descriptors);
+    assert_eq!(decoded.payload(), b"0123456789");
+    assert_eq!(
+        counted_payload(baseline),
+        (0, 0),
+        "the assembled bytes left with the message, so the codec stopped counting"
+    );
+    drop(decoded);
+}
+
+/// Storage the decoder reserved for a body it never received is still a real
+/// allocation, and a codec dropped mid-frame is where it goes.
+#[test]
+fn codec_releases_a_partial_body_abandoned_with_the_codec() {
+    let imbalances = live_counts().imbalances;
+    let baseline = payload_baseline();
+    let mut codec = PeerMessageCodec::default();
+    let mut descriptors = ReceivedDescriptors::new([], false);
+    let mut frame = wire_header(3, (WIRE_HEADER_LEN + 12) as u32, 8, 4);
+    frame.extend_from_slice(b"half");
+    codec
+        .decode(&frame, &mut descriptors)
+        .expect("partial decode failed");
+    assert_eq!(counted_payload(baseline), (4, 12));
+
+    drop(codec);
+    assert_eq!(counted_payload(baseline), (0, 0));
+    assert_eq!(live_counts().imbalances, imbalances);
+}
+
+#[test]
+fn codec_counts_surplus_and_decoded_descriptors_until_each_is_really_closed() {
+    let marked = wire_header(7, WIRE_HEADER_LEN as u32 | IMSG_FD_MARK, 8, 9);
+    let baseline = live_counts().descriptors;
+    let (kept, mut kept_peer) = owned_descriptor();
+    let (surplus, mut surplus_peer) = owned_descriptor();
+    assert_eq!(counted_descriptors(baseline), 2);
+
+    // A frame binds at most one descriptor, so the surplus is closed on the
+    // spot -- and it was counted right up to that close.
+    let mut descriptors = ReceivedDescriptors::new([kept, surplus], false);
+    assert_eq!(counted_descriptors(baseline), 1);
+    assert_descriptor_closed(&mut surplus_peer);
+
+    let decoded = decode_one(&mut PeerMessageCodec::default(), &marked, &mut descriptors);
+    drop(descriptors);
+    assert_eq!(
+        counted_descriptors(baseline),
+        1,
+        "the decoded message is the owner now, and it outlived the receiver"
+    );
+    assert_descriptor_open(&mut kept_peer);
+
+    drop(decoded);
+    assert_eq!(counted_descriptors(baseline), 0);
+    assert_descriptor_closed(&mut kept_peer);
 }

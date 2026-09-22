@@ -19,6 +19,33 @@ use super::*;
 const CHILD_TEST: &str = "runtime::signal::tests::signal_contract_child";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[test]
+fn delivery_count_preserves_maximum_before_overflow() {
+    let state = DeliveryState::new();
+
+    state.count.store(usize::MAX - 1, Ordering::Relaxed);
+    state.record();
+    assert_eq!(
+        state.take(),
+        DeliveryCount {
+            count: usize::MAX,
+            overflowed: false,
+        },
+        "the maximum count is still a representable delivery batch"
+    );
+
+    state.count.store(usize::MAX, Ordering::Relaxed);
+    state.record();
+    assert_eq!(
+        state.take(),
+        DeliveryCount {
+            count: usize::MAX,
+            overflowed: true,
+        },
+        "recording beyond the maximum count must report overflow"
+    );
+}
+
 struct SignalMaskGuard {
     previous: sigset_t,
     active: bool,

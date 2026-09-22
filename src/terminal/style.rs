@@ -1,12 +1,15 @@
+use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
+use crate::config::options::options_string_to_style;
+use crate::format::{format_create_no_jobs, format_free, format_single};
 pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{window_pane, winlink};
 use crate::platform::libc_bindings::strtonum;
 pub use crate::terminal::grid::{grid_cell, grid_default_cell, utf8_data};
 pub use crate::terminal::screen::hyperlinks;
 
-pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::config::options::options_table_entry;
 pub use crate::format::format_tree;
 
 pub use crate::config::options::options_entry;
@@ -18,32 +21,11 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn format_create(
-        _: *mut client,
-        _: *mut cmdq_item,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut format_tree;
-    unsafe fn format_free(_: *mut format_tree);
-    unsafe fn format_single(
-        _: *mut cmdq_item,
-        _: *const ::core::ffi::c_char,
-        _: *mut client,
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_table_entry(_: *mut options_entry) -> *const options_table_entry;
     unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
     unsafe fn options_get_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn options_string_to_style(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: *mut format_tree,
-    ) -> *mut style;
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn attributes_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
@@ -68,55 +50,7 @@ unsafe extern "C" {
 use crate::platform::libc_bindings::{
     free, memcpy, snprintf, strcasecmp, strchr, strcmp, strcspn, strlcpy, strncasecmp, strspn,
 };
-pub use crate::platform::libc_bindings::{size_t, timeval, u_char, u_int, u_short};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-pub type key_code = ::core::ffi::c_ulonglong;
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct style {
@@ -144,19 +78,7 @@ impl style_default_type {
     pub const STYLE_DEFAULT_POP: Self = Self(2);
     pub const STYLE_DEFAULT_SET: Self = Self(3);
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
+pub use crate::format::draw::{style_line_entry, style_range, style_range_type, style_ranges};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct style_list(pub ::core::ffi::c_uint);
@@ -176,113 +98,6 @@ impl style_align {
     pub const STYLE_ALIGN_CENTRE: Self = Self(2);
     pub const STYLE_ALIGN_RIGHT: Self = Self(3);
     pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct options_table_type(pub ::core::ffi::c_uint);
-impl options_table_type {
-    pub const OPTIONS_TABLE_STRING: Self = Self(0);
-    pub const OPTIONS_TABLE_NUMBER: Self = Self(1);
-    pub const OPTIONS_TABLE_KEY: Self = Self(2);
-    pub const OPTIONS_TABLE_COLOUR: Self = Self(3);
-    pub const OPTIONS_TABLE_FLAG: Self = Self(4);
-    pub const OPTIONS_TABLE_CHOICE: Self = Self(5);
-    pub const OPTIONS_TABLE_COMMAND: Self = Self(6);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct options_table_entry {
-    pub name: *const ::core::ffi::c_char,
-    pub alternative_name: *const ::core::ffi::c_char,
-    pub r#type: options_table_type,
-    pub scope: ::core::ffi::c_int,
-    pub flags: ::core::ffi::c_int,
-    pub minimum: u_int,
-    pub maximum: u_int,
-    pub choices: *mut *const ::core::ffi::c_char,
-    pub default_str: *const ::core::ffi::c_char,
-    pub default_num: ::core::ffi::c_longlong,
-    pub default_arr: *mut *const ::core::ffi::c_char,
-    pub separator: *const ::core::ffi::c_char,
-    pub pattern: *const ::core::ffi::c_char,
-    pub text: *const ::core::ffi::c_char,
-    pub unit: *const ::core::ffi::c_char,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
 pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
@@ -1213,7 +1028,7 @@ pub unsafe extern "C" fn style_add(
     let mut sy: *mut style = ::core::ptr::null_mut::<style>();
     let mut ft0: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     if ft.is_null() {
-        ft0 = format_create(
+        ft0 = format_create_no_jobs(
             ::core::ptr::null_mut::<client>(),
             ::core::ptr::null_mut::<cmdq_item>(),
             0 as ::core::ffi::c_int,
@@ -1299,8 +1114,8 @@ pub unsafe extern "C" fn style_copy(mut dst: *mut style, mut src: *mut style) {
         ::core::mem::size_of::<style>(),
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
+pub(crate) unsafe fn style_set_scrollbar_style_from_option(
+    core: CoreHandle,
     mut sb_style: *mut style,
     mut oo: *mut options,
 ) {
@@ -1319,6 +1134,7 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
     }
     oe = options_table_entry(o);
     style = format_single(
+        core,
         ::core::ptr::null_mut::<cmdq_item>(),
         (*oe).default_str,
         ::core::ptr::null_mut::<client>(),
@@ -1335,6 +1151,7 @@ pub unsafe extern "C" fn style_set_scrollbar_style_from_option(
     );
     if !s.is_null() {
         expanded = format_single(
+            core,
             ::core::ptr::null_mut::<cmdq_item>(),
             s,
             ::core::ptr::null_mut::<client>(),

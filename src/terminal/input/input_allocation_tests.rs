@@ -1,10 +1,12 @@
 use std::process::Command;
 
+use crate::app::core::CoreState;
 use crate::app::log::{log_add_level, log_open};
+use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
 
 use super::{
-    INPUT_CTX_ALIGNMENT, InputContextAllocation, input_calloc, input_ctx, input_dealloc,
-    input_free, input_init,
+    INPUT_CTX_ALIGNMENT, InputContextAllocation, input_deadline_state, input_free,
+    input_free_request, input_init, input_make_request, input_request_type,
 };
 
 const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
@@ -12,20 +14,62 @@ const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
     "terminal::input::input_allocation_tests::input_ctx_allocation_failure_child";
 
 #[test]
-fn input_ctx_allocation_is_aligned_and_zeroed() {
-    let allocation = unsafe { input_calloc() };
-    assert_eq!(allocation.addr() % INPUT_CTX_ALIGNMENT, 0);
+fn input_context_box_is_aligned_zeroed_and_unregisters_on_drop() {
+    let core = Box::new(CoreState::new());
+    let handle = core.handle();
+    let allocation = unsafe { InputContextAllocation::new(handle) };
+    let context = &raw const allocation.context;
+    assert_eq!(context.addr() % INPUT_CTX_ALIGNMENT, 0);
     let bytes = unsafe {
-        core::slice::from_raw_parts(allocation.cast::<u8>(), core::mem::size_of::<input_ctx>())
+        core::slice::from_raw_parts(
+            context.cast::<u8>(),
+            core::mem::size_of_val(&allocation.context),
+        )
     };
     assert!(bytes.iter().all(|byte| *byte == 0));
-    unsafe { input_dealloc(allocation) };
+    assert_eq!(unsafe { handle.input_context_count() }, 1);
+    drop(allocation);
+    assert_eq!(unsafe { handle.input_context_count() }, 0);
 }
 
 #[test]
-fn input_ctx_hot_field_layout_is_unchanged() {
-    assert_eq!(core::mem::offset_of!(input_ctx, cell), 0x58);
-    assert_eq!(core::mem::offset_of!(input_ctx, last), 0x310);
+fn input_context_is_the_aligned_allocation_prefix() {
+    assert_eq!(INPUT_CTX_ALIGNMENT, 64);
+    assert_eq!(core::mem::offset_of!(InputContextAllocation, context), 0);
+}
+
+#[test]
+fn input_request_box_lifecycle_preserves_parser_queue_and_deadline_cleanup() {
+    let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+    let _entered = runtime.enter();
+    let core = Box::new(CoreState::new());
+    let handle = core.handle();
+    let input = unsafe {
+        input_init(
+            handle,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    let owner = DeadlineOwner::Input(unsafe { input_deadline_state(input) }.owner);
+
+    let request = unsafe { input_make_request(input, input_request_type::INPUT_REQUEST_QUEUE) };
+    assert_eq!(unsafe { (*input).request_count }, 1);
+    assert_eq!(unsafe { (*input).requests.tqh_first }, request);
+    assert_eq!(unsafe { handle.deadline_count() }, 1);
+    assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputRequest) });
+
+    unsafe { input_free_request(request) };
+    assert_eq!(unsafe { (*input).request_count }, 0);
+    assert!(unsafe { (*input).requests.tqh_first }.is_null());
+    assert_eq!(unsafe { (*input).requests.tqh_last }, unsafe {
+        &raw mut (*input).requests.tqh_first
+    });
+
+    unsafe { input_free(input) };
+    assert_eq!(unsafe { handle.input_context_count() }, 0);
+    assert_eq!(unsafe { handle.deadline_count() }, 0);
 }
 
 #[test]
@@ -116,10 +160,11 @@ fn input_ctx_allocation_failure_child() {
         log_add_level();
         log_open(c"input-allocation".as_ptr());
     }
+    let core = Box::new(CoreState::new());
     // The injected first allocation must fail before any event backend is touched.
     let input = unsafe {
         input_init(
-            std::ptr::null_mut(),
+            core.handle(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),

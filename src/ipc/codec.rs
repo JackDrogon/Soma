@@ -2,6 +2,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use crate::ipc::imsg::{IMSG_FD_MARK, MAX_IMSGSIZE};
 use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
+use crate::runtime::witness::{Descriptor, Payload};
 
 pub(crate) const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
 
@@ -73,11 +74,18 @@ impl EncodeError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameProgressError;
 
+/// One message serialized for the wire, owned by the writing task alone.
+///
+/// Encoding consumes the message the role queued, so from here on nothing the
+/// census can walk to describes these bytes; the witness reports the unwritten
+/// tail over the whole frame allocation, which a partial write shortens without
+/// giving any of the allocation back.
 #[derive(Debug)]
 pub(crate) struct EncodedPeerFrame {
     bytes: Vec<u8>,
     written: usize,
-    descriptor: Option<OwnedFd>,
+    descriptor: Option<Descriptor<OwnedFd>>,
+    witness: Payload,
 }
 
 impl EncodedPeerFrame {
@@ -90,7 +98,9 @@ impl EncodedPeerFrame {
     }
 
     pub(crate) fn descriptor_for_next_write(&self) -> Option<BorrowedFd<'_>> {
-        self.descriptor.as_ref().map(AsFd::as_fd)
+        self.descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.as_fd())
     }
 
     pub(crate) fn advance(&mut self, written: usize) -> Result<(), FrameProgressError> {
@@ -98,9 +108,15 @@ impl EncodedPeerFrame {
             return Err(FrameProgressError);
         }
         if written != 0 {
+            // The first byte that reaches the peer carries the descriptor with
+            // it, and the kernel gave the peer its own copy. Dropping ours here
+            // is therefore a real close, not a handover, which is exactly what
+            // the census should see.
             self.descriptor = None;
         }
         self.written += written;
+        self.witness
+            .reshape(self.remaining_bytes().len(), self.bytes.capacity());
         Ok(())
     }
 
@@ -108,19 +124,26 @@ impl EncodedPeerFrame {
         self.written == self.bytes.len()
     }
 
-    pub(crate) fn into_parts(self) -> (Vec<u8>, usize, Option<OwnedFd>) {
+    pub(crate) fn into_parts(self) -> (Vec<u8>, usize, Option<Descriptor<OwnedFd>>) {
         (self.bytes, self.written, self.descriptor)
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct ReceivedDescriptors {
-    descriptor: Option<OwnedFd>,
+    descriptor: Option<Descriptor<OwnedFd>>,
     truncated: bool,
 }
 
 impl ReceivedDescriptors {
-    pub(crate) fn new(descriptors: impl IntoIterator<Item = OwnedFd>, truncated: bool) -> Self {
+    /// Keep the one descriptor a frame can bind and close the rest, which is
+    /// the existing wire behavior. The surplus descriptors are dropped as
+    /// carriers, so each one is counted from the moment the role acquired it
+    /// until this close, instead of disappearing untracked.
+    pub(crate) fn new(
+        descriptors: impl IntoIterator<Item = Descriptor<OwnedFd>>,
+        truncated: bool,
+    ) -> Self {
         let mut descriptors = descriptors.into_iter();
         let descriptor = descriptors.next();
         drop(descriptors);
@@ -138,17 +161,22 @@ impl ReceivedDescriptors {
         self.descriptor.is_some()
     }
 
-    fn take(&mut self) -> Option<OwnedFd> {
+    fn take(&mut self) -> Option<Descriptor<OwnedFd>> {
         self.descriptor.take()
     }
 }
 
+/// A frame body the codec is still assembling out of successive reads.
+///
+/// The allocation is reserved in full when the header arrives, so the witness
+/// reports a payload that grows towards a storage size that does not move.
 #[derive(Debug)]
 struct PartialBody {
     header: PeerMessageHeader,
     bytes: Vec<u8>,
     expected_len: usize,
-    descriptor: Option<OwnedFd>,
+    descriptor: Option<Descriptor<OwnedFd>>,
+    witness: Payload,
 }
 
 #[derive(Debug)]
@@ -223,6 +251,7 @@ impl PeerMessageCodec {
         bytes.extend_from_slice(&payload);
 
         Ok(EncodedPeerFrame {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
             bytes,
             written: 0,
             descriptor,
@@ -253,6 +282,8 @@ impl PeerMessageCodec {
                 let copied = remaining.min(source.len() - consumed);
                 body.bytes
                     .extend_from_slice(&source[consumed..consumed + copied]);
+                body.witness
+                    .reshape(body.bytes.len(), body.bytes.capacity());
                 consumed += copied;
 
                 if body.bytes.len() != body.expected_len {
@@ -262,6 +293,8 @@ impl PeerMessageCodec {
                     });
                 }
 
+                // The assembled bytes leave with the message, so the body's own
+                // witness is released here rather than following them.
                 let body = self.body.take().expect("complete body must be present");
                 self.header_len = 0;
                 return Ok(DecodeProgress {
@@ -326,6 +359,7 @@ impl PeerMessageCodec {
                 });
             }
             self.body = Some(PartialBody {
+                witness: Payload::hold(bytes.len(), bytes.capacity()),
                 header,
                 bytes,
                 expected_len: body_len,

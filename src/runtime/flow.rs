@@ -13,6 +13,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
 
 use super::identity::{IoEpoch, PhysicalOffset, ResourceId};
+use super::witness::Payload;
 
 pub(crate) const IO_QUANTUM_BYTES: usize = 16 * 1024;
 pub(crate) const DATA_ENTRY_MESSAGE_CAPACITY: usize = 64;
@@ -82,6 +83,20 @@ struct TransportProgressState {
     chunks: VecDeque<TtyChunkProgress>,
 }
 
+impl TransportProgressState {
+    /// Chunks retire in submission order, so a settled chunk is only reachable
+    /// once every chunk before it has settled too.
+    fn forget_settled_chunks(&mut self) {
+        while self
+            .chunks
+            .front()
+            .is_some_and(|chunk| chunk.physical + chunk.discarded == chunk.length)
+        {
+            self.chunks.pop_front();
+        }
+    }
+}
+
 /// Authoritative TTY transport accounting shared by the resource entry and its
 /// current task. The single-thread role driver never holds a borrow across an
 /// await; the task records a successful syscall before publishing its ACK.
@@ -132,14 +147,32 @@ impl TransportProgress {
         }
         state.chunks[index].physical += bytes;
         state.physical += bytes as u64;
-        while state
-            .chunks
-            .front()
-            .is_some_and(|chunk| chunk.physical + chunk.discarded == chunk.length)
-        {
-            state.chunks.pop_front();
-        }
+        state.forget_settled_chunks();
         true
+    }
+
+    /// Give up the tail of one chunk whose buffer is going away.
+    ///
+    /// A chunk belongs to the task that took it until the descriptor takes the
+    /// bytes, and only this progress still reports it in the meantime. When
+    /// that task ends first the unwritten tail no longer exists anywhere, so it
+    /// has to stop being outstanding. Bytes already at the descriptor stay
+    /// counted, and a chunk the owner has already dropped wholesale is gone
+    /// from here, so retiring it again retires nothing.
+    pub(crate) fn retire(&self, sequence: TtyChunkSequence) {
+        let mut state = self.state.borrow_mut();
+        let Some(index) = state
+            .chunks
+            .iter()
+            .position(|chunk| chunk.sequence == sequence)
+        else {
+            return;
+        };
+        let chunk = &mut state.chunks[index];
+        let unwritten = chunk.length - chunk.physical - chunk.discarded;
+        chunk.discarded += unwritten;
+        state.discarded += unwritten as u64;
+        state.forget_settled_chunks();
     }
 
     pub(crate) fn discard_submitted(&self) -> TtyDiscard {
@@ -154,13 +187,7 @@ impl TransportProgress {
             }
         }
         state.discarded += newly_discarded as u64;
-        while state
-            .chunks
-            .front()
-            .is_some_and(|chunk| chunk.physical + chunk.discarded == chunk.length)
-        {
-            state.chunks.pop_front();
-        }
+        state.forget_settled_chunks();
         TtyDiscard {
             cutoff,
             bytes: newly_discarded,
@@ -384,10 +411,22 @@ impl DataEntrySender {
             .map_err(|_| DataAdmissionError::StorageUnavailable)?;
         bytes.resize(length, 0);
         Ok(PreparedStorage {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
             bytes,
             #[cfg(test)]
             allocation: StorageAllocation::new(Arc::clone(&self.storage_test_state), length),
         })
+    }
+
+    /// Report the shared data entry's message slots and byte credits.
+    ///
+    /// `queued` comes from the receiver because the sender cannot tell a
+    /// message already in the queue from a permit a producer still holds; the
+    /// difference is what makes an unreleased reservation visible.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn census(&self, census: &mut super::census::ResourceCensus, queued: usize) {
+        census.add_message_slots(self.sender.max_capacity(), self.sender.capacity(), queued);
+        census.add_byte_credits(self.byte_capacity, self.byte_credits.available_permits());
     }
 
     #[cfg(test)]
@@ -414,6 +453,11 @@ impl DataEntryReceiver {
         self.receiver.poll_recv(cx)
     }
 
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn queued(&self) -> usize {
+        self.receiver.len()
+    }
+
     pub(crate) fn try_recv_entry(&mut self) -> TryDataEntry {
         match self.receiver.try_recv() {
             Ok(fact) => TryDataEntry::Ready(fact),
@@ -433,8 +477,14 @@ impl DataEntryReceiver {
     }
 }
 
+/// Storage reserved for one read, before the read decides how much of it is
+/// real payload.
+///
+/// The witness starts out covering the whole allocation, so a reservation
+/// abandoned before it is committed still counts against the role.
 struct PreparedStorage {
     bytes: Vec<u8>,
+    witness: Payload,
     #[cfg(test)]
     allocation: StorageAllocation,
 }
@@ -444,11 +494,17 @@ impl PreparedStorage {
         &mut self.bytes
     }
 
+    /// Keep only the bytes the read actually produced. The allocation behind
+    /// them does not shrink, so the witness reports a shorter payload over the
+    /// same storage rather than pretending both fell together.
     fn commit(mut self, length: usize, credits: OwnedSemaphorePermit) -> CreditedBytes {
         self.bytes.truncate(length);
+        let mut witness = self.witness;
+        witness.reshape(self.bytes.len(), self.bytes.capacity());
         CreditedBytes {
             bytes: self.bytes,
             credits,
+            witness,
             #[cfg(test)]
             allocation: self.allocation,
         }
@@ -458,6 +514,8 @@ impl PreparedStorage {
 struct CreditedBytes {
     bytes: Vec<u8>,
     credits: OwnedSemaphorePermit,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    witness: Payload,
     #[cfg(test)]
     allocation: StorageAllocation,
 }
@@ -624,6 +682,10 @@ pub(crate) struct OutputChunk {
     destination: ResourceEpoch,
     sequence: OutputSequence,
     bytes: Vec<u8>,
+    /// Held while the chunk owns the bytes. Returning them to the caller or
+    /// handing them to the writing task releases it, so the chunk and its new
+    /// owner never both report the same payload.
+    witness: Payload,
 }
 
 impl OutputChunk {
@@ -705,6 +767,7 @@ impl OutputSender {
             });
         };
         let chunk = OutputChunk {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
             destination: self.destination,
             sequence: self.next_sequence,
             bytes,
@@ -745,6 +808,106 @@ impl OutputReceiver {
     #[cfg(test)]
     fn close(&mut self) {
         self.receiver.close();
+    }
+}
+
+/// Bytes on their way from a task to the owner that will keep them.
+///
+/// Read payload crosses the driver's event channels as a plain owned buffer
+/// that no credit and no channel capacity describes, so the only honest way to
+/// count it is to attach a witness to the buffer itself. Payload discarded
+/// with a closed channel then stops counting on its own, instead of relying on
+/// a consumer to remember to say so.
+pub(crate) struct TransitBytes {
+    bytes: Vec<u8>,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    witness: Payload,
+}
+
+impl TransitBytes {
+    pub(crate) fn hold(bytes: Vec<u8>) -> Self {
+        Self {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
+            bytes,
+        }
+    }
+
+    /// Hand the buffer to an owner that reports the same bytes from its own
+    /// storage from now on.
+    pub(crate) fn take(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl std::ops::Deref for TransitBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl std::fmt::Debug for TransitBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bytes.fmt(formatter)
+    }
+}
+
+/// Bytes a transport task is writing out, with the cursor marking what the
+/// descriptor has already taken.
+///
+/// Nothing the role can walk to points at these bytes: they left their owner's
+/// queue to reach the task, and the task is not a table. So the witness here is
+/// their whole count. A partial write moves the cursor, which shortens the
+/// payload without returning any of the allocation -- and keeping the cursor
+/// inside the carrier is what makes the two impossible to disagree.
+pub(crate) struct PendingWrite {
+    bytes: Vec<u8>,
+    cursor: usize,
+    witness: Payload,
+}
+
+impl PendingWrite {
+    pub(crate) fn hold(bytes: Vec<u8>) -> Self {
+        Self {
+            witness: Payload::hold(bytes.len(), bytes.capacity()),
+            bytes,
+            cursor: 0,
+        }
+    }
+
+    pub(crate) fn remaining(&self) -> &[u8] {
+        &self.bytes[self.cursor..]
+    }
+
+    pub(crate) fn is_drained(&self) -> bool {
+        self.cursor == self.bytes.len()
+    }
+
+    pub(crate) fn advance(&mut self, written: usize) {
+        self.cursor += written;
+        self.restate();
+    }
+
+    /// Coalesce a newly queued chunk into this one, dropping the prefix the
+    /// descriptor has already taken so that it is never written twice.
+    pub(crate) fn absorb(&mut self, bytes: &mut Vec<u8>) {
+        self.bytes.drain(..self.cursor);
+        self.cursor = 0;
+        self.bytes.append(bytes);
+        self.restate();
+    }
+
+    fn restate(&mut self) {
+        self.witness
+            .reshape(self.remaining().len(), self.bytes.capacity());
+    }
+
+    /// The whole buffer and the cursor into it, so a test can tell a written
+    /// prefix that was dropped from one that is merely skipped.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (&[u8], usize) {
+        (&self.bytes, self.cursor)
     }
 }
 

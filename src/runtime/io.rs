@@ -1,5 +1,6 @@
 use std::alloc::AllocError;
 use std::io;
+use std::ops::Deref;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
 
@@ -17,6 +18,7 @@ use super::flow::{
 };
 use super::identity::{IoEpoch, JobId, ResourceId};
 use super::slots::ResourceSlots;
+use super::witness::{Descriptor, JoinDebt, Lifetime, Tracked};
 
 pub(crate) type TaskId = tokio::task::Id;
 
@@ -79,17 +81,44 @@ pub(crate) enum ResourceKind {
     ImmediateFd,
 }
 
+/// A descriptor the role owns but has not registered yet.
+///
+/// Each variant carries the census witness for its descriptor, so the count
+/// follows the descriptor through registration, a rejected admission that
+/// hands it back, and eventual close.
 #[derive(Debug)]
 pub(crate) enum UnregisteredResource {
     Accepted(AcceptedConnection),
-    Stream(UnixStream),
-    Listener(UnixListener),
-    Fd(OwnedFd),
+    Stream(Descriptor<UnixStream>),
+    Listener(Descriptor<UnixListener>),
+    Fd(Descriptor<OwnedFd>),
+}
+
+impl UnregisteredResource {
+    /// A connected socket the role now owns. Tokio registers it with the
+    /// reactor as it is built and keeps it registered for its whole life, so
+    /// the registration is witnessed together with the descriptor.
+    pub(crate) fn stream(stream: UnixStream) -> Self {
+        Self::Stream(Descriptor::registered(stream))
+    }
+
+    pub(crate) fn listener(listener: UnixListener) -> Self {
+        Self::Listener(Descriptor::registered(listener))
+    }
+
+    /// A raw descriptor, which registers only when a task builds an `AsyncFd`
+    /// over it -- and never at all when it is an immediate descriptor.
+    pub(crate) fn fd(descriptor: OwnedFd) -> Self {
+        Self::Fd(Descriptor::owned(descriptor))
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum ResourceRegistrationError {
-    Classification { error: io::Error, resource: OwnedFd },
+    Classification {
+        error: io::Error,
+        resource: Descriptor<OwnedFd>,
+    },
     RootStorageUnavailable,
     StorageUnavailable(UnregisteredResource),
 }
@@ -116,11 +145,15 @@ pub(crate) enum ResourceOperationError {
     InvariantOutstandingLease,
 }
 
+/// A descriptor the resource table has released to a new owner.
+///
+/// Handing a descriptor off is not closing it, so each variant keeps carrying
+/// the census witness; the count falls only when the new owner drops it.
 pub(crate) enum HandoffEndpoint {
-    Stream(UnixStream),
-    Listener(UnixListener),
-    PollableFd(OwnedFd),
-    ImmediateFd(OwnedFd),
+    Stream(Descriptor<UnixStream>),
+    Listener(Descriptor<UnixListener>),
+    PollableFd(Descriptor<OwnedFd>),
+    ImmediateFd(Descriptor<OwnedFd>),
 }
 
 pub(crate) enum QuiesceOutcome {
@@ -190,9 +223,47 @@ pub(crate) struct DataObservation {
     pub(crate) terminal_ready: bool,
 }
 
+/// The admission steps that production code only fails on allocator pressure.
+/// Tests arm one at a time to reach the rollback paths deterministically.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AdmissionStage {
+    Registration,
+    TaskReservation,
+}
+
 pub(crate) struct IoResources {
     entries: ResourceSlots<ResourceEntry>,
-    tasks: Vec<(TaskId, TaskMetadata)>,
+    tasks: Vec<TrackedTask>,
+    #[cfg(test)]
+    injected_failure: Option<AdmissionStage>,
+}
+
+/// A task the role spawned and has not joined yet.
+///
+/// The join debt witness travels with the entry but is not released by
+/// dropping it. Losing the table is not joining, so a role that threw its
+/// tasks away keeps owing every exit it never observed.
+struct TrackedTask {
+    task: TaskId,
+    metadata: TaskMetadata,
+    debt: JoinDebt,
+}
+
+impl TrackedTask {
+    fn incur(task: TaskId, metadata: TaskMetadata) -> Self {
+        Self {
+            task,
+            metadata,
+            debt: JoinDebt::incur(),
+        }
+    }
+
+    /// Record that this task's exit really was observed.
+    fn settle(self) -> TaskMetadata {
+        self.debt.settle();
+        self.metadata
+    }
 }
 
 impl Default for IoResources {
@@ -200,6 +271,8 @@ impl Default for IoResources {
         Self {
             entries: ResourceSlots::default(),
             tasks: Vec::new(),
+            #[cfg(test)]
+            injected_failure: None,
         }
     }
 }
@@ -211,6 +284,12 @@ impl IoResources {
         model: ModelLink,
     ) -> Result<ResourceId, ResourceRegistrationError> {
         let entry = ResourceEntry::try_new(resource, model)?;
+        #[cfg(test)]
+        if self.take_injected_failure(AdmissionStage::Registration) {
+            return Err(ResourceRegistrationError::StorageUnavailable(
+                entry.into_resource(),
+            ));
+        }
         let resource = self.entries.try_reserve(entry).map_err(|entry| {
             ResourceRegistrationError::StorageUnavailable(entry.into_resource())
         })?;
@@ -309,7 +388,10 @@ impl IoResources {
                 return Err(ResourceOperationError::WrongResourceKind);
             }
         };
-        Ok(TransportTaskResource { lease })
+        Ok(TransportTaskResource {
+            lease,
+            leased: Lifetime::begin(Tracked::Lease),
+        })
     }
 
     pub(crate) fn try_lease_pollable(
@@ -327,9 +409,12 @@ impl IoResources {
         if Rc::strong_count(descriptor) != 1 {
             return Err(ResourceOperationError::ResourceBusy);
         }
-        let registration = AsyncFd::new(FdLease(Rc::clone(descriptor)))
+        let registration = AsyncFd::new(FdLease::borrow(descriptor))
             .map_err(ResourceOperationError::Registration)?;
-        Ok(PollableTaskResource { registration })
+        Ok(PollableTaskResource {
+            registration,
+            registered: Lifetime::begin(Tracked::Registration),
+        })
     }
 
     pub(crate) fn try_lease_tty_restore(
@@ -350,7 +435,7 @@ impl IoResources {
             return Err(ResourceOperationError::ResourceBusy);
         }
         Ok(TtyRestoreResource {
-            lease: FdLease(Rc::clone(descriptor)),
+            lease: FdLease::borrow(descriptor),
         })
     }
 
@@ -367,7 +452,7 @@ impl IoResources {
     pub(crate) fn has_task(&self, source: ResourceEpoch) -> bool {
         self.tasks
             .iter()
-            .any(|(_, metadata)| metadata.source == source)
+            .any(|tracked| tracked.metadata.source == source)
     }
 
     pub(crate) fn barrier_state(
@@ -400,10 +485,10 @@ impl IoResources {
         metadata: TaskMetadata,
     ) -> Result<(), TrackTaskError> {
         self.try_reserve_task(metadata)?;
-        if self.tasks.iter().any(|(tracked, _)| *tracked == task) {
+        if self.tasks.iter().any(|tracked| tracked.task == task) {
             return Err(TrackTaskError::DuplicateTask(metadata));
         }
-        self.tasks.push((task, metadata));
+        self.tasks.push(TrackedTask::incur(task, metadata));
         Ok(())
     }
 
@@ -432,12 +517,16 @@ impl IoResources {
         if self
             .tasks
             .iter()
-            .any(|(_, tracked)| tracked.source == metadata.source)
+            .any(|tracked| tracked.metadata.source == metadata.source)
         {
             return Err(TrackTaskError::Resource(
                 ResourceOperationError::ResourceBusy,
                 metadata,
             ));
+        }
+        #[cfg(test)]
+        if self.take_injected_failure(AdmissionStage::TaskReservation) {
+            return Err(TrackTaskError::StorageUnavailable(metadata));
         }
         self.tasks
             .try_reserve(1)
@@ -447,16 +536,16 @@ impl IoResources {
 
     pub(crate) fn track_reserved_task(&mut self, task: TaskId, metadata: TaskMetadata) {
         assert!(
-            !self.tasks.iter().any(|(tracked, _)| *tracked == task),
+            !self.tasks.iter().any(|tracked| tracked.task == task),
             "reserved task ID is already tracked"
         );
-        self.tasks.push((task, metadata));
+        self.tasks.push(TrackedTask::incur(task, metadata));
     }
 
     pub(crate) fn task_metadata(&self, task: TaskId) -> Option<TaskMetadata> {
         self.tasks
             .iter()
-            .find_map(|(tracked, metadata)| (*tracked == task).then_some(*metadata))
+            .find_map(|tracked| (tracked.task == task).then_some(tracked.metadata))
     }
 
     pub(crate) fn tracked_task_count(&self) -> usize {
@@ -471,9 +560,9 @@ impl IoResources {
         let index = self
             .tasks
             .iter()
-            .position(|(tracked, _)| *tracked == task)
+            .position(|tracked| tracked.task == task)
             .ok_or(ObserveTaskError::UnknownTask)?;
-        let (_, metadata) = self.tasks.swap_remove(index);
+        let metadata = self.tasks.swap_remove(index).settle();
         let actual_source = exit.source();
         if metadata.source != actual_source {
             self.fault_source(metadata.source, ResourceFault::ProtocolViolation);
@@ -529,9 +618,9 @@ impl IoResources {
         let index = self
             .tasks
             .iter()
-            .position(|(tracked, _)| *tracked == task)
+            .position(|tracked| tracked.task == task)
             .ok_or(ObserveTaskError::UnknownTask)?;
-        let (_, metadata) = self.tasks.swap_remove(index);
+        let metadata = self.tasks.swap_remove(index).settle();
         if let Some(entry) = self.entries.get_mut(metadata.source.resource())
             && entry.source(metadata.source.resource()) == metadata.source
         {
@@ -633,7 +722,7 @@ impl IoResources {
         if self
             .tasks
             .iter()
-            .any(|(_, metadata)| metadata.source == source)
+            .any(|tracked| tracked.metadata.source == source)
         {
             return Err(ResourceOperationError::TaskBarrierPending);
         }
@@ -751,6 +840,40 @@ impl IoResources {
         Ok(entry)
     }
 
+    /// Report the one thing only this table knows: how many tasks it is still
+    /// expecting to join.
+    ///
+    /// Roots, leases, descriptors and registrations are deliberately absent.
+    /// Every one of them is counted by a witness inside the value itself,
+    /// because a root whose entry has been dropped while a lease still holds
+    /// the allocation -- like a descriptor leased out of that entry or moved
+    /// into a handoff endpoint -- is still alive at a moment when this table
+    /// can no longer see it. Walking the entries here would report those as
+    /// zero, which is the leak the gate exists to catch.
+    ///
+    /// The tracked count is what the census cross-checks the witnessed leases
+    /// against: a lease belongs to a running task, so more leases than tasks
+    /// means a borrower outlived the task it was leased for.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn census(&self, census: &mut super::census::ResourceCensus) {
+        census.add_tracked_tasks(self.tasks.len());
+        census.cover(super::census::OwnerFamily::Resources);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_admission_for_test(&mut self, stage: AdmissionStage) {
+        self.injected_failure = Some(stage);
+    }
+
+    #[cfg(test)]
+    fn take_injected_failure(&mut self, stage: AdmissionStage) -> bool {
+        if self.injected_failure != Some(stage) {
+            return false;
+        }
+        self.injected_failure = None;
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn advance_epoch_for_test(
         &mut self,
@@ -787,57 +910,44 @@ impl ResourceEntry {
         resource: UnregisteredResource,
         model: ModelLink,
     ) -> Result<Self, ResourceRegistrationError> {
-        let (root, kind, credentials) =
-            match resource {
-                UnregisteredResource::Accepted(connection) => {
-                    let (stream, credentials) = connection.into_parts();
-                    (
-                        ResourceRoot::Stream(Rc::try_new(stream).map_err(|AllocError| {
-                            ResourceRegistrationError::RootStorageUnavailable
-                        })?),
-                        ResourceKind::Stream,
-                        Some(credentials),
-                    )
+        let (root, kind, credentials) = match resource {
+            UnregisteredResource::Accepted(connection) => {
+                let (stream, credentials) = connection.into_parts();
+                (
+                    ResourceRoot::Stream(Rooted::share(stream)?),
+                    ResourceKind::Stream,
+                    Some(credentials),
+                )
+            }
+            UnregisteredResource::Stream(stream) => (
+                ResourceRoot::Stream(Rooted::share(stream)?),
+                ResourceKind::Stream,
+                None,
+            ),
+            UnregisteredResource::Listener(listener) => (
+                ResourceRoot::Listener(Rooted::share(listener)?),
+                ResourceKind::Listener,
+                None,
+            ),
+            UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_raw_fd()) {
+                Ok(FdClass::Pollable) => (
+                    ResourceRoot::Pollable(Rooted::share(descriptor)?),
+                    ResourceKind::PollableFd,
+                    None,
+                ),
+                Ok(FdClass::Immediate(_)) => (
+                    ResourceRoot::Immediate(Rooted::new(descriptor)),
+                    ResourceKind::ImmediateFd,
+                    None,
+                ),
+                Err(error) => {
+                    return Err(ResourceRegistrationError::Classification {
+                        error,
+                        resource: descriptor,
+                    });
                 }
-                UnregisteredResource::Stream(stream) => {
-                    (
-                        ResourceRoot::Stream(Rc::try_new(stream).map_err(|AllocError| {
-                            ResourceRegistrationError::RootStorageUnavailable
-                        })?),
-                        ResourceKind::Stream,
-                        None,
-                    )
-                }
-                UnregisteredResource::Listener(listener) => {
-                    (
-                        ResourceRoot::Listener(Rc::try_new(listener).map_err(|AllocError| {
-                            ResourceRegistrationError::RootStorageUnavailable
-                        })?),
-                        ResourceKind::Listener,
-                        None,
-                    )
-                }
-                UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_raw_fd()) {
-                    Ok(FdClass::Pollable) => (
-                        ResourceRoot::Pollable(Rc::try_new(descriptor).map_err(|AllocError| {
-                            ResourceRegistrationError::RootStorageUnavailable
-                        })?),
-                        ResourceKind::PollableFd,
-                        None,
-                    ),
-                    Ok(FdClass::Immediate(_)) => (
-                        ResourceRoot::Immediate(descriptor),
-                        ResourceKind::ImmediateFd,
-                        None,
-                    ),
-                    Err(error) => {
-                        return Err(ResourceRegistrationError::Classification {
-                            error,
-                            resource: descriptor,
-                        });
-                    }
-                },
-            };
+            },
+        };
         Ok(Self {
             root: Some(root),
             kind,
@@ -881,7 +991,9 @@ impl ResourceEntry {
     fn into_resource(self) -> UnregisteredResource {
         match self.root.expect("unregistered entry has no root") {
             ResourceRoot::Stream(stream) => {
-                let stream = Rc::try_unwrap(stream).expect("unregistered stream was leased");
+                let stream = Rc::into_inner(stream)
+                    .expect("unregistered stream was leased")
+                    .into_descriptor();
                 match self.credentials {
                     Some(credentials) => UnregisteredResource::Accepted(
                         AcceptedConnection::from_parts(stream, credentials),
@@ -890,21 +1002,68 @@ impl ResourceEntry {
                 }
             }
             ResourceRoot::Listener(listener) => UnregisteredResource::Listener(
-                Rc::try_unwrap(listener).expect("unregistered listener was leased"),
+                Rc::into_inner(listener)
+                    .expect("unregistered listener was leased")
+                    .into_descriptor(),
             ),
             ResourceRoot::Pollable(descriptor) => UnregisteredResource::Fd(
-                Rc::try_unwrap(descriptor).expect("unregistered descriptor was leased"),
+                Rc::into_inner(descriptor)
+                    .expect("unregistered descriptor was leased")
+                    .into_descriptor(),
             ),
-            ResourceRoot::Immediate(descriptor) => UnregisteredResource::Fd(descriptor),
+            ResourceRoot::Immediate(root) => UnregisteredResource::Fd(root.into_descriptor()),
         }
     }
 }
 
+/// A descriptor that is a resource root, carrying the census witness for the
+/// root itself.
+///
+/// The witness lives here, inside the allocation the root shares with its
+/// leases, rather than in the table entry that points at it. That is the whole
+/// difference between the two questions the gate asks: the entry can be
+/// dropped while a borrower still holds the allocation, and a root nobody can
+/// reach any more is precisely a root that was never released.
+struct Rooted<T> {
+    descriptor: Descriptor<T>,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    root: Lifetime,
+}
+
+impl<T> Rooted<T> {
+    fn new(descriptor: Descriptor<T>) -> Self {
+        Self {
+            descriptor,
+            root: Lifetime::begin(Tracked::Root),
+        }
+    }
+
+    /// A root in the shared allocation its leases will point at.
+    fn share(descriptor: Descriptor<T>) -> Result<Rc<Self>, ResourceRegistrationError> {
+        Rc::try_new(Self::new(descriptor))
+            .map_err(|AllocError| ResourceRegistrationError::RootStorageUnavailable)
+    }
+
+    /// Stop being a root while the descriptor itself lives on, which is what a
+    /// handoff and a rolled-back admission both do.
+    fn into_descriptor(self) -> Descriptor<T> {
+        self.descriptor
+    }
+}
+
+impl<T> Deref for Rooted<T> {
+    type Target = Descriptor<T>;
+
+    fn deref(&self) -> &Descriptor<T> {
+        &self.descriptor
+    }
+}
+
 enum ResourceRoot {
-    Stream(Rc<UnixStream>),
-    Listener(Rc<UnixListener>),
-    Pollable(Rc<OwnedFd>),
-    Immediate(OwnedFd),
+    Stream(Rc<Rooted<UnixStream>>),
+    Listener(Rc<Rooted<UnixListener>>),
+    Pollable(Rc<Rooted<OwnedFd>>),
+    Immediate(Rooted<OwnedFd>),
 }
 
 impl ResourceRoot {
@@ -920,32 +1079,36 @@ impl ResourceRoot {
     fn try_into_handoff(self) -> Result<HandoffEndpoint, Self> {
         match self {
             Self::Stream(root) => Rc::try_unwrap(root)
-                .map(HandoffEndpoint::Stream)
+                .map(|root| HandoffEndpoint::Stream(root.into_descriptor()))
                 .map_err(Self::Stream),
             Self::Listener(root) => Rc::try_unwrap(root)
-                .map(HandoffEndpoint::Listener)
+                .map(|root| HandoffEndpoint::Listener(root.into_descriptor()))
                 .map_err(Self::Listener),
             Self::Pollable(root) => Rc::try_unwrap(root)
-                .map(HandoffEndpoint::PollableFd)
+                .map(|root| HandoffEndpoint::PollableFd(root.into_descriptor()))
                 .map_err(Self::Pollable),
-            Self::Immediate(descriptor) => Ok(HandoffEndpoint::ImmediateFd(descriptor)),
+            Self::Immediate(root) => Ok(HandoffEndpoint::ImmediateFd(root.into_descriptor())),
         }
     }
 }
 
 enum TransportLease {
-    Stream(Rc<UnixStream>),
-    Listener(Rc<UnixListener>),
+    Stream(Rc<Rooted<UnixStream>>),
+    Listener(Rc<Rooted<UnixListener>>),
 }
 
 pub(crate) struct TransportTaskResource {
     lease: TransportLease,
+    /// Witnessed on the borrower, so a task that forgot to drop its lease
+    /// stays visible even after the table that handed it out is gone.
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    leased: Lifetime,
 }
 
 impl TransportTaskResource {
     pub(crate) fn stream(&self) -> Option<&UnixStream> {
         match &self.lease {
-            TransportLease::Stream(stream) => Some(stream),
+            TransportLease::Stream(stream) => Some(stream.get()),
             TransportLease::Listener(_) => None,
         }
     }
@@ -953,27 +1116,47 @@ impl TransportTaskResource {
     pub(crate) fn listener(&self) -> Option<&UnixListener> {
         match &self.lease {
             TransportLease::Stream(_) => None,
-            TransportLease::Listener(listener) => Some(listener),
+            TransportLease::Listener(listener) => Some(listener.get()),
         }
     }
 }
 
-pub(crate) struct FdLease(Rc<OwnedFd>);
+pub(crate) struct FdLease {
+    root: Rc<Rooted<OwnedFd>>,
+    /// Witnessed on the borrower for the same reason as a transport lease: the
+    /// root can stop being reachable while this is still holding it open.
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    leased: Lifetime,
+}
+
+impl FdLease {
+    fn borrow(root: &Rc<Rooted<OwnedFd>>) -> Self {
+        Self {
+            root: Rc::clone(root),
+            leased: Lifetime::begin(Tracked::Lease),
+        }
+    }
+}
 
 impl AsRawFd for FdLease {
     fn as_raw_fd(&self) -> RawFd {
-        self.0.as_raw_fd()
+        self.root.as_raw_fd()
     }
 }
 
 impl AsFd for FdLease {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
+        self.root.as_fd()
     }
 }
 
 pub(crate) struct PollableTaskResource {
     pub(crate) registration: AsyncFd<FdLease>,
+    /// The `AsyncFd` above *is* the reactor registration, so this witnesses it
+    /// for exactly as long as it exists -- never inferred from the task that
+    /// happens to hold it.
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    registered: Lifetime,
 }
 
 pub(crate) struct TtyRestoreResource {
@@ -1027,7 +1210,7 @@ mod continuation_tests {
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(
-                    UnregisteredResource::Stream(tokio_stream(stream)),
+                    UnregisteredResource::stream(tokio_stream(stream)),
                     ModelLink::Role,
                 )
                 .expect("failed to register failed-close stream");
@@ -1088,7 +1271,7 @@ mod continuation_tests {
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(
-                    UnregisteredResource::Stream(tokio_stream(stream)),
+                    UnregisteredResource::stream(tokio_stream(stream)),
                     ModelLink::Role,
                 )
                 .expect("failed to register terminal-fence stream");

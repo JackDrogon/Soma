@@ -4,37 +4,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
+use crate::app::driver::IoContext;
+use crate::runtime::census::{NativeResourceSnapshot, collect};
+
 const REQUEST_PREFIX: &[u8] = b"__soma-resource-probe-v1";
+const SNAPSHOT_PREFIX: &[u8] = b"__soma-resource-probe-v1 snapshot ";
 const TRACE_PATH_ENV: &str = "SOMA_INTERNAL_RESOURCE_PROBE_FILE";
 const MAX_TRACE_EVENTS: usize = 16_384;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ResourceSnapshot {
-    pub(crate) backend: &'static str,
-    pub(crate) tokio_objects: usize,
-    pub(crate) tokio_reserved: usize,
-    pub(crate) tokio_buffers: usize,
-    pub(crate) tokio_buffered_ios: usize,
-    pub(crate) host_events: usize,
-    pub(crate) host_registrations: usize,
-    pub(crate) host_ready: usize,
-}
-
-impl ResourceSnapshot {
-    fn fields(self) -> String {
-        format!(
-            "backend={} tokio_objects={} tokio_reserved={} tokio_buffers={} tokio_buffered_ios={} host_events={} host_registrations={} host_ready={}",
-            self.backend,
-            self.tokio_objects,
-            self.tokio_reserved,
-            self.tokio_buffers,
-            self.tokio_buffered_ios,
-            self.host_events,
-            self.host_registrations,
-            self.host_ready,
-        )
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scenario {
@@ -392,8 +368,12 @@ pub(crate) fn is_request(line: &[u8]) -> bool {
     line == REQUEST_PREFIX || line.starts_with(&[REQUEST_PREFIX, b" "].concat())
 }
 
-pub(crate) fn handle_request(line: &[u8]) -> String {
-    match handle_request_inner(line) {
+pub(crate) fn is_snapshot_request(line: &[u8]) -> bool {
+    line.starts_with(SNAPSHOT_PREFIX)
+}
+
+pub(crate) fn handle_request(io: &mut IoContext<'_>, line: &[u8]) -> String {
+    match handle_request_inner(io, line) {
         Ok(response) => response,
         Err(error) => format!(
             "%soma-resource-probe-v1 kind=error schema=1 message={}",
@@ -402,7 +382,7 @@ pub(crate) fn handle_request(line: &[u8]) -> String {
     }
 }
 
-fn handle_request_inner(line: &[u8]) -> Result<String, String> {
+fn handle_request_inner(io: &mut IoContext<'_>, line: &[u8]) -> Result<String, String> {
     let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
     match fields.as_slice() {
         [prefix, b"reset", b"control", pane, client_pid] if *prefix == REQUEST_PREFIX => {
@@ -437,10 +417,9 @@ fn handle_request_inner(line: &[u8]) -> Result<String, String> {
             }
             let label =
                 std::str::from_utf8(label).map_err(|_| "invalid snapshot label".to_string())?;
-            let snapshot = crate::runtime::backend::resource_snapshot();
             let response = format!(
-                "%soma-resource-probe-v1 kind=resource schema=2 label={label} {}",
-                snapshot.fields()
+                "%soma-resource-probe-v1 kind=resource schema=4 label={label} {}",
+                collect(io).fields()
             );
             STATE.with(|state| {
                 state
@@ -676,7 +655,15 @@ pub(crate) fn observe_pipe_before_free(pane: u32, queue: usize) {
     });
 }
 
-pub(crate) fn record_shutdown(before: ResourceSnapshot, after: ResourceSnapshot) {
+/// Record one stage of the shutdown boundary.
+///
+/// The three phases are written from different places on purpose. `before` and
+/// `joined` bracket the joins while the driver still owns the resource table,
+/// so both are full censuses. `after` is written by the role epilogue, once
+/// the driver and the role process have been dropped; nothing is left to
+/// interrogate there, which is exactly why it reports the lifetime witnesses
+/// alone. No snapshot can therefore be taken early enough to hide an owner.
+pub(crate) fn record_shutdown_phase(phase: &str, snapshot: NativeResourceSnapshot) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         if state.writer.is_none() {
@@ -684,16 +671,12 @@ pub(crate) fn record_shutdown(before: ResourceSnapshot, after: ResourceSnapshot)
         }
         state
             .write_line(&format!(
-                "SOMA_RESOURCE_REPORT schema=2 kind=shutdown phase=before {}",
-                before.fields()
+                "SOMA_RESOURCE_REPORT schema=4 kind=shutdown phase={phase} {}",
+                snapshot.fields()
             ))
-            .expect("failed to write internal resource probe shutdown-before record");
-        state
-            .write_line(&format!(
-                "SOMA_RESOURCE_REPORT schema=2 kind=shutdown phase=after {}",
-                after.fields()
-            ))
-            .expect("failed to write internal resource probe shutdown-after record");
+            .unwrap_or_else(|error| {
+                panic!("failed to write internal resource probe shutdown-{phase} record: {error}")
+            });
     });
 }
 
@@ -827,23 +810,5 @@ mod tests {
         STATE.with(|state| assert_eq!(state.borrow().pipe.before_free_queue, None));
         observe_pipe_before_free(1, 0);
         STATE.with(|state| assert_eq!(state.borrow().pipe.before_free_queue, Some(0)));
-    }
-
-    #[test]
-    fn snapshot_fields_keep_all_live_categories_and_zeroes_visible() {
-        let line = ResourceSnapshot {
-            backend: "tokio",
-            tokio_objects: 3,
-            tokio_buffers: 2,
-            tokio_buffered_ios: 1,
-            host_events: 4,
-            host_registrations: 2,
-            ..ResourceSnapshot::default()
-        }
-        .fields();
-        assert_eq!(
-            line,
-            "backend=tokio tokio_objects=3 tokio_reserved=0 tokio_buffers=2 tokio_buffered_ios=1 host_events=4 host_registrations=2 host_ready=0"
-        );
     }
 }

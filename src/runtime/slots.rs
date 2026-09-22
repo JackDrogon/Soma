@@ -285,6 +285,11 @@ impl<T> ResourceSlots<T> {
         self.slots.len()
     }
 
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots.values()
+    }
+
     #[cfg(test)]
     fn set_generation_for_test(&mut self, slot: u32, generation: u32) -> bool {
         self.slots.set_generation_for_test(slot, generation)

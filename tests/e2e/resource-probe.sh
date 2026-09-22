@@ -77,8 +77,7 @@ fi
 import json, pathlib, sys
 report = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 binary_hash = pathlib.Path(sys.argv[2]).read_text(encoding="ascii").split()[0]
-assert report.get("schema") == 3, report.get("schema")
-assert report.get("backend") == "tokio", report.get("backend")
+assert report.get("schema") == 5, report.get("schema")
 assert report.get("status") == "PASS", report.get("status")
 assert report.get("cleanup_ok") is True, report.get("cleanup_ok")
 assert report.get("binary_sha256") == binary_hash, report.get("binary_sha256")

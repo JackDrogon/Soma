@@ -1,25 +1,40 @@
-pub use crate::app::server_client::{client, key_event};
+use crate::app::core::CoreHandle;
+use crate::app::driver::IoContext;
+use crate::app::log::fatalx;
+pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
+use crate::command::cmd_find::cmd_find_from_nothing;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, strtod, toupper};
-use crate::runtime::backend::soma_event_release as event_release;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
+use crate::platform::xmalloc::{xasprintf, xsnprintf, xstrdup};
+
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
+use crate::command::arguments::args_make_commands_prepare;
+use crate::command::arguments::{
+    args_count, args_get, args_has, args_make_commands, args_make_commands_free, args_string,
+};
 pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd_queue::cmdq_append;
+use crate::command::cmd::{cmd_get_args, cmd_list, cmd_list_free};
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::{
+    cmdq_append, cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_get_command, cmdq_get_state,
+    cmdq_get_target, cmdq_get_target_client, cmdq_insert_after, cmdq_print_c_str,
+};
 pub use crate::format::format_tree;
+use crate::format::{format_add, format_create_from_target, format_expand, format_free};
 use crate::mux::PaneId;
+use crate::mux::model::RunShellKey;
 pub use crate::mux::session::session;
+use crate::mux::session::{session_add_ref, session_remove_ref};
 pub use crate::mux::window::window_mode_entry;
-use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
+use crate::mux::window::{window_pane_find_by_id, window_pane_set_mode};
+use crate::ui::status::status_message_set;
+use crate::ui::window_copy::{window_copy_add, window_view_mode};
 
 pub use crate::environment::environ;
 
@@ -27,6 +42,7 @@ pub use crate::command::cmd_queue::cmdq_state;
 
 pub use crate::process::job::job;
 use crate::process::job::{job_get_data, job_get_status, job_run, job_take_output};
+use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 
 pub use crate::command::arguments::args_command_state;
 
@@ -34,649 +50,13 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
-unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_active"]
-    unsafe fn event_active(ev: *mut event, res: ::core::ffi::c_int, ncalls: ::core::ffi::c_short);
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_readln"]
-    unsafe fn evbuffer_readln(
-        buffer: *mut evbuffer,
-        n_read_out: *mut size_t,
-        eol_style: evbuffer_eol_style,
-    ) -> *mut ::core::ffi::c_char;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
-    #[link_name = "soma_bufferevent_get_input"]
-    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn format_free(_: *mut format_tree);
-    unsafe fn format_add(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn format_expand(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn format_create_from_target(_: *mut cmdq_item) -> *mut format_tree;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn args_count(_: *mut args) -> u_int;
-    unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn args_make_commands_prepare(
-        _: *mut cmd,
-        _: *mut cmdq_item,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut args_command_state;
-    unsafe fn args_make_commands(
-        _: *mut args_command_state,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut cmd_list;
-    unsafe fn args_make_commands_free(_: *mut args_command_state);
-    unsafe fn cmd_find_from_nothing(
-        _: *mut cmd_find_state,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmdq_get_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_get_target_client(_: *mut cmdq_item) -> *mut client;
-    unsafe fn cmdq_get_state(_: *mut cmdq_item) -> *mut cmdq_state;
-    unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
-    unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
-    unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn cmdq_continue(_: *mut cmdq_item);
-    unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn cmdq_error(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
-    unsafe fn status_message_set(
-        _: *mut client,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn window_pane_set_mode(
-        _: *mut window_pane,
-        _: *mut window_pane,
-        _: *const crate::mux::window::window_mode,
-        _: *mut cmdq_item,
-        _: *mut cmd_find_state,
-        _: *mut args,
-    ) -> ::core::ffi::c_int;
-    static window_view_mode: crate::mux::window::window_mode;
-    unsafe fn window_copy_add(
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
-    unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
-}
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
-};
-pub use crate::runtime::{bufferevent, evbuffer, evbuffer_eol_style, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
+pub use crate::platform::libc_bindings::{__suseconds_t, time_t, u_char, u_int};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_22,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_33(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_33 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_34,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-pub type job_update_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub type job_complete_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_run_shell_data {
+    pub(crate) core: CoreHandle,
+    pub(crate) key: Option<RunShellKey>,
+    pub(crate) deadline_order: DeadlineDispatchOrder,
     pub client: *mut client,
     pub cmd: *mut ::core::ffi::c_char,
     pub state: *mut args_command_state,
@@ -684,10 +64,8 @@ pub struct cmd_run_shell_data {
     pub item: *mut cmdq_item,
     pub s: *mut session,
     pub wp_id: ::core::ffi::c_int,
-    pub timer: event,
     pub flags: ::core::ffi::c_int,
 }
-pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const JOB_SHOWSTDERR: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
@@ -759,11 +137,7 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
     }
     if wp.is_null() {
         if !(*cdata).item.is_null() {
-            cmdq_print(
-                (*cdata).item,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                msg,
-            );
+            cmdq_print_c_str((*cdata).item, msg);
             return;
         }
         if !(*cdata).client.is_null() && !(*(*cdata).client).session.is_null() {
@@ -790,21 +164,15 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
             ::core::ptr::null_mut::<args>(),
         );
     }
-    window_copy_add(
-        wp,
-        1 as ::core::ffi::c_int,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        msg,
-    );
+    window_copy_add(wp, 1 as ::core::ffi::c_int, |line| line.c_str(msg));
 }
 unsafe extern "C" fn cmd_run_shell_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    io: &mut IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut cdata: *mut cmd_run_shell_data = ::core::ptr::null_mut::<cmd_run_shell_data>();
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = (*target).s;
@@ -813,10 +181,6 @@ unsafe extern "C" fn cmd_run_shell_exec(
     let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut d: ::core::ffi::c_double = 0.;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     let mut end: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key: [::core::ffi::c_char; 16] = [0; 16];
     let mut i: u_int = 0;
@@ -825,22 +189,37 @@ unsafe extern "C" fn cmd_run_shell_exec(
     if !delay.is_null() {
         d = strtod(delay, &raw mut end);
         if *end as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            cmdq_error(
-                item,
-                b"invalid delay time: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                delay,
-            );
+            cmdq_error_fmt(item, |message| {
+                message.bytes(b"invalid delay time: ");
+                message.c_str(delay);
+            });
             return cmd_retval::CMD_RETURN_ERROR;
         }
     } else if args_count(args) == 0 as u_int {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
-    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_run_shell_data>())
-        as *mut cmd_run_shell_data;
+    let core = io.core_handle();
+    let deadline_order = core
+        .allocate_deadline_order()
+        .unwrap_or_else(|_| fatalx(b"run-shell deadline order exhausted\0".as_ptr().cast()));
+    let mut owner = Box::new(cmd_run_shell_data {
+        core,
+        key: None,
+        deadline_order,
+        client: ::core::ptr::null_mut(),
+        cmd: ::core::ptr::null_mut(),
+        state: ::core::ptr::null_mut(),
+        cwd: ::core::ptr::null_mut(),
+        item: ::core::ptr::null_mut(),
+        s: ::core::ptr::null_mut(),
+        wp_id: 0,
+        flags: 0,
+    });
+    let cdata = owner.as_mut() as *mut cmd_run_shell_data;
     if args_has(args, 'C' as u_char) == 0 {
         cmd = args_string(args, 0 as u_int);
         if !cmd.is_null() {
-            ft = format_create_from_target(item);
+            ft = format_create_from_target(core, item);
             i = 1 as u_int;
             while i < args_count(args) {
                 xsnprintf(
@@ -862,6 +241,7 @@ unsafe extern "C" fn cmd_run_shell_exec(
         }
     } else {
         (*cdata).state = args_make_commands_prepare(
+            core,
             self_0,
             item,
             0 as u_int,
@@ -900,58 +280,57 @@ unsafe extern "C" fn cmd_run_shell_exec(
             b"cmd_run_shell_exec\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    event_set(
-        &raw mut (*cdata).timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            cmd_run_shell_timer
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        cdata as *mut ::core::ffi::c_void,
-    );
-    if !delay.is_null() {
-        tv.tv_usec = 0 as __suseconds_t;
-        tv.tv_sec = tv.tv_usec as __time_t;
-        tv.tv_sec = d as time_t as __time_t;
-        tv.tv_usec = ((d - tv.tv_sec as ::core::ffi::c_double)
+    let start_delay = if delay.is_null() {
+        Duration::ZERO
+    } else {
+        let seconds = d as time_t;
+        let microseconds = ((d - seconds as ::core::ffi::c_double)
             * 1000000 as ::core::ffi::c_uint as ::core::ffi::c_double)
             as __suseconds_t;
-        event_add(&raw mut (*cdata).timer, &raw mut tv);
-    } else {
-        event_active(
-            &raw mut (*cdata).timer,
-            EV_TIMEOUT,
-            1 as ::core::ffi::c_short,
-        );
-    }
+        let total_microseconds =
+            (i128::from(seconds) * 1_000_000 + i128::from(microseconds)).max(0);
+        let total_microseconds = u64::try_from(total_microseconds)
+            .unwrap_or_else(|_| fatalx(b"run-shell delay too large\0".as_ptr().cast()));
+        Duration::from_micros(total_microseconds)
+    };
+    let key = core.with_registry(|registry| {
+        let key = registry
+            .try_insert_run_shell(owner)
+            .unwrap_or_else(|_| fatalx(b"run-shell registry full\0".as_ptr().cast()));
+        registry
+            .run_shell_mut(key)
+            .expect("newly registered run-shell disappeared")
+            .key = Some(key);
+        key
+    });
+    debug_assert_eq!((*cdata).key, Some(key));
+    core.try_arm(
+        DeadlineOwner::RunShell(key),
+        DeadlineKind::RunShell,
+        (*cdata).deadline_order,
+        Instant::now() + start_delay,
+    )
+    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
     if wait == 0 {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     return cmd_retval::CMD_RETURN_WAIT;
 }
-// Timers fire inside the legacy dispatch turn without an IoContext, and the
-// job must not be queued behind the waiting run-shell item (upstream starts it
-// straight from the timer). The timer only records the due start; the server
-// loop drains it with a real IoContext before the next cmdq turn.
-static mut PENDING_STARTS: Vec<*mut cmd_run_shell_data> = Vec::new();
 
-unsafe extern "C" fn cmd_run_shell_timer(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    (*(&raw mut PENDING_STARTS)).push(arg as *mut cmd_run_shell_data);
-}
-
-pub(crate) unsafe fn cmd_run_shell_dispatch(driver: &mut crate::app::driver::RoleDriver) {
-    let pending = ::core::mem::take(&mut *(&raw mut PENDING_STARTS));
-    for cdata in pending {
-        cmd_run_shell_start(cdata, &mut driver.io_context());
+pub(crate) unsafe fn cmd_run_shell_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
+    let DeadlineOwner::RunShell(key) = due.owner else {
+        return;
+    };
+    if due.kind != DeadlineKind::RunShell {
+        return;
+    }
+    let cdata = io.core_handle().with_registry(|registry| {
+        registry
+            .run_shell_mut(key)
+            .map(|owner| owner as *mut cmd_run_shell_data)
+    });
+    if let Some(cdata) = cdata {
+        cmd_run_shell_start(cdata, io);
     }
 }
 
@@ -998,15 +377,16 @@ unsafe fn cmd_run_shell_start(
                     1 as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
-                    b"failed to run command: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    cmd,
+                    |message| {
+                        message.bytes(b"failed to run command: ");
+                        message.c_str(cmd);
+                    },
                 );
             } else {
-                cmdq_error(
-                    (*cdata).item,
-                    b"failed to run command: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    cmd,
-                );
+                cmdq_error_fmt((*cdata).item, |message| {
+                    message.bytes(b"failed to run command: ");
+                    message.c_str(cmd);
+                });
                 cmdq_continue((*cdata).item);
             }
             cmd_run_shell_free(cdata as *mut ::core::ffi::c_void);
@@ -1028,15 +408,10 @@ unsafe fn cmd_run_shell_start(
                 1 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                error,
+                |message| message.c_str(error),
             );
         } else {
-            cmdq_error(
-                (*cdata).item,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                error,
-            );
+            cmdq_error_fmt((*cdata).item, |message| message.c_str(error));
         }
         free(error as *mut ::core::ffi::c_void);
     } else if item.is_null() {
@@ -1113,7 +488,9 @@ unsafe fn cmd_run_shell_callback(mut job: *mut job, _io: &mut crate::app::driver
 }
 unsafe extern "C" fn cmd_run_shell_free(mut data: *mut ::core::ffi::c_void) {
     let mut cdata: *mut cmd_run_shell_data = data as *mut cmd_run_shell_data;
-    event_release(&raw mut (*cdata).timer);
+    let core = (*cdata).core;
+    let key = (*cdata).key.expect("registered run-shell has no model key");
+    core.remove_deadline_owner(DeadlineOwner::RunShell(key));
     if !(*cdata).s.is_null() {
         session_remove_ref(
             (*cdata).s,
@@ -1128,5 +505,12 @@ unsafe extern "C" fn cmd_run_shell_free(mut data: *mut ::core::ffi::c_void) {
     }
     free((*cdata).cwd as *mut ::core::ffi::c_void);
     free((*cdata).cmd as *mut ::core::ffi::c_void);
-    free(cdata as *mut ::core::ffi::c_void);
+    let owner = core
+        .with_registry(|registry| registry.remove_run_shell(key))
+        .expect("run-shell registry entry disappeared before final free");
+    assert_eq!(
+        owner.as_ref() as *const cmd_run_shell_data,
+        cdata as *const cmd_run_shell_data
+    );
+    drop(owner);
 }

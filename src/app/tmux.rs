@@ -41,7 +41,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_longlong,
     ) -> *mut options_entry;
-    static options_table: [options_table_entry; 0];
     unsafe fn tty_parse_features(
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -76,37 +75,8 @@ use crate::platform::libc_bindings::{
     strcmp, strcspn, strerror, strncmp, strrchr, strsep, strstr, tzset,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct options_table_type(pub ::core::ffi::c_uint);
-impl options_table_type {
-    pub const OPTIONS_TABLE_STRING: Self = Self(0);
-    pub const OPTIONS_TABLE_NUMBER: Self = Self(1);
-    pub const OPTIONS_TABLE_KEY: Self = Self(2);
-    pub const OPTIONS_TABLE_COLOUR: Self = Self(3);
-    pub const OPTIONS_TABLE_FLAG: Self = Self(4);
-    pub const OPTIONS_TABLE_CHOICE: Self = Self(5);
-    pub const OPTIONS_TABLE_COMMAND: Self = Self(6);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct options_table_entry {
-    pub name: *const ::core::ffi::c_char,
-    pub alternative_name: *const ::core::ffi::c_char,
-    pub r#type: options_table_type,
-    pub scope: ::core::ffi::c_int,
-    pub flags: ::core::ffi::c_int,
-    pub minimum: u_int,
-    pub maximum: u_int,
-    pub choices: *mut *const ::core::ffi::c_char,
-    pub default_str: *const ::core::ffi::c_char,
-    pub default_num: ::core::ffi::c_longlong,
-    pub default_arr: *mut *const ::core::ffi::c_char,
-    pub separator: *const ::core::ffi::c_char,
-    pub pattern: *const ::core::ffi::c_char,
-    pub text: *const ::core::ffi::c_char,
-    pub unit: *const ::core::ffi::c_char,
-}
+use crate::config::options::options_table_entry;
+use crate::config::options_table::options_table;
 pub use crate::platform::libc_bindings::{_PATH_BSHELL, X_OK};
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const TMUX_SOCK: [::core::ffi::c_char; 19] = unsafe {

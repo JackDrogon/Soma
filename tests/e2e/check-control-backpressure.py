@@ -32,6 +32,8 @@ PAUSE_AFTER_SECONDS = 1
 FLOOD_CHUNK_BYTES = 4096
 FLOOD_CHUNK_COUNT = 768
 FLOOD_DELAY_SECONDS = 0.004
+PAUSE_DRAIN_BYTES = 512
+PAUSE_DRAIN_INTERVAL_SECONDS = 0.2
 MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
 RUN_LIMIT_SECONDS = 40.0
 PROTOCOL_WAIT_SECONDS = 8.0
@@ -152,12 +154,12 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
         except BrokenPipeError:
             self.fail(f"{label}: control client closed stdin")
 
-    def read_control_once(self):
+    def read_control_once(self, limit=65536):
         if not self.control_draining:
             os.set_blocking(self.control_stdout_fd, False)
             self.control_draining = True
         try:
-            chunk = os.read(self.control_stdout_fd, 65536)
+            chunk = os.read(self.control_stdout_fd, limit)
         except BlockingIOError:
             return None
         if chunk:
@@ -179,10 +181,17 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
                 open_guard = None
         return open_guard is None
 
-    def drain_until(self, label: str, predicate, timeout=PROTOCOL_WAIT_SECONDS):
+    def drain_until(
+        self,
+        label: str,
+        predicate,
+        timeout=PROTOCOL_WAIT_SECONDS,
+        read_limit=None,
+        read_interval=0.01,
+    ):
         stop = min(self.deadline, time.monotonic() + timeout)
         while time.monotonic() < stop:
-            chunk = self.read_control_once()
+            chunk = self.read_control_once() if read_limit is None else self.read_control_once(read_limit)
             transcript = bytes(self.control_output)
             complete_end = transcript.rfind(b"\n") + 1
             complete_transcript = transcript[:complete_end]
@@ -193,7 +202,7 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
                 self.fail(f"control client reached EOF waiting for {label}")
             if self.control[0].poll() is not None:
                 self.fail(f"control client exited {self.control[0].returncode} waiting for {label}")
-            time.sleep(0.01)
+            time.sleep(read_interval)
         self.fail(f"timed out waiting for {label}; transcript_bytes={len(self.control_output)}")
 
     def pipe_is_full(self):
@@ -517,7 +526,14 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
         self.assert_equal("slow-control-client-alive-after-flood", process.poll(), None)
 
         pause_line = b"%pause " + before["pane_id"].encode() + b"\n"
-        self.drain_until("automatic pause notification", lambda data: pause_line in data)
+        # Pace each control refill past pause-after so a queued pane block can
+        # age; merely reading less per call may still empty each refill early.
+        self.drain_until(
+            "automatic pause notification",
+            lambda data: pause_line in data,
+            read_limit=PAUSE_DRAIN_BYTES,
+            read_interval=PAUSE_DRAIN_INTERVAL_SECONDS,
+        )
         self.pause_seen = time.monotonic()
         self.wait_for(
             "fixed producer completion",
@@ -619,6 +635,8 @@ with open("/tmp/work/evidence/producer-completed", "wb") as receipt:
                     "chunk_bytes": FLOOD_CHUNK_BYTES,
                     "chunk_count": FLOOD_CHUNK_COUNT,
                     "chunk_delay_seconds": FLOOD_DELAY_SECONDS,
+                    "pause_drain_bytes": PAUSE_DRAIN_BYTES,
+                    "pause_drain_interval_seconds": PAUSE_DRAIN_INTERVAL_SECONDS,
                     "pane_count": 1,
                 },
                 "saturation": self.saturation,

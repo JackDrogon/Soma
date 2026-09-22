@@ -1,9 +1,17 @@
-use std::ffi::c_void;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::ptr::NonNull;
 
+use crate::app::file::client_file;
 use crate::app::server_client::client;
+use crate::command::cmd_run_shell::cmd_run_shell_data;
+use crate::events::monitor::monitor_set;
+use crate::format::format_job;
 use crate::runtime::slots::{GenerationalKey, GenerationalSlots};
+
+// WP8 source-compatibility name only. Remove it when the remaining model
+// fields and call sites import CoreHandle directly.
+pub(crate) use crate::app::core::CoreHandle as ModelHandle;
 
 use super::session::session;
 use super::window::{window, window_pane};
@@ -39,6 +47,22 @@ model_key!(SessionKey);
 model_key!(WindowKey);
 model_key!(PaneKey);
 model_key!(ClientKey);
+model_key!(MonitorKey);
+model_key!(RunShellKey);
+model_key!(ClientFileKey);
+model_key!(FormatJobKey);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum FileScope {
+    Client(ClientKey),
+    Role,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum FormatJobScope {
+    Client(ClientKey),
+    Role,
+}
 
 struct Owners<K, T> {
     entries: GenerationalSlots<K, Box<T>>,
@@ -189,40 +213,17 @@ pub(crate) struct ModelRegistry {
     windows: WindowOwners<WindowKey, window>,
     panes: Owners<PaneKey, window_pane>,
     clients: GenerationalSlots<ClientKey, NonNull<client>>,
-}
-
-/// Non-owning access to the driver-owned model registry.
-///
-/// `RoleDriver` keeps the registry in one stable `Box` allocation. This handle
-/// is valid only while that driver is alive and must not be used to carry a
-/// registry borrow across a callback boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(transparent)]
-pub(crate) struct ModelHandle(NonNull<c_void>);
-
-impl ModelHandle {
-    /// Runs one short, exclusive registry operation.
-    ///
-    /// # Safety
-    ///
-    /// The originating `RoleDriver` must still own the registry, and no other
-    /// model access may overlap or re-enter this closure. References derived
-    /// from `registry` must not be retained after the closure returns.
-    pub(crate) unsafe fn with_registry<R>(
-        mut self,
-        use_registry: impl FnOnce(&mut ModelRegistry) -> R,
-    ) -> R {
-        use_registry(unsafe { self.0.cast::<ModelRegistry>().as_mut() })
-    }
+    monitors: Owners<MonitorKey, monitor_set>,
+    run_shells: Owners<RunShellKey, cmd_run_shell_data>,
+    client_files: Owners<ClientFileKey, client_file>,
+    client_file_index: BTreeMap<(FileScope, core::ffi::c_int), ClientFileKey>,
+    format_jobs: Owners<FormatJobKey, format_job>,
+    format_job_index: BTreeMap<(FormatJobScope, u32, Vec<u8>), FormatJobKey>,
 }
 
 impl ModelRegistry {
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    pub(crate) fn handle(&mut self) -> ModelHandle {
-        ModelHandle(NonNull::from(self).cast())
     }
 
     pub(crate) fn try_insert_session(
@@ -337,15 +338,170 @@ impl ModelRegistry {
     pub(crate) fn unregister_client(&mut self, key: ClientKey) -> Option<NonNull<client>> {
         self.clients.remove(key)
     }
+
+    pub(crate) fn try_insert_monitor(
+        &mut self,
+        value: Box<monitor_set>,
+    ) -> Result<MonitorKey, Box<monitor_set>> {
+        self.monitors.try_insert(value)
+    }
+
+    pub(crate) fn monitor_mut(&mut self, key: MonitorKey) -> Option<&mut monitor_set> {
+        self.monitors.get_mut(key)
+    }
+
+    pub(crate) fn remove_monitor(&mut self, key: MonitorKey) -> Option<Box<monitor_set>> {
+        self.monitors.remove(key)
+    }
+
+    pub(crate) fn try_insert_run_shell(
+        &mut self,
+        value: Box<cmd_run_shell_data>,
+    ) -> Result<RunShellKey, Box<cmd_run_shell_data>> {
+        self.run_shells.try_insert(value)
+    }
+
+    pub(crate) fn run_shell_mut(&mut self, key: RunShellKey) -> Option<&mut cmd_run_shell_data> {
+        self.run_shells.get_mut(key)
+    }
+
+    pub(crate) fn remove_run_shell(&mut self, key: RunShellKey) -> Option<Box<cmd_run_shell_data>> {
+        self.run_shells.remove(key)
+    }
+
+    pub(crate) fn try_insert_client_file(
+        &mut self,
+        scope: FileScope,
+        stream: core::ffi::c_int,
+        value: Box<client_file>,
+    ) -> Result<ClientFileKey, Box<client_file>> {
+        if self.client_file_index.contains_key(&(scope, stream)) {
+            return Err(value);
+        }
+        let key = self.client_files.try_insert(value)?;
+        self.client_file_index.insert((scope, stream), key);
+        Ok(key)
+    }
+
+    pub(crate) fn client_file(&self, key: ClientFileKey) -> Option<&client_file> {
+        self.client_files.get(key)
+    }
+
+    pub(crate) fn client_file_mut(&mut self, key: ClientFileKey) -> Option<&mut client_file> {
+        self.client_files.get_mut(key)
+    }
+
+    pub(crate) fn client_file_key(
+        &self,
+        scope: FileScope,
+        stream: core::ffi::c_int,
+    ) -> Option<ClientFileKey> {
+        self.client_file_index.get(&(scope, stream)).copied()
+    }
+
+    pub(crate) fn client_file_keys(
+        &self,
+        scope: FileScope,
+    ) -> impl Iterator<Item = ClientFileKey> + '_ {
+        self.client_file_index
+            .iter()
+            .filter(move |((entry_scope, _), _)| *entry_scope == scope)
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn client_file_keys_all(&self) -> impl Iterator<Item = ClientFileKey> + '_ {
+        self.client_files.entries.keys()
+    }
+
+    /// Detaches the owner and its index before returning the allocation.
+    /// Callbacks and `Drop` must run only after this method returns.
+    pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<Box<client_file>> {
+        let value = self.client_files.remove(key)?;
+        self.client_file_index
+            .retain(|_, indexed_key| *indexed_key != key);
+        Some(value)
+    }
+
+    pub(crate) fn try_insert_format_job(
+        &mut self,
+        scope: FormatJobScope,
+        tag: u32,
+        command: Vec<u8>,
+        value: Box<format_job>,
+    ) -> Result<FormatJobKey, Box<format_job>> {
+        if self
+            .format_job_index
+            .keys()
+            .any(|(entry_scope, entry_tag, entry_command)| {
+                *entry_scope == scope && *entry_tag == tag && entry_command == &command
+            })
+        {
+            return Err(value);
+        }
+        let key = self.format_jobs.try_insert(value)?;
+        self.format_job_index.insert((scope, tag, command), key);
+        Ok(key)
+    }
+
+    pub(crate) fn format_job(&self, key: FormatJobKey) -> Option<&format_job> {
+        self.format_jobs.get(key)
+    }
+
+    pub(crate) fn format_job_mut(&mut self, key: FormatJobKey) -> Option<&mut format_job> {
+        self.format_jobs.get_mut(key)
+    }
+
+    pub(crate) fn format_job_key(
+        &self,
+        scope: FormatJobScope,
+        tag: u32,
+        command: &[u8],
+    ) -> Option<FormatJobKey> {
+        self.format_job_index
+            .iter()
+            .find(|((entry_scope, entry_tag, entry_command), _)| {
+                *entry_scope == scope && *entry_tag == tag && entry_command.as_slice() == command
+            })
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn format_job_keys(
+        &self,
+        scope: FormatJobScope,
+    ) -> impl Iterator<Item = FormatJobKey> + '_ {
+        self.format_job_index
+            .iter()
+            .filter(move |((entry_scope, _, _), _)| *entry_scope == scope)
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn format_job_keys_all(&self) -> impl Iterator<Item = FormatJobKey> + '_ {
+        self.format_jobs.entries.keys()
+    }
+
+    /// Retires cache lookup while keeping the owner alive for its job close callback.
+    pub(crate) fn detach_format_job_index(&mut self, key: FormatJobKey) {
+        self.format_job_index
+            .retain(|_, indexed_key| *indexed_key != key);
+    }
+
+    /// Detaches the owner and its byte-keyed index before returning the allocation.
+    /// Callbacks and `Drop` must run only after this method returns.
+    pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<Box<format_job>> {
+        let value = self.format_jobs.remove(key)?;
+        self.detach_format_job_index(key);
+        Some(value)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::mem::{needs_drop, size_of};
+    use std::mem::size_of;
     use std::rc::Rc;
 
     use super::*;
+    use crate::format::format_job_registry_fixture as format_job_fixture;
 
     model_key!(FixtureKey);
 
@@ -359,6 +515,10 @@ mod tests {
         _window: Option<WindowKey>,
         _pane: Option<PaneKey>,
         _client: Option<ClientKey>,
+        _monitor: Option<MonitorKey>,
+        _run_shell: Option<RunShellKey>,
+        _client_file: Option<ClientFileKey>,
+        _format_job: Option<FormatJobKey>,
     ) {
     }
 
@@ -366,28 +526,21 @@ mod tests {
     fn model_keys_have_ffi_safe_nullable_word_representation() {
         assert_eq!(size_of::<SessionKey>(), size_of::<u64>());
         assert_eq!(size_of::<Option<SessionKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<MonitorKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<RunShellKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<ClientFileKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<FormatJobKey>>(), size_of::<u64>());
         let _ffi_shape = accept_nullable_model_keys;
-    }
-
-    #[test]
-    fn model_handle_is_non_owning_and_stable_when_its_box_moves() {
-        assert_eq!(size_of::<ModelHandle>(), size_of::<*mut c_void>());
-        assert!(!needs_drop::<ModelHandle>());
-
-        let mut owner = Box::new(ModelRegistry::new());
-        let handle = owner.handle();
-        let before = unsafe { handle.with_registry(|registry| registry as *mut ModelRegistry) };
-        let mut moved_owner = owner;
-        let after = unsafe { handle.with_registry(|registry| registry as *mut ModelRegistry) };
-
-        assert_eq!(before, after);
-        assert_eq!(handle, moved_owner.handle());
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.drops.set(self.drops.get() + 1);
         }
+    }
+
+    fn client(slot: u32) -> ClientKey {
+        ClientKey::from_parts(slot, 1).expect("test client key is nonzero")
     }
 
     #[test]
@@ -457,5 +610,128 @@ mod tests {
         drop(value);
         assert_eq!(drops.get(), 1);
         assert_eq!(windows.remove(key).err(), Some(WindowRemoveError::Missing));
+    }
+
+    #[test]
+    fn format_jobs_use_owned_byte_indexes_and_reject_stale_keys() {
+        let owner = Box::new(crate::app::core::CoreState::new());
+        let core = owner.handle();
+        let mut registry = ModelRegistry::new();
+        let role_command = vec![b'p', 0xff, b'q'];
+        let client_command = vec![0xfe, b'x'];
+        let role = registry
+            .try_insert_format_job(
+                FormatJobScope::Role,
+                7,
+                role_command.clone(),
+                format_job_fixture(core),
+            )
+            .unwrap_or_else(|_| panic!("role format job insertion failed"));
+        let client_scope = FormatJobScope::Client(client(1));
+        let client_job = registry
+            .try_insert_format_job(
+                client_scope,
+                7,
+                client_command.clone(),
+                format_job_fixture(core),
+            )
+            .unwrap_or_else(|_| panic!("client format job insertion failed"));
+
+        assert_eq!(
+            registry.format_job_key(FormatJobScope::Role, 7, &role_command),
+            Some(role)
+        );
+        assert_eq!(
+            registry.format_job_key(client_scope, 7, &client_command),
+            Some(client_job)
+        );
+        assert_eq!(
+            registry
+                .format_job_keys(FormatJobScope::Role)
+                .collect::<Vec<_>>(),
+            vec![role]
+        );
+        assert!(
+            registry
+                .try_insert_format_job(
+                    FormatJobScope::Role,
+                    7,
+                    role_command.clone(),
+                    format_job_fixture(core),
+                )
+                .is_err(),
+            "duplicate byte index was accepted"
+        );
+
+        drop(
+            registry
+                .remove_format_job(role)
+                .expect("format job removal failed"),
+        );
+        let replacement = registry
+            .try_insert_format_job(
+                FormatJobScope::Role,
+                7,
+                role_command.clone(),
+                format_job_fixture(core),
+            )
+            .unwrap_or_else(|_| panic!("replacement format job insertion failed"));
+        assert_eq!(replacement.slot(), role.slot());
+        assert_eq!(replacement.generation(), role.generation() + 1);
+        assert!(registry.format_job(role).is_none());
+        assert!(registry.format_job_mut(role).is_none());
+        assert_eq!(
+            registry.format_job_key(FormatJobScope::Role, 7, &role_command),
+            Some(replacement)
+        );
+    }
+
+    #[test]
+    fn retiring_format_owner_survives_cache_replacement() {
+        let owner = Box::new(crate::app::core::CoreState::new());
+        let core = owner.handle();
+        let mut registry = ModelRegistry::new();
+        let command = vec![b'x', 0xff];
+        let old = registry
+            .try_insert_format_job(
+                FormatJobScope::Role,
+                9,
+                command.clone(),
+                format_job_fixture(core),
+            )
+            .unwrap_or_else(|_| panic!("format job insertion failed"));
+        let address = registry.format_job(old).unwrap() as *const format_job;
+
+        registry.detach_format_job_index(old);
+        assert!(
+            registry
+                .format_job_key(FormatJobScope::Role, 9, &command)
+                .is_none()
+        );
+        assert_eq!(registry.format_job_keys(FormatJobScope::Role).count(), 0);
+        assert_eq!(
+            registry.format_job(old).unwrap() as *const format_job,
+            address
+        );
+
+        let replacement = registry
+            .try_insert_format_job(
+                FormatJobScope::Role,
+                9,
+                command.clone(),
+                format_job_fixture(core),
+            )
+            .unwrap_or_else(|_| panic!("replacement insertion failed"));
+        assert_ne!(old, replacement);
+        drop(
+            registry
+                .remove_format_job(old)
+                .expect("retiring owner disappeared"),
+        );
+        assert_eq!(
+            registry.format_job_key(FormatJobScope::Role, 9, &command),
+            Some(replacement)
+        );
+        assert!(registry.format_job(replacement).is_some());
     }
 }

@@ -61,26 +61,29 @@ class ResourceProbeDriverTests(unittest.TestCase):
             self.evidence,
         )
         self.baseline = {
-            "backend": "tokio", "tokio_objects": 10, "tokio_reserved": 0,
-            "tokio_buffers": 7, "tokio_buffered_ios": 3,
-            "host_events": 27, "host_registrations": 5, "host_ready": 0,
+            "tasks_live": 3, "join_debt": 3, "roots": 4, "owned_fds": 4,
+            "registrations": 4, "leases": 3,
+            "msg_reserved": 0, "msg_queued": 0, "byte_held": 0,
+            "payload_bytes": 0, "payload_storage": 0,
+            "msg_capacity": 64, "msg_available": 64,
+            "byte_capacity": 1048576, "byte_available": 1048576,
+            "faults": 0,
         }
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_pre_shutdown_non_reserved_leak_is_rejected(self):
+    def test_pre_shutdown_retained_payload_is_rejected(self):
         baseline = {key: 0 for key in PROBE.RESOURCE_KEYS}
-        baseline["backend"] = "tokio"
         self.check.lifecycle_baseline = baseline
-        leaked = dict(baseline, tokio_buffers=1)
+        leaked = dict(baseline, payload_bytes=1)
 
         with self.assertRaises(PROBE.CheckFailure):
             self.check.validate_pre_shutdown_snapshot(leaked)
 
     def test_quiescence_requires_three_consecutive_complete_baselines(self):
         self.check.lifecycle_baseline = self.baseline
-        transient = dict(self.baseline, host_events=31, host_registrations=6, host_ready=2)
+        transient = dict(self.baseline, tasks_live=4, roots=5, owned_fds=5)
         samples = [transient, self.baseline, self.baseline, transient]
         samples += [self.baseline] * 4
         with (
@@ -96,11 +99,9 @@ class ResourceProbeDriverTests(unittest.TestCase):
         self.check.lifecycle_baseline = self.baseline
         leaks = {
             key: dict(self.baseline, **{key: self.baseline[key] + 1})
-            for key in PROBE.RESOURCE_KEYS if key != "backend"
+            for key in PROBE.RESOURCE_KEYS
         }
-        leaks["first-failure"] = dict(
-            self.baseline, host_events=31, host_registrations=6, host_ready=2,
-        )
+        leaks["first-failure"] = dict(self.baseline, tasks_live=4, roots=5, owned_fds=5)
         for label, leaked in leaks.items():
             with (
                 self.subTest(category=label),
@@ -238,8 +239,7 @@ class ResourceProbeDriverTests(unittest.TestCase):
         self.check.write_report("PASS", True)
 
         report = json.loads((self.evidence / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["schema"], 3)
-        self.assertEqual(report["backend"], "tokio")
+        self.assertEqual(report["schema"], 5)
         self.assertEqual(report["binary_sha256"], PROBE.ResourceCheck.hash_file(self.binary))
         self.assertEqual(report["server_identity"], {"pid": 123, "start_time_ticks": "456"})
         self.assertEqual(report["control_target"], {"pane_id": "%7", "client_pid": 4200})

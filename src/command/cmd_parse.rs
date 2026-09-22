@@ -1,26 +1,32 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::arguments::args;
+use crate::app::log::fatal;
+pub use crate::app::server_client::client;
+use crate::command::arguments::{args_free_value, args_type, args_value};
 pub use crate::command::cmd::cmd;
-pub use crate::command::cmd::cmds;
+use crate::command::cmd::{
+    cmd_list, cmd_list_append, cmd_list_append_all, cmd_list_free, cmd_list_move, cmd_list_new,
+    cmd_list_print, cmd_parse,
+};
+use crate::command::cmd_find::cmd_find_from_client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_print_fmt};
 use crate::environment::{self as environment, EnvironmentValue, environ};
 pub use crate::format::format_tree;
+use crate::format::{
+    format_create_no_jobs, format_defaults, format_expand, format_free, format_true,
+};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
+use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, free, getc, getpwnam, getpwuid, getuid, malloc, memcpy, memset, sscanf, strchr,
     strcmp, strlen, ungetc, wctomb,
 };
 pub use crate::platform::libc_bindings::{
-    EOF, FILE, SIZE_MAX, UINT_MAX, passwd, size_t, timeval, u_char, u_int, u_short, wchar_t,
+    EOF, FILE, SIZE_MAX, UINT_MAX, passwd, size_t, u_char, u_int, wchar_t,
 };
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-pub use crate::terminal::tty_term::tty_code;
+use std::collections::TryReserveError;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -40,663 +46,12 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     static mut global_environ: *mut environ;
-    unsafe fn format_true(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn format_create(
-        _: *mut client,
-        _: *mut cmdq_item,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut format_tree;
-    unsafe fn format_free(_: *mut format_tree);
-    unsafe fn format_expand(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn format_defaults(
-        _: *mut format_tree,
-        _: *mut client,
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    );
-    unsafe fn args_free_value(_: *mut args_value);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_client(
-        _: *mut cmd_find_state,
-        _: *mut client,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmd_get_alias(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_parse(
-        _: *mut args_value,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut cmd;
-    unsafe fn cmd_list_new() -> *mut cmd_list;
-    unsafe fn cmd_list_append(_: *mut cmd_list, _: *mut cmd);
-    unsafe fn cmd_list_append_all(_: *mut cmd_list, _: *mut cmd_list);
-    unsafe fn cmd_list_move(_: *mut cmd_list, _: *mut cmd_list);
-    unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
-    -> *mut ::core::ffi::c_char;
-    unsafe fn cmdq_get_command(_: *mut cmd_list, _: *mut cmdq_state) -> *mut cmdq_item;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn cmdq_append(_: *mut client, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn cmdq_print(_: *mut cmdq_item, _: *const ::core::ffi::c_char, ...);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_12,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_12 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_13,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_13 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_14,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_23,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_23 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_33,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_33 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_34(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_34 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_type(pub ::core::ffi::c_uint);
-impl args_type {
-    pub const ARGS_NONE: Self = Self(0);
-    pub const ARGS_STRING: Self = Self(1);
-    pub const ARGS_COMMANDS: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_value {
-    pub r#type: args_type,
-    pub c2rust_unnamed: C2Rust_Unnamed_38,
-    pub cached: *mut ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub tqe_next: *mut args_value,
-    pub tqe_prev: *mut *mut args_value,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_38 {
-    pub string: *mut ::core::ffi::c_char,
-    pub cmdlist: *mut cmd_list,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -888,7 +243,6 @@ pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CMD_PARSE_NOALIAS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_PARSE_VERBOSE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const CMD_PARSE_ONEGROUP: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const CMD_PARSE_MAX_ENVIRON_LEN: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
 static mut parse_state: cmd_parse_state = cmd_parse_state {
@@ -924,24 +278,47 @@ pub const TOKEN: ::core::ffi::c_int = 265 as ::core::ffi::c_int;
 pub const EQUALS: ::core::ffi::c_int = 266 as ::core::ffi::c_int;
 pub const YYSTACK_GAP_MAXIMUM: ::core::ffi::c_long =
     ::core::mem::size_of::<yyalloc>() as ::core::ffi::c_long - 1 as ::core::ffi::c_long;
-unsafe extern "C" fn cmd_parse_get_error(
-    mut file: *const ::core::ffi::c_char,
-    mut line: u_int,
-    mut error: *const ::core::ffi::c_char,
+/// Builds one parser diagnostic as a malloc'd C string.
+///
+/// With a file this is `file:line: message`, otherwise just `message` — the
+/// same bytes the C `xstrdup`/`xasprintf` path produced. The stored string
+/// ends at the first NUL because `xvasprintf` produced a C string. A failed
+/// reservation is fatal: there is no partial diagnostic to keep, and naming
+/// `xvasprintf` keeps the line comparable with the fixed C tmux.
+unsafe fn cmd_parse_get_error(
+    file: *const ::core::ffi::c_char,
+    line: u_int,
+    build: impl FnOnce(&mut ByteWriter),
 ) -> *mut ::core::ffi::c_char {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if file.is_null() {
-        s = xstrdup(error);
-    } else {
-        xasprintf(
-            &raw mut s,
-            b"%s:%u: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            file,
-            line,
-            error,
+    match cmd_parse_try_get_error(file, line, build) {
+        Ok(error) => error,
+        Err(_cause) => fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char),
+    }
+}
+
+unsafe fn cmd_parse_try_get_error(
+    file: *const ::core::ffi::c_char,
+    line: u_int,
+    build: impl FnOnce(&mut ByteWriter),
+) -> Result<*mut ::core::ffi::c_char, TryReserveError> {
+    let message = try_build_bytes(|writer| {
+        if !file.is_null() {
+            writer.c_str(file);
+            write!(writer, ":{line}: ");
+        }
+        build(writer);
+    })?;
+    let view = c_string_bytes(&message);
+    let owned = xmalloc(view.len().wrapping_add(1)) as *mut ::core::ffi::c_char;
+    if !view.is_empty() {
+        memcpy(
+            owned as *mut ::core::ffi::c_void,
+            view.as_ptr() as *const ::core::ffi::c_void,
+            view.len(),
         );
     }
-    return s;
+    *owned.add(view.len()) = 0;
+    Ok(owned)
 }
 unsafe extern "C" fn cmd_parse_print_commands(
     mut pi: *mut cmd_parse_input,
@@ -952,22 +329,14 @@ unsafe extern "C" fn cmd_parse_print_commands(
         return;
     }
     s = cmd_list_print(cmdlist, 0 as ::core::ffi::c_int);
-    if !(*pi).file.is_null() {
-        cmdq_print(
-            (*pi).item,
-            b"%s:%u: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*pi).file,
-            (*pi).line,
-            s,
-        );
-    } else {
-        cmdq_print(
-            (*pi).item,
-            b"%u: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*pi).line,
-            s,
-        );
-    }
+    cmdq_print_fmt((*pi).item, |message| {
+        if !(*pi).file.is_null() {
+            message.c_str((*pi).file);
+            message.bytes(b":");
+        }
+        write!(message, "{}: ", (*pi).line);
+        message.c_str(s);
+    });
     free(s as *mut ::core::ffi::c_void);
 }
 pub const YYFINAL: ::core::ffi::c_int = 20 as ::core::ffi::c_int;
@@ -2086,13 +1455,11 @@ unsafe extern "C" fn cmd_parse_build_command(
                         break '_out;
                     }
                     (*values.offset(count as isize)).r#type = args_type::ARGS_COMMANDS;
-                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist =
-                        (*pr).cmdlist as *mut cmd_list;
+                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist = (*pr).cmdlist;
                 }
                 cmd_parse_argument_type::CMD_PARSE_PARSED_COMMANDS => {
                     (*values.offset(count as isize)).r#type = args_type::ARGS_COMMANDS;
-                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist =
-                        (*arg).cmdlist as *mut cmd_list;
+                    (*values.offset(count as isize)).c2rust_unnamed.cmdlist = (*arg).cmdlist;
                     (*(*values.offset(count as isize)).c2rust_unnamed.cmdlist).references += 1;
                 }
                 _ => {}
@@ -2110,7 +1477,9 @@ unsafe extern "C" fn cmd_parse_build_command(
         );
         if add.is_null() {
             (*pr).status = cmd_parse_status::CMD_PARSE_ERROR;
-            (*pr).error = cmd_parse_get_error((*pi).file, (*pi).line, cause);
+            (*pr).error = cmd_parse_get_error((*pi).file, (*pi).line, |message| {
+                message.c_str(cause);
+            });
             free(cause as *mut ::core::ffi::c_void);
         } else {
             (*pr).status = cmd_parse_status::CMD_PARSE_SUCCESS;
@@ -2624,8 +1993,9 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     });
                                     if yyerrstatus == 0 {
                                         yynerrs += 1;
-                                        yyerror(b"syntax error\0".as_ptr()
-                                            as *const ::core::ffi::c_char);
+                                        yyerror(|message| {
+                                            message.bytes(b"syntax error");
+                                        });
                                     }
                                     if yyerrstatus == 3 as ::core::ffi::c_int {
                                         if yychar <= YYEOF {
@@ -2763,14 +2133,13 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                     wp: ::core::ptr::null_mut::<window_pane>(),
                                     idx: 0,
                                 };
-                                let mut flags: ::core::ffi::c_int = FORMAT_NOJOBS;
                                 if cmd_find_valid_state(&raw mut (*pi).fs) != 0 {
                                     fsp = &raw mut (*pi).fs;
                                 } else {
                                     cmd_find_from_client(&raw mut fs, c, 0 as ::core::ffi::c_int);
                                     fsp = &raw mut fs;
                                 }
-                                ft = format_create(c, (*pi).item, FORMAT_NONE, flags);
+                                ft = format_create_no_jobs(c, (*pi).item, FORMAT_NONE, 0);
                                 format_defaults(ft, c, (*fsp).s, (*fsp).wl, (*fsp).wp);
                                 yyval.token = format_expand(ft, (*yyvsp.offset(0isize)).token);
                                 format_free(ft);
@@ -2794,8 +2163,9 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if strlen((*yyvsp.offset(0isize)).token)
                                     > CMD_PARSE_MAX_ENVIRON_LEN as size_t
                                 {
-                                    yyerror(b"environment variable is too long\0".as_ptr()
-                                        as *const ::core::ffi::c_char);
+                                    yyerror(|message| {
+                                        message.bytes(b"environment variable is too long");
+                                    });
                                     break '_yyabortlab;
                                 } else {
                                     if !flags_0 & CMD_PARSE_PARSEONLY != 0 && flag != 0 {
@@ -2826,8 +2196,9 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                                 if strlen((*yyvsp.offset(0isize)).token)
                                     > CMD_PARSE_MAX_ENVIRON_LEN as size_t
                                 {
-                                    yyerror(b"environment variable is too long\0".as_ptr()
-                                        as *const ::core::ffi::c_char);
+                                    yyerror(|message| {
+                                        message.bytes(b"environment variable is too long");
+                                    });
                                     break '_yyabortlab;
                                 } else {
                                     if !flags_1 & CMD_PARSE_PARSEONLY != 0 && flag_0 != 0 {
@@ -3323,7 +2694,9 @@ unsafe extern "C" fn yyparse() -> ::core::ffi::c_int {
                     yyssp = yyssp.offset(1);
                 }
             }
-            yyerror(b"memory exhausted\0".as_ptr() as *const ::core::ffi::c_char);
+            yyerror(|message| {
+                message.bytes(b"memory exhausted");
+            });
             yyresult = 2 as ::core::ffi::c_int;
             break '_yyreturnlab;
         }
@@ -3450,7 +2823,7 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
             arg = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_parse_argument>())
                 as *mut cmd_parse_argument;
             (*arg).r#type = cmd_parse_argument_type::CMD_PARSE_PARSED_COMMANDS;
-            (*arg).cmdlist = (*values.offset(i as isize)).c2rust_unnamed.cmdlist as *mut cmd_list;
+            (*arg).cmdlist = (*values.offset(i as isize)).c2rust_unnamed.cmdlist;
             (*(*arg).cmdlist).references += 1;
             (*arg).entry.tqe_next = ::core::ptr::null_mut::<cmd_parse_argument>();
             (*arg).entry.tqe_prev = (*cmd).arguments.tqh_last;
@@ -3484,18 +2857,16 @@ pub unsafe extern "C" fn cmd_parse_from_arguments(
     cmd_parse_free_commands(cmds);
     return &raw mut pr;
 }
-unsafe extern "C" fn yyerror(mut fmt: *const ::core::ffi::c_char, mut c2rust_args: ...) {
-    let mut ps: *mut cmd_parse_state = &raw mut parse_state;
-    let mut pi: *mut cmd_parse_input = (*ps).input;
-    let mut ap: ::core::ffi::VaList;
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+
+/// Records the first parser diagnostic. Later calls are ignored so the first
+/// error wins, matching the fixed tmux `yyerror`.
+unsafe fn yyerror(build: impl FnOnce(&mut ByteWriter)) {
+    let ps: *mut cmd_parse_state = &raw mut parse_state;
     if !(*ps).error.is_null() {
         return;
     }
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut error, fmt, ap.clone());
-    (*ps).error = cmd_parse_get_error((*pi).file, (*pi).line, error);
-    free(error as *mut ::core::ffi::c_void);
+    let pi: *mut cmd_parse_input = (*ps).input;
+    (*ps).error = cmd_parse_get_error((*pi).file, (*pi).line, build);
 }
 unsafe extern "C" fn yylex_is_var(
     mut ch: ::core::ffi::c_char,
@@ -3841,7 +3212,9 @@ unsafe extern "C" fn yylex_token_escape(
     let mut m: [::core::ffi::c_char; 16] = [0; 16];
     ch = yylex_getc();
     if ch >= '4' as ::core::ffi::c_int && ch <= '7' as ::core::ffi::c_int {
-        yyerror(b"invalid octal escape\0".as_ptr() as *const ::core::ffi::c_char);
+        yyerror(|message| {
+            message.bytes(b"invalid octal escape");
+        });
         return 0 as ::core::ffi::c_int;
     }
     if ch >= '0' as ::core::ffi::c_int && ch <= '3' as ::core::ffi::c_int {
@@ -3856,7 +3229,9 @@ unsafe extern "C" fn yylex_token_escape(
                 return 1 as ::core::ffi::c_int;
             }
         }
-        yyerror(b"invalid octal escape\0".as_ptr() as *const ::core::ffi::c_char);
+        yyerror(|message| {
+            message.bytes(b"invalid octal escape");
+        });
         return 0 as ::core::ffi::c_int;
     }
     '_unicode: {
@@ -3916,10 +3291,11 @@ unsafe extern "C" fn yylex_token_escape(
                 as ::core::ffi::c_int
             == 0
         {
-            yyerror(
-                b"invalid \\%c argument\0".as_ptr() as *const ::core::ffi::c_char,
-                r#type,
-            );
+            yyerror(|message| {
+                message.bytes(b"invalid \\");
+                message.narrow_char(r#type);
+                message.bytes(b" argument");
+            });
             return 0 as ::core::ffi::c_int;
         }
         s[i as usize] = ch as ::core::ffi::c_char;
@@ -3939,20 +3315,22 @@ unsafe extern "C" fn yylex_token_escape(
                 &raw mut tmp,
             ) != 1 as ::core::ffi::c_int
     {
-        yyerror(
-            b"invalid \\%c argument\0".as_ptr() as *const ::core::ffi::c_char,
-            r#type,
-        );
+        yyerror(|message| {
+            message.bytes(b"invalid \\");
+            message.narrow_char(r#type);
+            message.bytes(b" argument");
+        });
         return 0 as ::core::ffi::c_int;
     }
     mlen = wctomb(&raw mut m as *mut ::core::ffi::c_char, tmp as wchar_t);
     if mlen <= 0 as ::core::ffi::c_int
         || mlen > ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int
     {
-        yyerror(
-            b"invalid \\%c argument\0".as_ptr() as *const ::core::ffi::c_char,
-            r#type,
-        );
+        yyerror(|message| {
+            message.bytes(b"invalid \\");
+            message.narrow_char(r#type);
+            message.bytes(b" argument");
+        });
         return 0 as ::core::ffi::c_int;
     }
     yylex_append(
@@ -3998,15 +3376,17 @@ unsafe extern "C" fn yylex_token_variable(
                 yylex_ungetc(ch);
                 break;
             } else {
-                yyerror(b"invalid environment variable\0".as_ptr() as *const ::core::ffi::c_char);
+                yyerror(|message| {
+                    message.bytes(b"invalid environment variable");
+                });
                 return 0 as ::core::ffi::c_int;
             }
         } else {
             if namelen == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>().wrapping_sub(2usize)
             {
-                yyerror(
-                    b"environment variable is too long\0".as_ptr() as *const ::core::ffi::c_char
-                );
+                yyerror(|message| {
+                    message.bytes(b"environment variable is too long");
+                });
                 return 0 as ::core::ffi::c_int;
             }
             let c2rust_fresh2 = namelen;
@@ -4052,7 +3432,9 @@ unsafe extern "C" fn yylex_token_tilde(
         } else {
             if namelen == ::core::mem::size_of::<[::core::ffi::c_char; 1024]>().wrapping_sub(2usize)
             {
-                yyerror(b"user name is too long\0".as_ptr() as *const ::core::ffi::c_char);
+                yyerror(|message| {
+                    message.bytes(b"user name is too long");
+                });
                 return 0 as ::core::ffi::c_int;
             }
             let c2rust_fresh3 = namelen;
@@ -4240,4 +3622,136 @@ unsafe extern "C" fn yylex_token(mut ch: ::core::ffi::c_int) -> *mut ::core::ffi
     }
     free(buf as *mut ::core::ffi::c_void);
     return ::core::ptr::null_mut::<::core::ffi::c_char>();
+}
+
+#[cfg(test)]
+mod parser_error_tests {
+    use super::*;
+    use std::ffi::CStr;
+    use std::sync::Mutex;
+
+    static PARSE_LOCK: Mutex<()> = Mutex::new(());
+
+    unsafe fn take_c_string(error: *mut ::core::ffi::c_char) -> Vec<u8> {
+        let bytes = CStr::from_ptr(error).to_bytes().to_vec();
+        free(error as *mut ::core::ffi::c_void);
+        bytes
+    }
+
+    unsafe fn parse_error(source: &[u8], file: *const ::core::ffi::c_char, line: u_int) -> Vec<u8> {
+        let mut input = source.to_vec();
+        input.push(0);
+        let mut pi: cmd_parse_input = std::mem::zeroed();
+        pi.file = file;
+        pi.line = line;
+        let pr = cmd_parse_from_string(input.as_ptr().cast(), &raw mut pi);
+        assert_eq!(
+            (*pr).status.0,
+            cmd_parse_status::CMD_PARSE_ERROR.0,
+            "parser did not fail"
+        );
+        assert!(!(*pr).error.is_null());
+        let error = (*pr).error;
+        (*pr).error = std::ptr::null_mut();
+        take_c_string(error)
+    }
+
+    #[test]
+    fn first_error_is_kept_and_later_errors_are_ignored() {
+        let _guard = PARSE_LOCK.lock().expect("parser error lock");
+        unsafe {
+            let mut pi: cmd_parse_input = std::mem::zeroed();
+            pi.line = 4;
+            memset(
+                &raw mut parse_state as *mut ::core::ffi::c_void,
+                0 as ::core::ffi::c_int,
+                ::core::mem::size_of::<cmd_parse_state>(),
+            );
+            parse_state.input = &raw mut pi;
+
+            yyerror(|message| {
+                message.bytes(b"invalid octal escape");
+            });
+            yyerror(|message| {
+                message.bytes(b"syntax error");
+            });
+
+            let error = parse_state.error;
+            parse_state.error = std::ptr::null_mut();
+            assert_eq!(take_c_string(error), b"invalid octal escape");
+        }
+    }
+
+    #[test]
+    fn first_lexer_error_wins_over_the_later_syntax_error() {
+        let _guard = PARSE_LOCK.lock().expect("parser error lock");
+        unsafe {
+            assert_eq!(
+                parse_error(br"\400", std::ptr::null(), 0),
+                b"invalid octal escape"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_file_omits_the_location_prefix() {
+        let _guard = PARSE_LOCK.lock().expect("parser error lock");
+        unsafe {
+            assert_eq!(parse_error(b"}", std::ptr::null(), 99), b"syntax error");
+        }
+    }
+
+    #[test]
+    fn location_prefix_keeps_raw_file_bytes() {
+        let _guard = PARSE_LOCK.lock().expect("parser error lock");
+        unsafe {
+            let file = b"caf\xe9.conf\0";
+            assert_eq!(
+                parse_error(b"}", file.as_ptr().cast(), 17),
+                b"caf\xe9.conf:17: syntax error"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_escape_narrows_the_type_character() {
+        let _guard = PARSE_LOCK.lock().expect("parser error lock");
+        unsafe {
+            assert_eq!(
+                parse_error(br"\uGGGG", std::ptr::null(), 0),
+                b"invalid \\u argument"
+            );
+            assert_eq!(
+                parse_error(br"\UGGGGGGGG", std::ptr::null(), 0),
+                b"invalid \\U argument"
+            );
+        }
+    }
+
+    #[test]
+    fn located_error_ends_the_file_name_at_embedded_nul() {
+        unsafe {
+            let file = b"head\0tail.conf\0";
+            let error = cmd_parse_try_get_error(file.as_ptr().cast(), u32::MAX, |message| {
+                message.bytes(b"syntax error");
+            })
+            .expect("message must fit");
+            assert_eq!(take_c_string(error), b"head:4294967295: syntax error");
+        }
+    }
+
+    #[test]
+    fn allocation_failure_abandons_the_diagnostic() {
+        let failure = unsafe {
+            cmd_parse_try_get_error(std::ptr::null(), 0, |writer| {
+                writer.bytes(b"syntax error");
+                writer.fail_allocation_for_test();
+                writer.bytes(b" later");
+            })
+        };
+        assert!(
+            failure.is_err(),
+            "a failed allocation must not produce a diagnostic"
+        );
+    }
 }

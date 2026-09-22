@@ -12,7 +12,7 @@
  * WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER IN
  * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- ************************************************************************ */
+ ************************************************************ */
 
 use std::io;
 use std::os::fd::AsRawFd;
@@ -23,8 +23,10 @@ use tokio::io::Interest;
 use tokio::sync::{mpsc, watch};
 
 use crate::platform::libc_bindings::{SocketShutdown, shutdown};
+use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals,
+    TerminalCause, TransitBytes,
 };
 use crate::runtime::io::{PollableTaskResource, TransportTaskResource};
 
@@ -50,7 +52,9 @@ pub(crate) enum JobControl {
 pub(crate) enum JobDriverEvent {
     Output {
         source: ResourceEpoch,
-        bytes: Vec<u8>,
+        /// Owned by the event until the driver hands it to the job or endpoint
+        /// owner, which then reports the same bytes from its own buffer.
+        bytes: TransitBytes,
     },
     WriteProgress {
         source: ResourceEpoch,
@@ -62,17 +66,25 @@ pub(crate) enum JobDriverEvent {
     },
 }
 
-pub(crate) type JobEventSender = mpsc::Sender<JobDriverEvent>;
-pub(crate) type JobEventReceiver = mpsc::Receiver<JobDriverEvent>;
-pub(crate) type JobOutputSender = mpsc::Sender<Vec<u8>>;
-pub(crate) type JobOutputReceiver = mpsc::Receiver<Vec<u8>>;
+/// Every byte a job event carries is already witnessed by the transit buffer
+/// inside it, so the channel adds nothing of its own.
+impl Queued for JobDriverEvent {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+pub(crate) type JobEventSender = channel::Sender<JobDriverEvent>;
+pub(crate) type JobEventReceiver = channel::Receiver<JobDriverEvent>;
+pub(crate) type JobOutputSender = channel::Sender<Vec<u8>>;
+pub(crate) type JobOutputReceiver = channel::Receiver<Vec<u8>>;
 
 pub(crate) fn job_event_channel() -> (JobEventSender, JobEventReceiver) {
-    mpsc::channel(JOB_EVENT_CAPACITY)
+    channel::bounded(JOB_EVENT_CAPACITY)
 }
 
 pub(crate) fn job_output_channel() -> (JobOutputSender, JobOutputReceiver) {
-    mpsc::channel(JOB_OUTPUT_CAPACITY)
+    channel::bounded(JOB_OUTPUT_CAPACITY)
 }
 
 enum JobEndpoint {
@@ -88,11 +100,17 @@ pub(crate) struct JobTransport {
     control: watch::Receiver<JobControl>,
     keep_write: bool,
     producer: ResourceFlowProducer,
-    current_write: Option<(Vec<u8>, usize)>,
+    /// Output the task has taken off its channel and is writing out. A job
+    /// owner only holds the input it has read back, so nothing else counts
+    /// these bytes.
+    current_write: Option<PendingWrite>,
     // A new backlog gets one direct nonblocking attempt before readiness is
     // trusted; Linux pipes may have writable space below the POLLOUT threshold.
     write_probe: bool,
-    pending_output: Option<Vec<u8>>,
+    /// Read payload the event channel could not take yet. It keeps its transit
+    /// witness while it is parked, so a task cancelled here does not drop the
+    /// bytes out of the census.
+    pending_output: Option<TransitBytes>,
     write_closed: bool,
     handoff_drained: bool,
     // Owner-driven read admission (pane read gate from the minimum consumer
@@ -103,7 +121,7 @@ pub(crate) struct JobTransport {
 enum JobWake {
     Control(JobControl),
     ReadGate,
-    OutputPermit(Result<mpsc::OwnedPermit<JobDriverEvent>, mpsc::error::SendError<()>>),
+    OutputPermit(Result<channel::OwnedPermit<JobDriverEvent>, mpsc::error::SendError<()>>),
     Output(Option<Vec<u8>>),
     Read(io::Result<()>),
     Write(io::Result<()>),
@@ -186,18 +204,14 @@ impl JobTransport {
 
     fn append_output(&mut self, mut bytes: Vec<u8>) {
         match &mut self.current_write {
-            Some((current, cursor)) => {
-                let had_pending = *cursor < current.len();
-                if *cursor != 0 {
-                    current.drain(..*cursor);
-                    *cursor = 0;
-                }
-                current.append(&mut bytes);
-                self.write_probe |= !had_pending && !current.is_empty();
+            Some(current) => {
+                let had_pending = !current.is_drained();
+                current.absorb(&mut bytes);
+                self.write_probe |= !had_pending && !current.is_drained();
             }
             None => {
                 self.write_probe = !bytes.is_empty();
-                self.current_write = Some((bytes, 0));
+                self.current_write = Some(PendingWrite::hold(bytes));
             }
         }
     }
@@ -218,7 +232,7 @@ impl JobTransport {
     fn buffered_write_len(&self) -> usize {
         self.current_write
             .as_ref()
-            .map_or(0, |(bytes, cursor)| bytes.len() - cursor)
+            .map_or(0, |pending| pending.remaining().len())
     }
 
     pub(crate) async fn run(mut self) -> IoTaskExit {
@@ -261,7 +275,7 @@ impl JobTransport {
             if self
                 .current_write
                 .as_ref()
-                .is_some_and(|(bytes, cursor)| *cursor == bytes.len())
+                .is_some_and(PendingWrite::is_drained)
             {
                 self.current_write = None;
                 self.write_probe = false;
@@ -357,21 +371,25 @@ impl JobTransport {
                 }
                 JobWake::Output(None) => {}
                 JobWake::Read(Ok(())) => match self.read_once() {
-                    Ok(Some(bytes)) => match self.events.try_send(JobDriverEvent::Output {
-                        source: self.source,
-                        bytes,
-                    }) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Full(event)) => {
-                            let JobDriverEvent::Output { bytes, .. } = event else {
-                                unreachable!("job read generated a non-output event")
-                            };
-                            self.pending_output = Some(bytes);
+                    Ok(Some(bytes)) => {
+                        // The bytes stay counted whether they reach the event
+                        // channel or stay parked in `pending_output`.
+                        match self.events.try_send(JobDriverEvent::Output {
+                            source: self.source,
+                            bytes: TransitBytes::hold(bytes),
+                        }) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(event)) => {
+                                let JobDriverEvent::Output { bytes, .. } = event else {
+                                    unreachable!("job read generated a non-output event")
+                                };
+                                self.pending_output = Some(bytes);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
+                            }
                         }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                            return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
-                        }
-                    },
+                    }
                     Ok(None) => return JobTerminalCause::Eof,
                     Err(error)
                         if matches!(
@@ -431,7 +449,7 @@ impl JobTransport {
             if self
                 .current_write
                 .as_ref()
-                .is_some_and(|(bytes, cursor)| *cursor == bytes.len())
+                .is_some_and(PendingWrite::is_drained)
             {
                 self.current_write = None;
                 self.write_probe = false;
@@ -521,7 +539,7 @@ impl JobTransport {
     }
 
     fn write_once(&mut self) -> io::Result<usize> {
-        let (bytes, cursor) = self
+        let pending = self
             .current_write
             .as_mut()
             .expect("job writable branch without output");
@@ -529,10 +547,10 @@ impl JobTransport {
             JobEndpoint::Stream(resource) => resource
                 .stream()
                 .expect("job stream task lost stream")
-                .try_write(&bytes[*cursor..])?,
+                .try_write(pending.remaining())?,
             JobEndpoint::Pollable(resource) => {
                 resource.registration.try_io(Interest::WRITABLE, |lease| {
-                    write(lease, &bytes[*cursor..]).map_err(errno_to_io)
+                    write(lease, pending.remaining()).map_err(errno_to_io)
                 })?
             }
         };
@@ -542,12 +560,12 @@ impl JobTransport {
                 "job write made no progress",
             ));
         }
-        *cursor += written;
+        pending.advance(written);
         Ok(written)
     }
 
     fn probe_write_once(&mut self) -> io::Result<usize> {
-        let (bytes, cursor) = self
+        let pending = self
             .current_write
             .as_mut()
             .expect("job write probe without output");
@@ -555,14 +573,14 @@ impl JobTransport {
             JobEndpoint::Stream(resource) => resource
                 .stream()
                 .expect("job stream task lost stream")
-                .try_write(&bytes[*cursor..])?,
+                .try_write(pending.remaining())?,
             JobEndpoint::Pollable(resource) => {
-                let pending = &bytes[*cursor..];
-                let mut attempt = pending.len();
+                let remaining = pending.remaining();
+                let mut attempt = remaining.len();
                 // A large nonblocking pipe write may return EAGAIN while a
                 // smaller request fits in the space below PIPE_BUF.
                 loop {
-                    match write(resource.as_fd(), &pending[..attempt]) {
+                    match write(resource.as_fd(), &remaining[..attempt]) {
                         Err(Errno::EAGAIN) if attempt > 1 => attempt /= 2,
                         result => break result.map_err(errno_to_io)?,
                     }
@@ -575,7 +593,7 @@ impl JobTransport {
                 "job write made no progress",
             ));
         }
-        *cursor += written;
+        pending.advance(written);
         Ok(written)
     }
 
@@ -649,13 +667,15 @@ fn terminal_from_error(error: &io::Error) -> JobTerminalCause {
 mod tests {
     use std::os::unix::net::UnixStream as StdUnixStream;
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use nix::pty::openpty;
     use nix::unistd::{pipe2, write};
+    use rustix::net::sockopt::{set_socket_send_buffer_size, socket_send_buffer_size};
     use tokio::net::UnixStream;
     use tokio::task::LocalSet;
     use tokio::time::timeout;
@@ -664,6 +684,7 @@ mod tests {
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::{DataEntryReceiver, data_entry};
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    use crate::runtime::witness::live_counts;
 
     const CHILD_ENV: &str = "SOMA_WP7_JOB_TRANSPORT_CHILD";
     const TEST_TIMEOUT: Duration = Duration::from_secs(1);
@@ -674,7 +695,7 @@ mod tests {
         events: JobEventReceiver,
         control: watch::Sender<JobControl>,
         data: DataEntryReceiver,
-        _read_gate: watch::Sender<bool>,
+        read_gate: watch::Sender<bool>,
     }
 
     fn run_isolated_child(test: &str) {
@@ -725,7 +746,7 @@ mod tests {
         let stream = UnixStream::from_std(stream).expect("failed to create Tokio stream");
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::Stream(stream), ModelLink::Role)
+            .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
             .expect("failed to register JobTransport stream");
         let source = resources.source(resource).expect("stream lost its epoch");
         let lease = resources
@@ -752,14 +773,14 @@ mod tests {
             events,
             control,
             data,
-            _read_gate: read_gate,
+            read_gate,
         }
     }
 
     fn pollable_harness(writer: std::os::fd::OwnedFd) -> TransportHarness {
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::Fd(writer), ModelLink::Role)
+            .try_register(UnregisteredResource::fd(writer), ModelLink::Role)
             .expect("failed to register JobTransport pipe");
         let source = resources.source(resource).expect("pipe lost its epoch");
         let lease = resources
@@ -786,7 +807,7 @@ mod tests {
             events,
             control,
             data,
-            _read_gate: read_gate,
+            read_gate,
         }
     }
 
@@ -839,7 +860,9 @@ mod tests {
         for test in [
             "process::job_driver::tests::coalescing_discards_written_prefix_child",
             "process::job_driver::tests::continuous_output_cannot_starve_writes_child",
+            "process::job_driver::tests::socket_backpressure_preserves_duplex_bytes_child",
             "process::job_driver::tests::large_write_uses_sub_pipe_buf_capacity_child",
+            "process::job_driver::tests::pty_tail_precedes_eio_and_join_child",
         ] {
             run_isolated_child(test);
         }
@@ -854,13 +877,19 @@ mod tests {
         let _entered = runtime.enter();
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
         let mut harness = stream_harness(stream);
-        harness.transport.current_write = Some((b"written-pending".to_vec(), 7));
+        let mut written = PendingWrite::hold(b"written-pending".to_vec());
+        written.advance(7);
+        harness.transport.current_write = Some(written);
 
         harness.transport.append_output(b"-next".to_vec());
 
         assert_eq!(
-            harness.transport.current_write,
-            Some((b"-pending-next".to_vec(), 0)),
+            harness
+                .transport
+                .current_write
+                .as_ref()
+                .map(PendingWrite::parts),
+            Some((&b"-pending-next"[..], 0)),
             "coalescing retained a prefix that was already written"
         );
     }
@@ -884,9 +913,9 @@ mod tests {
             let producer_finished = Arc::new(AtomicBool::new(false));
             let finished = Arc::clone(&producer_finished);
             let output = harness.output.clone();
-            let producer = std::thread::spawn(move || {
+            let producer = tokio::task::spawn_local(async move {
                 for _ in 0..20_000 {
-                    if output.blocking_send(vec![b'x']).is_err() {
+                    if output.send(vec![b'x']).await.is_err() {
                         return;
                     }
                 }
@@ -907,7 +936,220 @@ mod tests {
                 .expect("failed to close JobTransport");
             join_transport_while_draining(transport, &mut harness.events, &mut harness.data).await;
             drop(harness.output);
-            producer.join().expect("output producer panicked");
+            producer.await.expect("output producer panicked");
+        }));
+    }
+
+    /// Run the task until the payload it holds is both nonzero and no longer
+    /// changing, so an assertion sees a writer parked on backpressure rather
+    /// than one caught mid-syscall.
+    async fn settle_held_payload(baseline: usize) -> usize {
+        let mut previous = usize::MAX;
+        for _ in 0..256 {
+            let held = live_counts().payload_bytes - baseline;
+            if held != 0 && held == previous {
+                return held;
+            }
+            previous = held;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+        }
+        panic!("the job write task never parked holding a chunk");
+    }
+
+    /// Output a job queued has left the job: a job owner only reports the input
+    /// it has read back. So while the task is stuck writing the chunk out,
+    /// nothing but the chunk itself can answer for those bytes.
+    #[test]
+    fn a_blocked_job_write_stays_counted_until_the_task_is_closed() {
+        let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            set_socket_send_buffer_size(&stream, 4096)
+                .expect("failed to reduce JobTransport socket send capacity");
+            let mut harness = stream_harness(stream);
+
+            // One chunk, so the task holds exactly one buffer of a known size
+            // rather than a coalesced mixture.
+            let chunk = vec![b'j'; 512 * 1024];
+            let length = chunk.len();
+            assert_eq!(chunk.capacity(), length);
+            harness
+                .output
+                .send(chunk)
+                .await
+                .expect("failed to queue the chunk");
+
+            let baseline = live_counts();
+            let transport = tokio::task::spawn_local(harness.transport.run());
+            let unwritten = timeout(
+                Duration::from_secs(5),
+                settle_held_payload(baseline.payload_bytes),
+            )
+            .await
+            .expect("the job write task did not park");
+            assert!(
+                (1..length).contains(&unwritten),
+                "the task must hold the tail the descriptor refused: {unwritten}"
+            );
+            assert_eq!(
+                live_counts().payload_storage - baseline.payload_storage,
+                length,
+                "a partial write returns none of the allocation"
+            );
+
+            harness
+                .control
+                .send(JobControl::Close)
+                .expect("failed to close JobTransport");
+            join_transport_while_draining(transport, &mut harness.events, &mut harness.data).await;
+            assert_eq!(live_counts().payload_bytes, baseline.payload_bytes);
+            assert_eq!(live_counts().payload_storage, baseline.payload_storage);
+            assert_eq!(live_counts().imbalances, baseline.imbalances);
+        }));
+    }
+
+    #[test]
+    fn socket_backpressure_preserves_duplex_bytes_child() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (stream, peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            set_socket_send_buffer_size(&stream, 4096)
+                .expect("failed to reduce JobTransport socket send capacity");
+            let send_capacity = socket_send_buffer_size(&stream)
+                .expect("failed to read JobTransport socket send capacity");
+            peer.set_nonblocking(true)
+                .expect("failed to make socket peer nonblocking");
+            let peer = UnixStream::from_std(peer).expect("failed to create Tokio socket peer");
+            let mut harness = stream_harness(stream);
+            harness
+                .read_gate
+                .send(true)
+                .expect("failed to open JobTransport read gate");
+
+            let payload: Vec<u8> = (0..16 * JOB_OUTPUT_COALESCE_LIMIT)
+                .map(|index| ((index * 31 + index / 251) & 0xff) as u8)
+                .collect();
+            assert!(
+                send_capacity < payload.len(),
+                "socket send capacity does not force backpressure: {send_capacity}"
+            );
+            for chunk in payload.chunks(JOB_OUTPUT_COALESCE_LIMIT) {
+                harness
+                    .output
+                    .send(chunk.to_vec())
+                    .await
+                    .expect("failed to queue socket payload");
+            }
+            let transport = tokio::task::spawn_local(harness.transport.run());
+
+            let mut write_progress = next_write_progress(&mut harness.events).await;
+            let marker = b"reverse-while-blocked";
+            timeout(TEST_TIMEOUT, async {
+                let mut cursor = 0;
+                while cursor != marker.len() {
+                    peer.writable()
+                        .await
+                        .expect("socket peer lost write readiness");
+                    match peer.try_write(&marker[cursor..]) {
+                        Ok(written) => cursor += written,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) => panic!("failed to write reverse marker: {error}"),
+                    }
+                }
+            })
+            .await
+            .expect("reverse marker write timed out");
+
+            let mut reverse = Vec::new();
+            timeout(TEST_TIMEOUT, async {
+                while reverse.len() < marker.len() {
+                    tokio::select! {
+                        event = harness.events.recv() => match event
+                            .expect("JobTransport owner-event route closed")
+                        {
+                            JobDriverEvent::Output { bytes, .. } => {
+                                reverse.extend_from_slice(&bytes);
+                            }
+                            JobDriverEvent::WriteProgress { bytes, .. } => {
+                                write_progress += bytes;
+                            }
+                            JobDriverEvent::Terminal { cause, .. } => {
+                                panic!("JobTransport terminated during duplex progress: {cause:?}");
+                            }
+                        },
+                        fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
+                            assert!(fact.is_some(), "JobTransport data route closed");
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("outbound backpressure starved the reverse marker");
+            assert_eq!(reverse, marker);
+            assert!(
+                (1..payload.len()).contains(&write_progress),
+                "payload was not observably backpressured before peer drain: {write_progress}"
+            );
+            eprintln!(
+                "socket backpressure trace: send_capacity={send_capacity} pre_drain={write_progress} payload={}",
+                payload.len()
+            );
+
+            let mut received = Vec::with_capacity(payload.len());
+            timeout(TEST_TIMEOUT, async {
+                let mut bytes = [0; JOB_READ_QUANTUM];
+                while received.len() < payload.len() || write_progress < payload.len() {
+                    tokio::select! {
+                        ready = peer.readable(), if received.len() < payload.len() => {
+                            ready.expect("socket peer lost read readiness");
+                            match peer.try_read(&mut bytes) {
+                                Ok(0) => panic!("socket payload ended before the expected bytes"),
+                                Ok(count) => received.extend_from_slice(&bytes[..count]),
+                                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                                Err(error) => panic!("failed to drain socket payload: {error}"),
+                            }
+                        }
+                        event = harness.events.recv(), if write_progress < payload.len() => {
+                            match event.expect("JobTransport owner-event route closed") {
+                                JobDriverEvent::WriteProgress { bytes, .. } => {
+                                    write_progress += bytes;
+                                }
+                                JobDriverEvent::Output { bytes, .. } => {
+                                    panic!("unexpected extra reverse bytes: {bytes:?}");
+                                }
+                                JobDriverEvent::Terminal { cause, .. } => {
+                                    panic!("JobTransport terminated while draining: {cause:?}");
+                                }
+                            }
+                        }
+                        fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
+                            assert!(fact.is_some(), "JobTransport data route closed");
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("socket payload did not drain");
+            assert_eq!(write_progress, payload.len());
+            assert_eq!(received, payload);
+            let mut extra = [0];
+            assert!(
+                matches!(peer.try_read(&mut extra), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+                "socket contained bytes beyond the exact payload"
+            );
+
+            harness
+                .control
+                .send(JobControl::Close)
+                .expect("failed to close JobTransport");
+            join_transport_while_draining(transport, &mut harness.events, &mut harness.data).await;
         }));
     }
 
@@ -955,6 +1197,94 @@ mod tests {
                 .expect("JobTransport did not close")
                 .expect("JobTransport task panicked");
             drop(reader);
+        }));
+    }
+
+    #[test]
+    fn pty_tail_precedes_eio_and_join_child() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let pty = openpty(None, None).expect("failed to create JobTransport PTY");
+            let flags = fcntl(&pty.master, FcntlArg::F_GETFL)
+                .expect("failed to read PTY master flags");
+            fcntl(
+                &pty.master,
+                FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
+            )
+            .expect("failed to make PTY master nonblocking");
+
+            let tail = b"\0soma-pty-tail:\x01\x7f\x80\xff";
+            let mut child = Command::new("/usr/bin/printf")
+                .args(["%b", "\\000soma-pty-tail:\\001\\177\\200\\377"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(pty.slave))
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("failed to spawn private PTY writer");
+            let mut harness = pollable_harness(pty.master);
+            harness
+                .read_gate
+                .send(true)
+                .expect("failed to open JobTransport PTY read gate");
+            let mut transport = tokio::task::spawn_local(harness.transport.run());
+
+            let mut output = Vec::new();
+            let mut terminal_count = 0;
+            let mut events_open = true;
+            let mut data_open = true;
+            let mut joined = false;
+            timeout(TEST_TIMEOUT, async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        event = harness.events.recv(), if events_open => match event {
+                            Some(JobDriverEvent::Output { bytes, .. }) => {
+                                assert_eq!(terminal_count, 0, "PTY output followed its terminal event");
+                                output.extend_from_slice(&bytes);
+                            }
+                            Some(JobDriverEvent::Terminal { cause, .. }) => {
+                                terminal_count += 1;
+                                assert_eq!(terminal_count, 1, "PTY published more than one terminal event");
+                                assert_eq!(cause, JobTerminalCause::Eof);
+                                assert_eq!(output, tail, "PTY terminal event bypassed tail output");
+                            }
+                            Some(JobDriverEvent::WriteProgress { .. }) => {
+                                panic!("read-only PTY transport reported write progress");
+                            }
+                            None => events_open = false,
+                        },
+                        fact = std::future::poll_fn(|context| harness.data.poll_recv(context)), if data_open => {
+                            data_open = fact.is_some();
+                        }
+                        result = &mut transport, if !joined => {
+                            result.expect("JobTransport task panicked");
+                            joined = true;
+                            assert_eq!(
+                                terminal_count, 1,
+                                "JobTransport join bypassed PTY output and terminal owner events"
+                            );
+                        }
+                    }
+                    if joined && terminal_count == 1 {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("PTY tail and EIO did not complete");
+
+            assert_eq!(output, tail);
+            assert_eq!(terminal_count, 1);
+            let status = child.wait().expect("failed to wait for private PTY writer");
+            assert!(status.success(), "private PTY writer failed: {status}");
+            eprintln!(
+                "PTY EIO trace: output_bytes={} terminal_count={terminal_count} joined={joined}",
+                output.len()
+            );
         }));
     }
 }

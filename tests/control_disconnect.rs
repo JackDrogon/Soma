@@ -48,6 +48,29 @@ fn control_client_disconnect_preserves_server_pane_and_fresh_responses() {
 }
 
 #[test]
+fn control_disconnect_harness_waits_for_all_owned_processes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("/usr/bin/timeout")
+        .args([
+            "--foreground",
+            "--kill-after=1s",
+            "5s",
+            "/usr/bin/python3",
+            "-B",
+        ])
+        .arg(root.join("tests/e2e/test_control_disconnect.py"))
+        .output()
+        .expect("failed to launch control-disconnect harness regression checks");
+    assert!(
+        output.status.success(),
+        "control-disconnect harness checks failed: {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[test]
 fn snapshot_permission_failure_prevents_runtime_checks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let case_root = new_run_root("snapshot-failure");

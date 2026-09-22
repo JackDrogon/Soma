@@ -1,24 +1,7 @@
-unsafe extern "C" {
-    unsafe fn utf8_towc(_: *const utf8_data, _: *mut wchar_t) -> utf8_state;
-}
 use crate::platform::libc_bindings::memcmp;
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct utf8_state(pub ::core::ffi::c_uint);
-impl utf8_state {
-    pub const UTF8_MORE: Self = Self(0);
-    pub const UTF8_DONE: Self = Self(1);
-    pub const UTF8_ERROR: Self = Self(2);
-}
+use crate::terminal::grid::utf8_data;
+use crate::terminal::utf8::{utf8_state, utf8_towc};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct hanguljamo_state(pub ::core::ffi::c_uint);

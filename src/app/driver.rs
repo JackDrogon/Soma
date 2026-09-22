@@ -2,27 +2,33 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::num::NonZeroU64;
 use std::task::Poll;
+use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use tokio::task::{AbortHandle, JoinError, JoinSet, LocalSet};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
+use crate::app::core::{CoreHandle, CoreState, DeferredFree, FormatStartRequest};
+use crate::app::file::{file_dispatch, file_shutdown_begin};
 use crate::app::file_driver::{
     FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel,
 };
+use crate::format::{format_job_dispatch, format_shutdown_jobs};
 use crate::ipc::transport::{
     AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, PeerInput, PeerInputReceiver,
     PeerInputSender, PeerTerminal, PeerTerminalReceiver, PeerTerminalSender,
     accepted_input_channel, peer_input_channel, peer_terminal_channel,
 };
-use crate::mux::model::{ModelHandle, ModelRegistry};
-use crate::process::job::JobRegistry;
+#[cfg(test)]
+use crate::mux::model::ModelRegistry;
+use crate::mux::model::{ClientFileKey, ModelHandle};
+use crate::process::job::{JobRegistry, job_dispatch, job_kill_all};
 use crate::process::job_driver::{
     JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel,
 };
 use crate::runtime::RoleSignalReceivers;
 use crate::runtime::backend::{self, LegacyTail};
-use crate::runtime::deadline::{Deadlines, DueDeadline};
+use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
     DataEntryReceiver, DataEntrySender, IoTaskExit, ResourceEpoch, TryDataEntry, data_entry,
 };
@@ -30,7 +36,7 @@ use crate::runtime::io::{
     IoResources, ObservedTaskExit, ResourceBarrierState, ResourceFault, TaskFailure, TaskMetadata,
     TrackTaskError,
 };
-use crate::terminal::input::InputDeadlineContexts;
+use crate::runtime::witness::watch;
 use crate::terminal::tty_driver::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
 };
@@ -41,6 +47,8 @@ pub(crate) const DATA_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const DEADLINE_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const JOIN_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const PEER_DISPATCH_QUANTUM: usize = 64;
+pub(crate) const PENDING_WORK_DISPATCH_QUANTUM: usize = 64;
+pub(crate) const SHUTDOWN_OWNER_DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) enum PeerDriverEvent {
     Message(PeerInput),
@@ -82,7 +90,11 @@ impl RoleDriver {
             legacy,
             signals,
         } = self;
-        if io.core_turn_requested {
+        if io.core_turn_requested
+            || io.core.deferred_free_turn_cutoff(1) != 0
+            || io.core.has_file_done()
+            || io.core.has_format_start()
+        {
             io.core_turn_requested = false;
             return Ok(());
         }
@@ -97,7 +109,8 @@ impl RoleDriver {
             } else {
                 Poll::Pending
             };
-            let deadline = io.deadlines.poll_ready(context);
+            let deadline = io.core.deadlines_mut().poll_ready(context);
+            let pending_work = io.core.poll_pending_work(context);
             let task = if has_tasks {
                 io.poll_task_completion(context)
             } else {
@@ -110,6 +123,7 @@ impl RoleDriver {
             let file = io.poll_file(context);
             let endpoint = io.poll_endpoint(context);
             let any_ready = deadline.is_ready()
+                || pending_work.is_ready()
                 || signal.is_ready()
                 || legacy.is_ready()
                 || task.is_ready()
@@ -255,14 +269,71 @@ impl RoleDriver {
 
     pub(crate) fn dispatch_deadline_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut InputDeadlineContexts, &mut Deadlines, DueDeadline),
+        mut dispatch: impl FnMut(&mut IoContext<'_>, DueDeadline),
     ) -> usize {
-        let input_deadlines = &mut self.io.input_deadlines;
-        self.io.deadlines.dispatch_due(
-            Instant::now(),
-            DEADLINE_DISPATCH_QUANTUM,
-            |deadlines, due| dispatch(input_deadlines, deadlines, due),
-        )
+        let now = Instant::now();
+        let revision_cutoff = self.io.core.deadlines_mut().revision_cutoff();
+        let mut dispatched = 0;
+        while dispatched < DEADLINE_DISPATCH_QUANTUM {
+            let Some(due) = self.io.core.deadlines_mut().pop_due(now, revision_cutoff) else {
+                break;
+            };
+            dispatch(&mut self.io.context(), due);
+            dispatched += 1;
+        }
+        dispatched
+    }
+
+    pub(crate) fn dispatch_deferred_free_turn(
+        &mut self,
+        mut dispatch: impl FnMut(&mut IoContext<'_>, DeferredFree),
+    ) -> usize {
+        let mut remaining = self
+            .io
+            .core
+            .deferred_free_turn_cutoff(DEADLINE_DISPATCH_QUANTUM);
+        let mut dispatched = 0;
+        while let Some(deferred) = self.io.core.pop_deferred_free(&mut remaining) {
+            dispatch(&mut self.io_context(), deferred);
+            dispatched += 1;
+        }
+        dispatched
+    }
+
+    pub(crate) fn has_deferred_frees(&self) -> bool {
+        self.io.core.deferred_free_turn_cutoff(1) != 0
+    }
+
+    /// Snapshots this turn's file-completion cutoff. Reentrant enqueues wait
+    /// for the next turn, and stale keys still consume one returned slot.
+    pub(crate) fn file_done_turn_cutoff(&self) -> usize {
+        self.io
+            .core
+            .file_done_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
+    }
+
+    pub(crate) fn pop_file_done(&mut self, remaining: &mut usize) -> Option<ClientFileKey> {
+        self.io.core.pop_file_done(remaining)
+    }
+
+    pub(crate) fn has_pending_file_done(&self) -> bool {
+        self.io.core.has_file_done()
+    }
+
+    /// Snapshots this turn's format-start cutoff. Reentrant enqueues wait for
+    /// the next turn, and stale keys still consume one returned slot.
+    pub(crate) fn format_start_turn_cutoff(&self) -> usize {
+        self.io
+            .core
+            .format_start_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
+    }
+
+    pub(crate) fn pop_format_start(&mut self, remaining: &mut usize) -> Option<FormatStartRequest> {
+        self.io.core.pop_format_start(remaining)
+    }
+
+    pub(crate) fn has_pending_format_start(&self) -> bool {
+        self.io.core.has_format_start()
     }
 
     pub(crate) fn has_pending_legacy_sources(&self) -> bool {
@@ -287,7 +358,7 @@ impl RoleDriver {
         F: Future<Output = IoTaskExit> + 'static,
     {
         self.io.resources.try_reserve_task(metadata)?;
-        let handle = self.io.tasks.spawn_local(future);
+        let handle = self.io.tasks.spawn_local(watch(future));
         self.io.resources.track_reserved_task(handle.id(), metadata);
         Ok(handle)
     }
@@ -314,7 +385,66 @@ impl RoleDriver {
         self.io.take_continuation_outcome(id)
     }
 
+    pub(crate) async unsafe fn close_pending_owners(&mut self) -> io::Result<()> {
+        let core = self.io.core.handle();
+        core.begin_shutdown();
+        format_shutdown_jobs(core);
+        file_shutdown_begin(&mut self.io.context());
+        job_kill_all(&mut self.io.context());
+
+        let deadline = Instant::now() + SHUTDOWN_OWNER_DEADLINE;
+        loop {
+            let mut format_remaining = self.format_start_turn_cutoff();
+            let mut file_remaining = self.file_done_turn_cutoff();
+            self.dispatch_io_turn()?;
+            job_dispatch(self);
+            format_job_dispatch(self, &mut format_remaining);
+            file_dispatch(self, &mut file_remaining);
+
+            let model_empty = core.with_registry(|registry| {
+                registry.client_file_keys_all().next().is_none()
+                    && registry.format_job_keys_all().next().is_none()
+            });
+            if model_empty
+                && self.io.jobs.is_empty()
+                && !self.has_pending_file_done()
+                && !self.has_pending_format_start()
+            {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "file, format, or job owners did not close before shutdown deadline",
+                ));
+            }
+
+            tokio::task::yield_now().await;
+            timeout_at(deadline, self.wait_for_progress())
+                .await
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "file, format, or job owners did not close before shutdown deadline",
+                    )
+                })??;
+        }
+    }
+
+    /// Join every tracked task and settle the pending continuations.
+    ///
+    /// Three records bracket the teardown. `before` and `joined` are taken
+    /// here, around the joins, and are full censuses because the driver still
+    /// owns everything they interrogate. The last one, `after`, is recorded by
+    /// the role itself once this driver and the role process are gone: asking
+    /// "did shutdown release everything" from inside the driver would
+    /// photograph the role while it is still holding the answer.
     pub(crate) async fn shutdown(mut self) -> io::Result<()> {
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::record_shutdown_phase(
+            "before",
+            crate::runtime::census::collect(&mut self.io.context()),
+        );
         self.io.tasks.abort_all();
         while !self.io.tasks.is_empty() {
             let joined = self
@@ -333,8 +463,27 @@ impl RoleDriver {
                 "task metadata remained after JoinSet shutdown",
             ));
         }
+        #[cfg(soma_internal_resource_probe)]
+        crate::runtime::probe::record_shutdown_phase(
+            "joined",
+            crate::runtime::census::collect(&mut self.io.context()),
+        );
         Ok(())
     }
+}
+
+/// Record what the role still owns once its driver and its process are gone.
+///
+/// This is the other half of the `before` record taken inside
+/// `RoleDriver::shutdown`. It has to run from the role epilogue: the driver
+/// owns the resource table, so "did shutdown release everything" cannot be
+/// answered until the driver itself has been dropped.
+pub(crate) fn record_shutdown_completed() {
+    #[cfg(soma_internal_resource_probe)]
+    crate::runtime::probe::record_shutdown_phase(
+        "after",
+        crate::runtime::census::collect_after_owners(),
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -531,10 +680,34 @@ fn next_continuation_id(
     Err(ContinuationRegistrationError::IdentifierExhausted)
 }
 
+/// A peer message the driver has taken off its route but has not dispatched.
+///
+/// It left the channel that was answering for its payload and has not reached
+/// the peer that will answer for it next, so over this one hop the witness it
+/// carries is the only thing counting those bytes. The channel slot it came
+/// out of is already free again, and nothing here invents a new one to go with
+/// the parked message.
+struct ParkedPeerInput {
+    input: PeerInput,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    witness: crate::runtime::witness::Payload,
+}
+
+impl ParkedPeerInput {
+    fn hold(input: PeerInput) -> Self {
+        Self {
+            witness: input.message.hold_payload(),
+            input,
+        }
+    }
+
+    fn take(self) -> PeerInput {
+        self.input
+    }
+}
+
 pub(crate) struct IoState {
     resources: IoResources,
-    deadlines: Deadlines,
-    input_deadlines: InputDeadlineContexts,
     data_sender: DataEntrySender,
     data_receiver: DataEntryReceiver,
     peer_input_sender: PeerInputSender,
@@ -543,7 +716,7 @@ pub(crate) struct IoState {
     peer_terminal_receiver: PeerTerminalReceiver,
     accepted_input_sender: AcceptedInputSender,
     accepted_input_receiver: AcceptedInputReceiver,
-    pending_peer_input: Option<PeerInput>,
+    pending_peer_input: Option<ParkedPeerInput>,
     pending_peer_terminal: Option<PeerTerminal>,
     pending_accepted_input: Option<AcceptedInput>,
     tty_event_sender: TtyEventSender,
@@ -562,8 +735,8 @@ pub(crate) struct IoState {
     pending_endpoint_event: Option<JobDriverEvent>,
     jobs: JobRegistry,
     tasks: JoinSet<IoTaskExit>,
-    // Dropped after JoinSet so task futures cannot outlive their model handle.
-    model: Box<ModelRegistry>,
+    // Dropped after JoinSet so task futures cannot outlive their core handle.
+    core: Box<CoreState>,
     continuations: Vec<PendingContinuation>,
     next_continuation_id: u64,
     core_turn_requested: bool,
@@ -581,8 +754,6 @@ impl Default for IoState {
         let (endpoint_event_sender, endpoint_event_receiver) = job_event_channel();
         Self {
             resources: IoResources::default(),
-            deadlines: Deadlines::default(),
-            input_deadlines: InputDeadlineContexts::default(),
             data_sender,
             data_receiver,
             peer_input_sender,
@@ -608,7 +779,7 @@ impl Default for IoState {
             pending_endpoint_event: None,
             jobs: JobRegistry::default(),
             tasks: JoinSet::new(),
-            model: Box::new(ModelRegistry::new()),
+            core: Box::new(CoreState::new()),
             continuations: Vec::new(),
             next_continuation_id: u64::MAX,
             core_turn_requested: false,
@@ -620,9 +791,10 @@ impl IoState {
     pub(crate) fn context(&mut self) -> IoContext<'_> {
         IoContext {
             resources: &mut self.resources,
-            deadlines: &mut self.deadlines,
-            input_deadlines: &mut self.input_deadlines,
+            core: self.core.handle(),
             data_sender: &self.data_sender,
+            #[cfg(any(test, soma_internal_resource_probe))]
+            data_receiver: &self.data_receiver,
             peer_input_sender: &self.peer_input_sender,
             peer_terminal_sender: &self.peer_terminal_sender,
             accepted_input_sender: &self.accepted_input_sender,
@@ -632,7 +804,6 @@ impl IoState {
             endpoint_event_sender: &self.endpoint_event_sender,
             jobs: &mut self.jobs,
             tasks: &mut self.tasks,
-            model: self.model.as_mut(),
             continuations: &mut self.continuations,
             next_continuation_id: &mut self.next_continuation_id,
             core_turn_requested: &mut self.core_turn_requested,
@@ -686,7 +857,7 @@ impl IoState {
         if self.pending_peer_input.is_none() {
             match self.peer_input_receiver.poll_recv(context) {
                 Poll::Ready(Some(input)) => {
-                    self.pending_peer_input = Some(input);
+                    self.pending_peer_input = Some(ParkedPeerInput::hold(input));
                     ready = true;
                 }
                 Poll::Ready(None) => {
@@ -816,8 +987,8 @@ impl IoState {
         if let Some(terminal) = self.pending_peer_terminal.take() {
             return Some(PeerDriverEvent::Terminal(terminal));
         }
-        if let Some(input) = self.pending_peer_input.take() {
-            return Some(PeerDriverEvent::Message(input));
+        if let Some(parked) = self.pending_peer_input.take() {
+            return Some(PeerDriverEvent::Message(parked.take()));
         }
         match self.peer_terminal_receiver.try_recv() {
             Ok(terminal) => return Some(PeerDriverEvent::Terminal(terminal)),
@@ -1046,9 +1217,12 @@ impl IoState {
 
 pub(crate) struct IoContext<'a> {
     resources: &'a mut IoResources,
-    deadlines: &'a mut Deadlines,
-    input_deadlines: &'a mut InputDeadlineContexts,
+    core: CoreHandle,
     data_sender: &'a DataEntrySender,
+    /// Read only for the resource census, which needs the queue depth the
+    /// sender cannot distinguish from an outstanding reservation.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    data_receiver: &'a DataEntryReceiver,
     peer_input_sender: &'a PeerInputSender,
     peer_terminal_sender: &'a PeerTerminalSender,
     accepted_input_sender: &'a AcceptedInputSender,
@@ -1058,7 +1232,6 @@ pub(crate) struct IoContext<'a> {
     endpoint_event_sender: &'a JobEventSender,
     pub(crate) jobs: &'a mut JobRegistry,
     tasks: &'a mut JoinSet<IoTaskExit>,
-    model: &'a mut ModelRegistry,
     continuations: &'a mut Vec<PendingContinuation>,
     next_continuation_id: &'a mut u64,
     core_turn_requested: &'a mut bool,
@@ -1070,27 +1243,34 @@ impl IoContext<'_> {
     }
 
     pub(crate) fn model_handle(&mut self) -> ModelHandle {
-        self.model.handle()
+        self.core
+    }
+
+    pub(crate) const fn core_handle(&self) -> CoreHandle {
+        self.core
     }
 
     pub(crate) const fn resources(&self) -> &IoResources {
         self.resources
     }
 
+    /// Report the shared data entry: the one pool only the driver can see both
+    /// ends of.
+    ///
+    /// Live tasks are not reported here. The `JoinSet` length counts unreaped
+    /// slots, and a task that has finished has already dropped its future, so
+    /// the length would call a settled task live; the task witnesses answer
+    /// that question instead.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn census_flow(&self, census: &mut crate::runtime::census::ResourceCensus) {
+        use crate::runtime::census::OwnerFamily;
+
+        self.data_sender.census(census, self.data_receiver.queued());
+        census.cover(OwnerFamily::PublicFlow);
+    }
+
     pub(crate) fn resources_mut(&mut self) -> &mut IoResources {
         self.resources
-    }
-
-    pub(crate) const fn deadlines(&self) -> &Deadlines {
-        self.deadlines
-    }
-
-    pub(crate) fn deadlines_mut(&mut self) -> &mut Deadlines {
-        self.deadlines
-    }
-
-    pub(crate) fn input_deadline_parts(&mut self) -> (&mut InputDeadlineContexts, &mut Deadlines) {
-        (self.input_deadlines, self.deadlines)
     }
 
     pub(crate) fn data_entry(&self) -> DataEntrySender {
@@ -1134,7 +1314,7 @@ impl IoContext<'_> {
         F: Future<Output = IoTaskExit> + 'static,
     {
         self.resources.try_reserve_task(metadata)?;
-        let handle = self.tasks.spawn_local(future);
+        let handle = self.tasks.spawn_local(watch(future));
         self.resources.track_reserved_task(handle.id(), metadata);
         Ok(handle)
     }
@@ -1199,7 +1379,7 @@ mod core_turn_tests;
 mod tests {
     use std::cell::Cell;
     use std::future::pending;
-    use std::io::ErrorKind;
+    use std::io::{ErrorKind, Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream as StdUnixStream;
     use std::path::Path;
@@ -1249,7 +1429,7 @@ mod tests {
         let resource = context
             .resources_mut()
             .try_register(
-                UnregisteredResource::Stream(tokio_stream(stream)),
+                UnregisteredResource::stream(tokio_stream(stream)),
                 ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
             )
             .expect("failed to register continuation stream");
@@ -1322,14 +1502,11 @@ mod tests {
         let mut io = IoState::default();
         {
             let mut context = io.context();
-            assert!(context.deadlines().is_empty());
             assert_eq!(context.resources().tracked_task_count(), 0);
             assert_eq!(context.resources_mut().tracked_task_count(), 0);
-            assert!(context.deadlines_mut().is_empty());
         }
 
         let context = io.context();
-        assert!(context.deadlines().is_empty());
         assert_eq!(context.resources().tracked_task_count(), 0);
     }
 
@@ -1533,16 +1710,6 @@ mod tests {
             use crate::platform::libc_bindings::{
                 SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, getpid, kill,
             };
-            use crate::runtime::backend::{soma_event_active, soma_event_release, soma_event_set};
-            use crate::runtime::event;
-
-            unsafe extern "C" fn mark_legacy(
-                _fd: core::ffi::c_int,
-                _events: core::ffi::c_short,
-                argument: *mut core::ffi::c_void,
-            ) {
-                unsafe { *argument.cast::<usize>() += 1 };
-            }
 
             let mut driver = RoleDriver::start()?;
             crate::runtime::bootstrap::restore_signals()?;
@@ -1575,21 +1742,6 @@ mod tests {
             assert!(trace[3..].iter().all(|signum| *signum == SIGUSR2));
             assert!(driver.has_pending_signals());
 
-            let mut legacy_calls = 0usize;
-            let mut legacy_event = event::ZERO;
-            unsafe {
-                soma_event_set(
-                    &raw mut legacy_event,
-                    -1,
-                    0,
-                    Some(mark_legacy),
-                    (&raw mut legacy_calls).cast(),
-                );
-                soma_event_active(&raw mut legacy_event, 1, 1);
-            }
-            assert!(driver.dispatch_legacy_turn()?);
-            assert_eq!(legacy_calls, 1, "signal backlog starved LegacyTail");
-
             driver.wait_for_progress().await?;
             assert_eq!(
                 driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?,
@@ -1610,9 +1762,156 @@ mod tests {
                 1
             );
             assert_eq!(trace.iter().filter(|signum| **signum == SIGCHLD).count(), 1);
-            unsafe { soma_event_release(&raw mut legacy_event) };
+
+            prove_signal_and_endpoint_fairness(&mut driver).await?;
             Ok(())
         })?
+    }
+
+    /// A signal backlog and a live native endpoint must both finish inside a
+    /// bounded number of driver turns, and neither route may lose a fact.
+    ///
+    /// Each round hands the driver one more SIGUSR2 than a single dispatch
+    /// turn may take, so the endpoint route always has to advance with signals
+    /// still queued behind it. The endpoint is a real descriptor owned by the
+    /// driver and read by its own transport task: ingress here is native data
+    /// progress, not a test-only activation.
+    async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
+        use crate::app::endpoint::{
+            NativeEndpoint, begin_close_set, drive_close, endpoint_event_source,
+        };
+        use crate::platform::libc_bindings::SIGUSR2;
+
+        const ROUNDS: usize = 3;
+        const TURN_LIMIT: usize = 16;
+        const CHUNK: &[u8] = b"native endpoint progress";
+
+        let baseline_tasks = driver.io_context().resources().tracked_task_count();
+        let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
+        let endpoint = unsafe {
+            NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true)
+        };
+        unsafe { (*endpoint).open(&mut driver.io_context()) };
+
+        let mut delivered = 0;
+        let mut dispatched = 0;
+        let mut written = Vec::new();
+        for _ in 0..ROUNDS {
+            peer.write_all(CHUNK)?;
+            written.extend_from_slice(CHUNK);
+            // Park until the endpoint task has really read the chunk, so the
+            // backlog below queues in front of a data fact that is already
+            // ready. Without this the round could not tell a starved route
+            // apart from one that simply had nothing to dispatch yet.
+            timeout(Duration::from_millis(250), driver.wait_for_progress())
+                .await
+                .expect("endpoint task did not read the round's chunk")?;
+            deliver_counted_signals(driver, SIGUSR2, SIGNAL_DISPATCH_QUANTUM + 1).await;
+            delivered += SIGNAL_DISPATCH_QUANTUM + 1;
+
+            let mut round_settled = false;
+            for turn in 1..=TURN_LIMIT {
+                timeout(Duration::from_millis(250), driver.wait_for_progress())
+                    .await
+                    .expect("fairness round stopped making progress")?;
+
+                let signals = driver.dispatch_signal_turn(|_io, signum| {
+                    assert_eq!(
+                        signum, SIGUSR2,
+                        "fairness round dispatched a foreign signal"
+                    );
+                })?;
+                dispatched += signals;
+
+                let before = unsafe { (*endpoint).ingress.len() };
+                driver.dispatch_endpoint_turn(|_io, event| unsafe {
+                    if (*endpoint).is_source(endpoint_event_source(&event)) {
+                        (*endpoint).observe(&event);
+                    }
+                });
+                driver.dispatch_io_turn()?;
+                let ingress = unsafe { (*endpoint).ingress.len() };
+
+                if turn == 1 {
+                    assert_eq!(
+                        signals, SIGNAL_DISPATCH_QUANTUM,
+                        "a saturating backlog ignored the signal dispatch quantum"
+                    );
+                    assert!(
+                        driver.has_pending_signals(),
+                        "the round's backlog drained in a single turn"
+                    );
+                    assert!(
+                        ingress > before,
+                        "a queued signal backlog blocked a ready native data fact"
+                    );
+                }
+                if ingress == written.len() && dispatched == delivered {
+                    round_settled = true;
+                    break;
+                }
+            }
+            assert!(
+                round_settled,
+                "endpoint ingress and signal backlog did not both settle in bounded turns"
+            );
+            assert_eq!(
+                unsafe { &(*endpoint).ingress }.as_slice(),
+                written.as_slice(),
+                "the endpoint route reordered or duplicated native data"
+            );
+        }
+
+        assert_eq!(
+            dispatched, delivered,
+            "signal facts were lost while the endpoint route ran"
+        );
+        assert!(!driver.has_pending_signals());
+
+        // The native owner really retires: the close set completes, the task
+        // and its root are gone, and the peer sees EOF rather than a parked
+        // descriptor.
+        assert!(
+            matches!(
+                unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+                    .expect("failed to begin native endpoint close"),
+                CoreStep::Pending(_)
+            ),
+            "a live endpoint closed without a join barrier"
+        );
+        drive_close(driver, &[endpoint]).await?;
+        assert!(
+            unsafe { (*endpoint).source() }.is_none(),
+            "closed endpoint kept a native source"
+        );
+        assert_eq!(
+            driver.io_context().resources().tracked_task_count(),
+            baseline_tasks,
+            "closed endpoint left a tracked task behind"
+        );
+        let mut byte = [0; 1];
+        assert_eq!(
+            peer.read(&mut byte)?,
+            0,
+            "endpoint close left the peer descriptor open"
+        );
+        drop(unsafe { Box::from_raw(endpoint) });
+        Ok(())
+    }
+
+    /// Deliver `count` signals and wait until the role receivers have counted
+    /// every one, so a later dispatch total is exact rather than racy.
+    async fn deliver_counted_signals(driver: &RoleDriver, signum: core::ffi::c_int, count: usize) {
+        use crate::platform::libc_bindings::{getpid, kill};
+
+        let mut expected = driver.signal_count_for_test(signum);
+        for _ in 0..count {
+            assert_eq!(unsafe { kill(getpid(), signum) }, 0);
+            expected += 1;
+            while driver.signal_count_for_test(signum) < expected {
+                tokio::task::yield_now().await;
+            }
+        }
     }
 
     #[test]
@@ -1644,7 +1943,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Role,
                     )
                     .unwrap();
@@ -1673,7 +1972,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Job(crate::runtime::identity::JobId::new(90).unwrap()),
                     )
                     .expect("failed to register saturated job stream");
@@ -1743,7 +2042,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Job(crate::runtime::identity::JobId::new(91).unwrap()),
                     )
                     .unwrap();
@@ -1791,7 +2090,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Job(crate::runtime::identity::JobId::new(96).unwrap()),
                     )
                     .unwrap();
@@ -1831,7 +2130,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Job(crate::runtime::identity::JobId::new(92).unwrap()),
                     )
                     .unwrap();
@@ -1875,7 +2174,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Fd(OwnedFd::from(descriptor)),
+                        UnregisteredResource::fd(OwnedFd::from(descriptor)),
                         ModelLink::Role,
                     )
                     .unwrap();
@@ -1910,7 +2209,7 @@ mod tests {
                 let resource = context
                     .resources_mut()
                     .try_register(
-                        UnregisteredResource::Stream(tokio_stream(stream)),
+                        UnregisteredResource::stream(tokio_stream(stream)),
                         ModelLink::Job(crate::runtime::identity::JobId::new(93).unwrap()),
                     )
                     .unwrap();
@@ -1989,7 +2288,7 @@ mod tests {
                     let resource = context
                         .resources_mut()
                         .try_register(
-                            UnregisteredResource::Stream(tokio_stream(stream)),
+                            UnregisteredResource::stream(tokio_stream(stream)),
                             ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
                         )
                         .unwrap();

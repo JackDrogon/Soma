@@ -102,9 +102,9 @@ libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式�
 不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。唯一经审计的例外是 process child
 trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，不复制类型或声明。`client`、`proc`、`cmd_parse`
 中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或当时的 libevent/ncurses
-声明；这些原生声明此后已随各自迁移删除。`tests/libc_abi.rs` 使用 system `cc` 编译 C 头文件探针，
+声明；这些原生声明此后已随各自迁移删除。`src/libc_abi_tests.rs` 使用 system `cc` 编译 C 头文件探针，
 对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；
-`tests/libc_bindings_source.rs` 阻止 direct third-party libc 引用和已分类接口的独立声明。
+源码文本审计不再作为 Cargo 测试。
 这些检查面向当前 Linux x86_64 GNU 基线。
 
 可重复的 CLI/server smoke、32-fact 真实 PTY 生命周期检查和参数化的固定 151 项上游

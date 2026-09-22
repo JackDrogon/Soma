@@ -1,38 +1,40 @@
+use crate::app::server_acl::server_acl_join;
 use crate::app::server_client::server_client_create;
-pub use crate::app::server_client::{CLIENT_DEAD, client, key_event, mouse_event};
+pub use crate::app::server_client::{CLIENT_DEAD, client};
 use crate::app::server_client::{
     server_client_create_connection, server_client_dispatch_tty, server_client_loop,
     server_client_lost,
 };
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::cmdq_next;
 pub use crate::config::options::options;
-pub use crate::format::format_tree;
 pub use crate::mux::session::session;
+use crate::mux::session::{
+    session_destroy, sessions, sessions_RB_MINMAX, sessions_RB_NEXT, sessions_clear, sessions_empty,
+};
+use crate::mux::window::{
+    all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows,
+    windows_RB_MINMAX, windows_RB_NEXT, windows_clear,
+};
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
-pub use crate::terminal::tty_term::tty_code;
+use std::collections::VecDeque;
+use std::ffi::CString;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
+
 pub use crate::config::options::options_entry;
 
 use crate::app::driver::{RoleDriver, run_role};
 use crate::app::endpoint::endpoint_dispatch;
-use crate::app::file::file_fire_pending_done;
-use crate::command::cmd_run_shell::cmd_run_shell_dispatch;
+use crate::app::file::file_dispatch;
 use crate::control::control_dispatch;
-use crate::format::format_job_dispatch;
+use crate::format::{format_job_dispatch, format_tidy_jobs};
 use crate::ipc::transport::run_listener;
-use crate::process::job::{job_check_died, job_dispatch, job_kill_all, job_still_running};
+use crate::process::job::{job_check_died, job_dispatch, job_still_running};
 pub use crate::process::proc::tmuxproc;
 use crate::process::proc::{
     proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_prepare_signals,
@@ -45,44 +47,17 @@ use crate::runtime::io::{
 };
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_initialized"]
-    unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
     static mut start_time: timeval;
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
-    unsafe fn format_tidy_jobs();
     unsafe fn hooks_build_events();
     unsafe fn options_get_number(
         _: *mut options,
@@ -101,654 +76,35 @@ unsafe extern "C" {
     unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn prompt_save_history();
     unsafe fn input_key_build();
-    static mut windows: windows;
-    static mut all_window_panes: window_pane_tree;
-    unsafe fn windows_RB_MINMAX(_: *mut windows, _: ::core::ffi::c_int) -> *mut window;
-    unsafe fn windows_RB_NEXT(_: *mut window) -> *mut window;
-    unsafe fn window_pane_wait_finish(_: *mut window_pane);
-    unsafe fn window_pane_destroy_ready(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn control_build_events();
-    static mut sessions: sessions;
-    unsafe fn sessions_empty() -> ::core::ffi::c_int;
-    unsafe fn sessions_clear();
-    unsafe fn windows_clear();
-    unsafe fn all_window_panes_clear();
-    unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
-    unsafe fn sessions_RB_MINMAX(_: *mut sessions, _: ::core::ffi::c_int) -> *mut session;
-    unsafe fn session_destroy(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-    );
     unsafe fn utf8_update_width_cache();
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn spawn_editor_finish(_: *mut window_pane);
     unsafe fn server_acl_init();
-    unsafe fn server_acl_join(_: *mut client) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, __time_t, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG,
+    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM,
     S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT,
     SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t,
     pid_t, sa_family_t, size_t, sockaddr, sockaddr_un, socklen_t, stat, time_t, timespec, timeval,
-    u_char, u_int, u_short, uint64_t,
+    u_int, uint64_t,
 };
 use crate::platform::libc_bindings::{
     __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg,
     libc_stat as stat, listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal,
     time, umask, unlink, waitpid,
 };
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_12,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_12 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_13,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_13 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_14,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_23,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_23 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_33,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_33 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_34(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_34 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_tree {
-    pub rbh_root: *mut window_pane,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct windows {
-    pub rbh_root: *mut window,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sessions {
-    pub rbh_root: *mut session,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct message_entry {
-    pub msg: *mut ::core::ffi::c_char,
-    pub msg_num: u_int,
-    pub msg_time: timeval,
-    pub entry: C2Rust_Unnamed_36,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_36 {
-    pub tqe_next: *mut message_entry,
-    pub tqe_prev: *mut *mut message_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct message_list {
-    pub tqh_first: *mut message_entry,
-    pub tqh_last: *mut *mut message_entry,
+/// One message the server kept for `show-messages`.
+///
+/// The text is a C string because every reader still formats it with `%s`; the
+/// number and timestamp are the other two fields `show-messages` exposes.
+pub(crate) struct MessageEntry {
+    pub(crate) text: CString,
+    pub(crate) number: u_int,
+    pub(crate) time: timeval,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -758,8 +114,6 @@ pub struct clients {
 }
 pub use crate::platform::libc_bindings::ACCESSPERMS;
 pub use crate::platform::libc_bindings::NULL;
-pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const PANE_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
@@ -778,7 +132,6 @@ pub static mut server_proc: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
 static mut server_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 static mut server_client_flags: uint64_t = 0;
 static mut server_exit: ::core::ffi::c_int = 0;
-static mut server_ev_tidy: event = event::ZERO;
 #[unsafe(no_mangle)]
 pub static mut marked_pane: cmd_find_state = cmd_find_state {
     flags: 0,
@@ -789,7 +142,13 @@ pub static mut marked_pane: cmd_find_state = cmd_find_state {
     wp: ::core::ptr::null_mut::<window_pane>(),
     idx: 0,
 };
-static mut message_next: u_int = 0;
+/// The kept messages, oldest first, and the number the next one will take.
+///
+/// This is the process-wide state `message_log` and `message_next` held; only
+/// its representation changed. The number keeps counting across trims, so it is
+/// what the eviction rule below compares against, not a position in the log.
+static mut MESSAGE_LOG: VecDeque<MessageEntry> = VecDeque::new();
+static mut MESSAGE_NEXT: u_int = 0;
 
 struct ServerListenerState {
     active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
@@ -815,7 +174,7 @@ impl ServerListenerState {
             let mut io = driver.io_context();
             let resource = io
                 .resources_mut()
-                .try_register(UnregisteredResource::Listener(listener), ModelLink::Role)
+                .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
                 .unwrap_or_else(|_| fatal(b"register listener root\0".as_ptr().cast()));
             let source = io
                 .resources()
@@ -917,11 +276,6 @@ impl ServerListenerState {
         }
     }
 }
-#[unsafe(no_mangle)]
-pub static mut message_log: message_list = message_list {
-    tqh_first: ::core::ptr::null_mut::<message_entry>(),
-    tqh_last: ::core::ptr::null_mut::<*mut message_entry>(),
-};
 #[unsafe(no_mangle)]
 pub static mut current_time: time_t = 0;
 #[unsafe(no_mangle)]
@@ -1037,24 +391,30 @@ pub unsafe extern "C" fn server_create_socket(
     }
     return -1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn server_tidy_event(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    _data: *mut ::core::ffi::c_void,
-) {
-    let mut tv: timeval = timeval {
-        tv_sec: 3600 as __time_t,
-        tv_usec: 0,
-    };
+unsafe fn server_arm_tidy(core: crate::app::core::CoreHandle) {
+    use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+    let order = core
+        .role_deadline_order(DeadlineKind::ServerTidy)
+        .unwrap_or_else(|_| fatal(b"deadline order exhausted\0".as_ptr().cast()));
+    core.try_arm(
+        DeadlineOwner::Role,
+        DeadlineKind::ServerTidy,
+        order,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
+    )
+    .unwrap_or_else(|_| fatal(b"out of memory\0".as_ptr().cast()));
+}
+
+pub(crate) unsafe fn server_handle_tidy_due(core: crate::app::core::CoreHandle) {
     let mut t: uint64_t = get_timer();
-    format_tidy_jobs();
+    format_tidy_jobs(core);
     malloc_trim(0 as size_t);
     log_debug(
         b"%s: took %llu milliseconds\0".as_ptr() as *const ::core::ffi::c_char,
         b"server_tidy_event\0".as_ptr() as *const ::core::ffi::c_char,
         get_timer().wrapping_sub(t) as ::core::ffi::c_ulonglong,
     );
-    event_add(&raw mut server_ev_tidy, &raw mut tv);
+    server_arm_tidy(core);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_start(
@@ -1126,8 +486,9 @@ async unsafe fn server_role_main(
     key_bindings_init();
     control_build_events();
     hooks_build_events();
-    message_log.tqh_first = ::core::ptr::null_mut::<message_entry>();
-    message_log.tqh_last = &raw mut message_log.tqh_first;
+    // `TAILQ_INIT` only reset the head here because the list was empty in a
+    // fresh server process; clearing releases whatever a reused process holds.
+    (*(&raw mut MESSAGE_LOG)).clear();
     gettimeofday(&raw mut start_time, NULL);
 
     let mut cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1167,25 +528,7 @@ async unsafe fn server_role_main(
         }
     }
 
-    let mut tv = timeval {
-        tv_sec: 3600 as __time_t,
-        tv_usec: 0,
-    };
-    event_set(
-        &raw mut server_ev_tidy,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            server_tidy_event
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        ::core::ptr::null_mut::<::core::ffi::c_void>(),
-    );
-    event_add(&raw mut server_ev_tidy, &raw mut tv);
+    server_arm_tidy(driver.io_context().core_handle());
     server_acl_init();
     if let Err(error) = proc_loop(server_proc, &mut driver, |driver| {
         listener.drive(driver);
@@ -1197,11 +540,30 @@ async unsafe fn server_role_main(
         fatal(b"Tokio server role loop failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     listener.cancel(&mut driver);
+    if let Err(error) = driver.close_pending_owners().await {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(
+            b"closing server file and format owners failed\0"
+                .as_ptr()
+                .cast(),
+        );
+    }
+    let deferred_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while driver.has_deferred_frees() {
+        server_dispatch_deferred_frees(&mut driver);
+        if tokio::time::Instant::now() >= deferred_deadline {
+            fatal(
+                b"server deferred frees did not close before shutdown deadline\0"
+                    .as_ptr()
+                    .cast(),
+            );
+        }
+        tokio::task::yield_now().await;
+    }
     if let Err(error) = proc_shutdown(server_proc, &mut driver).await {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
         fatal(b"flushing Tokio server role failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    job_kill_all(&mut driver.io_context());
     prompt_save_history();
     if let Err(error) = driver.shutdown().await {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
@@ -1209,6 +571,7 @@ async unsafe fn server_role_main(
     }
     crate::process::proc::proc_free(server_proc);
     server_proc = core::ptr::null_mut();
+    crate::app::driver::record_shutdown_completed();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stop!(|| ());
     crate::runtime::backend::shutdown();
@@ -1216,16 +579,18 @@ async unsafe fn server_role_main(
     crate::runtime::trace::probes::runtime__stopped!(|| ());
 }
 unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
+    let mut format_remaining = driver.format_start_turn_cutoff();
+    let mut file_remaining = driver.file_done_turn_cutoff();
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut items: u_int = 0;
+    server_dispatch_deferred_frees(driver);
     current_time = time(::core::ptr::null_mut::<time_t>());
     server_client_dispatch_tty(driver);
     job_dispatch(driver);
     endpoint_dispatch(driver);
     crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
-    cmd_run_shell_dispatch(driver);
-    format_job_dispatch(driver);
-    file_fire_pending_done();
+    format_job_dispatch(driver, &mut format_remaining);
+    file_dispatch(driver, &mut file_remaining);
     loop {
         items = cmdq_next(::core::ptr::null_mut::<client>(), &mut driver.io_context());
         c = clients.tqh_first;
@@ -1245,9 +610,7 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
     crate::control::control_lifecycle_dispatch(&mut driver.io_context());
     control_dispatch();
-    // Commands and lifecycle completions may enqueue file callbacks after the
-    // initial drain; their cmdq continuations need another core turn.
-    if file_fire_pending_done() {
+    if driver.has_pending_file_done() || driver.has_pending_format_start() {
         driver.io_context().request_core_turn();
     }
     if options_get_number(
@@ -1281,7 +644,38 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     if job_still_running(&driver.io_context()) != 0 {
         return 0 as ::core::ffi::c_int;
     }
+    if driver.has_pending_file_done() || driver.has_pending_format_start() {
+        return 0 as ::core::ffi::c_int;
+    }
+    if driver.has_deferred_frees() {
+        return 0 as ::core::ffi::c_int;
+    }
     return 1 as ::core::ffi::c_int;
+}
+
+unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
+    driver.dispatch_deferred_free_turn(|io, deferred| unsafe {
+        match deferred {
+            crate::app::core::DeferredFree::Client(key) => {
+                let client = io
+                    .core_handle()
+                    .with_registry(|registry| registry.client(key));
+                if let Some(client) = client {
+                    crate::app::server_client::server_client_free_deferred(client.as_ptr());
+                }
+            }
+            crate::app::core::DeferredFree::Session(key) => {
+                let session = io.core_handle().with_registry(|registry| {
+                    registry
+                        .session_mut(key)
+                        .map(|session| session as *mut session)
+                });
+                if let Some(session) = session {
+                    crate::mux::session::session_free_deferred(session);
+                }
+            }
+        }
+    });
 }
 unsafe extern "C" fn server_send_exit() {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
@@ -1494,49 +888,80 @@ unsafe fn server_child_stopped(
     }
     job_check_died(io, pid, status);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_add_message(
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut msg: *mut message_entry = ::core::ptr::null_mut::<message_entry>();
-    let mut msg1: *mut message_entry = ::core::ptr::null_mut::<message_entry>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ap: ::core::ffi::VaList;
-    let mut limit: u_int = 0;
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut s, fmt, ap.clone());
-    log_debug(b"message: %s\0".as_ptr() as *const ::core::ffi::c_char, s);
-    msg = xcalloc(1 as size_t, ::core::mem::size_of::<message_entry>()) as *mut message_entry;
-    gettimeofday(&raw mut (*msg).msg_time, NULL);
-    let c2rust_fresh0 = message_next;
-    message_next = message_next.wrapping_add(1);
-    (*msg).msg_num = c2rust_fresh0;
-    (*msg).msg = s;
-    (*msg).entry.tqe_next = ::core::ptr::null_mut::<message_entry>();
-    (*msg).entry.tqe_prev = message_log.tqh_last;
-    *message_log.tqh_last = msg;
-    message_log.tqh_last = &raw mut (*msg).entry.tqe_next;
-    limit = options_get_number(
+/// Records one message in the server log, then drops whatever `message-limit`
+/// no longer covers.
+///
+/// The message is assembled in full before it is stored, the way `xvasprintf`
+/// produced it, and it ends at its first NUL because every reader still formats
+/// it with `%s`. A refused allocation is fatal for the same reason it was in C:
+/// there is no partial message worth keeping, and an abandoned one never enters
+/// the log.
+pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
+    let text = build_c_string_or_fatal(build);
+    log_debug(
+        b"message: %s\0".as_ptr() as *const ::core::ffi::c_char,
+        text.as_ptr(),
+    );
+
+    let mut time = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    gettimeofday(&raw mut time, NULL);
+
+    let number = MESSAGE_NEXT;
+    MESSAGE_NEXT = MESSAGE_NEXT.wrapping_add(1);
+
+    let log = &mut *(&raw mut MESSAGE_LOG);
+    if log.try_reserve(1).is_err() {
+        // `xcalloc` allocated one entry here and reported the bytes it asked
+        // for; the native log reports the entry it could not add.
+        *__errno_location() = ENOMEM;
+        fatal(
+            b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
+            ::core::mem::size_of::<MessageEntry>(),
+        );
+    }
+    log.push_back(MessageEntry { text, number, time });
+
+    server_trim_messages(log);
+}
+
+/// Drops the messages `message-limit` no longer covers.
+///
+/// The rule is the fixed C tmux one, oddities included, because
+/// `message_number` is user visible. Two of those oddities matter:
+///
+/// - a limit of zero covers nothing, so it drops the message just added as well, because the
+///   counter has already moved past it;
+/// - the sum wraps with the counter, so around the `u_int` wrap the log is briefly emptied even
+///   though the limit did not change.
+///
+/// Numbers only grow along the log, so the first message still covered ends
+/// the sweep.
+unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
+    let limit = options_get_number(
         global_options,
         b"message-limit\0".as_ptr() as *const ::core::ffi::c_char,
     ) as u_int;
-    msg = message_log.tqh_first;
-    while !msg.is_null() && {
-        msg1 = (*msg).entry.tqe_next;
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*msg).msg_num.wrapping_add(limit) >= message_next {
+
+    while let Some(oldest) = log.front() {
+        if oldest.number.wrapping_add(limit) >= MESSAGE_NEXT {
             break;
         }
-        free((*msg).msg as *mut ::core::ffi::c_void);
-        if !(*msg).entry.tqe_next.is_null() {
-            (*(*msg).entry.tqe_next).entry.tqe_prev = (*msg).entry.tqe_prev;
-        } else {
-            message_log.tqh_last = (*msg).entry.tqe_prev;
-        }
-        *(*msg).entry.tqe_prev = (*msg).entry.tqe_next;
-        free(msg as *mut ::core::ffi::c_void);
-        msg = msg1;
+        log.pop_front();
     }
 }
+
+/// The kept messages, newest first, which is the order `show-messages` prints.
+///
+/// # Safety
+/// The items borrow the process-wide log, so nothing may add or drop a message
+/// while the iterator is alive.
+pub(crate) unsafe fn server_messages_newest_first() -> impl Iterator<Item = &'static MessageEntry> {
+    (*(&raw const MESSAGE_LOG)).iter().rev()
+}
+
+#[cfg(test)]
+#[path = "server_message_tests.rs"]
+pub(crate) mod server_message_tests;

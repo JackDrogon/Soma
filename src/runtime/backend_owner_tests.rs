@@ -3,17 +3,18 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 
-use core::ffi::{c_int, c_short};
+use core::ffi::c_int;
 
+use crate::app::core::CoreState;
+use crate::app::tmux::global_options;
+use crate::config::options::{options_create, options_default, options_free, options_search};
 use crate::events::monitor::{
     monitor_add, monitor_create_session, monitor_destroy, monitor_remove, monitor_type,
 };
 use crate::platform::libc_bindings::fcntl;
-use crate::runtime::deadline::Deadlines;
-use crate::terminal::input::{
-    InputDeadlineContexts, input_ctx, input_free, input_init, input_pending, input_reap_deadlines,
-    input_reset, input_sync_deadlines,
-};
+use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+use crate::terminal::input::{input_free, input_init, input_parse_screen, input_pending};
+use crate::terminal::screen::{screen, screen_free, screen_init};
 
 use super::*;
 
@@ -21,7 +22,6 @@ const CHILD_ENV: &str = "SOMA_WP9_BACKEND_OWNER_CHILD";
 const CHILD_TEST: &str = "runtime::backend::owner_tests::wp9_real_backend_owner_child";
 const CYCLES: usize = 32;
 const F_GETFD: c_int = 1;
-const EV_TIMEOUT: c_short = 0x01;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct BackendCounts {
@@ -136,9 +136,21 @@ unsafe fn real_owner_lifecycles_reclaim_backend_state() -> io::Result<()> {
         active().is_none(),
         "fresh child inherited an active Tokio backend"
     );
+    assert!(unsafe { global_options.is_null() });
+    unsafe {
+        global_options = options_create(std::ptr::null_mut());
+        let entry = options_search(c"extended-keys".as_ptr());
+        assert!(!entry.is_null(), "missing extended-keys option metadata");
+        assert!(
+            !options_default(global_options, entry).is_null(),
+            "failed to initialize parser screen options"
+        );
+    }
     crate::runtime::bootstrap::block_signals()?;
     start_legacy_for_test()?;
     crate::runtime::bootstrap::restore_signals()?;
+    let deadline_runtime = crate::runtime::build_current_thread()?;
+    let _deadline_guard = deadline_runtime.enter();
 
     let baseline = backend_counts();
     assert_eq!(baseline, BackendCounts::default());
@@ -158,6 +170,10 @@ unsafe fn real_owner_lifecycles_reclaim_backend_state() -> io::Result<()> {
         fd_baseline,
         "application owners leaked FDs before shutdown"
     );
+    unsafe {
+        options_free(global_options);
+        global_options = std::ptr::null_mut();
+    }
     shutdown();
     assert!(
         active().is_none(),
@@ -165,21 +181,19 @@ unsafe fn real_owner_lifecycles_reclaim_backend_state() -> io::Result<()> {
     );
 
     eprintln!(
-        "WP9 Tokio real-owner counts: proc +1 event/+1 registration; input +2 events/+1 buffer; monitor +1 event; direct buffer +1 object; direct buffered-I/O +3 objects/+2 events/+1 registration; cycles={CYCLES}"
+        "WP9 Tokio real-owner counts: proc +1 event/+1 registration; input native pending/no backend objects; monitor native deadline/no backend objects; direct buffer +1 object; direct buffered-I/O +3 objects/+2 events/+1 registration; cycles={CYCLES}"
     );
     Ok(())
 }
 
 unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
-    assert_eq!(core::mem::offset_of!(input_ctx, cell), 0x58);
-    assert_eq!(core::mem::offset_of!(input_ctx, last), 0x310);
-    let mut contexts = InputDeadlineContexts::default();
-    let mut deadlines = Deadlines::default();
+    let core = Box::new(CoreState::new());
+    let handle = core.handle();
 
     for cycle in 0..CYCLES {
         let input = unsafe {
             input_init(
-                std::ptr::null_mut(),
+                handle,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -191,68 +205,89 @@ unsafe fn input_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
             0,
             "cycle {cycle}: input_ctx is not 64-byte aligned"
         );
-        let pending = unsafe { input_pending(input) };
-        unsafe { input_sync_deadlines(input, &mut contexts, &mut deadlines) };
-        assert!(!pending.is_null());
-        let buffer_token = unsafe { (*pending).token };
+        assert!(unsafe { input_pending(&*input) }.is_empty());
 
-        let live = baseline.with_delta(BackendCounts {
-            objects: 1,
-            buffers: 1,
-            ..BackendCounts::default()
-        });
+        let live = baseline;
         assert_eq!(
             backend_counts(),
             live,
             "cycle {cycle}: input owner counts differ"
         );
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(contexts.len(), 1);
-        assert!(
-            active()
-                .and_then(|backend| backend.buffer(buffer_token))
-                .is_some()
-        );
-
-        let bytes = b"owner";
-        assert_eq!(
-            unsafe { soma_evbuffer_add(pending, bytes.as_ptr().cast(), bytes.len()) },
-            0,
-        );
-        assert_eq!(unsafe { soma_evbuffer_get_length(pending) }, bytes.len());
-        unsafe { input_reset(input, 0) };
+        assert_eq!(unsafe { handle.input_context_count() }, 1);
+        let mut screen: screen = unsafe { std::mem::zeroed() };
+        unsafe { screen_init(&mut screen, 80, 24, 0) };
+        let bytes = b"\x1b]0;owner";
+        unsafe {
+            input_parse_screen(
+                input,
+                &mut screen,
+                None,
+                std::ptr::null_mut(),
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+        }
+        assert_eq!(unsafe { input_pending(&*input) }, bytes);
+        assert_eq!(unsafe { handle.deadline_count() }, 1);
+        let terminator = b"\x07";
+        unsafe {
+            input_parse_screen(
+                input,
+                &mut screen,
+                None,
+                std::ptr::null_mut(),
+                terminator.as_ptr(),
+                terminator.len(),
+            );
+        }
+        assert!(unsafe { input_pending(&*input) }.is_empty());
+        assert_eq!(unsafe { handle.deadline_count() }, 0);
         assert_eq!(
             backend_counts(),
             live,
-            "cycle {cycle}: input_reset changed owner counts"
+            "cycle {cycle}: parser ground transition changed owner counts"
         );
 
         unsafe { input_free(input) };
-        unsafe { input_reap_deadlines(&mut contexts, &mut deadlines) };
+        unsafe { screen_free(&mut screen) };
         assert_eq!(
             backend_counts(),
             baseline,
             "cycle {cycle}: input backend state leaked"
         );
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(contexts.len(), 0);
-        assert!(deadlines.is_empty());
-        assert!(
-            active()
-                .and_then(|backend| backend.buffer(buffer_token))
-                .is_none()
-        );
+        assert_eq!(unsafe { handle.input_context_count() }, 0);
+        assert_eq!(unsafe { handle.deadline_count() }, 0);
     }
 }
 
 unsafe fn monitor_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
+    let core = Box::new(CoreState::new());
+    let handle = core.handle();
+    let mut stale_key = None;
+
     for cycle in 0..CYCLES {
-        let monitor =
-            unsafe { monitor_create_session(std::ptr::null_mut(), None, std::ptr::null_mut()) };
+        let monitor = unsafe {
+            monitor_create_session(std::ptr::null_mut(), handle, None, std::ptr::null_mut())
+        };
         assert!(
             !monitor.is_null(),
             "cycle {cycle}: monitor_create_session returned NULL"
         );
+        let key = unsafe { (*monitor).key.expect("registered monitor missing key") };
+        if let Some(stale_key) = stale_key {
+            assert_ne!(
+                key, stale_key,
+                "cycle {cycle}: stale monitor key was reused"
+            );
+        }
+        let registered = unsafe {
+            handle.with_registry(|registry| {
+                registry.monitor_mut(key).map(|monitor| monitor as *mut _)
+            })
+        };
+        assert_eq!(registered, Some(monitor));
         assert_eq!(backend_counts(), baseline);
 
         unsafe {
@@ -265,34 +300,15 @@ unsafe fn monitor_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
                 0,
             )
         };
-        let timer = unsafe { (*monitor).timer };
-        let live = baseline.with_delta(BackendCounts {
-            events: 1,
-            ..BackendCounts::default()
-        });
-        assert_eq!(
-            backend_counts(),
-            live,
-            "cycle {cycle}: monitor timer counts differ"
-        );
+        let owner = DeadlineOwner::Monitor(key);
+        let deadline_order = unsafe { (*monitor).deadline_order };
+        assert!(unsafe { handle.is_armed(owner, DeadlineKind::MonitorSubscriptions) });
+        assert_eq!(backend_counts(), baseline);
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(unsafe { soma_event_initialized(&raw const timer) }, 1);
-        assert_ne!(
-            unsafe { soma_event_pending(&raw const timer, EV_TIMEOUT, std::ptr::null_mut()) },
-            0,
-        );
 
         unsafe { monitor_remove(monitor, c"owner".as_ptr()) };
-        assert_eq!(
-            backend_counts(),
-            live,
-            "cycle {cycle}: monitor_remove released its reusable owner"
-        );
-        assert_eq!(unsafe { soma_event_initialized(&raw const timer) }, 1);
-        assert_eq!(
-            unsafe { soma_event_pending(&raw const timer, EV_TIMEOUT, std::ptr::null_mut()) },
-            0,
-        );
+        assert!(!unsafe { handle.is_armed(owner, DeadlineKind::MonitorSubscriptions) });
+        assert_eq!(backend_counts(), baseline);
 
         unsafe {
             monitor_add(
@@ -304,17 +320,16 @@ unsafe fn monitor_owner_cycles(baseline: BackendCounts, fd_baseline: usize) {
                 0,
             )
         };
-        assert_eq!(unsafe { (*monitor).timer.token }, timer.token);
-        assert_eq!(backend_counts(), live);
+        assert_eq!(unsafe { (*monitor).deadline_order }, deadline_order);
+        assert!(unsafe { handle.is_armed(owner, DeadlineKind::MonitorSubscriptions) });
+        assert_eq!(backend_counts(), baseline);
 
         unsafe { monitor_destroy(monitor) };
-        assert_eq!(
-            backend_counts(),
-            baseline,
-            "cycle {cycle}: monitor backend state leaked"
-        );
+        assert!(!unsafe { handle.is_armed(owner, DeadlineKind::MonitorSubscriptions) });
+        assert!(unsafe { handle.with_registry(|registry| registry.monitor_mut(key).is_none()) });
+        assert_eq!(backend_counts(), baseline, "cycle {cycle}: monitor leaked");
         assert_eq!(open_fd_count(), fd_baseline);
-        assert_eq!(unsafe { soma_event_initialized(&raw const timer) }, 0);
+        stale_key = Some(key);
     }
 }
 

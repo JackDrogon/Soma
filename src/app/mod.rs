@@ -1,4 +1,5 @@
 pub mod client;
+pub(crate) mod core;
 pub(crate) mod driver;
 pub(crate) mod endpoint;
 pub mod file;

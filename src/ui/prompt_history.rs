@@ -1,5 +1,6 @@
 pub use crate::config::options::options;
 pub use crate::ui::prompt::prompt_type;
+use crate::ui::prompt::{prompt_type_0 as prompt_type_from_string, prompt_type_string};
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -23,9 +24,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    #[link_name = "prompt_type"]
-    unsafe fn prompt_type_0(_: *const ::core::ffi::c_char) -> prompt_type;
-    unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::{
@@ -72,7 +70,7 @@ unsafe extern "C" fn prompt_add_typed_history(mut line: *mut ::core::ffi::c_char
     let mut r#type: prompt_type = prompt_type::PROMPT_TYPE_INVALID;
     typestr = strsep(&raw mut line, b":\0".as_ptr() as *const ::core::ffi::c_char);
     if !line.is_null() {
-        r#type = prompt_type_0(typestr);
+        r#type = prompt_type_from_string(typestr);
     }
     if r#type.0 == prompt_type::PROMPT_TYPE_INVALID.0 {
         if !line.is_null() {

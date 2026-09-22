@@ -3,11 +3,9 @@ pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
+use crate::command::cmd::cmd_get_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
-unsafe extern "C" {
-    unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
-}
 pub use crate::platform::libc_bindings::SIGTERM;
 use crate::platform::libc_bindings::{getpid, kill};
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

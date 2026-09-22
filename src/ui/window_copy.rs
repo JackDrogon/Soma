@@ -1,57 +1,64 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::core::CoreHandle;
+use crate::app::log::fatal;
+pub use crate::app::paste::paste_buffer;
+use crate::app::paste::{paste_buffer_data, paste_get_top};
+pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::strtonum;
-use crate::runtime::backend::soma_event_release as event_release;
+use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_nputs, screen_write_nputs_bytes, screen_write_strlen,
+};
+use crate::terminal::style::style_apply;
+use crate::terminal::tty::tty_window_offset;
 pub use crate::terminal::tty::{tty, tty_ctx};
+use crate::terminal::tty_acs::tty_acs_get;
+use crate::ui::status::status_message_set;
 use std::ffi::{CStr, CString};
+use std::time::Duration;
+use tokio::time::Instant;
 
-pub use crate::command::arguments::args;
+pub use crate::command::arguments::{args, args_parse};
+use crate::command::arguments::{args_count, args_free, args_has, args_string, args_values};
 use crate::command::cmd::cmd_retval;
-pub use crate::command::cmd::cmds;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_callback1};
 pub use crate::config::options::options;
+use crate::format::draw::format_draw;
+use crate::format::draw::style_ranges;
 pub use crate::format::format_tree;
+use crate::format::{
+    format_add, format_add_cb, format_create_defaults, format_expand, format_free, format_get_pane,
+    format_grid_hyperlink, format_grid_line, format_grid_word, format_single,
+};
 pub use crate::mux::session::session;
-pub use crate::mux::window::window_mode_entry;
-pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::grid::{grid, grid_cell, grid_cell_entry, grid_line, utf8_data};
+pub use crate::mux::window::{
+    colour_palette, window, window_mode, window_mode_entry, window_pane, winlink,
+};
+use crate::terminal::grid::{grid, grid_cell, grid_cell_entry, grid_line, utf8_char, utf8_data};
+pub use crate::terminal::grid_reader::grid_reader;
+use crate::terminal::grid_reader::{
+    grid_reader_cursor_back_to_indentation, grid_reader_cursor_end_of_line,
+    grid_reader_cursor_jump, grid_reader_cursor_jump_back, grid_reader_cursor_left,
+    grid_reader_cursor_next_word, grid_reader_cursor_next_word_end,
+    grid_reader_cursor_previous_word, grid_reader_cursor_right, grid_reader_cursor_start_of_line,
+    grid_reader_get_cursor, grid_reader_in_set, grid_reader_start,
+};
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::input::input_ctx;
-pub use crate::terminal::input::input_request;
 use crate::terminal::input::{input_free, input_init, input_parse_screen};
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::tty_term::tty_code;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::process::job::job;
 use crate::process::job::{job_run, job_write};
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
     #[link_name = "soma_bufferevent_write"]
     unsafe fn bufferevent_write(
         bufev: *mut bufferevent,
@@ -70,9 +77,7 @@ unsafe extern "C" {
     static mut global_options: *mut options;
     static mut global_w_options: *mut options;
     unsafe fn get_timer() -> uint64_t;
-    unsafe fn paste_buffer_data(_: *mut paste_buffer, _: *mut size_t)
-    -> *const ::core::ffi::c_char;
-    unsafe fn paste_get_top(_: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer;
+
     unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
     unsafe fn paste_set(
         _: *mut ::core::ffi::c_char,
@@ -80,51 +85,7 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn format_free(_: *mut format_tree);
-    unsafe fn format_get_pane(_: *mut format_tree) -> *mut window_pane;
-    unsafe fn format_add(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn format_add_cb(_: *mut format_tree, _: *const ::core::ffi::c_char, _: format_cb);
-    unsafe fn format_expand(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn format_single(
-        _: *mut cmdq_item,
-        _: *const ::core::ffi::c_char,
-        _: *mut client,
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn format_create_defaults(
-        _: *mut cmdq_item,
-        _: *mut client,
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    ) -> *mut format_tree;
-    unsafe fn format_grid_word(_: *mut grid, _: u_int, _: u_int) -> *mut ::core::ffi::c_char;
-    unsafe fn format_grid_hyperlink(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: *mut screen,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn format_grid_line(_: *mut grid, _: u_int) -> *mut ::core::ffi::c_char;
     unsafe fn events_fire_pane(_: *const ::core::ffi::c_char, _: *mut window_pane);
-    unsafe fn format_draw(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-        _: *mut style_ranges,
-        _: ::core::ffi::c_int,
-    );
     unsafe fn options_get_string(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -133,25 +94,6 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn tty_window_offset(
-        _: *mut tty,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tty_acs_get(_: *mut tty, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn args_parse(
-        _: *const args_parse,
-        _: *mut args_value,
-        _: u_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut args;
-    unsafe fn args_free(_: *mut args);
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_count(_: *mut args) -> u_int;
-    unsafe fn args_values(_: *mut args) -> *mut args_value;
-    unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn cmd_mouse_at(
         _: *mut window_pane,
         _: *mut mouse_event,
@@ -164,15 +106,6 @@ unsafe extern "C" {
         _: *mut *mut session,
         _: *mut *mut winlink,
     ) -> *mut window_pane;
-    unsafe fn status_message_set(
-        _: *mut client,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
     static grid_default_cell: grid_cell;
     unsafe fn grid_free_lines(_: *mut grid, _: u_int, _: u_int);
     unsafe fn grid_line_time(_: *const grid_line) -> time_t;
@@ -190,42 +123,6 @@ unsafe extern "C" {
         _: u_int,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn grid_reader_start(_: *mut grid_reader, _: *mut grid, _: u_int, _: u_int);
-    unsafe fn grid_reader_get_cursor(_: *mut grid_reader, _: *mut u_int, _: *mut u_int);
-    unsafe fn grid_reader_in_set(
-        _: *mut grid_reader,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn grid_reader_cursor_right(
-        _: *mut grid_reader,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn grid_reader_cursor_left(_: *mut grid_reader, _: ::core::ffi::c_int);
-    unsafe fn grid_reader_cursor_start_of_line(_: *mut grid_reader, _: ::core::ffi::c_int);
-    unsafe fn grid_reader_cursor_end_of_line(
-        _: *mut grid_reader,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn grid_reader_cursor_next_word(_: *mut grid_reader, _: *const ::core::ffi::c_char);
-    unsafe fn grid_reader_cursor_next_word_end(_: *mut grid_reader, _: *const ::core::ffi::c_char);
-    unsafe fn grid_reader_cursor_previous_word(
-        _: *mut grid_reader,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn grid_reader_cursor_jump(
-        _: *mut grid_reader,
-        _: *const utf8_data,
-    ) -> ::core::ffi::c_int;
-    unsafe fn grid_reader_cursor_jump_back(
-        _: *mut grid_reader,
-        _: *const utf8_data,
-    ) -> ::core::ffi::c_int;
-    unsafe fn grid_reader_cursor_back_to_indentation(_: *mut grid_reader);
     unsafe fn screen_write_start_pane(
         _: *mut screen_write_ctx,
         _: *mut window_pane,
@@ -233,21 +130,6 @@ unsafe extern "C" {
     );
     unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
     unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_strlen(_: *const ::core::ffi::c_char, ...) -> size_t;
-    unsafe fn screen_write_nputs(
-        _: *mut screen_write_ctx,
-        _: ssize_t,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn screen_write_vnputs(
-        _: *mut screen_write_ctx,
-        _: ssize_t,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    );
     unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
     unsafe fn screen_write_insertline(_: *mut screen_write_ctx, _: u_int, _: u_int);
     unsafe fn screen_write_deleteline(_: *mut screen_write_ctx, _: u_int, _: u_int);
@@ -307,601 +189,18 @@ unsafe extern "C" {
     unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn style_apply(
-        _: *mut grid_cell,
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: *mut format_tree,
-    );
     unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
     unsafe fn hyperlinks_free(_: *mut hyperlinks);
 }
 pub use crate::platform::libc_bindings::bitstr_t;
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, timeval,
-    u_char, u_int, u_short, uint64_t,
-};
 use crate::platform::libc_bindings::{
     abs, free, llabs, memcmp, memcpy, memmove, memset, regcomp, regexec, regfree, strcasecmp,
-    strchr, strcmp, strcspn, strlen, strncmp, tolower, vasprintf,
+    strchr, strcmp, strcspn, strlen, strncmp, tolower,
 };
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-
-pub type utf8_char = u_int;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_22,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_33(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_33 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_34,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-pub type screen_write_init_ctx_cb =
-    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_style_ctx {
-    pub defaults: *const grid_cell,
-    pub palette: *mut colour_palette,
-    pub dim: u_int,
-    pub hyperlinks: *mut hyperlinks,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_35 {
-    pub n: u_int,
-    pub data: C2Rust_Unnamed_37,
-    pub sel: C2Rust_Unnamed_36,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_36 {
-    pub clip: *const ::core::ffi::c_char,
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-pub type tty_ctx_set_client_cb =
-    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
-pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_reader {
-    pub gd: *mut grid,
-    pub cx: u_int,
-    pub cy: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_type(pub ::core::ffi::c_uint);
-impl args_type {
-    pub const ARGS_NONE: Self = Self(0);
-    pub const ARGS_STRING: Self = Self(1);
-    pub const ARGS_COMMANDS: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_value {
-    pub r#type: args_type,
-    pub c2rust_unnamed: C2Rust_Unnamed_39,
-    pub cached: *mut ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_38,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_38 {
-    pub tqe_next: *mut args_value,
-    pub tqe_prev: *mut *mut args_value,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_39 {
-    pub string: *mut ::core::ffi::c_char,
-    pub cmdlist: *mut cmd_list,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_parse_type(pub ::core::ffi::c_uint);
-impl args_parse_type {
-    pub const ARGS_PARSE_INVALID: Self = Self(0);
-    pub const ARGS_PARSE_STRING: Self = Self(1);
-    pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
-    pub const ARGS_PARSE_COMMANDS: Self = Self(3);
-}
-pub type args_parse_cb = Option<
-    unsafe extern "C" fn(*mut args, u_int, *mut *mut ::core::ffi::c_char) -> args_parse_type,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_parse {
-    pub template: *const ::core::ffi::c_char,
-    pub lower: ::core::ffi::c_int,
-    pub upper: ::core::ffi::c_int,
-    pub cb: args_parse_cb,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct paste_buffer {
-    pub data: *mut ::core::ffi::c_char,
-    pub size: size_t,
-    pub name: *mut ::core::ffi::c_char,
-    pub created: time_t,
-    pub automatic: ::core::ffi::c_int,
-    pub order: u_int,
-    pub name_entry: C2Rust_Unnamed_41,
-    pub time_entry: C2Rust_Unnamed_40,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_40 {
-    pub rbe_left: *mut paste_buffer,
-    pub rbe_right: *mut paste_buffer,
-    pub rbe_parent: *mut paste_buffer,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_41 {
-    pub rbe_left: *mut paste_buffer,
-    pub rbe_right: *mut paste_buffer,
-    pub rbe_parent: *mut paste_buffer,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type format_cb = Option<unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void>;
-pub type job_update_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub type job_complete_cb = Option<unsafe extern "C" fn(*mut job) -> ()>;
-pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
+pub use crate::platform::libc_bindings::{
+    re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, u_short, uint64_t,
+};
+pub use crate::runtime::bufferevent;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_copy_mode_data {
@@ -957,8 +256,8 @@ pub struct window_copy_mode_data {
     pub timeout: ::core::ffi::c_int,
     pub jumptype: ::core::ffi::c_int,
     pub jumpchar: *mut utf8_data,
-    pub dragtimer: event,
-    pub refresh_timer: event,
+    pub drag_deadline_order: Option<DeadlineDispatchOrder>,
+    pub refresh_deadline_order: Option<DeadlineDispatchOrder>,
     pub refresh_active: ::core::ffi::c_int,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1193,9 +492,8 @@ pub static mut window_view_mode: window_mode = window_mode {
 };
 
 pub(crate) unsafe fn window_copy_input_ctx(wme: *mut window_mode_entry) -> *mut input_ctx {
-    let mode = (*wme).mode.cast::<::core::ffi::c_void>();
-    if mode != (&raw const window_copy_mode).cast() && mode != (&raw const window_view_mode).cast()
-    {
+    let mode = (*wme).mode;
+    if mode != &raw const window_copy_mode && mode != &raw const window_view_mode {
         return ::core::ptr::null_mut();
     }
     let data = (*wme).data.cast::<window_copy_mode_data>();
@@ -1209,27 +507,50 @@ pub const WINDOW_COPY_SEARCH_ALL_TIMEOUT: ::core::ffi::c_int = 200 as ::core::ff
 pub const WINDOW_COPY_SEARCH_MAX_LINE: ::core::ffi::c_int = 2000 as ::core::ffi::c_int;
 pub const WINDOW_COPY_DRAG_REPEAT_TIME: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
 pub const WINDOW_COPY_REFRESH_INTERVAL: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
-unsafe extern "C" fn window_copy_scroll_timer(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut wme: *mut window_mode_entry = arg as *mut window_mode_entry;
+unsafe fn window_copy_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
+    let wp = (*wme).wp;
+    let core = (*wp).model.expect("copy mode pane has no core owner");
+    let pane = (*wp).key.expect("copy mode pane has no model key");
+    let instance = (*wme).instance.expect("copy mode has no instance identity");
+    (core, DeadlineOwner::UiMode { pane, instance })
+}
+unsafe fn window_copy_arm_deadline(wme: *mut window_mode_entry, kind: DeadlineKind) {
+    let data = (*wme).data as *mut window_copy_mode_data;
+    let (order, interval) = match kind {
+        DeadlineKind::CopyDrag => (
+            (*data)
+                .drag_deadline_order
+                .expect("copy mode has no drag deadline order"),
+            WINDOW_COPY_DRAG_REPEAT_TIME,
+        ),
+        DeadlineKind::CopyRefresh => (
+            (*data)
+                .refresh_deadline_order
+                .expect("copy mode has no refresh deadline order"),
+            WINDOW_COPY_REFRESH_INTERVAL,
+        ),
+        _ => return,
+    };
+    let (core, owner) = window_copy_deadline_owner(wme);
+    core.try_arm(
+        owner,
+        kind,
+        order,
+        Instant::now() + Duration::from_micros(interval as u64),
+    )
+    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+}
+unsafe fn window_copy_handle_drag_deadline(mut wme: *mut window_mode_entry) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: WINDOW_COPY_DRAG_REPEAT_TIME as __suseconds_t,
-    };
-    event_del(&raw mut (*data).dragtimer);
     if (*wp).modes.tqh_first != wme {
         return;
     }
     if (*data).cy == 0 as u_int {
-        event_add(&raw mut (*data).dragtimer, &raw mut tv);
+        window_copy_arm_deadline(wme, DeadlineKind::CopyDrag);
         window_copy_cursor_up(wme, 1 as ::core::ffi::c_int);
     } else if (*data).cy == (*(*data).screen.grid).sy.wrapping_sub(1 as u_int) {
-        event_add(&raw mut (*data).dragtimer, &raw mut tv);
+        window_copy_arm_deadline(wme, DeadlineKind::CopyDrag);
         window_copy_cursor_down(wme, 1 as ::core::ffi::c_int);
     }
 }
@@ -1400,10 +721,19 @@ unsafe extern "C" fn window_copy_common_init(
     mut wme: *mut window_mode_entry,
 ) -> *mut window_copy_mode_data {
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_copy_mode_data = ::core::ptr::null_mut::<window_copy_mode_data>();
+    let mut data: *mut window_copy_mode_data;
     let mut base: *mut screen = &raw mut (*wp).base;
-    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_copy_mode_data>())
-        as *mut window_copy_mode_data;
+    let (core, _) = window_copy_deadline_owner(wme);
+    let drag_deadline_order = core
+        .allocate_deadline_order()
+        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    let refresh_deadline_order = core
+        .allocate_deadline_order()
+        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    let mut owner: Box<window_copy_mode_data> = Box::new(::core::mem::zeroed());
+    owner.drag_deadline_order = Some(drag_deadline_order);
+    owner.refresh_deadline_order = Some(refresh_deadline_order);
+    data = Box::into_raw(owner);
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).cursordrag = C2Rust_Unnamed_45::CURSORDRAG_NONE;
     (*data).lineflag = C2Rust_Unnamed_44::LINE_SEL_NONE;
@@ -1435,34 +765,6 @@ unsafe extern "C" fn window_copy_common_init(
         (*(*wp).window).options,
         b"mode-keys\0".as_ptr() as *const ::core::ffi::c_char,
     ) as ::core::ffi::c_int;
-    event_set(
-        &raw mut (*data).dragtimer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            window_copy_scroll_timer
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        wme as *mut ::core::ffi::c_void,
-    );
-    event_set(
-        &raw mut (*data).refresh_timer,
-        -1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_short,
-        Some(
-            window_copy_refresh_timer
-                as unsafe extern "C" fn(
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_short,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        wme as *mut ::core::ffi::c_void,
-    );
     return data;
 }
 unsafe extern "C" fn window_copy_init(
@@ -1551,8 +853,8 @@ unsafe extern "C" fn window_copy_view_init(
     (*data).backing = xmalloc(::core::mem::size_of::<screen>()) as *mut screen;
     screen_init((*data).backing, sx, (*(*base).grid).sy, UINT_MAX);
     (*data).ictx = input_init(
+        (*wp).model.expect("copy mode pane has no core owner"),
         ::core::ptr::null_mut::<window_pane>(),
-        ::core::ptr::null_mut::<bufferevent>(),
         ::core::ptr::null_mut::<colour_palette>(),
         ::core::ptr::null_mut::<client>(),
     );
@@ -1566,8 +868,8 @@ unsafe extern "C" fn window_copy_view_init(
 }
 unsafe extern "C" fn window_copy_free(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    event_release(&raw mut (*data).dragtimer);
-    event_release(&raw mut (*data).refresh_timer);
+    let (core, owner) = window_copy_deadline_owner(wme);
+    core.remove_deadline_owner(owner);
     free((*data).searchmark as *mut ::core::ffi::c_void);
     free((*data).searchstr as *mut ::core::ffi::c_void);
     free((*data).jumpchar as *mut ::core::ffi::c_void);
@@ -1577,26 +879,25 @@ unsafe extern "C" fn window_copy_free(mut wme: *mut window_mode_entry) {
     screen_free((*data).backing);
     free((*data).backing as *mut ::core::ffi::c_void);
     screen_free(&raw mut (*data).screen);
-    free(data as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_add(
-    mut wp: *mut window_pane,
-    mut parse: ::core::ffi::c_int,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut ap: ::core::ffi::VaList;
-    ap = c2rust_args.clone();
-    window_copy_vadd(wp, parse, fmt, ap.clone());
+    drop(Box::from_raw(data));
 }
 unsafe extern "C" fn window_copy_init_ctx_cb(_ctx: *mut screen_write_ctx, _ttyctx: *mut tty_ctx) {}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_vadd(
+
+/// Appends one line to a view-mode pane's backing screen and redraws what
+/// changed.
+///
+/// `parse` picks how the line is read: as terminal output, where escape
+/// sequences act, or as literal text written through the default cell. Either
+/// way the whole line is assembled first and ends at its first NUL, which is
+/// where both C paths stopped as well.
+///
+/// # Safety
+/// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
+/// requirements the caller has to meet.
+pub(crate) unsafe fn window_copy_add(
     mut wp: *mut window_pane,
     mut parse: ::core::ffi::c_int,
-    mut fmt: *const ::core::ffi::c_char,
-    mut ap: ::core::ffi::VaList,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
@@ -1637,7 +938,6 @@ pub unsafe extern "C" fn window_copy_vadd(
     };
     let mut old_hsize: u_int = 0;
     let mut old_cy: u_int = 0;
-    let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     old_hsize = (*(*(*data).backing).grid).hsize;
     screen_write_start(&raw mut backing_ctx, backing);
     if (*data).backing_written != 0 {
@@ -1647,8 +947,15 @@ pub unsafe extern "C" fn window_copy_vadd(
         (*data).backing_written = 1 as ::core::ffi::c_int;
     }
     old_cy = (*backing).cy;
+
+    // Both branches below read the line as the C string `xvasprintf` produced,
+    // so it is assembled once and cut once. C's parse branch used plain
+    // `vasprintf`, which left its buffer indeterminate when the allocation was
+    // refused; a refused line now ends the process the way the literal branch
+    // already did.
+    let message = try_build_bytes(build).unwrap_or_else(|_| fatal(c"xvasprintf".as_ptr()));
+    let message = c_string_bytes(&message);
     if parse != 0 {
-        vasprintf(&raw mut text, fmt, ap.clone());
         input_parse_screen(
             (*data).ictx,
             backing,
@@ -1657,23 +964,16 @@ pub unsafe extern "C" fn window_copy_vadd(
                     as unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> (),
             ),
             data as *mut ::core::ffi::c_void,
-            text as *const u_char,
-            strlen(text),
+            message.as_ptr(),
+            message.len(),
         );
-        free(text as *mut ::core::ffi::c_void);
     } else {
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
             ::core::mem::size_of::<grid_cell>(),
         );
-        screen_write_vnputs(
-            &raw mut backing_ctx,
-            0 as ssize_t,
-            &raw mut gc,
-            fmt,
-            ap.clone(),
-        );
+        screen_write_nputs_bytes(&raw mut backing_ctx, 0 as ssize_t, &raw mut gc, message);
     }
     screen_write_stop(&raw mut backing_ctx);
     (*data).oy = (*data)
@@ -2395,6 +1695,9 @@ unsafe extern "C" fn window_copy_expand_search_string(
     }
     if args_has((*cs).args, 'F' as u_char) != 0 {
         expanded = format_single(
+            (*(*wme).wp)
+                .model
+                .expect("copy mode pane has no core owner"),
             ::core::ptr::null_mut::<cmdq_item>(),
             ss,
             ::core::ptr::null_mut::<client>(),
@@ -2517,16 +1820,40 @@ unsafe extern "C" fn window_copy_do_copy_end_of_line(
         (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
     if pipe != 0 {
         if count == 2 as u_int {
-            prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg1, c, s, wl, wp);
+            prefix = format_single(
+                (*wp).model.expect("copy mode pane has no core owner"),
+                ::core::ptr::null_mut::<cmdq_item>(),
+                arg1,
+                c,
+                s,
+                wl,
+                wp,
+            );
         }
         if !s.is_null()
             && count > 0 as u_int
             && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
         {
-            command = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+            command = format_single(
+                (*wp).model.expect("copy mode pane has no core owner"),
+                ::core::ptr::null_mut::<cmdq_item>(),
+                arg0,
+                c,
+                s,
+                wl,
+                wp,
+            );
         }
     } else if count == 1 as u_int {
-        prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+        prefix = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg0,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     ocx = (*data).cx;
     ocy = (*data).cy;
@@ -2603,16 +1930,40 @@ unsafe extern "C" fn window_copy_do_copy_line(
         (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
     if pipe != 0 {
         if count == 2 as u_int {
-            prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg1, c, s, wl, wp);
+            prefix = format_single(
+                (*wp).model.expect("copy mode pane has no core owner"),
+                ::core::ptr::null_mut::<cmdq_item>(),
+                arg1,
+                c,
+                s,
+                wl,
+                wp,
+            );
         }
         if !s.is_null()
             && count > 0 as u_int
             && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
         {
-            command = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+            command = format_single(
+                (*wp).model.expect("copy mode pane has no core owner"),
+                ::core::ptr::null_mut::<cmdq_item>(),
+                arg0,
+                c,
+                s,
+                wl,
+                wp,
+            );
         }
     } else if count == 1 as u_int {
-        prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+        prefix = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg0,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     ocx = (*data).cx;
     ocy = (*data).cy;
@@ -2680,7 +2031,15 @@ unsafe extern "C" fn window_copy_cmd_copy_selection_no_clear(
     let mut set_clip: ::core::ffi::c_int =
         (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
     if !arg0.is_null() {
-        prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+        prefix = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg0,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     if !s.is_null() {
         window_copy_copy_selection(wme, prefix, set_paste, set_clip);
@@ -3942,11 +3301,27 @@ unsafe extern "C" fn window_copy_cmd_copy_pipe_no_clear(
     let mut set_clip: ::core::ffi::c_int =
         (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
     if !arg1.is_null() {
-        prefix = format_single(::core::ptr::null_mut::<cmdq_item>(), arg1, c, s, wl, wp);
+        prefix = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg1,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     if !s.is_null() && !arg0.is_null() && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
-        command = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+        command = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg0,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     window_copy_copy_pipe(wme, s, prefix, command, set_paste, set_clip);
     free(command as *mut ::core::ffi::c_void);
@@ -3981,7 +3356,15 @@ unsafe extern "C" fn window_copy_cmd_pipe_no_clear(
     let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
     if !s.is_null() && !arg0.is_null() && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
     {
-        command = format_single(::core::ptr::null_mut::<cmdq_item>(), arg0, c, s, wl, wp);
+        command = format_single(
+            (*wp).model.expect("copy mode pane has no core owner"),
+            ::core::ptr::null_mut::<cmdq_item>(),
+            arg0,
+            c,
+            s,
+            wl,
+            wp,
+        );
     }
     window_copy_pipe(wme, s, command);
     free(command as *mut ::core::ffi::c_void);
@@ -4365,12 +3748,8 @@ unsafe extern "C" fn window_copy_do_refresh(
 }
 unsafe extern "C" fn window_copy_refresh_arm(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    let mut tv: timeval = timeval {
-        tv_sec: (WINDOW_COPY_REFRESH_INTERVAL / 1000000 as ::core::ffi::c_int) as __time_t,
-        tv_usec: (WINDOW_COPY_REFRESH_INTERVAL % 1000000 as ::core::ffi::c_int) as __suseconds_t,
-    };
     if (*data).refresh_active != 0 {
-        event_add(&raw mut (*data).refresh_timer, &raw mut tv);
+        window_copy_arm_deadline(wme, DeadlineKind::CopyRefresh);
     }
 }
 unsafe extern "C" fn window_copy_refresh_allowed(
@@ -4382,12 +3761,7 @@ unsafe extern "C" fn window_copy_refresh_allowed(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_copy_refresh_timer(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut wme: *mut window_mode_entry = arg as *mut window_mode_entry;
+unsafe fn window_copy_handle_refresh_deadline(mut wme: *mut window_mode_entry) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut follow: ::core::ffi::c_int = 0;
@@ -4408,6 +3782,17 @@ unsafe extern "C" fn window_copy_refresh_timer(
     }
     window_copy_refresh_arm(wme);
 }
+pub(crate) unsafe fn window_copy_handle_deadline(wme: *mut window_mode_entry, due: DueDeadline) {
+    let (_, owner) = window_copy_deadline_owner(wme);
+    if due.owner != owner {
+        return;
+    }
+    match due.kind {
+        DeadlineKind::CopyDrag => window_copy_handle_drag_deadline(wme),
+        DeadlineKind::CopyRefresh => window_copy_handle_refresh_deadline(wme),
+        _ => {}
+    }
+}
 unsafe extern "C" fn window_copy_refresh_start(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     if window_copy_refresh_allowed(wme) == 0 || (*data).refresh_active != 0 {
@@ -4419,7 +3804,8 @@ unsafe extern "C" fn window_copy_refresh_start(mut wme: *mut window_mode_entry) 
 unsafe extern "C" fn window_copy_refresh_stop(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     (*data).refresh_active = 0 as ::core::ffi::c_int;
-    event_del(&raw mut (*data).refresh_timer);
+    let (core, owner) = window_copy_deadline_owner(wme);
+    core.disarm(owner, DeadlineKind::CopyRefresh);
 }
 unsafe extern "C" fn window_copy_cmd_refresh_now(
     mut cs: *mut window_copy_cmd_state,
@@ -6290,7 +5676,7 @@ unsafe extern "C" fn window_copy_command(
                     1 as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
-                    b"client is read-only\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"client is read-only"),
                 );
                 return;
             }
@@ -7421,7 +6807,7 @@ unsafe extern "C" fn window_copy_search(
         .hsize
         .wrapping_sub((*data).oy)
         .wrapping_add((*data).cy);
-    ssx = screen_write_strlen(b"%s\0".as_ptr() as *const ::core::ffi::c_char, str) as u_int;
+    ssx = screen_write_strlen(|out| out.c_str(str)) as u_int;
     if ssx == 0 as u_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -7431,8 +6817,7 @@ unsafe extern "C" fn window_copy_search(
         &raw mut ctx,
         -1 as ssize_t,
         &raw const grid_default_cell,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        str,
+        |out| out.c_str(str),
     );
     screen_write_stop(&raw mut ctx);
     wrapflag = options_get_number(
@@ -7734,18 +7119,14 @@ unsafe extern "C" fn window_copy_search_marks(
     let mut tstart: uint64_t = 0;
     let mut t: uint64_t = 0;
     if ssp.is_null() {
-        width = screen_write_strlen(
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).searchstr,
-        ) as u_int;
+        width = screen_write_strlen(|out| out.c_str((*data).searchstr)) as u_int;
         screen_init(&raw mut ss, width, 1 as u_int, 0 as u_int);
         screen_write_start(&raw mut ctx, &raw mut ss);
         screen_write_nputs(
             &raw mut ctx,
             -1 as ssize_t,
             &raw const grid_default_cell,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).searchstr,
+            |out| out.c_str((*data).searchstr),
         );
         screen_write_stop(&raw mut ctx);
         ssp = &raw mut ss;
@@ -8522,6 +7903,7 @@ unsafe extern "C" fn window_copy_write_line(
         0 as ::core::ffi::c_int,
     );
     ft = format_create_defaults(
+        (*wp).model.expect("copy mode pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<session>(),
@@ -8620,9 +8002,9 @@ unsafe extern "C" fn window_copy_write_line(
             } else {
                 &raw mut ln_gc
             },
-            b"%*u \0".as_ptr() as *const ::core::ffi::c_char,
-            width as ::core::ffi::c_int - 1 as ::core::ffi::c_int,
-            line_number,
+            // The number is right-aligned in every column but the separating
+            // space; `window_copy_line_number_width` never reports less than 4.
+            |out| write!(out, "{line_number:>digits$} ", digits = width as usize - 1),
         );
     }
     window_copy_write_one(
@@ -9170,6 +8552,7 @@ unsafe extern "C" fn window_copy_set_selection(
         return 0 as ::core::ffi::c_int;
     }
     ft = format_create_defaults(
+        (*wp).model.expect("copy mode pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<session>(),
@@ -10840,10 +10223,6 @@ unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut mou
     let mut y: u_int = 0;
     let mut old_cx: u_int = 0;
     let mut old_cy: u_int = 0;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: WINDOW_COPY_DRAG_REPEAT_TIME as __suseconds_t,
-    };
     if c.is_null() {
         return;
     }
@@ -10865,7 +10244,8 @@ unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut mou
         return;
     }
     data = (*wme).data as *mut window_copy_mode_data;
-    event_del(&raw mut (*data).dragtimer);
+    let (core, owner) = window_copy_deadline_owner(wme);
+    core.disarm(owner, DeadlineKind::CopyDrag);
     if cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
         != 0 as ::core::ffi::c_int
     {
@@ -10880,10 +10260,10 @@ unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut mou
     }
     if old_cy != (*data).cy || old_cx == (*data).cx {
         if y == 0 as u_int {
-            event_add(&raw mut (*data).dragtimer, &raw mut tv);
+            window_copy_arm_deadline(wme, DeadlineKind::CopyDrag);
             window_copy_cursor_up(wme, 1 as ::core::ffi::c_int);
         } else if y == (*(*data).screen.grid).sy.wrapping_sub(1 as u_int) {
-            event_add(&raw mut (*data).dragtimer, &raw mut tv);
+            window_copy_arm_deadline(wme, DeadlineKind::CopyDrag);
             window_copy_cursor_down(wme, 1 as ::core::ffi::c_int);
         }
     }
@@ -10917,7 +10297,8 @@ unsafe extern "C" fn window_copy_drag_release(mut c: *mut client, mut m: *mut mo
         window_copy_drag_update(c, m);
     }
     (*data).cursordrag = C2Rust_Unnamed_45::CURSORDRAG_NONE;
-    event_del(&raw mut (*data).dragtimer);
+    let (core, owner) = window_copy_deadline_owner(wme);
+    core.disarm(owner, DeadlineKind::CopyDrag);
 }
 unsafe extern "C" fn window_copy_jump_to_mark(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;

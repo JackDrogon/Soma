@@ -524,29 +524,6 @@ impl Backend {
         drop(removed);
     }
 
-    #[cfg(soma_internal_resource_probe)]
-    fn resource_snapshot(&self) -> crate::runtime::probe::ResourceSnapshot {
-        let objects = self.objects.borrow();
-        let mut snapshot = crate::runtime::probe::ResourceSnapshot {
-            backend: "tokio",
-            tokio_objects: objects.len(),
-            ..crate::runtime::probe::ResourceSnapshot::default()
-        };
-        for object in objects.values() {
-            match object {
-                Object::Reserved => snapshot.tokio_reserved += 1,
-                Object::Buffer(_) => snapshot.tokio_buffers += 1,
-                Object::BufferedIo(_) => snapshot.tokio_buffered_ios += 1,
-            }
-        }
-        drop(objects);
-        let (events, registrations, ready) = self.host.live_counts();
-        snapshot.host_events = events;
-        snapshot.host_registrations = registrations;
-        snapshot.host_ready = ready;
-        snapshot
-    }
-
     #[cfg(not(test))]
     fn check_allocation(&self, _stage: AllocationStage) -> io::Result<()> {
         Ok(())
@@ -1300,27 +1277,12 @@ pub(crate) fn shutdown() {
     let Some(backend) = backend else {
         return;
     };
-    #[cfg(soma_internal_resource_probe)]
-    let before = backend.resource_snapshot();
     backend.host.shutdown();
     loop {
         let object = backend.objects.borrow_mut().take_next();
         let Some(object) = object else { break };
         drop(object);
     }
-    #[cfg(soma_internal_resource_probe)]
-    crate::runtime::probe::record_shutdown(before, backend.resource_snapshot());
-}
-
-#[cfg(soma_internal_resource_probe)]
-pub(crate) fn resource_snapshot() -> crate::runtime::probe::ResourceSnapshot {
-    active().map_or_else(
-        || crate::runtime::probe::ResourceSnapshot {
-            backend: "tokio-inactive",
-            ..crate::runtime::probe::ResourceSnapshot::default()
-        },
-        |backend| backend.resource_snapshot(),
-    )
 }
 
 #[unsafe(no_mangle)]

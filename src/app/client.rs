@@ -1,20 +1,18 @@
 use crate::app::driver::{RoleDriver, run_role};
-pub use crate::app::file::{client_file, client_files};
 use crate::app::file::{
     file_dispatch, file_read_cancel, file_read_open, file_write_close, file_write_data,
     file_write_left, file_write_open,
 };
-pub use crate::app::server_client::{client, mouse_event};
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::app::server_client::{client, msg_command};
+use crate::command::arguments::{args_free_values, args_from_vector, args_value};
+use crate::command::cmd::{cmd_list_any_have, cmd_list_free};
+use crate::command::cmd_parse::{
+    cmd_parse_from_arguments, cmd_parse_input, cmd_parse_result, cmd_parse_status,
+};
 pub use crate::config::options::options;
 use crate::environment::{environ, environ_free};
-pub use crate::format::format_tree;
 pub use crate::ipc::imsg::imsg;
-pub use crate::mux::session::session;
-pub use crate::mux::window::{window_pane, winlink};
+use crate::mux::model::FileScope;
 use crate::platform::libc_bindings::{
     __errno_location, cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, close,
     closefrom, connect, dup, environ, execl, fflush, flock, fprintf, free, getenv, getpid, getppid,
@@ -27,7 +25,6 @@ use crate::process::proc::{
     proc_add_peer, proc_clear_signals, proc_exit, proc_flush_peer, proc_loop, proc_prepare_signals,
     proc_restore_signal_mask, proc_send, proc_set_original_signal_mask, proc_shutdown, proc_start,
 };
-pub use crate::terminal::screen::screen;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -66,24 +63,12 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
     unsafe fn tty_term_free_list(_: *mut *mut ::core::ffi::c_char, _: u_int);
-    unsafe fn args_from_vector(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut args_value;
-    unsafe fn args_free_values(_: *mut args_value, _: u_int);
     unsafe fn cmd_pack_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
         _: *mut ::core::ffi::c_char,
         _: size_t,
     ) -> ::core::ffi::c_int;
-    unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_list_any_have(_: *mut cmd_list, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn cmd_parse_from_arguments(
-        _: *mut args_value,
-        _: u_int,
-        _: *mut cmd_parse_input,
-    ) -> *mut cmd_parse_result;
     unsafe fn server_start(
         _: *mut tmuxproc,
         _: uint64_t,
@@ -99,208 +84,8 @@ pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, pid_t, sa_family_t,
     sigaction, sigaction_handler as C2Rust_Unnamed_10, size_t, sockaddr, sockaddr_un, socklen_t,
     ssize_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_12,
-    termios_output_speed as C2Rust_Unnamed_11, timeval, u_int, uint32_t, uint64_t,
+    termios_output_speed as C2Rust_Unnamed_11, u_int, uint32_t, uint64_t,
 };
-pub use crate::runtime::evbuffer;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ibuf {
-    pub entry: C2Rust_Unnamed_22,
-    pub buf: *mut ::core::ffi::c_uchar,
-    pub size: size_t,
-    pub max: size_t,
-    pub wpos: size_t,
-    pub rpos: size_t,
-    pub fd: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut ibuf,
-    pub tqe_prev: *mut *mut ibuf,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct imsg_hdr {
-    pub r#type: uint32_t,
-    pub len: uint32_t,
-    pub peerid: uint32_t,
-    pub pid: uint32_t,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct msg_command {
-    pub argc: ::core::ffi::c_int,
-}
-pub type key_code = ::core::ffi::c_ulonglong;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_40 {
-    pub tqh_first: *mut window_mode_entry,
-    pub tqh_last: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_41,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_41 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_44,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_44 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_45,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_45 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_type(pub ::core::ffi::c_uint);
-impl args_type {
-    pub const ARGS_NONE: Self = Self(0);
-    pub const ARGS_STRING: Self = Self(1);
-    pub const ARGS_COMMANDS: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_value {
-    pub r#type: args_type,
-    pub c2rust_unnamed: C2Rust_Unnamed_49,
-    pub cached: *mut ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_48,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_48 {
-    pub tqe_next: *mut args_value,
-    pub tqe_prev: *mut *mut args_value,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_49 {
-    pub string: *mut ::core::ffi::c_char,
-    pub cmdlist: *mut cmd_list,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct cmd_parse_status(pub ::core::ffi::c_uint);
-impl cmd_parse_status {
-    pub const CMD_PARSE_ERROR: Self = Self(0);
-    pub const CMD_PARSE_SUCCESS: Self = Self(1);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_parse_result {
-    pub status: cmd_parse_status,
-    pub cmdlist: *mut cmd_list,
-    pub error: *mut ::core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_parse_input {
-    pub flags: ::core::ffi::c_int,
-    pub file: *const ::core::ffi::c_char,
-    pub line: u_int,
-    pub item: *mut cmdq_item,
-    pub c: *mut client,
-    pub fs: cmd_find_state,
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct C2Rust_Unnamed_50(pub ::core::ffi::c_uint);
@@ -315,6 +100,7 @@ impl C2Rust_Unnamed_50 {
     pub const CLIENT_EXIT_SERVER_EXITED: Self = Self(7);
     pub const CLIENT_EXIT_MESSAGE_PROVIDED: Self = Self(8);
 }
+pub use crate::ipc::imsg::{IMSG_HEADER_SIZE, MAX_IMSGSIZE};
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{
     AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, EINVAL, ENAMETOOLONG, ENOENT, HUPCL,
@@ -322,8 +108,6 @@ pub use crate::platform::libc_bindings::{
     SIGCONT, SIGHUP, SIGTERM, SIGTSTP, SIGWINCH, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO,
     TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY, WNOHANG,
 };
-pub const IMSG_HEADER_SIZE: usize = ::core::mem::size_of::<imsg_hdr>();
-pub const MAX_IMSGSIZE: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CLIENT_LOGIN: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -350,10 +134,6 @@ static mut client_execshell: *const ::core::ffi::c_char =
     ::core::ptr::null::<::core::ffi::c_char>();
 static mut client_execcmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
 static mut client_attached: ::core::ffi::c_int = 0;
-static mut client_files: client_files = client_files {
-    rbh_root: ::core::ptr::null_mut::<client_file>(),
-};
-
 enum ClientRoleExit {
     Finished(::core::ffi::c_int),
     Exec(termios),
@@ -552,8 +332,8 @@ unsafe extern "C" fn client_exit_message() -> *const ::core::ffi::c_char {
     }
     return b"unknown reason\0".as_ptr() as *const ::core::ffi::c_char;
 }
-unsafe extern "C" fn client_exit() {
-    if file_write_left(&raw mut client_files) == 0 {
+unsafe fn client_exit(core: crate::app::core::CoreHandle) {
+    if file_write_left(core, FileScope::Role) == 0 {
         proc_exit(client_proc);
     }
 }
@@ -893,7 +673,8 @@ async unsafe fn client_role_main(
         }
 
         if let Err(error) = proc_loop(client_proc, &mut driver, |driver| {
-            file_dispatch(driver);
+            let mut file_remaining = driver.file_done_turn_cutoff();
+            file_dispatch(driver, &mut file_remaining);
             0
         })
         .await
@@ -904,6 +685,10 @@ async unsafe fn client_role_main(
         Ok(saved_tio)
     }
     .await;
+    if let Err(error) = driver.close_pending_owners().await {
+        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        fatal(b"closing client file owners failed\0".as_ptr().cast());
+    }
     let shutdown_result = proc_shutdown(client_proc, &mut driver).await;
     if let Err(error) = driver.shutdown().await {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
@@ -920,6 +705,7 @@ async unsafe fn client_role_main(
         Err(exitval) => {
             crate::process::proc::proc_free(client_proc);
             client_proc = core::ptr::null_mut();
+            crate::app::driver::record_shutdown_completed();
             crate::runtime::backend::shutdown();
             Err(exitval)
         }
@@ -930,6 +716,7 @@ async unsafe fn client_role_main(
             let exitval = client_finish(saved_tio);
             crate::process::proc::proc_free(client_proc);
             client_proc = core::ptr::null_mut();
+            crate::app::driver::record_shutdown_completed();
             crate::runtime::backend::shutdown();
             Ok(ClientRoleExit::Finished(exitval))
         }
@@ -1192,17 +979,19 @@ unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::drive
         }
     };
 }
-unsafe extern "C" fn client_file_check_cb(
+unsafe fn client_file_check_cb(
+    core: crate::app::core::CoreHandle,
     _c: *mut client,
     _path: *const ::core::ffi::c_char,
     _error: ::core::ffi::c_int,
     _closed: ::core::ffi::c_int,
-    _buffer: *mut evbuffer,
+    _buffer: &[u8],
     _data: *mut ::core::ffi::c_void,
-) {
+) -> usize {
     if client_exitflag != 0 {
-        client_exit();
+        client_exit(core);
     }
+    0
 }
 unsafe fn client_dispatch(
     mut imsg: *mut imsg,
@@ -1259,6 +1048,7 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut datalen: ssize_t = 0;
     static mut pledge_applied: ::core::ffi::c_int = 0;
+    let core = driver.io_context().core_handle();
     if pledge_applied == 0 {
         if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
             fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1271,7 +1061,7 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
         203 | 210 => {
             client_dispatch_exit_message(data, datalen as size_t);
             client_exitflag = 1 as ::core::ffi::c_int;
-            client_exit();
+            client_exit(core);
         }
         207 => {
             if datalen != 0 as ssize_t {
@@ -1337,56 +1127,36 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
         }
         300 => {
             file_read_open(
+                core,
                 &mut driver.io_context(),
-                &raw mut client_files,
                 client_peer,
                 imsg,
                 1 as ::core::ffi::c_int,
                 (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
-                Some(
-                    client_file_check_cb
-                        as unsafe extern "C" fn(
-                            *mut client,
-                            *const ::core::ffi::c_char,
-                            ::core::ffi::c_int,
-                            ::core::ffi::c_int,
-                            *mut evbuffer,
-                            *mut ::core::ffi::c_void,
-                        ) -> (),
-                ),
+                Some(client_file_check_cb),
                 NULL,
             );
         }
         307 => {
-            file_read_cancel(&mut driver.io_context(), &raw mut client_files, imsg);
+            file_read_cancel(core, &mut driver.io_context(), imsg);
         }
         303 => {
             file_write_open(
+                core,
                 &mut driver.io_context(),
-                &raw mut client_files,
                 client_peer,
                 imsg,
                 1 as ::core::ffi::c_int,
                 (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
-                Some(
-                    client_file_check_cb
-                        as unsafe extern "C" fn(
-                            *mut client,
-                            *const ::core::ffi::c_char,
-                            ::core::ffi::c_int,
-                            ::core::ffi::c_int,
-                            *mut evbuffer,
-                            *mut ::core::ffi::c_void,
-                        ) -> (),
-                ),
+                Some(client_file_check_cb),
                 NULL,
             );
         }
         304 => {
-            file_write_data(&mut driver.io_context(), &raw mut client_files, imsg);
+            file_write_data(core, &mut driver.io_context(), imsg);
         }
         306 => {
-            file_write_close(&mut driver.io_context(), &raw mut client_files, imsg);
+            file_write_close(core, &mut driver.io_context(), imsg);
         }
         211 | 212 | 213 => {
             fprintf(

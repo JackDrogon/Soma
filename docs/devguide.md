@@ -38,7 +38,7 @@
   `nix::libc::execve` 调用属于该 OS 边界，不允许据此增加其他 direct libc 引用或手写声明。
 - 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
   `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
-  后端选择开关或运行时 fallback；`tests/tokio_event_facade_source.rs` 会固定这一点。 使用原版
+  后端选择开关或运行时 fallback。使用原版
   Tokio，不维护 Tokio/mio fork；旧的 libevent 声明聚合方案不再推进。
 - 仓库中保留的 libevent 只出现在 `tests/runtime/check-libevent-contracts.sh` 这类固定 C 参考
   对照工具中，它们是采集 native 行为的依据，不是 Soma 的构建或运行依赖，也不构成对 Rust 实现的验收。

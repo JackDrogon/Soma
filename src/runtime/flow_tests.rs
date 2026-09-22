@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::runtime::witness::{LiveCounts, live_counts};
 
 #[test]
 fn tty_transport_progress_accounts_partial_write_and_repeated_discard_once() {
@@ -583,6 +584,69 @@ fn in_flight_state_bound_returns_the_unadmitted_owned_state() {
         _ => panic!("in-flight state bound was not enforced"),
     };
     assert_eq!(returned.source, source(2, 1));
+}
+
+/// A buffer with a capacity the test knows exactly, so the storage side of the
+/// census can be compared against a real `Vec` rather than against itself.
+fn sized_chunk(length: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(length);
+    bytes.resize(length, b'w');
+    assert_eq!(bytes.capacity(), length);
+    bytes
+}
+
+/// What the witnesses on this thread hold beyond `baseline`.
+fn payload_delta(baseline: LiveCounts) -> (usize, usize) {
+    let now = live_counts();
+    (
+        now.payload_bytes - baseline.payload_bytes,
+        now.payload_storage - baseline.payload_storage,
+    )
+}
+
+#[test]
+fn a_partial_write_shortens_the_pending_payload_without_returning_its_storage() {
+    let baseline = live_counts();
+    let mut pending = PendingWrite::hold(sized_chunk(64));
+    assert_eq!(payload_delta(baseline), (64, 64));
+
+    pending.advance(24);
+    assert_eq!(pending.remaining().len(), 40);
+    assert_eq!(
+        payload_delta(baseline),
+        (40, 64),
+        "a partial write must move the cursor, not the allocation"
+    );
+
+    pending.advance(40);
+    assert!(pending.is_drained());
+    assert_eq!(payload_delta(baseline), (0, 64));
+
+    drop(pending);
+    assert_eq!(payload_delta(baseline), (0, 0));
+    assert_eq!(live_counts().imbalances, baseline.imbalances);
+}
+
+/// Coalescing drops the prefix the descriptor already took, so the count has to
+/// follow the buffer that is really left rather than the one it started with.
+#[test]
+fn coalescing_a_queued_chunk_recounts_the_buffer_it_leaves_behind() {
+    let baseline = live_counts();
+    let mut pending = PendingWrite::hold(sized_chunk(16));
+    pending.advance(10);
+    assert_eq!(payload_delta(baseline), (6, 16));
+
+    let mut queued = sized_chunk(4);
+    pending.absorb(&mut queued);
+    assert_eq!(pending.parts().0.len(), 10);
+    assert_eq!(pending.parts().1, 0);
+
+    // Draining the written prefix and appending four bytes into the room it
+    // freed reuses the original allocation, so only the payload moved.
+    assert_eq!(payload_delta(baseline), (10, 16));
+
+    drop(pending);
+    assert_eq!(payload_delta(baseline), (0, 0));
 }
 
 #[test]

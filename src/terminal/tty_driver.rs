@@ -12,7 +12,7 @@
  * WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER IN
  * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- ************************************************************************* */
+ *************************************************************** */
 
 use std::ffi::CStr;
 use std::io;
@@ -29,11 +29,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, sleep};
 
 use crate::platform::libc_bindings::TIOCGWINSZ;
+use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
+    IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause, TransitBytes,
     TransportProgress, TtyChunkSequence,
 };
 use crate::runtime::io::{PollableTaskResource, TtyRestoreResource};
+use crate::runtime::witness::Payload;
 use crate::terminal::terminfo::tparm::{Param, expand};
 
 const TTY_EVENT_CAPACITY: usize = 64;
@@ -54,7 +56,9 @@ pub(crate) enum TtyTerminalCause {
 pub(crate) enum TtyDriverEvent {
     Input {
         source: ResourceEpoch,
-        bytes: Vec<u8>,
+        /// Owned by the event until the client feeds it into its own key
+        /// buffer, which then reports the same bytes from there.
+        bytes: TransitBytes,
     },
     Ack {
         source: ResourceEpoch,
@@ -66,11 +70,19 @@ pub(crate) enum TtyDriverEvent {
     },
 }
 
-pub(crate) type TtyEventSender = mpsc::Sender<TtyDriverEvent>;
-pub(crate) type TtyEventReceiver = mpsc::Receiver<TtyDriverEvent>;
+/// A TTY event's bytes are already witnessed by the transit buffer inside it,
+/// so the channel adds nothing of its own.
+impl Queued for TtyDriverEvent {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+pub(crate) type TtyEventSender = channel::Sender<TtyDriverEvent>;
+pub(crate) type TtyEventReceiver = channel::Receiver<TtyDriverEvent>;
 
 pub(crate) fn tty_event_channel() -> (TtyEventSender, TtyEventReceiver) {
-    mpsc::channel(TTY_EVENT_CAPACITY)
+    channel::bounded(TTY_EVENT_CAPACITY)
 }
 
 pub(crate) struct TtyOutputChunk {
@@ -78,11 +90,42 @@ pub(crate) struct TtyOutputChunk {
     pub(crate) bytes: Vec<u8>,
 }
 
-pub(crate) type TtyOutputSender = mpsc::Sender<TtyOutputChunk>;
-pub(crate) type TtyOutputReceiver = mpsc::Receiver<TtyOutputChunk>;
+/// The chunk the TTY task is writing out.
+///
+/// How much of it is still unwritten is not the task's to say: the owner shares
+/// the authoritative [`TransportProgress`] and already reports every submitted
+/// byte that has not reached the descriptor. What no owner can see is the
+/// buffer those bytes sit in, so that is all this adds.
+struct CurrentWrite {
+    chunk: TtyOutputChunk,
+    #[expect(dead_code, reason = "the witness is the point; it is never read")]
+    witness: Payload,
+}
+
+impl CurrentWrite {
+    fn hold(chunk: TtyOutputChunk) -> Self {
+        Self {
+            witness: Payload::hold_storage(chunk.bytes.capacity()),
+            chunk,
+        }
+    }
+}
+
+/// A queued chunk's bytes are already counted by the owner: submitting it
+/// registered them with the shared [`TransportProgress`], which keeps reporting
+/// them until the descriptor really takes them. What no owner can see is the
+/// buffer they are sitting in, so that is all the channel adds.
+impl Queued for TtyOutputChunk {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, self.bytes.capacity())
+    }
+}
+
+pub(crate) type TtyOutputSender = channel::Sender<TtyOutputChunk>;
+pub(crate) type TtyOutputReceiver = channel::Receiver<TtyOutputChunk>;
 
 pub(crate) fn tty_output_channel() -> (TtyOutputSender, TtyOutputReceiver) {
-    mpsc::channel(TTY_OUTPUT_CAPACITY)
+    channel::bounded(TTY_OUTPUT_CAPACITY)
 }
 
 pub(crate) struct TtyTransport {
@@ -93,13 +136,32 @@ pub(crate) struct TtyTransport {
     cancel: watch::Receiver<bool>,
     progress: Rc<TransportProgress>,
     producer: ResourceFlowProducer,
-    current_write: Option<TtyOutputChunk>,
-    pending_input: Option<Vec<u8>>,
+    current_write: Option<CurrentWrite>,
+    /// Input the event channel could not take yet. It keeps its transit
+    /// witness while it is parked, so a task cancelled here does not drop the
+    /// bytes out of the census.
+    pending_input: Option<TransitBytes>,
+}
+
+/// A transport that ends still holding output owns bytes nobody else can
+/// reach: the owner handed them over and from then on only the shared
+/// [`TransportProgress`] reports them. Returning, being aborted and being
+/// dropped before the first poll all arrive here, so this is the one place
+/// where the unwritten tail of everything the task holds can be given up.
+impl Drop for TtyTransport {
+    fn drop(&mut self) {
+        if let Some(current) = self.current_write.take() {
+            self.progress.retire(current.chunk.sequence);
+        }
+        while let Ok(chunk) = self.output.try_recv() {
+            self.progress.retire(chunk.sequence);
+        }
+    }
 }
 
 enum TtyWake {
     Cancelled,
-    InputPermit(Result<mpsc::OwnedPermit<TtyDriverEvent>, mpsc::error::SendError<()>>),
+    InputPermit(Result<channel::OwnedPermit<TtyDriverEvent>, mpsc::error::SendError<()>>),
     Output(Option<TtyOutputChunk>),
     Read(io::Result<tokio::io::Ready>),
     Write(io::Result<tokio::io::Ready>),
@@ -133,10 +195,10 @@ impl TtyTransport {
             if *self.cancel.borrow() {
                 break TtyTerminalCause::Cancelled;
             }
-            if self.current_write.as_ref().is_some_and(|chunk| {
+            if self.current_write.as_ref().is_some_and(|current| {
                 self.progress
-                    .write_cursor(chunk.sequence)
-                    .is_none_or(|cursor| cursor == chunk.bytes.len())
+                    .write_cursor(current.chunk.sequence)
+                    .is_none_or(|cursor| cursor == current.chunk.bytes.len())
             }) {
                 self.current_write = None;
             }
@@ -179,13 +241,17 @@ impl TtyTransport {
                 TtyWake::InputPermit(Err(_)) => {
                     break TtyTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
                 }
-                TtyWake::Output(Some(chunk)) => self.current_write = Some(chunk),
+                TtyWake::Output(Some(chunk)) => {
+                    self.current_write = Some(CurrentWrite::hold(chunk));
+                }
                 TtyWake::Output(None) => break TtyTerminalCause::Cancelled,
                 TtyWake::Read(ready) => match ready.and_then(|_| self.read_once()) {
                     Ok(Some(bytes)) => {
+                        // The bytes stay counted whether they reach the event
+                        // channel or stay parked in `pending_input`.
                         match self.events.try_send(TtyDriverEvent::Input {
                             source: self.source,
-                            bytes,
+                            bytes: TransitBytes::hold(bytes),
                         }) {
                             Ok(()) => {}
                             Err(mpsc::error::TrySendError::Full(event)) => {
@@ -273,10 +339,11 @@ impl TtyTransport {
     }
 
     fn write_once(&mut self) -> io::Result<usize> {
-        let chunk = self
+        let chunk = &self
             .current_write
             .as_ref()
-            .expect("TTY writable branch without output");
+            .expect("TTY writable branch without output")
+            .chunk;
         let Some(cursor) = self.progress.write_cursor(chunk.sequence) else {
             self.current_write = None;
             return Ok(0);
@@ -452,12 +519,17 @@ mod tests {
 
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use nix::pty::openpty;
-    use nix::sys::termios::tcgetattr;
+    use nix::sys::termios::{LocalFlags, tcgetattr};
     use nix::unistd::read;
 
+    use tokio::task::LocalSet;
+    use tokio::time::timeout;
+
     use super::*;
+    use crate::runtime::build_current_thread;
     use crate::runtime::flow::{ResourceFlowProducer, data_entry};
     use crate::runtime::io::{IoResources, ModelLink, QuiesceIntent, UnregisteredResource};
+    use crate::runtime::witness::live_counts;
 
     fn restore_fixture(fault: RestoreFault) -> (TtyRestore, OwnedFd) {
         let pty = openpty(None, None).expect("failed to open restore PTY");
@@ -467,7 +539,7 @@ mod tests {
 
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::Fd(pty.slave), ModelLink::Role)
+            .try_register(UnregisteredResource::fd(pty.slave), ModelLink::Role)
             .expect("failed to register restore PTY");
         let source = resources
             .source(resource)
@@ -511,6 +583,258 @@ mod tests {
             Err(Errno::EAGAIN),
             "early return wrote restore controls",
         );
+    }
+
+    /// A TTY read leaves the task the moment the event channel takes it, and
+    /// reaches a client only when the dispatcher feeds it into the key buffer.
+    /// In between it belongs to no table, so the carrier has to keep the count
+    /// with it across the channel and give it up only when the consumer is done.
+    #[test]
+    fn tty_input_stays_counted_from_the_reading_task_to_its_consumer() {
+        let runtime = build_current_thread().expect("failed to build the TTY test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let pty = openpty(None, None).expect("failed to open the TTY input PTY");
+            set_nonblocking(pty.master.as_fd(), true)
+                .expect("failed to make the PTY master nonblocking");
+            let slave = pty.slave;
+
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(pty.master), ModelLink::Role)
+                .expect("failed to register the PTY master");
+            let source = resources.source(resource).expect("PTY master has no epoch");
+            let lease = resources
+                .try_lease_pollable(resource)
+                .expect("failed to lease the PTY master");
+            let (events_sender, mut events) = tty_event_channel();
+            let (_output, output_receiver) = tty_output_channel();
+            let (cancel, cancel_receiver) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+
+            let baseline = live_counts();
+            let task = tokio::task::spawn_local(
+                TtyTransport::new(
+                    source,
+                    lease,
+                    output_receiver,
+                    events_sender,
+                    cancel_receiver,
+                    Rc::new(TransportProgress::default()),
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+
+            let typed = b"tty-input";
+            write(slave.as_fd(), typed).expect("failed to type into the PTY");
+            let event = timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("the TTY task published no input")
+                .expect("the TTY event route closed");
+            let TtyDriverEvent::Input { bytes, .. } = event else {
+                panic!("the TTY task published something other than input");
+            };
+            assert_eq!(&bytes[..], typed);
+            assert_eq!(
+                live_counts().payload_bytes - baseline.payload_bytes,
+                typed.len(),
+                "input that crossed the channel must still be counted"
+            );
+            assert_eq!(
+                live_counts().payload_storage - baseline.payload_storage,
+                TTY_READ_QUANTUM,
+                "a short read keeps the buffer it was read into"
+            );
+
+            drop(bytes);
+            assert_eq!(live_counts().payload_bytes, baseline.payload_bytes);
+            assert_eq!(live_counts().payload_storage, baseline.payload_storage);
+
+            cancel.send_replace(true);
+            timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the TTY task did not join")
+                .expect("the TTY task panicked");
+            assert_eq!(live_counts().imbalances, baseline.imbalances);
+        }));
+    }
+
+    /// Give the transport a chunk the way the owner does: register it with the
+    /// shared progress first, so the bytes are reported from the moment they
+    /// leave the owner's hands.
+    fn submit_chunk(output: &TtyOutputSender, progress: &TransportProgress, bytes: Vec<u8>) {
+        let sequence = progress
+            .submit(bytes.len())
+            .expect("the TTY progress refused a chunk");
+        output
+            .try_reserve()
+            .expect("the TTY output channel refused a chunk")
+            .send(TtyOutputChunk { sequence, bytes });
+    }
+
+    /// Open a PTY whose slave neither echoes nor buffers lines, so a large
+    /// write to the master fills the receive queue and can only go out in part.
+    fn stalled_output_pty() -> (OwnedFd, OwnedFd) {
+        let pty = openpty(None, None).expect("failed to open the TTY output PTY");
+        set_nonblocking(pty.master.as_fd(), true)
+            .expect("failed to make the PTY master nonblocking");
+        set_nonblocking(pty.slave.as_fd(), true).expect("failed to make the PTY slave nonblocking");
+        let mut termios = tcgetattr(pty.slave.as_fd()).expect("failed to read PTY termios");
+        termios
+            .local_flags
+            .remove(LocalFlags::ICANON | LocalFlags::ECHO);
+        tcsetattr(pty.slave.as_fd(), SetArg::TCSANOW, &termios)
+            .expect("failed to put the PTY slave in raw mode");
+        (pty.master, pty.slave)
+    }
+
+    /// Output the owner handed over stops being the owner's to see: the shared
+    /// progress is the only thing still reporting it. A task that ends holding
+    /// a half-written chunk with more queued behind it must therefore give up
+    /// what it never wrote, or those bytes stay outstanding for the life of the
+    /// resource and the owner keeps reporting payload nobody holds.
+    #[test]
+    fn a_cancelled_tty_task_retires_the_output_it_never_wrote() {
+        let runtime = build_current_thread().expect("failed to build the TTY test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (master, slave) = stalled_output_pty();
+
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(master), ModelLink::Role)
+                .expect("failed to register the PTY master");
+            let source = resources.source(resource).expect("PTY master has no epoch");
+            let lease = resources
+                .try_lease_pollable(resource)
+                .expect("failed to lease the PTY master");
+            let (events_sender, mut events) = tty_event_channel();
+            let (output, output_receiver) = tty_output_channel();
+            let (cancel, cancel_receiver) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+            let progress = Rc::new(TransportProgress::default());
+
+            let baseline = live_counts();
+            let task = tokio::task::spawn_local(
+                TtyTransport::new(
+                    source,
+                    lease,
+                    output_receiver,
+                    events_sender,
+                    cancel_receiver,
+                    Rc::clone(&progress),
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+
+            // Far more than the slave's receive queue can hold, so the task is
+            // guaranteed to still be part-way through this chunk.
+            submit_chunk(&output, &progress, vec![b'o'; 1 << 20]);
+            loop {
+                let event = timeout(Duration::from_secs(5), events.recv())
+                    .await
+                    .expect("the TTY task acknowledged no write")
+                    .expect("the TTY event route closed");
+                if let TtyDriverEvent::Ack { bytes, .. } = event {
+                    assert!(bytes > 0, "an ACK must cover real bytes");
+                    break;
+                }
+            }
+            submit_chunk(&output, &progress, vec![b'q'; 4096]);
+            submit_chunk(&output, &progress, vec![b'q'; 4096]);
+
+            cancel.send_replace(true);
+            drop(output);
+            timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the TTY task did not join")
+                .expect("the TTY task panicked");
+
+            let (submitted, physical, discarded) = progress.totals();
+            assert!(physical > 0, "the test never reached a partial write");
+            assert_eq!(
+                progress.outstanding(),
+                0,
+                "a cancelled TTY task left output outstanding with no buffer behind it"
+            );
+            assert_eq!(submitted, physical + discarded);
+            assert_eq!(
+                live_counts().payload_storage,
+                baseline.payload_storage,
+                "the retired chunks must release their buffers"
+            );
+            assert_eq!(live_counts().imbalances, baseline.imbalances);
+
+            // Everything the descriptor really took is still there, and still
+            // exactly the prefix that was written.
+            let mut drained = 0u64;
+            let mut buffer = vec![0; 4096];
+            while drained < physical {
+                match read(slave.as_fd(), &mut buffer) {
+                    Ok(0) | Err(Errno::EAGAIN) => break,
+                    Ok(taken) => {
+                        assert!(buffer[..taken].iter().all(|byte| *byte == b'o'));
+                        drained += taken as u64;
+                    }
+                    Err(error) => panic!("failed to drain the PTY slave: {error}"),
+                }
+            }
+            assert_eq!(drained, physical, "retiring must not drop written bytes");
+        }));
+    }
+
+    /// The same debt exists before the first poll: a task aborted or dropped on
+    /// the spawn path never sees its queued chunks, but the owner has already
+    /// handed them over and is already reporting them.
+    #[test]
+    fn a_tty_task_dropped_before_its_first_poll_retires_its_queued_output() {
+        let runtime = build_current_thread().expect("failed to build the TTY test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (master, _slave) = stalled_output_pty();
+
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(master), ModelLink::Role)
+                .expect("failed to register the PTY master");
+            let source = resources.source(resource).expect("PTY master has no epoch");
+            let lease = resources
+                .try_lease_pollable(resource)
+                .expect("failed to lease the PTY master");
+            let (events_sender, _events) = tty_event_channel();
+            let (output, output_receiver) = tty_output_channel();
+            let (_cancel, cancel_receiver) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+            let progress = Rc::new(TransportProgress::default());
+
+            let transport = TtyTransport::new(
+                source,
+                lease,
+                output_receiver,
+                events_sender,
+                cancel_receiver,
+                Rc::clone(&progress),
+                ResourceFlowProducer::new(source, data),
+            );
+            submit_chunk(&output, &progress, vec![b'q'; 4096]);
+            submit_chunk(&output, &progress, vec![b'q'; 2048]);
+            assert_eq!(progress.outstanding(), 4096 + 2048);
+
+            drop(transport);
+            assert_eq!(
+                progress.outstanding(),
+                0,
+                "a TTY task dropped before its first poll left its queued output outstanding"
+            );
+
+            // A resumed epoch shares this progress, so its own output must be
+            // unaffected by the retirement above.
+            let (resumed, _resumed_receiver) = tty_output_channel();
+            submit_chunk(&resumed, &progress, vec![b'r'; 512]);
+            assert_eq!(progress.outstanding(), 512);
+        }));
     }
 
     #[tokio::test(flavor = "current_thread")]

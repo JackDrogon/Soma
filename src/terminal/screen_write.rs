@@ -1,107 +1,56 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::app::server_client::client;
 pub use crate::config::options::options;
-pub use crate::format::format_tree;
+use crate::format::draw::format_draw;
+use crate::format::draw::style_ranges;
 pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
-pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
+use crate::mux::window::window_pane_clear_resizes;
+pub use crate::mux::window::{
+    visible_range, visible_ranges, window, window_pane, window_pane_resize, window_panes,
+};
+use crate::mux::window_visible::{window_position_is_visible, window_visible_ranges};
+use crate::platform::bytes::{
+    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
+};
+use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::grid::{
     grid, grid_cell, grid_cell_entry, grid_line, osc133_data, utf8_data,
 };
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::input::input_request;
 pub use crate::terminal::screen::screen;
+use crate::terminal::tty::C2Rust_Unnamed_35 as C2Rust_Unnamed_38;
 pub use crate::terminal::tty::tty;
-pub use crate::terminal::tty_term::tty_code;
+use crate::terminal::tty::tty_window_offset;
+use crate::terminal::tty::{
+    tty_cmd_alignmenttest, tty_cmd_cell, tty_cmd_cells, tty_cmd_clearcharacter,
+    tty_cmd_clearendofscreen, tty_cmd_clearscreen, tty_cmd_clearstartofscreen,
+    tty_cmd_deletecharacter, tty_cmd_deleteline, tty_cmd_insertcharacter, tty_cmd_insertline,
+    tty_cmd_rawstring, tty_cmd_redrawline, tty_cmd_reverseindex, tty_cmd_scrolldown,
+    tty_cmd_scrollup, tty_cmd_setselection, tty_cmd_syncstart, tty_write,
+};
+pub use crate::terminal::tty::{tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx};
+use crate::terminal::utf8::{utf8_append, utf8_open, utf8_state};
+use crate::terminal::utf8_combined::{hanguljamo_check_state, hanguljamo_state};
+use crate::ui::menu::box_lines;
+pub use crate::ui::menu::menu;
+use crate::ui::status::{status_at_line, status_line_size};
+use std::time::Duration;
+use tokio::time::Instant;
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_pending"]
-    unsafe fn event_pending(
-        ev: *const event,
-        events: ::core::ffi::c_short,
-        tv: *mut timeval,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_initialized"]
-    unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    unsafe fn format_draw(
-        _: *mut screen_write_ctx,
-        _: *const grid_cell,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-        _: *mut style_ranges,
-        _: ::core::ffi::c_int,
-    );
     unsafe fn options_get_number(
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn tty_window_offset(
-        _: *mut tty,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn tty_update_window_offset(_: *mut window);
-    unsafe fn tty_write(
-        _: Option<unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()>,
-        _: *mut tty_ctx,
-    );
-    unsafe fn tty_cmd_alignmenttest(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_cell(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_cells(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_redrawline(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_clearendofscreen(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_clearscreen(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_clearstartofscreen(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_deletecharacter(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_clearcharacter(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_deleteline(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_insertcharacter(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_insertline(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_scrollup(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_scrolldown(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_reverseindex(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_setselection(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_rawstring(_: *mut tty, _: *const tty_ctx);
-    unsafe fn tty_cmd_syncstart(_: *mut tty, _: *const tty_ctx);
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_acs_double_borders(_: ::core::ffi::c_int) -> *const utf8_data;
     unsafe fn tty_acs_heavy_borders(_: ::core::ffi::c_int) -> *const utf8_data;
     unsafe fn tty_acs_rounded_borders(_: ::core::ffi::c_int) -> *const utf8_data;
     unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn status_at_line(_: *mut client) -> ::core::ffi::c_int;
-    unsafe fn status_line_size(_: *mut client) -> u_int;
     static grid_default_cell: grid_cell;
     unsafe fn grid_cells_equal(_: *const grid_cell, _: *const grid_cell) -> ::core::ffi::c_int;
     unsafe fn grid_clear_history(_: *mut grid);
@@ -147,169 +96,27 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn screen_mode_to_string(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn window_pane_send_resize(_: *mut window_pane, _: u_int, _: u_int);
-    unsafe fn window_pane_clear_resizes(_: *mut window_pane, _: *mut window_pane_resize);
     unsafe fn window_pane_scrollbar_overlay_visible(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn window_pane_scrollbar_redraw(_: *mut window_pane);
     unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_position_is_visible(_: *mut visible_ranges, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn window_visible_ranges(
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: u_int,
-        _: *mut visible_ranges,
-    ) -> *mut visible_ranges;
     unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
     unsafe fn session_has(_: *mut session, _: *mut window) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
     unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
     unsafe fn utf8_has_zwj(_: *const utf8_data) -> ::core::ffi::c_int;
     unsafe fn utf8_is_zwj(_: *const utf8_data) -> ::core::ffi::c_int;
     unsafe fn utf8_is_vs(_: *const utf8_data) -> ::core::ffi::c_int;
     unsafe fn utf8_is_hangul_filler(_: *const utf8_data) -> ::core::ffi::c_int;
     unsafe fn utf8_should_combine(_: *const utf8_data, _: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn hanguljamo_check_state(_: *const utf8_data, _: *const utf8_data) -> hanguljamo_state;
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
 pub use crate::platform::libc_bindings::bitstr_t;
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t, ssize_t, timeval, u_char, u_int, u_short, uint64_t,
-};
-use crate::platform::libc_bindings::{calloc, free, memcpy, memset, strlen};
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
+use crate::platform::libc_bindings::{calloc, free, memcpy, memset};
+pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int, u_short, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen_write_cline {
@@ -348,377 +155,6 @@ impl C2Rust_Unnamed_14 {
     pub const CLEAR: Self = Self(1);
 }
 
-pub type utf8_char = u_int;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_15 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_16,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_16 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_25,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_25 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_33,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_33 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_34,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_36(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_36 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen_write_ctx {
@@ -735,116 +171,11 @@ pub type screen_write_init_ctx_cb =
     Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct tty_ctx {
-    pub s: *mut screen,
-    pub redraw_cb: tty_ctx_redraw_cb,
-    pub set_client_cb: tty_ctx_set_client_cb,
-    pub arg: *mut ::core::ffi::c_void,
-    pub cell: *const grid_cell,
-    pub flags: ::core::ffi::c_int,
-    pub c2rust_unnamed: C2Rust_Unnamed_38,
-    pub ocx: u_int,
-    pub ocy: u_int,
-    pub orupper: u_int,
-    pub orlower: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-    pub rxoff: ::core::ffi::c_int,
-    pub ryoff: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub bg: u_int,
-    pub defaults: grid_cell,
-    pub style_ctx: tty_style_ctx,
-    pub wox: u_int,
-    pub woy: u_int,
-    pub wsx: u_int,
-    pub wsy: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_style_ctx {
-    pub defaults: *const grid_cell,
-    pub palette: *mut colour_palette,
-    pub dim: u_int,
-    pub hyperlinks: *mut hyperlinks,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_38 {
-    pub n: u_int,
-    pub data: C2Rust_Unnamed_40,
-    pub sel: C2Rust_Unnamed_39,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_39 {
-    pub clip: *const ::core::ffi::c_char,
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_40 {
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-pub type tty_ctx_set_client_cb =
-    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
-pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct utf8_state(pub ::core::ffi::c_uint);
-impl utf8_state {
-    pub const UTF8_MORE: Self = Self(0);
-    pub const UTF8_DONE: Self = Self(1);
-    pub const UTF8_ERROR: Self = Self(2);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct hanguljamo_state(pub ::core::ffi::c_uint);
-impl hanguljamo_state {
-    pub const HANGULJAMO_STATE_NOT_HANGULJAMO: Self = Self(0);
-    pub const HANGULJAMO_STATE_CHOSEONG: Self = Self(1);
-    pub const HANGULJAMO_STATE_COMPOSABLE: Self = Self(2);
-    pub const HANGULJAMO_STATE_NOT_COMPOSABLE: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct box_lines(pub ::core::ffi::c_int);
-impl box_lines {
-    pub const BOX_LINES_DEFAULT: Self = Self(-1);
-    pub const BOX_LINES_SINGLE: Self = Self(0);
-    pub const BOX_LINES_DOUBLE: Self = Self(1);
-    pub const BOX_LINES_HEAVY: Self = Self(2);
-    pub const BOX_LINES_SIMPLE: Self = Self(3);
-    pub const BOX_LINES_ROUNDED: Self = Self(4);
-    pub const BOX_LINES_PADDED: Self = Self(5);
-    pub const BOX_LINES_NONE: Self = Self(6);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct menu_item {
-    pub name: *const ::core::ffi::c_char,
-    pub key: key_code,
-    pub command: *const ::core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct menu {
-    pub title: *const ::core::ffi::c_char,
-    pub items: *mut menu_item,
-    pub count: u_int,
-    pub width: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct C2Rust_Unnamed_41 {
     pub tqh_first: *mut screen_write_citem,
     pub tqh_last: *mut *mut screen_write_citem,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const MODE_WRAP: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
@@ -934,12 +265,13 @@ unsafe extern "C" fn screen_write_free_citem(mut ci: *mut screen_write_citem) {
     *screen_write_citem_freelist.tqh_last = ci;
     screen_write_citem_freelist.tqh_last = &raw mut (*ci).entry.tqe_next;
 }
-unsafe extern "C" fn screen_write_offset_timer(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut data: *mut ::core::ffi::c_void,
-) {
-    let mut w: *mut window = data as *mut window;
+pub(crate) unsafe fn screen_write_handle_offset_due(w: *mut window, due: DueDeadline) {
+    let Some(key) = (*w).key else {
+        return;
+    };
+    if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowOffset {
+        return;
+    }
     tty_update_window_offset(w);
 }
 unsafe extern "C" fn screen_write_set_cursor(
@@ -950,10 +282,6 @@ unsafe extern "C" fn screen_write_set_cursor(
     let mut wp: *mut window_pane = (*ctx).wp;
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut s: *mut screen = (*ctx).s;
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 10000 as __suseconds_t,
-    };
     if cx != -1 as ::core::ffi::c_int
         && cx as u_int == (*s).cx
         && cy != -1 as ::core::ffi::c_int
@@ -977,29 +305,21 @@ unsafe extern "C" fn screen_write_set_cursor(
         return;
     }
     w = (*wp).window as *mut window;
-    if event_initialized(&raw mut (*w).offset_timer as *const event) == 0 {
-        event_set(
-            &raw mut (*w).offset_timer,
-            -1 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_short,
-            Some(
-                screen_write_offset_timer
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            w as *mut ::core::ffi::c_void,
-        );
-    }
-    if event_pending(
-        &raw mut (*w).offset_timer as *const event,
-        EV_TIMEOUT as ::core::ffi::c_short,
-        ::core::ptr::null_mut::<timeval>(),
-    ) == 0
-    {
-        event_add(&raw mut (*w).offset_timer, &raw mut tv);
+    let model = (*w).model.expect("registered window has no model handle");
+    let key = (*w).key.expect("registered window has no model key");
+    let owner = DeadlineOwner::Window(key);
+    if !model.is_armed(owner, DeadlineKind::WindowOffset) {
+        let order = (*w)
+            .offset_deadline_order
+            .expect("registered window has no offset deadline order");
+        model
+            .try_arm(
+                owner,
+                DeadlineKind::WindowOffset,
+                order,
+                Instant::now() + Duration::from_millis(10),
+            )
+            .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
     }
 }
 unsafe extern "C" fn screen_write_redraw_cb(mut ttyctx: *const tty_ctx) {
@@ -1407,73 +727,118 @@ pub unsafe extern "C" fn screen_write_putc(
     utf8_set(&raw mut gc.data, ch);
     screen_write_cell(ctx, &raw mut gc);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_strlen(
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> size_t {
-    let mut ap: ::core::ffi::VaList;
-    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ud: utf8_data = utf8_data {
+/// What a screen writer reads next out of a formatted message.
+enum MessageUnit {
+    /// A complete multi-byte character, now held in the caller's `utf8_data`.
+    Character,
+    /// A single byte, which the writers judge on its own value.
+    Byte(u8),
+}
+
+/// Splits a formatted message the way the screen writers read it: a complete
+/// multi-byte character at a time, otherwise one byte at a time.
+///
+/// The message ends at its first NUL, because the C string `xvasprintf`
+/// produced is what these writers used to walk. A character whose continuation
+/// bytes run past the end of the message ends the walk, so a truncated
+/// character is never half-printed; one that decodes to nothing usable is
+/// dropped and the walk goes on.
+struct MessageUnits<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> MessageUnits<'a> {
+    fn new(message: &'a [u8]) -> Self {
+        Self {
+            rest: c_string_bytes(message),
+        }
+    }
+
+    /// # Safety
+    /// `character` is handed to the UTF-8 decoder, which writes through it.
+    unsafe fn next(&mut self, character: &mut utf8_data) -> Option<MessageUnit> {
+        loop {
+            let (&leader, continuation) = self.rest.split_first()?;
+            if leader <= 0x7f
+                || unsafe { utf8_open(character, leader) }.0 != utf8_state::UTF8_MORE.0
+            {
+                self.rest = continuation;
+                return Some(MessageUnit::Byte(leader));
+            }
+
+            // `utf8_open` reported how many bytes the character needs in total.
+            if continuation.len() < usize::from(character.size) - 1 {
+                self.rest = &[];
+                return None;
+            }
+
+            let mut state = utf8_state::UTF8_MORE;
+            let mut used = 0;
+            for &byte in continuation {
+                used += 1;
+                state = unsafe { utf8_append(character, byte) };
+                if state.0 != utf8_state::UTF8_MORE.0 {
+                    break;
+                }
+            }
+            self.rest = &continuation[used..];
+            if state.0 == utf8_state::UTF8_DONE.0 {
+                return Some(MessageUnit::Character);
+            }
+        }
+    }
+}
+
+/// Whether a lone byte is one the writers put on screen as a single column.
+fn prints_as_one_column(byte: u8) -> bool {
+    byte == b'\t' || (0x1f < byte && byte < 0x7f)
+}
+
+/// Columns the message would take on screen, without writing anything.
+///
+/// Only what the writers actually print counts: a decoded character's own
+/// width, or a single column for a tab or printable ASCII byte.
+///
+/// # Safety
+/// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
+/// requirements the caller has to meet.
+pub(crate) unsafe fn screen_write_strlen(build: impl FnOnce(&mut ByteWriter)) -> size_t {
+    let message =
+        try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) });
+
+    let mut character: utf8_data = utf8_data {
         data: [0; 32],
         have: 0,
         size: 0,
         width: 0,
     };
-    let mut ptr: *mut u_char = ::core::ptr::null_mut::<u_char>();
-    let mut left: size_t = 0;
+    let mut units = MessageUnits::new(&message);
     let mut size: size_t = 0 as size_t;
-    let mut more: utf8_state = utf8_state::UTF8_MORE;
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut msg, fmt, ap.clone());
-    ptr = msg as *mut u_char;
-    while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        if *ptr as ::core::ffi::c_int > 0x7f as ::core::ffi::c_int
-            && utf8_open(&raw mut ud, *ptr).0 == utf8_state::UTF8_MORE.0
-        {
-            ptr = ptr.offset(1);
-            left = strlen(ptr as *const ::core::ffi::c_char);
-            if left < (ud.size as size_t).wrapping_sub(1 as size_t) {
-                break;
-            }
-            loop {
-                more = utf8_append(&raw mut ud, *ptr);
-                if more.0 != utf8_state::UTF8_MORE.0 {
-                    break;
-                }
-                ptr = ptr.offset(1);
-            }
-            ptr = ptr.offset(1);
-            if more.0 == utf8_state::UTF8_DONE.0 {
-                size = size.wrapping_add(ud.width as size_t);
-            }
-        } else {
-            if *ptr as ::core::ffi::c_int == '\t' as ::core::ffi::c_int
-                || *ptr as ::core::ffi::c_int > 0x1f as ::core::ffi::c_int
-                    && (*ptr as ::core::ffi::c_int) < 0x7f as ::core::ffi::c_int
-            {
-                size = size.wrapping_add(1);
-            }
-            ptr = ptr.offset(1);
+    while let Some(unit) = unsafe { units.next(&mut character) } {
+        match unit {
+            MessageUnit::Character => size = size.wrapping_add(character.width as size_t),
+            MessageUnit::Byte(byte) if prints_as_one_column(byte) => size = size.wrapping_add(1),
+            MessageUnit::Byte(_) => {}
         }
     }
-    free(msg as *mut ::core::ffi::c_void);
-    return size;
+    size
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_text(
+/// Word-wraps one message into `lines` lines of `width` columns starting at
+/// column `cx`, and reports whether all of it fitted.
+///
+/// # Safety
+/// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
+/// requirements the caller has to meet.
+pub(crate) unsafe fn screen_write_text(
     mut ctx: *mut screen_write_ctx,
     mut cx: u_int,
     mut width: u_int,
     mut lines: u_int,
     mut more: ::core::ffi::c_int,
     mut gcp: *const grid_cell,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+    build: impl FnOnce(&mut ByteWriter),
 ) -> ::core::ffi::c_int {
     let mut s: *mut screen = (*ctx).s;
-    let mut ap: ::core::ffi::VaList;
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cy: u_int = (*s).cy;
     let mut i: u_int = 0;
     let mut end: u_int = 0;
@@ -1501,10 +866,10 @@ pub unsafe extern "C" fn screen_write_text(
         gcp as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell>(),
     );
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut tmp, fmt, ap.clone());
-    text = utf8_fromcstr(tmp);
-    free(tmp as *mut ::core::ffi::c_void);
+    // `utf8_fromcstr` still owns its result through the C allocator, so the
+    // message is handed over as a C string and the array is freed below.
+    let message = build_c_string_or_fatal(build);
+    text = utf8_fromcstr(message.as_ptr());
     left = cx.wrapping_add(width).wrapping_sub((*s).cx);
     loop {
         at = 0 as u_int;
@@ -1590,36 +955,54 @@ pub unsafe extern "C" fn screen_write_text(
     }
     return 1 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_puts(
-    mut ctx: *mut screen_write_ctx,
-    mut gcp: *const grid_cell,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+/// Builds one message and writes it with no column bound.
+///
+/// # Safety
+/// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
+/// requirements the caller has to meet.
+pub(crate) unsafe fn screen_write_puts(
+    ctx: *mut screen_write_ctx,
+    gcp: *const grid_cell,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut ap: ::core::ffi::VaList;
-    ap = c2rust_args.clone();
-    screen_write_vnputs(ctx, -1 as ssize_t, gcp, fmt, ap.clone());
+    screen_write_nputs(ctx, -1 as ssize_t, gcp, build);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_nputs(
-    mut ctx: *mut screen_write_ctx,
-    mut maxlen: ssize_t,
-    mut gcp: *const grid_cell,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+
+/// Builds one message and writes it within `maxlen` columns.
+///
+/// # Safety
+/// Same requirement on `build` as [`screen_write_puts`].
+pub(crate) unsafe fn screen_write_nputs(
+    ctx: *mut screen_write_ctx,
+    maxlen: ssize_t,
+    gcp: *const grid_cell,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut ap: ::core::ffi::VaList;
-    ap = c2rust_args.clone();
-    screen_write_vnputs(ctx, maxlen, gcp, fmt, ap.clone());
+    let message =
+        try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) });
+    screen_write_nputs_bytes(ctx, maxlen, gcp, &message);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_vnputs(
-    mut ctx: *mut screen_write_ctx,
-    mut maxlen: ssize_t,
-    mut gcp: *const grid_cell,
-    mut fmt: *const ::core::ffi::c_char,
-    mut ap: ::core::ffi::VaList,
+
+/// Whether `maxlen` bounds the write and `wanted` more columns would cross it.
+/// A `maxlen` of zero or below is no bound at all.
+fn crosses_column_bound(maxlen: ssize_t, size: size_t, wanted: size_t) -> bool {
+    maxlen > 0 as ssize_t && size.wrapping_add(wanted) > maxlen as size_t
+}
+
+/// Writes an already-assembled message, the successor of `screen_write_vnputs`:
+/// the whole message exists before any of it reaches the screen, so this takes
+/// the finished bytes rather than a way to keep producing them.
+///
+/// Writing starts from `gcp` and carries its own changes along: `\001` toggles
+/// the alternate character set, `\n` starts a new line, and a decoded character
+/// is printed through the same cell. A character that would cross `maxlen` is
+/// not printed at all; the remaining columns are padded with spaces so no half
+/// of a wide character is left behind.
+pub(crate) unsafe fn screen_write_nputs_bytes(
+    ctx: *mut screen_write_ctx,
+    maxlen: ssize_t,
+    gcp: *const grid_cell,
+    message: &[u8],
 ) {
     let mut gc: grid_cell = grid_cell {
         data: utf8_data {
@@ -1635,70 +1018,44 @@ pub unsafe extern "C" fn screen_write_vnputs(
         us: 0,
         link: 0,
     };
-    let mut ud: *mut utf8_data = &raw mut gc.data;
-    let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ptr: *mut u_char = ::core::ptr::null_mut::<u_char>();
-    let mut left: size_t = 0;
-    let mut size: size_t = 0 as size_t;
-    let mut more: utf8_state = utf8_state::UTF8_MORE;
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         gcp as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell>(),
     );
-    xvasprintf(&raw mut msg, fmt, ap.clone());
-    ptr = msg as *mut u_char;
-    while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        if *ptr as ::core::ffi::c_int > 0x7f as ::core::ffi::c_int
-            && utf8_open(ud, *ptr).0 == utf8_state::UTF8_MORE.0
-        {
-            ptr = ptr.offset(1);
-            left = strlen(ptr as *const ::core::ffi::c_char);
-            if left < ((*ud).size as size_t).wrapping_sub(1 as size_t) {
-                break;
-            }
-            loop {
-                more = utf8_append(ud, *ptr);
-                if more.0 != utf8_state::UTF8_MORE.0 {
+
+    let mut units = MessageUnits::new(message);
+    let mut size: size_t = 0 as size_t;
+    while let Some(unit) = units.next(&mut gc.data) {
+        match unit {
+            MessageUnit::Character => {
+                let width = gc.data.width as size_t;
+                if crosses_column_bound(maxlen, size, width) {
+                    while size < maxlen as size_t {
+                        screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
+                        size = size.wrapping_add(1);
+                    }
                     break;
                 }
-                ptr = ptr.offset(1);
-            }
-            ptr = ptr.offset(1);
-            if more.0 != utf8_state::UTF8_DONE.0 {
-                continue;
-            }
-            if maxlen > 0 as ssize_t && size.wrapping_add((*ud).width as size_t) > maxlen as size_t
-            {
-                while size < maxlen as size_t {
-                    screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
-                    size = size.wrapping_add(1);
-                }
-                break;
-            } else {
-                size = size.wrapping_add((*ud).width as size_t);
+                size = size.wrapping_add(width);
                 screen_write_cell(ctx, &raw mut gc);
             }
-        } else {
-            if maxlen > 0 as ssize_t && size.wrapping_add(1 as size_t) > maxlen as size_t {
-                break;
+            MessageUnit::Byte(byte) => {
+                if crosses_column_bound(maxlen, size, 1 as size_t) {
+                    break;
+                }
+                if byte == 0x01 {
+                    gc.attr = (gc.attr as ::core::ffi::c_int ^ GRID_ATTR_CHARSET) as u_short;
+                } else if byte == b'\n' {
+                    screen_write_linefeed(ctx, 0 as ::core::ffi::c_int, 8 as u_int);
+                    screen_write_carriagereturn(ctx);
+                } else if prints_as_one_column(byte) {
+                    size = size.wrapping_add(1);
+                    screen_write_putc(ctx, &raw mut gc, byte);
+                }
             }
-            if *ptr as ::core::ffi::c_int == '\u{1}' as ::core::ffi::c_int {
-                gc.attr = (gc.attr as ::core::ffi::c_int ^ GRID_ATTR_CHARSET) as u_short;
-            } else if *ptr as ::core::ffi::c_int == '\n' as ::core::ffi::c_int {
-                screen_write_linefeed(ctx, 0 as ::core::ffi::c_int, 8 as u_int);
-                screen_write_carriagereturn(ctx);
-            } else if *ptr as ::core::ffi::c_int == '\t' as ::core::ffi::c_int
-                || *ptr as ::core::ffi::c_int > 0x1f as ::core::ffi::c_int
-                    && (*ptr as ::core::ffi::c_int) < 0x7f as ::core::ffi::c_int
-            {
-                size = size.wrapping_add(1);
-                screen_write_putc(ctx, &raw mut gc, *ptr);
-            }
-            ptr = ptr.offset(1);
         }
     }
-    free(msg as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_fast_copy(
@@ -2342,18 +1699,21 @@ pub unsafe extern "C" fn screen_write_mode_clear(
         );
     }
 }
-unsafe extern "C" fn screen_write_sync_callback(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
+pub(crate) unsafe fn screen_write_handle_synchronized_output_due(
+    wp: *mut window_pane,
+    due: DueDeadline,
 ) {
-    let mut wp: *mut window_pane = arg as *mut window_pane;
+    let Some(key) = (*wp).key else {
+        return;
+    };
+    if due.owner != DeadlineOwner::Pane(key) || due.kind != DeadlineKind::PaneSynchronizedOutput {
+        return;
+    }
     log_debug(
         b"%s: %%%u sync timer expired\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_sync_callback\0".as_ptr() as *const ::core::ffi::c_char,
+        b"screen_write_handle_synchronized_output_due\0".as_ptr() as *const ::core::ffi::c_char,
         (*wp).id.get(),
     );
-    event_del(&raw mut (*wp).sync_timer);
     if (*wp).base.mode & MODE_SYNC != 0 {
         (*wp).base.mode &= !MODE_SYNC;
         screen_write_flush_dirty(wp);
@@ -2361,31 +1721,23 @@ unsafe extern "C" fn screen_write_sync_callback(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_start_sync(mut wp: *mut window_pane) {
-    let mut tv: timeval = timeval {
-        tv_sec: 1 as __time_t,
-        tv_usec: 0 as __suseconds_t,
-    };
     if wp.is_null() {
         return;
     }
     (*wp).base.mode |= MODE_SYNC;
-    if event_initialized(&raw mut (*wp).sync_timer as *const event) == 0 {
-        event_set(
-            &raw mut (*wp).sync_timer,
-            -1 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_short,
-            Some(
-                screen_write_sync_callback
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            wp as *mut ::core::ffi::c_void,
-        );
-    }
-    event_add(&raw mut (*wp).sync_timer, &raw mut tv);
+    let model = (*wp).model.expect("registered pane has no model handle");
+    let key = (*wp).key.expect("registered pane has no model key");
+    let order = (*wp)
+        .sync_deadline_order
+        .expect("registered pane has no synchronized-output deadline order");
+    model
+        .try_arm(
+            DeadlineOwner::Pane(key),
+            DeadlineKind::PaneSynchronizedOutput,
+            order,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
     log_debug(
         b"%s: %%%u started sync mode\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_start_sync\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2397,9 +1749,12 @@ pub unsafe extern "C" fn screen_write_stop_sync(mut wp: *mut window_pane) {
     if wp.is_null() || !(*wp).base.mode & MODE_SYNC != 0 {
         return;
     }
-    if event_initialized(&raw mut (*wp).sync_timer as *const event) != 0 {
-        event_del(&raw mut (*wp).sync_timer);
-    }
+    let model = (*wp).model.expect("registered pane has no model handle");
+    let key = (*wp).key.expect("registered pane has no model key");
+    model.disarm(
+        DeadlineOwner::Pane(key),
+        DeadlineKind::PaneSynchronizedOutput,
+    );
     (*wp).base.mode &= !MODE_SYNC;
     screen_write_flush_dirty(wp);
     log_debug(
@@ -6039,9 +5394,9 @@ pub unsafe extern "C" fn screen_write_alternateon(
     }
     if !wp.is_null() {
         window_pane_clear_resizes(wp, ::core::ptr::null_mut::<window_pane_resize>());
-        if event_initialized(&raw mut (*wp).resize_timer as *const event) != 0 {
-            event_del(&raw mut (*wp).resize_timer);
-        }
+        let model = (*wp).model.expect("registered pane has no model handle");
+        let key = (*wp).key.expect("registered pane has no model key");
+        model.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneResize);
         layout_fix_panes((*wp).window, ::core::ptr::null_mut::<window_pane>());
         if !(*wp).resize_queue.tqh_first.is_null() {
             window_pane_send_resize(wp, (*wp).sx, (*wp).sy);
@@ -6151,3 +5506,7 @@ unsafe extern "C" fn c2rust_run_static_initializers() {
 #[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XIB"))]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
 static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [c2rust_run_static_initializers];
+
+#[cfg(test)]
+#[path = "screen_write_message_tests.rs"]
+mod screen_write_message_tests;

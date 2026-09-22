@@ -6,7 +6,13 @@ use tokio::runtime::{Builder, Runtime};
 
 pub(crate) mod backend;
 pub(crate) mod bootstrap;
-mod buffer;
+pub(crate) mod buffer;
+/// Native resource accounting. Ordinary builds compile it out; test builds keep
+/// it so the negative controls can run without a probe binary.
+#[cfg(any(test, soma_internal_resource_probe))]
+pub(crate) mod census;
+/// Bounded owner channels that report their own slots and queued payload.
+pub(crate) mod channel;
 pub(crate) mod deadline;
 pub(crate) mod fd;
 pub(crate) mod flow;
@@ -19,6 +25,7 @@ mod signal;
 pub(crate) mod slots;
 #[cfg(feature = "usdt-probes")]
 pub(crate) mod trace;
+pub(crate) mod witness;
 
 pub(crate) use signal::RoleSignalReceivers;
 

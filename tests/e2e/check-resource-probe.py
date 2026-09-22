@@ -21,16 +21,51 @@ CONTROL_BYTES = 8 * 1024 * 1024
 PIPE_BYTES = 1024 * 1024
 PIPE_CAPACITY = 4096
 RESPONSE_PREFIX = b"%soma-resource-probe-v1 "
-RESOURCE_KEYS = (
-    "backend",
-    "tokio_objects",
-    "tokio_reserved",
-    "tokio_buffers",
-    "tokio_buffered_ios",
-    "host_events",
-    "host_registrations",
-    "host_ready",
+# Native ownership counts. Each must fall to zero on its own once the owner
+# releases the resource; none of them may be defaulted when a family is unwired.
+OWNERSHIP_KEYS = (
+    "tasks_live",
+    "join_debt",
+    "roots",
+    "owned_fds",
+    "registrations",
+    "leases",
+    "msg_reserved",
+    "msg_queued",
+    "byte_held",
+    "payload_bytes",
+    "payload_storage",
 )
+# Bounded pools. Their capacity is fixed; what matters is that everything
+# committed out of them comes back.
+POOL_KEYS = ("msg_capacity", "msg_available", "byte_capacity", "byte_available")
+RESOURCE_KEYS = OWNERSHIP_KEYS + POOL_KEYS + ("faults",)
+# Lifetimes carried by a witness inside the value itself rather than read off
+# an owner table. They stay observable after every owner is gone, which is the
+# only thing the post-teardown record can still be asked about.
+WITNESSED_KEYS = (
+    "tasks_live",
+    "owned_fds",
+    "registrations",
+    "payload_bytes",
+    "payload_storage",
+)
+# What joining every task has to settle on its own. Roots, descriptors and
+# registrations are deliberately absent: the role still owns its peer and
+# listener until its process is freed, which the post-teardown record proves.
+SETTLED_BY_JOIN_KEYS = (
+    "tasks_live",
+    "join_debt",
+    "leases",
+    "msg_reserved",
+    "msg_queued",
+    "byte_held",
+    "payload_bytes",
+)
+# A settled role has nothing in flight: no reservation, no queued fact, no
+# committed credit. Long-lived roots, tasks and leases stay, so they belong to
+# the baseline comparison rather than to this predicate.
+SETTLED_KEYS = ("msg_reserved", "msg_queued", "byte_held", "faults")
 SUMMARY_STRING_KEYS = {
     "kind",
     "scenario",
@@ -308,16 +343,21 @@ class ResourceCheck:
     def probe_connection(self, label):
         return ControlConnection(self, label, b"probe")
 
+    def validate_census(self, label, fields):
+        # An unwired owner family reports itself as missing instead of adding a
+        # clean zero, so anything but complete coverage fails the gate.
+        self.assert_equal(f"{label}-coverage", fields.get("coverage"), "complete")
+        self.assert_equal(f"{label}-faults", fields.get("faults"), "0")
+        self.assert_equal(f"{label}-first-fault", fields.get("first_fault"), "none")
+        for key in RESOURCE_KEYS:
+            self.assert_true(f"{label}-has-{key}", key in fields)
+
     def snapshot(self, connection, label):
         fields = connection.request(b"__soma-resource-probe-v1 snapshot " + label.encode())
         self.assert_equal(f"{label}-resource-kind", fields.get("kind"), "resource")
-        self.assert_equal(f"{label}-resource-schema", fields.get("schema"), "2")
-        self.assert_equal(f"{label}-resource-backend", fields.get("backend"), "tokio")
-        for key in RESOURCE_KEYS:
-            self.assert_true(f"{label}-has-{key}", key in fields)
-        snapshot = {
-            key: fields[key] if key == "backend" else int(fields[key]) for key in RESOURCE_KEYS
-        }
+        self.assert_equal(f"{label}-resource-schema", fields.get("schema"), "4")
+        self.validate_census(label, fields)
+        snapshot = {key: int(fields[key]) for key in RESOURCE_KEYS}
         self.snapshots[label] = snapshot
         return snapshot
 
@@ -350,7 +390,8 @@ class ResourceCheck:
             current = self.snapshot(connection, f"{label}-{sample:03d}")
             consecutive = (
                 consecutive + 1
-                if current == self.lifecycle_baseline and current["tokio_reserved"] == 0
+                if current == self.lifecycle_baseline
+                and all(current[key] == 0 for key in SETTLED_KEYS)
                 else 0
             )
             if consecutive == 3:
@@ -392,15 +433,19 @@ class ResourceCheck:
             else:
                 self.fail("lifecycle warm-up resource graph did not stabilize")
             self.assert_equal(
-                "warmup-adds-fixed-c-static-redraw-event",
-                previous["host_events"],
-                prewarm["host_events"] + 1,
+                "warmup-returns-every-native-owner",
+                {key: previous[key] for key in OWNERSHIP_KEYS},
+                {key: prewarm[key] for key in OWNERSHIP_KEYS},
             )
             reset = control.request(b"__soma-resource-probe-v1 reset lifecycle")
             self.assert_equal("lifecycle-measured-reset", reset.get("scenario"), "lifecycle")
             baseline = self.snapshot(control, "lifecycle-baseline")
             self.lifecycle_baseline = baseline
-            self.assert_equal("lifecycle-backend", baseline["backend"], "tokio")
+            self.assert_true(
+                "lifecycle-baseline-owns-the-probe-connection",
+                baseline["roots"] > 0 and baseline["owned_fds"] >= baseline["roots"],
+                baseline,
+            )
             for cycle in range(20):
                 pane = self.run_tmux(
                     f"split-pane-{cycle:02d}",
@@ -721,16 +766,43 @@ class ResourceCheck:
             for line in self.trace_path.read_text(encoding="utf-8").splitlines()
             if "kind=shutdown" in line
         ]
-        self.assert_equal("shutdown-record-count", len(shutdown_lines), 2)
-        before, after = shutdown_lines
+        self.assert_equal("shutdown-record-count", len(shutdown_lines), 3)
+        before, joined, after = shutdown_lines
         self.assert_equal("shutdown-before-phase", before["phase"], "before")
+        self.assert_equal("shutdown-joined-phase", joined["phase"], "joined")
         self.assert_equal("shutdown-after-phase", after["phase"], "after")
-        for record in (before, after):
-            self.assert_equal(f"shutdown-{record['phase']}-schema", record.get("schema"), "2")
-            self.assert_equal(f"shutdown-{record['phase']}-backend", record.get("backend"), "tokio")
-        for key in RESOURCE_KEYS:
-            if key != "backend":
-                self.assert_equal(f"shutdown-after-{key}", int(after[key]), 0)
+        for record in (before, joined, after):
+            self.assert_equal(f"shutdown-{record['phase']}-schema", record.get("schema"), "4")
+            for key in RESOURCE_KEYS:
+                self.assert_true(f"shutdown-{record['phase']}-has-{key}", key in record)
+        # `before` and `joined` are taken while the driver still owns the
+        # resource table, so both must be complete censuses.
+        self.validate_census("shutdown-before", before)
+        self.validate_census("shutdown-joined", joined)
+        # Joining the tasks settles everything the tasks were holding. It does
+        # not end the role: the peer and listener roots survive until the role
+        # process is freed, so their release is proved by `after` instead.
+        for key in SETTLED_BY_JOIN_KEYS:
+            self.assert_equal(f"shutdown-joined-{key}", int(joined[key]), 0)
+        # Every committed slot and credit came back to its pool.
+        self.assert_equal(
+            "shutdown-joined-message-slots-returned",
+            int(joined["msg_available"]),
+            int(joined["msg_capacity"]),
+        )
+        self.assert_equal(
+            "shutdown-joined-byte-credits-returned",
+            int(joined["byte_available"]),
+            int(joined["byte_capacity"]),
+        )
+        # `after` is written once the driver and the role process are gone, so
+        # no owner family can report and coverage is incomplete by
+        # construction. What it proves is the part no owner could have hidden:
+        # every witnessed lifetime is released.
+        self.assert_equal("shutdown-after-faults", after.get("faults"), "0")
+        self.assert_equal("shutdown-after-first-fault", after.get("first_fault"), "none")
+        for key in WITNESSED_KEYS:
+            self.assert_equal(f"shutdown-after-{key}", int(after[key]), 0)
         self.assert_true(
             "owned-server-terminal-cleanup",
             self.finish_owned_server(send_kill=False),
@@ -864,8 +936,7 @@ class ResourceCheck:
 
     def write_report(self, status, cleanup_ok):
         report = {
-            "schema": 3,
-            "backend": "tokio",
+            "schema": 5,
             "binary_sha256": self.binary_sha256,
             "status": status,
             "cleanup_ok": cleanup_ok,

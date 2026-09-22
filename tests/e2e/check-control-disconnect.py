@@ -525,10 +525,13 @@ class ControlDisconnectCheck:
                 self.trace("cleanup-error", role="server-command", error=repr(error))
                 cleanup_ok = False
 
+        owned_processes = (("server", self.server_pid), ("pane", self.pane_pid))
         stop = time.monotonic() + 2.0
-        while self.server_pid is not None and Path(f"/proc/{self.server_pid}").exists() and time.monotonic() < stop:
-            time.sleep(0.02)
-        for role, pid in (("server", self.server_pid), ("pane", self.pane_pid)):
+        while time.monotonic() < stop:
+            if not any(pid is not None and Path(f"/proc/{pid}").exists() for _, pid in owned_processes):
+                break
+            time.sleep(min(0.02, stop - time.monotonic()))
+        for role, pid in owned_processes:
             if pid is not None and Path(f"/proc/{pid}").exists():
                 self.trace("cleanup-process-survived", role=role, pid=pid)
                 cleanup_ok = False

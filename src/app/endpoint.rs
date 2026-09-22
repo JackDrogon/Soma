@@ -25,6 +25,7 @@ use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceLifecycle,
     ResourceOperationError, TaskMetadata, UnregisteredResource,
 };
+use crate::runtime::witness::Descriptor;
 
 #[derive(Clone)]
 struct OpenEndpoint {
@@ -56,7 +57,10 @@ enum EndpointFailure {
 
 enum EndpointState {
     Pending {
-        fd: OwnedFd,
+        /// Carries its own census witness, so the descriptor is counted from
+        /// the moment the endpoint takes it -- before any resource root or
+        /// task exists to be asked about it.
+        fd: Descriptor<OwnedFd>,
         model: ModelLink,
         read_enabled: bool,
     },
@@ -140,7 +144,7 @@ impl NativeEndpoint {
         setblocking(fd.as_raw_fd(), 0);
         let endpoint = Box::into_raw(Box::new(Self {
             state: EndpointState::Pending {
-                fd,
+                fd: Descriptor::owned(fd),
                 model,
                 read_enabled,
             },
@@ -310,6 +314,26 @@ impl NativeEndpoint {
     /// Bytes queued but not yet written to the descriptor.
     pub(crate) fn pending_write_bytes(&self) -> usize {
         self.unwritten
+    }
+
+    /// Report what this endpoint owns: the chunks still in its backlog, the
+    /// ingress it has not handed to the core, and -- before it opens -- the
+    /// descriptor it was created with, which no resource root covers yet.
+    ///
+    /// `unwritten` is not reported. It is the upstream buffer length, and it
+    /// spans every stage a chunk passes through: this backlog, the output
+    /// channel, the task's own pending write, and bytes the descriptor has
+    /// already taken but whose acknowledgement has not come back. Each of the
+    /// first three stages already answers for the bytes it holds, and the
+    /// fourth is not payload at all. Adding `unwritten` on top would report a
+    /// chunk once per stage it is in.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
+        census.add_payload(
+            self.backlog.iter().map(Vec::len).sum(),
+            self.backlog.iter().map(Vec::capacity).sum(),
+        );
+        census.add_payload(self.ingress.len(), self.ingress.capacity());
     }
 
     pub(crate) fn set_read_enabled(&mut self, enabled: bool) {
@@ -672,15 +696,58 @@ pub(crate) unsafe fn endpoint_dispatch(driver: &mut RoleDriver) {
         if crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, source, &event) {
             return;
         }
-        if crate::control::control_endpoint_event(io, source, &event) {
+        if crate::control::control_endpoint_event(io, source, event) {
             return;
         }
     });
 }
 
 #[cfg(test)]
+pub(crate) fn endpoint_event_source(event: &JobDriverEvent) -> ResourceEpoch {
+    match event {
+        JobDriverEvent::Output { source, .. }
+        | JobDriverEvent::WriteProgress { source, .. }
+        | JobDriverEvent::Terminal { source, .. } => *source,
+    }
+}
+
+/// Pump bounded driver turns until a close started by `begin_close_set`
+/// completes. Shared with the role-driver fixtures, which close their own
+/// native endpoints through the same owner protocol.
+#[cfg(test)]
+pub(crate) async fn drive_close(
+    driver: &mut RoleDriver,
+    pointers: &[*mut NativeEndpoint],
+) -> std::io::Result<()> {
+    for _ in 0..16 {
+        driver.dispatch_endpoint_turn(|_, event| unsafe {
+            let source = endpoint_event_source(&event);
+            for &pointer in pointers {
+                if (*pointer).is_source(source) {
+                    (*pointer).observe(&event);
+                }
+            }
+        });
+        driver.dispatch_io_turn()?;
+        match unsafe { poll_close_set(&mut driver.io_context(), pointers) } {
+            Ok(CoreStep::Complete) => return Ok(()),
+            Ok(CoreStep::Pending(_)) => {}
+            Err(error) => panic!("endpoint close failed: {error:?}"),
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            driver.wait_for_progress(),
+        )
+        .await
+        .expect("endpoint close made no progress")?;
+    }
+    panic!("endpoint close did not complete within bounded turns");
+}
+
+#[cfg(test)]
 mod tests {
-    use std::io::{self, Read};
+    use std::fs::File;
+    use std::io::{self, Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
@@ -692,11 +759,15 @@ mod tests {
 
     use super::*;
     use crate::app::driver::{ContinuationFailure, run_role};
-    use crate::runtime::flow::{IoTaskExit, TaskResiduals, TerminalCause};
+    use crate::runtime::flow::{IoTaskExit, TaskResiduals, TerminalCause, TransitBytes};
+    use crate::runtime::io::AdmissionStage;
 
     const CLOSE_PROTOCOL_CHILD_ENV: &str = "SOMA_WP7_ENDPOINT_CLOSE_CHILD";
     const CLOSE_PROTOCOL_CHILD_TEST: &str =
         "app::endpoint::tests::close_protocol_pending_barriers_and_failures_child";
+    const OPEN_ADMISSION_CHILD_ENV: &str = "SOMA_WP8_ENDPOINT_OPEN_ADMISSION_CHILD";
+    const OPEN_ADMISSION_CHILD_TEST: &str =
+        "app::endpoint::tests::open_admission_rollback_and_retry_child";
 
     fn run_isolated_child(environment: &str, test: &str) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -736,13 +807,10 @@ mod tests {
         assert!(status.success(), "isolated endpoint child failed: {status}");
     }
 
-    fn pending_endpoint(stream: UnixStream) -> NativeEndpoint {
-        stream
-            .set_nonblocking(true)
-            .expect("failed to make endpoint test stream nonblocking");
+    fn pending_endpoint_fd(fd: OwnedFd) -> NativeEndpoint {
         NativeEndpoint {
             state: EndpointState::Pending {
-                fd: OwnedFd::from(stream),
+                fd: Descriptor::owned(fd),
                 model: ModelLink::Role,
                 read_enabled: true,
             },
@@ -752,6 +820,13 @@ mod tests {
             ingress: Vec::new(),
             terminal: None,
         }
+    }
+
+    fn pending_endpoint(stream: UnixStream) -> NativeEndpoint {
+        stream
+            .set_nonblocking(true)
+            .expect("failed to make endpoint test stream nonblocking");
+        pending_endpoint_fd(OwnedFd::from(stream))
     }
 
     fn open_endpoint(driver: &mut RoleDriver, stream: UnixStream) -> Box<NativeEndpoint> {
@@ -765,38 +840,68 @@ mod tests {
         endpoint
     }
 
-    fn endpoint_event_source(event: &JobDriverEvent) -> ResourceEpoch {
-        match event {
-            JobDriverEvent::Output { source, .. }
-            | JobDriverEvent::WriteProgress { source, .. }
-            | JobDriverEvent::Terminal { source, .. } => *source,
-        }
-    }
-
-    async fn drive_close(
+    /// Pump bounded turns until the endpoint task has published `expected`,
+    /// proving the open actually registered, leased and read the descriptor.
+    async fn drive_ingress(
         driver: &mut RoleDriver,
-        pointers: &[*mut NativeEndpoint],
+        endpoint: *mut NativeEndpoint,
+        expected: &[u8],
     ) -> io::Result<()> {
         for _ in 0..16 {
             driver.dispatch_endpoint_turn(|_, event| unsafe {
-                let source = endpoint_event_source(&event);
-                for &pointer in pointers {
-                    if (*pointer).is_source(source) {
-                        (*pointer).observe(&event);
-                    }
+                if (*endpoint).is_source(endpoint_event_source(&event)) {
+                    (*endpoint).observe(&event);
                 }
             });
             driver.dispatch_io_turn()?;
-            match unsafe { poll_close_set(&mut driver.io_context(), pointers) } {
-                Ok(CoreStep::Complete) => return Ok(()),
-                Ok(CoreStep::Pending(_)) => {}
-                Err(error) => panic!("endpoint close failed: {error:?}"),
+            if unsafe { (*endpoint).ingress.as_slice() } == expected {
+                return Ok(());
             }
             timeout(Duration::from_millis(250), driver.wait_for_progress())
                 .await
-                .expect("endpoint close made no progress")?;
+                .expect("endpoint ingress made no progress")?;
         }
-        panic!("endpoint close did not complete within bounded turns");
+        panic!("endpoint ingress did not arrive within bounded turns");
+    }
+
+    /// Every `NativeEndpoint::open` admission failure owes the owner the same
+    /// state, whichever step rejected it: the io failure is preserved, nothing
+    /// stays tracked, and the ordinary close set - not a failure-only API -
+    /// retires the endpoint.
+    fn assert_open_failure_is_retired(
+        driver: &mut RoleDriver,
+        endpoint: &mut NativeEndpoint,
+        baseline_tasks: usize,
+    ) {
+        assert!(
+            matches!(
+                endpoint.terminal,
+                Some(JobTerminalCause::Failed(io::ErrorKind::Other, None))
+            ),
+            "open failure did not preserve a terminal failure cause"
+        );
+        // `retained: None` is only reachable through a completed quiesce, so
+        // the root descriptor was really closed rather than parked.
+        assert!(matches!(
+            endpoint.state,
+            EndpointState::Failed {
+                retained: None,
+                failure: EndpointFailure::Open,
+            }
+        ));
+        assert_eq!(
+            driver.io_context().resources().tracked_task_count(),
+            baseline_tasks,
+            "failed open left a tracked task behind"
+        );
+
+        let pointer = endpoint as *mut NativeEndpoint;
+        assert_eq!(
+            unsafe { begin_close_set(&mut driver.io_context(), &[pointer]) }
+                .expect("failed open was not closable through the normal close set"),
+            CoreStep::Complete
+        );
+        assert!(matches!(endpoint.state, EndpointState::Closed));
     }
 
     fn registered_endpoint(
@@ -813,7 +918,7 @@ mod tests {
         let resource = io
             .resources_mut()
             .try_register(
-                UnregisteredResource::Fd(OwnedFd::from(stream)),
+                UnregisteredResource::fd(OwnedFd::from(stream)),
                 ModelLink::Role,
             )
             .expect("failed to register endpoint test resource");
@@ -1268,7 +1373,7 @@ mod tests {
             while filled < 128 {
                 match sender.try_send(JobDriverEvent::Output {
                     source: saturated_source,
-                    bytes: Vec::new(),
+                    bytes: TransitBytes::hold(Vec::new()),
                 }) {
                     Ok(()) => filled += 1,
                     Err(mpsc::error::TrySendError::Full(_)) => break,
@@ -1308,6 +1413,98 @@ mod tests {
             }
             assert!(saturated_completed, "saturated endpoint was not closed");
             assert!(matches!(saturated.state, EndpointState::Closed));
+            driver.shutdown().await
+        })?
+    }
+
+    #[test]
+    fn open_admission_failures_roll_back_and_allow_retry() {
+        run_isolated_child(OPEN_ADMISSION_CHILD_ENV, OPEN_ADMISSION_CHILD_TEST);
+    }
+
+    #[test]
+    fn open_admission_rollback_and_retry_child() -> io::Result<()> {
+        if std::env::var_os(OPEN_ADMISSION_CHILD_ENV).is_none() {
+            return Ok(());
+        }
+
+        const RETRY_PROBE: &[u8] = b"native endpoint retry";
+
+        run_role(|| async {
+            let mut driver = RoleDriver::start()?;
+            let baseline_tasks = driver.io_context().resources().tracked_task_count();
+            let mut byte = [0; 1];
+
+            // Registration rejects the endpoint before any runtime state
+            // exists. `open` owns the returned descriptor and must close it.
+            let (registration_stream, mut registration_peer) = UnixStream::pair()?;
+            let mut registration = pending_endpoint(registration_stream);
+            driver
+                .io_context()
+                .resources_mut()
+                .fail_next_admission_for_test(AdmissionStage::Registration);
+            registration.open(&mut driver.io_context());
+            assert_open_failure_is_retired(&mut driver, &mut registration, baseline_tasks);
+            assert_eq!(
+                registration_peer.read(&mut byte)?,
+                0,
+                "rejected registration leaked its descriptor"
+            );
+
+            // A registered descriptor whose class has no pollable lease fails
+            // at `try_lease_pollable`, so the rollback starts from a live root.
+            let mut lease = pending_endpoint_fd(OwnedFd::from(File::open("/dev/null")?));
+            lease.open(&mut driver.io_context());
+            assert_open_failure_is_retired(&mut driver, &mut lease, baseline_tasks);
+
+            // Task admission fails last, after the pollable lease exists. The
+            // rejected transport future is dropped, which returns that lease;
+            // otherwise the root could not reach `Closed` below.
+            let (task_stream, mut task_peer) = UnixStream::pair()?;
+            let mut task = pending_endpoint(task_stream);
+            driver
+                .io_context()
+                .resources_mut()
+                .fail_next_admission_for_test(AdmissionStage::TaskReservation);
+            task.open(&mut driver.io_context());
+            assert_open_failure_is_retired(&mut driver, &mut task, baseline_tasks);
+            assert_eq!(
+                task_peer.read(&mut byte)?,
+                0,
+                "rejected task admission leaked its descriptor"
+            );
+
+            // After the three rollbacks a fresh endpoint still opens, runs a
+            // real reading task, and gives root, task and lease back through
+            // the ordinary close barrier.
+            let (retry_stream, mut retry_peer) = UnixStream::pair()?;
+            let mut retry = open_endpoint(&mut driver, retry_stream);
+            let retry_pointer = &mut *retry as *mut NativeEndpoint;
+            assert_eq!(
+                driver.io_context().resources().tracked_task_count(),
+                baseline_tasks + 1,
+                "retried open did not admit its task"
+            );
+            retry_peer.write_all(RETRY_PROBE)?;
+            drive_ingress(&mut driver, retry_pointer, RETRY_PROBE).await?;
+            assert!(matches!(
+                unsafe { begin_close_set(&mut driver.io_context(), &[retry_pointer]) }
+                    .expect("retried endpoint close did not begin"),
+                CoreStep::Pending(_)
+            ));
+            drive_close(&mut driver, &[retry_pointer]).await?;
+            assert!(matches!(retry.state, EndpointState::Closed));
+            assert_eq!(
+                driver.io_context().resources().tracked_task_count(),
+                baseline_tasks,
+                "closed endpoint left its task tracked"
+            );
+            assert_eq!(
+                retry_peer.read(&mut byte)?,
+                0,
+                "closed endpoint leaked its descriptor"
+            );
+
             driver.shutdown().await
         })?
     }

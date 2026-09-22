@@ -3,10 +3,12 @@ use std::io;
 use nix::errno::Errno;
 use nix::unistd::{read, write};
 use tokio::io::Interest;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
+use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals,
+    TerminalCause, TransitBytes,
 };
 use crate::runtime::io::PollableTaskResource;
 
@@ -17,7 +19,9 @@ const FILE_READ_QUANTUM: usize = 16 * 1024;
 pub(crate) enum FileDriverEvent {
     Data {
         source: ResourceEpoch,
-        bytes: Vec<u8>,
+        /// Owned by the event until the driver hands it to the client file,
+        /// which then reports the same bytes from its own buffer.
+        bytes: TransitBytes,
     },
     WriteProgress {
         source: ResourceEpoch,
@@ -29,17 +33,25 @@ pub(crate) enum FileDriverEvent {
     },
 }
 
-pub(crate) type FileEventSender = mpsc::Sender<FileDriverEvent>;
-pub(crate) type FileEventReceiver = mpsc::Receiver<FileDriverEvent>;
-pub(crate) type FileOutputSender = mpsc::Sender<Vec<u8>>;
-pub(crate) type FileOutputReceiver = mpsc::Receiver<Vec<u8>>;
+/// A file event's bytes are already witnessed by the transit buffer inside it,
+/// so the channel adds nothing of its own.
+impl Queued for FileDriverEvent {
+    fn queued_payload(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+pub(crate) type FileEventSender = channel::Sender<FileDriverEvent>;
+pub(crate) type FileEventReceiver = channel::Receiver<FileDriverEvent>;
+pub(crate) type FileOutputSender = channel::Sender<Vec<u8>>;
+pub(crate) type FileOutputReceiver = channel::Receiver<Vec<u8>>;
 
 pub(crate) fn file_event_channel() -> (FileEventSender, FileEventReceiver) {
-    mpsc::channel(FILE_EVENT_CAPACITY)
+    channel::bounded(FILE_EVENT_CAPACITY)
 }
 
 pub(crate) fn file_output_channel() -> (FileOutputSender, FileOutputReceiver) {
-    mpsc::channel(FILE_OUTPUT_CAPACITY)
+    channel::bounded(FILE_OUTPUT_CAPACITY)
 }
 
 pub(crate) enum FileTaskMode {
@@ -130,7 +142,7 @@ impl FileTransport {
                         .events
                         .send(FileDriverEvent::Data {
                             source: self.source,
-                            bytes,
+                            bytes: TransitBytes::hold(bytes),
                         })
                         .await
                         .is_err()
@@ -152,9 +164,11 @@ impl FileTransport {
     }
 
     async fn write_all(&mut self, output: &mut FileOutputReceiver) -> TerminalCause {
+        // The chunk leaves the owner's queue to get here, so while the task
+        // holds it nothing else in the role counts these bytes.
         while let Some(bytes) = output.recv().await {
-            let mut cursor = 0;
-            while cursor < bytes.len() {
+            let mut pending = PendingWrite::hold(bytes);
+            while !pending.is_drained() {
                 if *self.cancel.borrow() {
                     return TerminalCause::Cancelled;
                 }
@@ -174,7 +188,7 @@ impl FileTransport {
                     .resource
                     .registration
                     .try_io(Interest::WRITABLE, |lease| {
-                        write(lease, &bytes[cursor..]).map_err(errno_to_io)
+                        write(lease, pending.remaining()).map_err(errno_to_io)
                     }) {
                     Ok(0) => {
                         return TerminalCause::Failed(IoFailure::from_parts(
@@ -183,7 +197,7 @@ impl FileTransport {
                         ));
                     }
                     Ok(written) => {
-                        cursor += written;
+                        pending.advance(written);
                         if self.producer.report_write(written).await.is_err()
                             || self
                                 .events
@@ -234,6 +248,7 @@ mod tests {
     use crate::runtime::flow::data_entry;
     use crate::runtime::identity::JobId;
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    use crate::runtime::witness::live_counts;
 
     fn pollable_fixture() -> (
         IoResources,
@@ -249,7 +264,7 @@ mod tests {
         let mut resources = IoResources::default();
         let resource = resources
             .try_register(
-                UnregisteredResource::Fd(OwnedFd::from(endpoint)),
+                UnregisteredResource::fd(OwnedFd::from(endpoint)),
                 ModelLink::Job(JobId::new(1).unwrap()),
             )
             .expect("failed to register file task endpoint");
@@ -286,7 +301,7 @@ mod tests {
                     .expect("file read event timed out")
                     .expect("file read event channel closed")
                 {
-                    FileDriverEvent::Data { bytes: chunk, .. } => bytes.extend(chunk),
+                    FileDriverEvent::Data { bytes: chunk, .. } => bytes.extend_from_slice(&chunk),
                     FileDriverEvent::Done { error, .. } => {
                         assert_eq!(error, None);
                         break;
@@ -301,6 +316,83 @@ mod tests {
                 .expect("file read task panicked");
         })
         .expect("failed to create file read runtime");
+    }
+
+    /// Run the task until the payload it holds is both nonzero and no longer
+    /// changing, so an assertion sees a writer parked on backpressure rather
+    /// than one caught mid-syscall.
+    async fn settle_held_payload(baseline: usize) -> usize {
+        let mut previous = usize::MAX;
+        for _ in 0..256 {
+            let held = live_counts().payload_bytes - baseline;
+            if held != 0 && held == previous {
+                return held;
+            }
+            previous = held;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+        }
+        panic!("the file write task never parked holding a chunk");
+    }
+
+    /// A chunk the write task has taken off its queue belongs to no table the
+    /// role can walk: the owner handed it over and the task is a future. It has
+    /// to stay counted while the descriptor refuses it, and stop counting only
+    /// when the task itself is gone.
+    #[test]
+    fn a_blocked_write_chunk_stays_counted_until_the_task_is_cancelled() {
+        crate::app::driver::run_role(|| async {
+            let (_resources, source, lease, _peer) = pollable_fixture();
+            let (events, _received) = file_event_channel();
+            let (output, output_receiver) = file_output_channel();
+            let (cancel_guard, cancel) = watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+
+            // Far more than any socket will take while nothing drains the peer.
+            let chunk = vec![b'f'; 4 * 1024 * 1024];
+            let length = chunk.len();
+            assert_eq!(chunk.capacity(), length);
+            output.send(chunk).await.expect("failed to queue the chunk");
+
+            let baseline = live_counts();
+            let task = tokio::task::spawn_local(
+                FileTransport::new(
+                    source,
+                    lease,
+                    FileTaskMode::Write(output_receiver),
+                    events,
+                    cancel,
+                    ResourceFlowProducer::new(source, data),
+                )
+                .run(),
+            );
+            let unwritten = tokio::time::timeout(
+                Duration::from_secs(5),
+                settle_held_payload(baseline.payload_bytes),
+            )
+            .await
+            .expect("the file write task did not park");
+            assert!(
+                (1..length).contains(&unwritten),
+                "the task must hold the tail the descriptor refused: {unwritten}"
+            );
+            assert_eq!(
+                live_counts().payload_storage - baseline.payload_storage,
+                length,
+                "a partial write returns none of the allocation"
+            );
+
+            cancel_guard.send_replace(true);
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the file write task did not join")
+                .expect("the file write task panicked");
+            assert_eq!(live_counts().payload_bytes, baseline.payload_bytes);
+            assert_eq!(live_counts().payload_storage, baseline.payload_storage);
+            assert_eq!(live_counts().imbalances, baseline.imbalances);
+        })
+        .expect("failed to create the file write runtime");
     }
 
     #[test]

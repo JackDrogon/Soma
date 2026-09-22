@@ -5,6 +5,9 @@ use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, advance};
 
+use crate::mux::model::ClientKey;
+use crate::runtime::slots::GenerationalKey;
+
 use super::*;
 
 struct NoopWake;
@@ -21,8 +24,8 @@ fn paused_runtime() -> Runtime {
         .expect("failed to build paused deadline runtime")
 }
 
-fn resource(slot: u32) -> ResourceId {
-    ResourceId::new(slot, 1).expect("test resource identity is nonzero")
+fn client(slot: u32) -> ClientKey {
+    ClientKey::from_parts(slot, 1).expect("test client identity is nonzero")
 }
 
 fn order(rank: u32) -> DeadlineDispatchOrder {
@@ -35,12 +38,30 @@ fn poll_ready(deadlines: &mut Deadlines) -> Poll<()> {
     deadlines.poll_ready(&mut context)
 }
 
+fn dispatch_due_turn(
+    deadlines: &mut Deadlines,
+    now: Instant,
+    budget: usize,
+    mut dispatch: impl FnMut(&mut Deadlines, DueDeadline),
+) -> usize {
+    let revision_cutoff = deadlines.revision_cutoff();
+    let mut dispatched = 0;
+    while dispatched < budget {
+        let Some(due) = deadlines.pop_due(now, revision_cutoff) else {
+            break;
+        };
+        dispatch(deadlines, due);
+        dispatched += 1;
+    }
+    dispatched
+}
+
 #[test]
 fn registration_failures_leave_no_record_or_identity_history() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let owner = DeadlineOwner::Client(resource(1));
+    let owner = DeadlineOwner::Client(client(1));
     let mut deadlines = Deadlines::default();
 
     assert_eq!(
@@ -81,7 +102,7 @@ fn existing_reset_is_allocation_free_and_keeps_dispatch_order_and_sleep() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let owner = DeadlineOwner::Client(resource(1));
+    let owner = DeadlineOwner::Client(client(1));
     let mut deadlines = Deadlines::default();
     let first = deadlines
         .try_register(
@@ -118,7 +139,7 @@ fn existing_reset_is_allocation_free_and_keeps_dispatch_order_and_sleep() {
         Some(now + Duration::from_secs(5))
     );
 
-    let other = DeadlineOwner::Client(resource(2));
+    let other = DeadlineOwner::Client(client(2));
     assert_eq!(
         deadlines.try_register(other, DeadlineKind::ClientStatus, order(8), now),
         Err(DeadlineRegistrationError::OutOfMemory),
@@ -132,8 +153,8 @@ fn cancel_and_owner_destruction_remove_immediately_without_allocating() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let owner = DeadlineOwner::Client(resource(1));
-    let survivor = DeadlineOwner::Client(resource(2));
+    let owner = DeadlineOwner::Client(client(1));
+    let survivor = DeadlineOwner::Client(client(2));
     let mut deadlines = Deadlines::default();
     for (target, kind, dispatch_order, delay) in [
         (owner, DeadlineKind::ClientOverlay, order(1), 1),
@@ -166,7 +187,7 @@ fn cancel_and_owner_destruction_remove_immediately_without_allocating() {
 
     assert_eq!(
         deadlines.try_register(
-            DeadlineOwner::Client(resource(3)),
+            DeadlineOwner::Client(client(3)),
             DeadlineKind::ClientMessage,
             order(1),
             now,
@@ -183,8 +204,8 @@ fn one_sleep_tracks_the_earliest_deadline_after_reset_and_cancel() {
         let _entered = runtime.enter();
         Instant::now()
     };
-    let later = DeadlineOwner::Client(resource(1));
-    let earlier = DeadlineOwner::Client(resource(2));
+    let later = DeadlineOwner::Client(client(1));
+    let earlier = DeadlineOwner::Client(client(2));
     let mut deadlines = Deadlines::default();
     {
         let _entered = runtime.enter();
@@ -247,9 +268,9 @@ fn due_dispatch_is_bounded_and_uses_deadline_then_owner_order() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let later_first = DeadlineOwner::Client(resource(1));
-    let earlier = DeadlineOwner::Client(resource(2));
-    let later_second = DeadlineOwner::Client(resource(3));
+    let later_first = DeadlineOwner::Client(client(1));
+    let earlier = DeadlineOwner::Client(client(2));
+    let later_second = DeadlineOwner::Client(client(3));
     let mut deadlines = Deadlines::default();
     for (owner, dispatch_order, delay) in [
         (later_first, order(2), 20),
@@ -268,9 +289,14 @@ fn due_dispatch_is_bounded_and_uses_deadline_then_owner_order() {
 
     let mut first_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now + Duration::from_secs(20), 2, |_, due| {
-            first_turn.push((due.owner, due.revision.get()));
-        }),
+        dispatch_due_turn(
+            &mut deadlines,
+            now + Duration::from_secs(20),
+            2,
+            |_, due| {
+                first_turn.push((due.owner, due.revision.get()));
+            },
+        ),
         2
     );
     assert_eq!(first_turn, [(earlier, 2), (later_second, 3)]);
@@ -282,9 +308,14 @@ fn due_dispatch_is_bounded_and_uses_deadline_then_owner_order() {
 
     let mut second_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now + Duration::from_secs(20), 1, |_, due| {
-            second_turn.push(due.owner);
-        }),
+        dispatch_due_turn(
+            &mut deadlines,
+            now + Duration::from_secs(20),
+            1,
+            |_, due| {
+                second_turn.push(due.owner);
+            },
+        ),
         1
     );
     assert_eq!(second_turn, [later_first]);
@@ -296,8 +327,8 @@ fn cancel_and_rearm_preserve_owner_assigned_order() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let first = DeadlineOwner::Client(resource(1));
-    let second = DeadlineOwner::Client(resource(2));
+    let first = DeadlineOwner::Client(client(1));
+    let second = DeadlineOwner::Client(client(2));
     let mut deadlines = Deadlines::default();
     deadlines
         .try_register(first, DeadlineKind::ClientMessage, order(1), now)
@@ -313,10 +344,43 @@ fn cancel_and_rearm_preserve_owner_assigned_order() {
 
     let mut dispatched = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now, 2, |_, due| dispatched.push(due.owner)),
+        dispatch_due_turn(&mut deadlines, now, 2, |_, due| dispatched.push(due.owner)),
         2
     );
     assert_eq!(dispatched, [first, second]);
+}
+
+#[test]
+fn dispatch_can_cancel_another_due_owner_before_its_callback() {
+    let runtime = paused_runtime();
+    let _entered = runtime.enter();
+    let now = Instant::now();
+    let first = DeadlineOwner::Client(client(1));
+    let cancelled = DeadlineOwner::Client(client(2));
+    let survivor = DeadlineOwner::Client(client(3));
+    let mut deadlines = Deadlines::default();
+    for (owner, dispatch_order) in [
+        (first, order(1)),
+        (cancelled, order(2)),
+        (survivor, order(3)),
+    ] {
+        deadlines
+            .try_register(owner, DeadlineKind::ClientMessage, dispatch_order, now)
+            .unwrap();
+    }
+
+    let mut dispatched = Vec::new();
+    assert_eq!(
+        dispatch_due_turn(&mut deadlines, now, 3, |deadlines, due| {
+            dispatched.push(due.owner);
+            if due.owner == first {
+                assert!(deadlines.cancel(cancelled, DeadlineKind::ClientMessage));
+            }
+        }),
+        2
+    );
+    assert_eq!(dispatched, [first, survivor]);
+    assert!(deadlines.is_empty());
 }
 
 #[test]
@@ -324,8 +388,8 @@ fn callback_rearm_preserves_owner_assigned_order() {
     let runtime = paused_runtime();
     let _entered = runtime.enter();
     let now = Instant::now();
-    let first = DeadlineOwner::Client(resource(1));
-    let second = DeadlineOwner::Client(resource(2));
+    let first = DeadlineOwner::Client(client(1));
+    let second = DeadlineOwner::Client(client(2));
     let mut deadlines = Deadlines::default();
     deadlines
         .try_register(first, DeadlineKind::ClientMessage, order(1), now)
@@ -336,7 +400,7 @@ fn callback_rearm_preserves_owner_assigned_order() {
 
     let mut first_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now, 1, |deadlines, due| {
+        dispatch_due_turn(&mut deadlines, now, 1, |deadlines, due| {
             first_turn.push(due.owner);
             deadlines
                 .try_register(first, DeadlineKind::ClientMessage, order(1), now)
@@ -348,7 +412,7 @@ fn callback_rearm_preserves_owner_assigned_order() {
 
     let mut second_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now, 2, |_, due| second_turn.push(due.owner)),
+        dispatch_due_turn(&mut deadlines, now, 2, |_, due| second_turn.push(due.owner)),
         2
     );
     assert_eq!(second_turn, [first, second]);
@@ -369,7 +433,7 @@ fn rearm_during_dispatch_is_deferred_to_the_next_bounded_turn() {
 
     let mut first_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now, 8, |deadlines, due| {
+        dispatch_due_turn(&mut deadlines, now, 8, |deadlines, due| {
             first_turn.push(due.kind);
             if due.kind == DeadlineKind::ServerTidy {
                 deadlines
@@ -384,7 +448,7 @@ fn rearm_during_dispatch_is_deferred_to_the_next_bounded_turn() {
 
     let mut second_turn = Vec::new();
     assert_eq!(
-        deadlines.dispatch_due(now, 8, |_, due| second_turn.push(due.kind)),
+        dispatch_due_turn(&mut deadlines, now, 8, |_, due| second_turn.push(due.kind)),
         1
     );
     assert_eq!(second_turn, [DeadlineKind::Redraw]);

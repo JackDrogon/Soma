@@ -44,7 +44,7 @@ use super::evbuffer_eol_style;
 const MINIMUM_FORMAT_SPACE: usize = 64;
 
 #[derive(Default)]
-pub(super) struct Buffer {
+pub(crate) struct Buffer {
     storage: Vec<u8>,
     front: usize,
     #[cfg(test)]
@@ -56,16 +56,23 @@ pub(super) struct Buffer {
 }
 
 impl Buffer {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.storage.len() - self.front
     }
 
+    /// Storage backing the buffer, including the drained front the buffer has
+    /// not compacted away yet.
+    #[cfg(any(test, soma_internal_resource_probe))]
+    pub(crate) fn capacity(&self) -> usize {
+        self.storage.capacity()
+    }
+
     #[inline(always)]
-    pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), TryReserveError> {
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> Result<(), TryReserveError> {
         let required = if bytes.is_empty() && self.storage.capacity() == 0 {
             1
         } else {
@@ -179,7 +186,7 @@ impl Buffer {
         Some(&mut self.storage[self.front..self.front + length])
     }
 
-    pub(super) fn drain(&mut self, length: usize) {
+    pub(crate) fn drain(&mut self, length: usize) {
         let available = self.len();
         if available == 0 {
             return;
@@ -196,33 +203,55 @@ impl Buffer {
         &mut self,
         style: evbuffer_eol_style,
     ) -> Result<Option<OwnedLine>, AllocError> {
-        let Some((line_length, terminator_length)) = find_eol(self.as_bytes(), style) else {
+        let Some(bounds) = find_line_bounds(self.as_bytes(), style) else {
             return Ok(None);
         };
 
         if self.line_allocation_failure_requested() {
             return Err(AllocError);
         }
-        let allocation_length = line_length.checked_add(1).ok_or(AllocError)?;
+        let allocation_length = bounds.line_length.checked_add(1).ok_or(AllocError)?;
         let pointer = NonNull::new(unsafe { malloc(allocation_length) }.cast::<c_char>())
             .ok_or(AllocError)?;
         unsafe {
             std::ptr::copy_nonoverlapping(
                 self.as_bytes().as_ptr(),
                 pointer.cast::<u8>().as_ptr(),
-                line_length,
+                bounds.line_length,
             );
-            pointer.add(line_length).write(0);
+            pointer.add(bounds.line_length).write(0);
         }
 
-        self.drain(line_length + terminator_length);
+        self.drain(bounds.consumed_length);
         Ok(Some(OwnedLine {
             pointer,
-            length: line_length,
+            length: bounds.line_length,
         }))
     }
 
-    pub(super) fn as_bytes(&self) -> &[u8] {
+    /// Returns the next complete line as Rust-owned bytes. Allocation failure
+    /// leaves both the line and its terminator in the buffer.
+    pub(crate) fn take_line_bytes(
+        &mut self,
+        style: evbuffer_eol_style,
+    ) -> Result<Option<Vec<u8>>, TryReserveError> {
+        let Some(bounds) = find_line_bounds(self.as_bytes(), style) else {
+            return Ok(None);
+        };
+
+        let mut line = Vec::new();
+        #[cfg(test)]
+        if self.line_allocation_failure_requested() {
+            return Err(capacity_overflow());
+        }
+        line.try_reserve_exact(bounds.line_length)?;
+        line.extend_from_slice(&self.as_bytes()[..bounds.line_length]);
+
+        self.drain(bounds.consumed_length);
+        Ok(Some(line))
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.storage[self.front..]
     }
 
@@ -284,6 +313,19 @@ impl Drop for OwnedLine {
     fn drop(&mut self) {
         unsafe { free(self.pointer.as_ptr().cast::<c_void>()) };
     }
+}
+
+struct LineBounds {
+    line_length: usize,
+    consumed_length: usize,
+}
+
+fn find_line_bounds(bytes: &[u8], style: evbuffer_eol_style) -> Option<LineBounds> {
+    let (line_length, terminator_length) = find_eol(bytes, style)?;
+    Some(LineBounds {
+        line_length,
+        consumed_length: line_length + terminator_length,
+    })
 }
 
 fn find_eol(bytes: &[u8], style: evbuffer_eol_style) -> Option<(usize, usize)> {

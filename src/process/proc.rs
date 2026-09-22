@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 
 use tokio::net::UnixStream;
@@ -7,7 +7,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app::driver::{CoreStep, PeerDriverEvent, RoleDriver};
 pub use crate::ipc::imsg::{imsg, imsg_hdr};
-use crate::ipc::imsg_buffer::{ibuf_add, ibuf_data, ibuf_fd_set, ibuf_free, ibuf_open, ibuf_skip};
+use crate::ipc::imsg_buffer::{
+    ibuf, ibuf_add, ibuf_data, ibuf_fd_get, ibuf_fd_set, ibuf_free, ibuf_open, ibuf_skip,
+};
 use crate::ipc::owned::{AcceptedConnection, PeerCredentials, PeerMessage, PeerMessageHeader};
 use crate::ipc::transport::{
     PeerOutputSender, PeerTerminalCause, PeerTransport, peer_output_channel,
@@ -17,6 +19,7 @@ use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
+use crate::runtime::witness::Descriptor;
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -117,13 +120,30 @@ struct Process {
     peers: Vec<Box<Peer>>,
     retired_resources: Vec<ResourceId>,
 }
-pub const EVLOOP_ONCE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const EV_SIGNAL: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const EV_PERSIST: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PEER_BAD: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+
+/// Report what IPC peers still hold: queued messages, their payload, and the
+/// descriptors those messages carry. Peer sockets, tasks and leases belong to
+/// the resource table.
+///
+/// Only the server role owns a peer list the census can reach, so a role
+/// without one leaves the family unreported rather than claiming a zero.
+#[cfg(any(test, soma_internal_resource_probe))]
+pub(crate) fn census(census: &mut crate::runtime::census::ResourceCensus) {
+    let process = unsafe { crate::app::server::server_proc };
+    if process.is_null() {
+        return;
+    }
+    // SAFETY: `server_proc` points at the server role's process for the whole
+    // role lifetime, and the census runs on that role's thread.
+    for peer in unsafe { &(*process.cast::<Process>()).peers } {
+        for message in &peer.backlog {
+            message.census(census);
+        }
+    }
+    census.cover(crate::runtime::census::OwnerFamily::Peer);
+}
 
 pub(crate) unsafe fn proc_dispatch_peer_message(
     peer: *mut tmuxpeer,
@@ -203,7 +223,9 @@ pub unsafe fn proc_send(
         return -1;
     };
     let (header, payload, _) = message.into_parts();
-    let descriptor = (fd >= 0).then(|| OwnedFd::from_raw_fd(fd));
+    // The caller hands over a raw descriptor, so this is where the role takes
+    // ownership of it and where the census starts counting it.
+    let descriptor = (fd >= 0).then(|| Descriptor::owned(OwnedFd::from_raw_fd(fd)));
     let message = PeerMessage::from_parts(header, payload, descriptor);
     (*peer.cast::<Peer>()).writes_accepted = (*peer.cast::<Peer>()).writes_accepted.wrapping_add(1);
     if !(*peer.cast::<Peer>()).backlog.is_empty() {
@@ -370,8 +392,11 @@ unsafe fn proc_dispatch_owned_message(
         proc_dispatch_peer_message(peer, ::core::ptr::null_mut(), driver);
         return;
     }
-    if let Some(descriptor) = descriptor {
-        ibuf_fd_set(buffer, descriptor.into_raw_fd());
+    if let Some(descriptor) = descriptor.as_ref() {
+        // The buffer only borrows the descriptor for the length of this
+        // dispatch. Whether it survives depends on the consumer, which is not
+        // known until the dispatch returns, so the carrier keeps owning it.
+        ibuf_fd_set(buffer, descriptor.as_raw_fd());
     }
     let _ = ibuf_skip(buffer, ::core::mem::size_of::<imsg_hdr>());
     let mut legacy = imsg {
@@ -391,7 +416,29 @@ unsafe fn proc_dispatch_owned_message(
     if peer_check_version(peer, &raw mut legacy) == 0 {
         let _ = proc_dispatch_peer_message(peer, &raw mut legacy, driver);
     }
+    settle_dispatched_descriptor(buffer, descriptor);
+}
+
+/// Free the dispatch buffer and settle who owns the descriptor it carried.
+///
+/// A consumer that keeps a received descriptor takes it out of the buffer and
+/// becomes its owner: `server_client_dispatch_identify` parks it in the client,
+/// where the client walk of the census goes on counting it. A descriptor no
+/// consumer wanted is still the carrier's, and taking it back before the buffer
+/// is freed is what keeps the carrier's drop the one real close instead of a
+/// second one.
+unsafe fn settle_dispatched_descriptor(buffer: *mut ibuf, descriptor: Option<Descriptor<OwnedFd>>) {
+    let consumer_kept_it = ibuf_fd_get(buffer) < 0;
     ibuf_free(buffer);
+    let Some(descriptor) = descriptor else {
+        return;
+    };
+    if consumer_kept_it {
+        let _ = descriptor.release_ownership().into_raw_fd();
+        return;
+    }
+    // Nobody wanted it, so dropping the carrier here is the real close.
+    drop(descriptor);
 }
 
 unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) {
@@ -802,4 +849,120 @@ pub unsafe extern "C" fn proc_get_peer_uid(mut peer: *mut tmuxpeer) -> uid_t {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_get_peer_gid(mut peer: *mut tmuxpeer) -> gid_t {
     return (*peer.cast::<Peer>()).gid;
+}
+
+/// What happens to a descriptor a peer message carried, once the dispatch it
+/// was offered to is over.
+///
+/// Both outcomes are checked on the socket itself rather than on the
+/// bookkeeping: a descriptor a consumer kept has to still carry data, and one
+/// nobody wanted has to make its peer see EOF. The witness counts are checked
+/// against a baseline because they are per-thread and cumulative.
+#[cfg(test)]
+mod received_descriptor_tests {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ipc::imsg_buffer::ibuf_fd_avail;
+    use crate::runtime::witness::live_counts;
+
+    /// The buffer a dispatch hands to the legacy consumer, carrying the
+    /// received descriptor for the length of that dispatch.
+    unsafe fn dispatch_buffer(descriptor: &Descriptor<OwnedFd>) -> *mut ibuf {
+        let buffer = ibuf_open(::core::mem::size_of::<imsg_hdr>());
+        assert!(!buffer.is_null(), "failed to open a dispatch test buffer");
+        ibuf_fd_set(buffer, descriptor.as_raw_fd());
+        assert_eq!(ibuf_fd_avail(buffer), 1);
+        buffer
+    }
+
+    /// Cross-check a claimed close. Only a real close makes this read return
+    /// zero; the wait is bounded because a child forked by a parallel test can
+    /// briefly inherit a copy.
+    fn assert_peer_closed(peer: &mut StdUnixStream, still_open: &str) {
+        assert_eq!(
+            bounded_peer_read(peer).expect("dispatch test peer read failed"),
+            0,
+            "{still_open}"
+        );
+    }
+
+    fn bounded_peer_read(peer: &mut StdUnixStream) -> std::io::Result<usize> {
+        peer.set_nonblocking(false)
+            .expect("failed to make a dispatch test peer blocking");
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("failed to bound the dispatch descriptor close observation");
+        peer.read(&mut [0_u8; 1])
+    }
+
+    #[test]
+    fn a_descriptor_a_consumer_kept_survives_the_dispatch_that_delivered_it() {
+        let (received, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
+        let baseline = live_counts().descriptors;
+        let descriptor = Descriptor::owned(OwnedFd::from(received));
+        let raw = descriptor.as_raw_fd();
+
+        unsafe {
+            let buffer = dispatch_buffer(&descriptor);
+            // What `imsg_get_fd` does for a consumer that keeps the
+            // descriptor, such as `MSG_IDENTIFY_STDIN`.
+            assert_eq!(ibuf_fd_get(buffer), raw);
+            settle_dispatched_descriptor(buffer, Some(descriptor));
+        }
+
+        assert_eq!(
+            live_counts().descriptors,
+            baseline,
+            "the carrier kept counting a descriptor it no longer owns"
+        );
+        let mut kept = unsafe { StdUnixStream::from_raw_fd(raw) };
+        kept.write_all(b"kept")
+            .expect("the descriptor a consumer kept was closed instead of handed over");
+        let mut received = [0; 4];
+        peer.read_exact(&mut received)
+            .expect("the descriptor a consumer kept carried no data");
+        assert_eq!(&received, b"kept");
+
+        drop(kept);
+        assert_peer_closed(
+            &mut peer,
+            "only the consumer's own close may end the descriptor",
+        );
+    }
+
+    #[test]
+    fn a_descriptor_no_consumer_wanted_is_closed_by_its_carrier() {
+        let (received, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
+        let baseline = live_counts().descriptors;
+        let descriptor = Descriptor::owned(OwnedFd::from(received));
+
+        unsafe {
+            let buffer = dispatch_buffer(&descriptor);
+            settle_dispatched_descriptor(buffer, Some(descriptor));
+        }
+
+        assert_eq!(
+            live_counts().descriptors,
+            baseline,
+            "a closed descriptor is still being counted"
+        );
+        assert_peer_closed(
+            &mut peer,
+            "a descriptor no consumer wanted was never closed",
+        );
+    }
+
+    /// The bounded check must not treat a still-open copy as EOF. A timeout or
+    /// WouldBlock here is the leak being rejected, not a close.
+    #[test]
+    fn a_retained_descriptor_is_rejected_by_the_bounded_eof_check() {
+        let (_held, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
+        let error = bounded_peer_read(&mut peer).expect_err("a retained descriptor produced EOF");
+        assert!(
+            error.kind() == ErrorKind::TimedOut || error.kind() == ErrorKind::WouldBlock,
+            "bounded EOF check accepted a retained descriptor: {error:?}"
+        );
+    }
 }

@@ -1,38 +1,19 @@
+use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
-pub use crate::app::server_client::{client, key_event, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, strcmp};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::tty::tty;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::io::Write;
 use std::ops::Bound;
 
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
-pub use crate::command::cmd_queue::cmdq_item;
+use crate::format::format_add;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
-pub use crate::process::proc::tmuxpeer;
-pub use crate::terminal::input::input_request;
-pub use crate::terminal::tty_term::tty_code;
 
 unsafe extern "C" {
-    #[link_name = "soma_evbuffer_new"]
-    unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_evbuffer_free"]
-    unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_add_printf"]
-    unsafe fn evbuffer_add_printf(
-        buf: *mut evbuffer,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_pullup"]
-    unsafe fn evbuffer_pullup(buf: *mut evbuffer, size: ssize_t) -> *mut ::core::ffi::c_uchar;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
@@ -46,12 +27,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
-    unsafe fn format_add(
-        _: *mut format_tree,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
@@ -87,586 +62,9 @@ unsafe extern "C" {
     unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{
-    size_t, ssize_t, time_t, timeval, u_char, u_int, u_short,
-};
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid {
-    pub flags: ::core::ffi::c_int,
-    pub sx: u_int,
-    pub sy: u_int,
-    pub hscrolled: u_int,
-    pub hsize: u_int,
-    pub hlimit: u_int,
-    pub scroll_added: u_int,
-    pub scroll_collected: u_int,
-    pub scroll_generation: u_int,
-    pub linedata: *mut grid_line,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_line {
-    pub celldata: *mut grid_cell_entry,
-    pub extddata: *mut grid_extd_entry,
-    pub cellused: u_short,
-    pub cellsize: u_short,
-    pub extdsize: u_int,
-    pub time: u_int,
-    pub osc133_data: osc133_data,
-    pub flags: u_short,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct osc133_data {
-    pub prompt_col: u_short,
-    pub cmd_col: u_short,
-    pub out_start_col: u_short,
-    pub out_end_col: u_short,
-    pub exit_status: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_extd_entry {
-    pub data: utf8_char,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
-}
-pub type utf8_char = u_int;
-#[derive(Copy, Clone)]
-#[repr(C, packed)]
-pub struct grid_cell_entry {
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub flags: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct screen_cursor_style(pub ::core::ffi::c_uint);
-impl screen_cursor_style {
-    pub const SCREEN_CURSOR_DEFAULT: Self = Self(0);
-    pub const SCREEN_CURSOR_BLOCK: Self = Self(1);
-    pub const SCREEN_CURSOR_UNDERLINE: Self = Self(2);
-    pub const SCREEN_CURSOR_BAR: Self = Self(3);
-}
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
+pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_22,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_28,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_28 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_offset {
-    pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct client_theme(pub ::core::ffi::c_uint);
-impl client_theme {
-    pub const THEME_UNKNOWN: Self = Self(0);
-    pub const THEME_LIGHT: Self = Self(1);
-    pub const THEME_DARK: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_33(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_33 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_34,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct event_payload {
@@ -712,10 +110,7 @@ pub union C2Rust_Unnamed_36 {
 pub struct C2Rust_Unnamed_37 {
     pub ptr: *mut ::core::ffi::c_void,
     pub free_cb: event_payload_free_cb,
-    pub print_cb: event_payload_print_cb,
 }
-pub type event_payload_print_cb =
-    Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut evbuffer) -> ()>;
 pub type event_payload_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1199,13 +594,11 @@ pub unsafe extern "C" fn event_payload_set_pane(
     (*epi).c2rust_unnamed.pane = wp;
     event_payload_set_item(ep, name, epi);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_pointer(
+pub unsafe fn event_payload_set_pointer(
     mut ep: *mut event_payload,
     mut name: *const ::core::ffi::c_char,
     mut ptr: *mut ::core::ffi::c_void,
     mut free_cb: event_payload_free_cb,
-    mut print_cb: event_payload_print_cb,
 ) {
     let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
     epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
@@ -1213,7 +606,6 @@ pub unsafe extern "C" fn event_payload_set_pointer(
     (*epi).r#type = event_payload_type::EVENT_PAYLOAD_POINTER;
     (*epi).c2rust_unnamed.pointer.ptr = ptr;
     (*epi).c2rust_unnamed.pointer.free_cb = free_cb;
-    (*epi).c2rust_unnamed.pointer.print_cb = print_cb;
     event_payload_set_item(ep, name, epi);
 }
 #[unsafe(no_mangle)]
@@ -1228,83 +620,53 @@ pub unsafe extern "C" fn event_payload_get_string(
     }
     return (*epi).c2rust_unnamed.string;
 }
-unsafe extern "C" fn event_payload_add_item(
-    mut epi: *mut event_payload_item,
-    mut evb: *mut evbuffer,
-) {
+fn event_payload_append_number(bytes: &mut Vec<u8>, number: impl std::fmt::Display) {
+    write!(bytes, "{number}").expect("writing to Vec cannot fail");
+}
+
+unsafe fn event_payload_append_c_str(bytes: &mut Vec<u8>, value: *const ::core::ffi::c_char) {
+    bytes.extend_from_slice(unsafe { CStr::from_ptr(value) }.to_bytes());
+}
+
+fn event_payload_append_pointer(bytes: &mut Vec<u8>, pointer: *mut ::core::ffi::c_void) {
+    if pointer.is_null() {
+        bytes.extend_from_slice(b"(nil)");
+    } else {
+        write!(bytes, "{pointer:p}").expect("writing to Vec cannot fail");
+    }
+}
+
+unsafe fn event_payload_add_item(mut epi: *mut event_payload_item, bytes: &mut Vec<u8>) {
     match (*epi).r#type {
         event_payload_type::EVENT_PAYLOAD_STRING => {
-            evbuffer_add_printf(
-                evb,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*epi).c2rust_unnamed.string,
-            );
+            event_payload_append_c_str(bytes, (*epi).c2rust_unnamed.string);
         }
         event_payload_type::EVENT_PAYLOAD_TIME => {
-            evbuffer_add_printf(
-                evb,
-                b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                (*epi).c2rust_unnamed.time as ::core::ffi::c_longlong,
-            );
+            event_payload_append_number(bytes, (*epi).c2rust_unnamed.time);
         }
         event_payload_type::EVENT_PAYLOAD_INT => {
-            evbuffer_add_printf(
-                evb,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                (*epi).c2rust_unnamed.number,
-            );
+            event_payload_append_number(bytes, (*epi).c2rust_unnamed.number);
         }
         event_payload_type::EVENT_PAYLOAD_UINT => {
-            evbuffer_add_printf(
-                evb,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*epi).c2rust_unnamed.unsigned_number,
-            );
+            event_payload_append_number(bytes, (*epi).c2rust_unnamed.unsigned_number);
         }
         event_payload_type::EVENT_PAYLOAD_CLIENT => {
-            evbuffer_add_printf(
-                evb,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.client).name,
-            );
+            event_payload_append_c_str(bytes, (*(*epi).c2rust_unnamed.client).name);
         }
         event_payload_type::EVENT_PAYLOAD_SESSION => {
-            evbuffer_add_printf(
-                evb,
-                b"$%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.session).id.get(),
-            );
+            bytes.push(b'$');
+            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.session).id.get());
         }
         event_payload_type::EVENT_PAYLOAD_WINDOW => {
-            evbuffer_add_printf(
-                evb,
-                b"@%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.window).id.get(),
-            );
+            bytes.push(b'@');
+            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.window).id.get());
         }
         event_payload_type::EVENT_PAYLOAD_PANE => {
-            evbuffer_add_printf(
-                evb,
-                b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*epi).c2rust_unnamed.pane).id.get(),
-            );
+            bytes.push(b'%');
+            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.pane).id.get());
         }
         event_payload_type::EVENT_PAYLOAD_POINTER => {
-            if (*epi).c2rust_unnamed.pointer.print_cb.is_some() {
-                (*epi)
-                    .c2rust_unnamed
-                    .pointer
-                    .print_cb
-                    .expect("non-null function pointer")(
-                    (*epi).c2rust_unnamed.pointer.ptr, evb
-                );
-            } else {
-                evbuffer_add_printf(
-                    evb,
-                    b"%p\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*epi).c2rust_unnamed.pointer.ptr,
-                );
-            }
+            event_payload_append_pointer(bytes, (*epi).c2rust_unnamed.pointer.ptr);
         }
         _ => {}
     };
@@ -1313,25 +675,9 @@ unsafe extern "C" fn event_payload_add_item(
 pub unsafe extern "C" fn event_payload_item_print(
     mut epi: *mut event_payload_item,
 ) -> *mut ::core::ffi::c_char {
-    let mut evb: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut size: size_t = 0;
-    evb = evbuffer_new() as *mut evbuffer;
-    if evb.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    event_payload_add_item(epi, evb);
-    size = evbuffer_get_length(evb as *const evbuffer);
-    if size != 0 as size_t {
-        value = xmemdup(
-            evbuffer_pullup(evb, -1 as ssize_t) as *const ::core::ffi::c_void,
-            size,
-        );
-    } else {
-        value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    evbuffer_free(evb);
-    return value;
+    let mut bytes = Vec::new();
+    event_payload_add_item(epi, &mut bytes);
+    return xmemdup(bytes.as_ptr().cast(), bytes.len());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn event_payload_print(
@@ -1434,44 +780,43 @@ pub unsafe extern "C" fn event_payload_item_type(
 ) -> event_payload_type {
     return (*epi).r#type;
 }
+
+unsafe fn event_payload_log_bytes(mut ep: *mut event_payload) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if ep.is_null() {
+        return bytes;
+    }
+
+    let mut epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
+    while !epi.is_null() {
+        if !bytes.is_empty() {
+            bytes.extend_from_slice(b", ");
+        }
+        event_payload_append_c_str(&mut bytes, (*epi).name);
+        bytes.push(b'=');
+        event_payload_add_item(epi, &mut bytes);
+        epi = event_payload_tree_RB_NEXT(epi);
+    }
+    bytes
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn event_payload_log(
     mut ep: *mut event_payload,
     mut fmt: *const ::core::ffi::c_char,
     mut c2rust_args: ...
 ) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut evb: *mut evbuffer = ::core::ptr::null_mut::<evbuffer>();
     let mut ap: ::core::ffi::VaList;
     let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     ap = c2rust_args.clone();
     xvasprintf(&raw mut prefix, fmt, ap.clone());
-    evb = evbuffer_new() as *mut evbuffer;
-    if evb.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    if !ep.is_null() {
-        epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-        while !epi.is_null() {
-            if evbuffer_get_length(evb as *const evbuffer) != 0 as size_t {
-                evbuffer_add_printf(evb, b", \0".as_ptr() as *const ::core::ffi::c_char);
-            }
-            evbuffer_add_printf(
-                evb,
-                b"%s=\0".as_ptr() as *const ::core::ffi::c_char,
-                (*epi).name,
-            );
-            event_payload_add_item(epi, evb);
-            epi = event_payload_tree_RB_NEXT(epi);
-        }
-    }
+    let bytes = event_payload_log_bytes(ep);
     log_debug(
         b"%s%.*s\0".as_ptr() as *const ::core::ffi::c_char,
         prefix,
-        evbuffer_get_length(evb as *const evbuffer) as ::core::ffi::c_int,
-        evbuffer_pullup(evb, -1 as ssize_t) as *mut ::core::ffi::c_char,
+        bytes.len() as ::core::ffi::c_int,
+        bytes.as_ptr() as *const ::core::ffi::c_char,
     );
-    evbuffer_free(evb);
     free(prefix as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
@@ -1573,4 +918,92 @@ pub unsafe extern "C" fn event_payload_get_pointer(
         return NULL;
     }
     return (*epi).c2rust_unnamed.pointer.ptr;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    unsafe fn printed_bytes(ep: *mut event_payload, name: *const ::core::ffi::c_char) -> Vec<u8> {
+        let value = unsafe { event_payload_print(ep, name) };
+        assert!(!value.is_null());
+        let bytes = unsafe { CStr::from_ptr(value) }.to_bytes().to_vec();
+        unsafe { free(value.cast()) };
+        bytes
+    }
+
+    #[test]
+    fn payload_printing_preserves_raw_empty_scalar_and_key_order_bytes() {
+        unsafe {
+            let ep = event_payload_create();
+            let raw = [0xff_u8, b'=', 0];
+
+            event_payload_set_uint(ep, c"z".as_ptr(), u_int::MAX);
+            event_payload_set_string(ep, c"raw".as_ptr(), c"%s".as_ptr(), raw.as_ptr());
+            event_payload_set_time(ep, c"middle".as_ptr(), time_t::MIN);
+            event_payload_set_string(ep, c"empty".as_ptr(), c"%s".as_ptr(), c"".as_ptr());
+            event_payload_set_int(ep, c"a".as_ptr(), ::core::ffi::c_int::MIN);
+            event_payload_set_pointer(
+                ep,
+                c"pointer".as_ptr(),
+                0x1234_usize as *mut ::core::ffi::c_void,
+                None,
+            );
+            event_payload_set_pointer(ep, c"null".as_ptr(), NULL, None);
+
+            assert_eq!(printed_bytes(ep, c"raw".as_ptr()), &raw[..2]);
+            assert_eq!(printed_bytes(ep, c"empty".as_ptr()), b"");
+            assert_eq!(
+                printed_bytes(ep, c"middle".as_ptr()),
+                time_t::MIN.to_string().as_bytes()
+            );
+            assert_eq!(
+                printed_bytes(ep, c"a".as_ptr()),
+                ::core::ffi::c_int::MIN.to_string().as_bytes()
+            );
+            assert_eq!(
+                printed_bytes(ep, c"z".as_ptr()),
+                u_int::MAX.to_string().as_bytes()
+            );
+            assert_eq!(printed_bytes(ep, c"pointer".as_ptr()), b"0x1234");
+            assert_eq!(printed_bytes(ep, c"null".as_ptr()), b"(nil)");
+
+            let mut names = Vec::new();
+            let mut item = event_payload_first(ep);
+            while !item.is_null() {
+                names.push(
+                    CStr::from_ptr(event_payload_item_name(item))
+                        .to_bytes()
+                        .to_vec(),
+                );
+                item = event_payload_next(item);
+            }
+            assert_eq!(
+                names,
+                [
+                    b"a".as_slice(),
+                    b"empty".as_slice(),
+                    b"middle".as_slice(),
+                    b"null".as_slice(),
+                    b"pointer".as_slice(),
+                    b"raw".as_slice(),
+                    b"z".as_slice(),
+                ]
+            );
+
+            let mut expected_log = Vec::new();
+            expected_log.extend_from_slice(b"a=");
+            expected_log.extend_from_slice(::core::ffi::c_int::MIN.to_string().as_bytes());
+            expected_log.extend_from_slice(b", empty=, middle=");
+            expected_log.extend_from_slice(time_t::MIN.to_string().as_bytes());
+            expected_log.extend_from_slice(b", null=(nil), pointer=0x1234, raw=");
+            expected_log.extend_from_slice(&raw[..2]);
+            expected_log.extend_from_slice(b", z=");
+            expected_log.extend_from_slice(u_int::MAX.to_string().as_bytes());
+            assert_eq!(event_payload_log_bytes(ep), expected_log);
+
+            event_payload_free(ep);
+        }
+    }
 }

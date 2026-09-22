@@ -30,6 +30,13 @@ fn assert_line(buffer: &mut Buffer, style: evbuffer_eol_style, expected: Option<
     assert_eq!(actual.as_deref(), expected);
 }
 
+fn assert_line_bytes(buffer: &mut Buffer, style: evbuffer_eol_style, expected: Option<&[u8]>) {
+    let actual = buffer
+        .take_line_bytes(style)
+        .expect("line allocation failed");
+    assert_eq!(actual.as_deref(), expected);
+}
+
 #[test]
 fn empty_buffer_and_native_pullup_size_rules() {
     let mut buffer = Buffer::new();
@@ -129,6 +136,97 @@ fn fixed_native_readln_stimuli_match_all_five_styles() {
     assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"b"));
     assert_line(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, None);
     assert_eq!(logical_bytes(&nul), b"z");
+}
+
+#[test]
+fn owned_byte_lines_preserve_bytes_and_all_five_eol_styles() {
+    let mut any = Buffer::new();
+    any.append(b"a\0b\r\nrest").expect("ANY append failed");
+    assert_line_bytes(
+        &mut any,
+        evbuffer_eol_style::EVBUFFER_EOL_ANY,
+        Some(b"a\0b"),
+    );
+    assert_eq!(any.as_bytes(), b"rest");
+
+    let mut crlf = Buffer::new();
+    crlf.append(b"line\r").expect("CRLF fragment 1 failed");
+    assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
+    crlf.append(b"\nrest").expect("CRLF fragment 2 failed");
+    assert_line_bytes(
+        &mut crlf,
+        evbuffer_eol_style::EVBUFFER_EOL_CRLF,
+        Some(b"line"),
+    );
+    assert_eq!(crlf.as_bytes(), b"rest");
+
+    let mut strict = Buffer::new();
+    strict.append(b"line\r").expect("STRICT fragment 1 failed");
+    assert_line_bytes(
+        &mut strict,
+        evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT,
+        None,
+    );
+    strict.append(b"\nrest").expect("STRICT fragment 2 failed");
+    assert_line_bytes(
+        &mut strict,
+        evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT,
+        Some(b"line"),
+    );
+    assert_eq!(strict.as_bytes(), b"rest");
+
+    let mut lf = Buffer::new();
+    lf.append(b"a\0b\nrest").expect("LF append failed");
+    assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"a\0b"));
+    assert_eq!(lf.as_bytes(), b"rest");
+
+    let mut nul = Buffer::new();
+    nul.append(b"line\0rest").expect("NUL append failed");
+    assert_line_bytes(
+        &mut nul,
+        evbuffer_eol_style::EVBUFFER_EOL_NUL,
+        Some(b"line"),
+    );
+    assert_eq!(nul.as_bytes(), b"rest");
+}
+
+#[test]
+fn owned_byte_line_returns_empty_vec_for_an_empty_line() {
+    let mut buffer = Buffer::new();
+    buffer.append(b"\nrest").expect("append failed");
+
+    let line = buffer
+        .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+        .expect("line allocation failed")
+        .expect("empty line was not returned");
+
+    assert!(line.is_empty());
+    assert_eq!(buffer.as_bytes(), b"rest");
+}
+
+#[test]
+fn owned_byte_line_allocation_failure_leaves_buffer_unchanged() {
+    let mut buffer = Buffer::new();
+    buffer
+        .append(b"xxline\0bytes\nrest")
+        .expect("append failed");
+    buffer.drain(2);
+    let before = buffer.as_bytes().to_vec();
+
+    buffer.fail_next_line_allocation_for_test();
+    assert!(
+        buffer
+            .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+            .is_err()
+    );
+    assert_eq!(buffer.as_bytes(), before);
+
+    assert_line_bytes(
+        &mut buffer,
+        evbuffer_eol_style::EVBUFFER_EOL_LF,
+        Some(b"line\0bytes"),
+    );
+    assert_eq!(buffer.as_bytes(), b"rest");
 }
 
 #[test]

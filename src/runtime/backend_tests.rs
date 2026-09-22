@@ -1241,6 +1241,10 @@ fn eof_and_fatal_error_disable_direction_before_event_callback() -> io::Result<(
     };
     assert!(!buffered_io.is_null());
     assert_eq!(unsafe { soma_bufferevent_enable(buffered_io, EV_READ) }, 0);
+    // A concurrently spawned test child can briefly inherit this peer until exec,
+    // delaying close-generated EOF. Shutdown updates the shared socket state, so
+    // this turn observes the EOF that the test intends to exercise.
+    peer.shutdown(Shutdown::Write)?;
     drop(peer);
     assert_eq!(
         active.backend.host.event_loop(WaitMode::NonBlock)?,

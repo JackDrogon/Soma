@@ -1,10 +1,10 @@
-pub use crate::command::cmd::cmds;
+use crate::app::core::{CoreHandle, DeferredFree};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
 pub use crate::config::options::options;
 use crate::environment::{environ, environ_free};
 use crate::mux::SessionId;
-use crate::mux::model::{ModelHandle, SessionKey};
+use crate::mux::model::SessionKey;
 pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
 use crate::mux::window::{
     window_reference_count, window_update_activity, window_update_focus, winlink_add,
@@ -13,49 +13,22 @@ use crate::mux::window::{
     winlink_stack_remove, winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
 };
 use crate::platform::libc_bindings::strtonum;
-use crate::runtime::backend::soma_event_release as event_release;
+use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::grid::grid;
 use crate::terminal::grid::grid_collect_history;
 use crate::terminal::tty::tty_update_window_offset;
+use crate::ui::sort::{sort_criteria, sort_get_sessions};
 use crate::ui::status::status_update_cache;
 
 pub use crate::events::payload::event_payload;
+use crate::events::payload::{
+    event_payload_create, event_payload_set_int, event_payload_set_session,
+    event_payload_set_string, event_payload_set_target, event_payload_set_uint,
+    event_payload_set_window,
+};
+use crate::events::{events_fire, events_fire_session, events_fire_winlink};
 
 unsafe extern "C" {
-    #[link_name = "soma_event_add"]
-    unsafe fn event_add(ev: *mut event, timeout: *const timeval) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_del"]
-    unsafe fn event_del(_: *mut event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_initialized"]
-    unsafe fn event_initialized(ev: *const event) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_once"]
-    unsafe fn event_once(
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-        _: *const timeval,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_event_set"]
-    unsafe fn event_set(
-        _: *mut event,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_short,
-        _: Option<
-            unsafe extern "C" fn(
-                ::core::ffi::c_int,
-                ::core::ffi::c_short,
-                *mut ::core::ffi::c_void,
-            ) -> (),
-        >,
-        _: *mut ::core::ffi::c_void,
-    );
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -65,38 +38,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    unsafe fn sort_get_sessions(_: *mut u_int, _: *mut sort_criteria) -> *mut *mut session;
-    unsafe fn event_payload_create() -> *mut event_payload;
-    unsafe fn event_payload_set_target(_: *mut event_payload, _: *mut cmd_find_state);
-    unsafe fn event_payload_set_string(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn event_payload_set_int(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn event_payload_set_uint(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-    );
-    unsafe fn event_payload_set_session(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *mut session,
-    );
-    unsafe fn event_payload_set_window(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *mut window,
-    );
-    unsafe fn events_fire(_: *const ::core::ffi::c_char, _: *mut event_payload);
-    unsafe fn events_fire_session(_: *const ::core::ffi::c_char, _: *mut session);
-    unsafe fn events_fire_winlink(_: *const ::core::ffi::c_char, _: *mut winlink);
     unsafe fn options_free(_: *mut options);
     unsafe fn options_get_number(
         _: *mut options,
@@ -110,67 +51,18 @@ unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
-pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, size_t, termios, timeval, u_int,
-};
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
-pub use crate::runtime::event;
+pub use crate::platform::libc_bindings::{size_t, termios, timeval, u_int};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-pub type key_code = ::core::ffi::c_ulonglong;
+use std::time::Duration;
+use tokio::time::Instant;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct session {
     pub id: SessionId,
-    pub(crate) model: Option<ModelHandle>,
+    pub(crate) model: Option<CoreHandle>,
     pub(crate) key: Option<SessionKey>,
     pub name: *mut ::core::ffi::c_char,
     pub cwd: *const ::core::ffi::c_char,
@@ -178,7 +70,7 @@ pub struct session {
     pub last_attached_time: timeval,
     pub activity_time: timeval,
     pub last_activity_time: timeval,
-    pub lock_timer: event,
+    pub(crate) lock_deadline_order: Option<DeadlineDispatchOrder>,
     pub curw: *mut winlink,
     pub lastw: winlink_stack,
     pub windows: winlinks,
@@ -217,7 +109,7 @@ fn zeroed_session() -> session {
             tv_sec: 0,
             tv_usec: 0,
         },
-        lock_timer: event::ZERO,
+        lock_deadline_order: None,
         curw: ::core::ptr::null_mut(),
         lastw: winlink_stack {
             tqh_first: ::core::ptr::null_mut(),
@@ -262,54 +154,6 @@ pub struct C2Rust_Unnamed_15 {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct session_group {
     pub name: *const ::core::ffi::c_char,
     pub sessions: C2Rust_Unnamed_36,
@@ -339,32 +183,8 @@ pub struct session_groups {
 pub struct sessions {
     pub rbh_root: *mut session,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct sort_order(pub ::core::ffi::c_uint);
-impl sort_order {
-    pub const SORT_ACTIVITY: Self = Self(0);
-    pub const SORT_CREATION: Self = Self(1);
-    pub const SORT_INDEX: Self = Self(2);
-    pub const SORT_MODIFIER: Self = Self(3);
-    pub const SORT_NAME: Self = Self(4);
-    pub const SORT_ORDER: Self = Self(5);
-    pub const SORT_SIZE: Self = Self(6);
-    pub const SORT_Z: Self = Self(7);
-    pub const SORT_END: Self = Self(8);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sort_criteria {
-    pub order: sort_order,
-    pub reversed: ::core::ffi::c_int,
-    pub order_seq: *mut sort_order,
-}
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const EV_TIMEOUT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
@@ -624,7 +444,7 @@ pub unsafe fn session_find_by_id(id: SessionId) -> *mut session {
     return ::core::ptr::null_mut::<session>();
 }
 pub unsafe fn session_create(
-    model: ModelHandle,
+    model: CoreHandle,
     mut prefix: *const ::core::ffi::c_char,
     mut name: *const ::core::ffi::c_char,
     mut cwd: *const ::core::ffi::c_char,
@@ -634,6 +454,11 @@ pub unsafe fn session_create(
 ) -> *mut session {
     let mut owner = Box::new(zeroed_session());
     owner.model = Some(model);
+    owner.lock_deadline_order = Some(
+        model
+            .allocate_deadline_order()
+            .unwrap_or_else(|_| fatalx(b"session deadline order exhausted\0".as_ptr().cast())),
+    );
     let s = owner.as_mut() as *mut session;
     (*s).references = 1 as ::core::ffi::c_int;
     (*s).flags = 0 as ::core::ffi::c_int;
@@ -735,28 +560,15 @@ pub unsafe extern "C" fn session_remove_ref(
         (*s).references,
     );
     if (*s).references == 0 as ::core::ffi::c_int {
-        event_once(
-            -1 as ::core::ffi::c_int,
-            EV_TIMEOUT as ::core::ffi::c_short,
-            Some(
-                session_free
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            s as *mut ::core::ffi::c_void,
-            ::core::ptr::null::<timeval>(),
-        );
+        let model = (*s).model.expect("registered session has no model handle");
+        let key = (*s).key.expect("registered session has no model key");
+        model
+            .try_defer_free(DeferredFree::Session(key))
+            .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
     }
 }
-unsafe extern "C" fn session_free(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut s: *mut session = arg as *mut session;
+
+pub(crate) unsafe fn session_free_deferred(s: *mut session) {
     log_debug(
         b"session %s freed (%d references)\0".as_ptr() as *const ::core::ffi::c_char,
         (*s).name,
@@ -775,6 +587,13 @@ unsafe extern "C" fn session_free(
         drop(owner);
     }
 }
+
+unsafe fn session_remove_deadline_owner(s: *mut session) {
+    let model = (*s).model.expect("registered session has no model handle");
+    let key = (*s).key.expect("registered session has no model key");
+    model.remove_deadline_owner(DeadlineOwner::Session(key));
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_destroy(
     mut s: *mut session,
@@ -790,6 +609,7 @@ pub unsafe extern "C" fn session_destroy(
     if (*s).curw.is_null() {
         return;
     }
+    session_remove_deadline_owner(s);
     (*s).curw = ::core::ptr::null_mut::<winlink>();
     sessions_RB_REMOVE(&raw mut sessions, s);
     if notify != 0 {
@@ -799,9 +619,6 @@ pub unsafe extern "C" fn session_destroy(
         );
     }
     free((*s).tio as *mut ::core::ffi::c_void);
-    if event_initialized(&raw mut (*s).lock_timer as *const event) != 0 {
-        event_release(&raw mut (*s).lock_timer);
-    }
     session_group_remove(s);
     while !(*s).lastw.tqh_first.is_null() {
         winlink_stack_remove(&raw mut (*s).lastw, (*s).lastw.tqh_first);
@@ -820,12 +637,13 @@ pub unsafe extern "C" fn session_destroy(
         b"session_destroy\0".as_ptr() as *const ::core::ffi::c_char,
     );
 }
-unsafe extern "C" fn session_lock_timer(
-    _fd: ::core::ffi::c_int,
-    _events: ::core::ffi::c_short,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut s: *mut session = arg as *mut session;
+pub(crate) unsafe fn session_handle_deadline(s: *mut session, due: DueDeadline) {
+    let Some(key) = (*s).key else {
+        return;
+    };
+    if due.owner != DeadlineOwner::Session(key) || due.kind != DeadlineKind::SessionLock {
+        return;
+    }
     if (*s).attached == 0 as u_int {
         return;
     }
@@ -837,12 +655,32 @@ unsafe extern "C" fn session_lock_timer(
     server_lock_session(s);
     recalculate_sizes();
 }
+
+unsafe fn session_sync_lock_deadline(s: *mut session, lock_after_seconds: u64) {
+    let model = (*s).model.expect("registered session has no model handle");
+    let key = (*s).key.expect("registered session has no model key");
+    let owner = DeadlineOwner::Session(key);
+
+    model.disarm(owner, DeadlineKind::SessionLock);
+    if (*s).attached == 0 || lock_after_seconds == 0 {
+        return;
+    }
+
+    let order = (*s)
+        .lock_deadline_order
+        .expect("registered session has no deadline order");
+    model
+        .try_arm(
+            owner,
+            DeadlineKind::SessionLock,
+            order,
+            Instant::now() + Duration::from_secs(lock_after_seconds),
+        )
+        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_update_activity(mut s: *mut session, mut from: *mut timeval) {
-    let mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     if from.is_null() {
         gettimeofday(&raw mut (*s).activity_time, NULL);
     } else {
@@ -859,35 +697,11 @@ pub unsafe extern "C" fn session_update_activity(mut s: *mut session, mut from: 
         (*s).activity_time.tv_sec as ::core::ffi::c_longlong,
         (*s).activity_time.tv_usec as ::core::ffi::c_int,
     );
-    if event_initialized(&raw mut (*s).lock_timer as *const event) != 0 {
-        event_del(&raw mut (*s).lock_timer);
-    } else {
-        event_set(
-            &raw mut (*s).lock_timer,
-            -1 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_short,
-            Some(
-                session_lock_timer
-                    as unsafe extern "C" fn(
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_short,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            s as *mut ::core::ffi::c_void,
-        );
-    }
-    if (*s).attached != 0 as u_int {
-        tv.tv_usec = 0 as __suseconds_t;
-        tv.tv_sec = tv.tv_usec as __time_t;
-        tv.tv_sec = options_get_number(
-            (*s).options,
-            b"lock-after-time\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as __time_t;
-        if tv.tv_sec != 0 as __time_t {
-            event_add(&raw mut (*s).lock_timer, &raw mut tv);
-        }
-    }
+    let lock_after_seconds = options_get_number(
+        (*s).options,
+        b"lock-after-time\0".as_ptr() as *const ::core::ffi::c_char,
+    ) as u64;
+    session_sync_lock_deadline(s, lock_after_seconds);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_next_session(
@@ -1581,3 +1395,7 @@ pub unsafe extern "C" fn session_update_history(mut s: *mut session) {
         wl = winlinks_RB_NEXT(wl);
     }
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

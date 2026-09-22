@@ -20,19 +20,10 @@ unsafe extern "C" {
     ) -> *const ::core::ffi::c_char;
     static grid_default_cell: grid_cell;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
 }
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct utf8_state(pub ::core::ffi::c_uint);
-impl utf8_state {
-    pub const UTF8_MORE: Self = Self(0);
-    pub const UTF8_DONE: Self = Self(1);
-    pub const UTF8_ERROR: Self = Self(2);
-}
+use crate::terminal::utf8::{utf8_append, utf8_open, utf8_state};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct fuzzy_char {

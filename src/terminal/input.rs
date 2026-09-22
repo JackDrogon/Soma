@@ -1,68 +1,59 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::client;
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
-use std::rc::{Rc, Weak};
 
 use tokio::time::{Duration, Instant};
 
+use crate::app::core::CoreHandle;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::{
-    __b64_ntop, __b64_pton, __errno_location, bsearch, free, memcpy, memset, posix_memalign,
-    strchr, strcmp, strlen, strncmp, strpbrk, strsep, strstr, strtol, strtonum, time,
+    __b64_ntop, __b64_pton, __errno_location, ENOMEM, bsearch, free, memcpy, memset, strchr,
+    strcmp, strlen, strncmp, strpbrk, strsep, strstr, strtol, strtonum, time,
 };
+use crate::platform::opaque::OpaqueCString;
+use crate::runtime::buffer::Buffer;
 use crate::runtime::deadline::{
-    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, Deadlines, DueDeadline,
+    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, DueDeadline,
     InputDeadlineOwner,
 };
 pub use crate::terminal::screen_write::screen_write_ctx;
-pub use crate::terminal::tty::{tty, tty_ctx};
+pub use crate::terminal::tty::tty_code_code;
+pub use crate::terminal::tty::tty_ctx;
+use crate::terminal::tty::{tty_putcode_ss, tty_puts, tty_set_selection};
 
+pub use crate::app::paste::paste_buffer;
+use crate::app::paste::{paste_add, paste_buffer_data, paste_get_top};
 pub use crate::app::server_client::client_theme;
-pub use crate::command::arguments::args;
-pub use crate::command::cmd::cmds;
-pub use crate::command::cmd_queue::cmdq_item;
+pub use crate::app::server_client::input_requests;
 pub use crate::config::options::options;
-pub use crate::format::format_tree;
 pub use crate::mux::session::session;
 pub use crate::mux::window::window_pane_offset;
 pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
 pub use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen::{screen, screen_cursor_style};
-pub use crate::terminal::tty_term::tty_code;
+use crate::terminal::screen::screen_set_progress_bar;
+pub use crate::terminal::screen::{progress_bar_state, screen, screen_cursor_style};
+use crate::terminal::utf8::utf8_state;
 
 pub use crate::config::options::options_entry;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
+use crate::app::server::clients as server_clients;
 pub use crate::events::payload::event_payload;
+use crate::events::payload::{
+    event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_session,
+    event_payload_set_string, event_payload_set_target, event_payload_set_time,
+    event_payload_set_uint, event_payload_set_window,
+};
+use crate::events::{events_fire, events_fire_pane};
 
 unsafe extern "C" {
-    #[link_name = "soma_evbuffer_new"]
-    unsafe fn evbuffer_new() -> *mut evbuffer;
-    #[link_name = "soma_evbuffer_free"]
-    unsafe fn evbuffer_free(buf: *mut evbuffer);
-    #[link_name = "soma_evbuffer_get_length"]
-    unsafe fn evbuffer_get_length(buf: *const evbuffer) -> size_t;
-    #[link_name = "soma_evbuffer_add"]
-    unsafe fn evbuffer_add(
-        buf: *mut evbuffer,
-        data: *const ::core::ffi::c_void,
-        datlen: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_evbuffer_drain"]
-    unsafe fn evbuffer_drain(buf: *mut evbuffer, len: size_t) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -73,50 +64,6 @@ unsafe extern "C" {
     static mut global_w_options: *mut options;
     unsafe fn get_timer() -> uint64_t;
     unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn paste_buffer_data(_: *mut paste_buffer, _: *mut size_t)
-    -> *const ::core::ffi::c_char;
-    unsafe fn paste_get_top(_: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer;
-    unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
-    unsafe fn event_payload_create() -> *mut event_payload;
-    unsafe fn event_payload_set_target(_: *mut event_payload, _: *mut cmd_find_state);
-    unsafe fn event_payload_set_string(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn event_payload_set_time(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: time_t,
-    );
-    unsafe fn event_payload_set_int(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn event_payload_set_uint(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-    );
-    unsafe fn event_payload_set_session(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *mut session,
-    );
-    unsafe fn event_payload_set_window(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *mut window,
-    );
-    unsafe fn event_payload_set_pane(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *mut window_pane,
-    );
-    unsafe fn events_fire(_: *const ::core::ffi::c_char, _: *mut event_payload);
-    unsafe fn events_fire_pane(_: *const ::core::ffi::c_char, _: *mut window_pane);
     unsafe fn options_get_only(
         _: *mut options,
         _: *const ::core::ffi::c_char,
@@ -135,19 +82,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn tty_putcode_ss(
-        _: *mut tty,
-        _: tty_code_code,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn tty_puts(_: *mut tty, _: *const ::core::ffi::c_char);
-    unsafe fn tty_set_selection(
-        _: *mut tty,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    );
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn cmd_find_from_pane(
         _: *mut cmd_find_state,
@@ -155,7 +89,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
     unsafe fn alerts_queue(_: *mut window, _: ::core::ffi::c_int);
-    static mut clients: clients;
     unsafe fn server_redraw_window_borders(_: *mut window);
     unsafe fn server_status_window(_: *mut window);
     unsafe fn colour_join_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
@@ -275,7 +208,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn screen_push_title(_: *mut screen);
     unsafe fn screen_pop_title(_: *mut screen);
-    unsafe fn screen_set_progress_bar(_: *mut screen, _: progress_bar_state, _: ::core::ffi::c_int);
     unsafe fn window_update_activity(_: *mut window);
     unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn window_pane_get_new_data(
@@ -308,359 +240,11 @@ unsafe extern "C" {
     ) -> u_int;
 }
 pub use crate::platform::libc_bindings::bitstr_t;
-pub use crate::platform::libc_bindings::{
-    size_t, time_t, timeval, u_char, u_int, u_short, uint64_t,
-};
-pub use crate::runtime::{bufferevent, evbuffer, event};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct msgtype(pub ::core::ffi::c_uint);
-impl msgtype {
-    pub const MSG_VERSION: Self = Self(12);
-    pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
-    pub const MSG_IDENTIFY_TERM: Self = Self(101);
-    pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
-    pub const MSG_IDENTIFY_STDIN: Self = Self(104);
-    pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
-    pub const MSG_IDENTIFY_DONE: Self = Self(106);
-    pub const MSG_IDENTIFY_CLIENTPID: Self = Self(107);
-    pub const MSG_IDENTIFY_CWD: Self = Self(108);
-    pub const MSG_IDENTIFY_FEATURES: Self = Self(109);
-    pub const MSG_IDENTIFY_STDOUT: Self = Self(110);
-    pub const MSG_IDENTIFY_LONGFLAGS: Self = Self(111);
-    pub const MSG_IDENTIFY_TERMINFO: Self = Self(112);
-    pub const MSG_COMMAND: Self = Self(200);
-    pub const MSG_DETACH: Self = Self(201);
-    pub const MSG_DETACHKILL: Self = Self(202);
-    pub const MSG_EXIT: Self = Self(203);
-    pub const MSG_EXITED: Self = Self(204);
-    pub const MSG_EXITING: Self = Self(205);
-    pub const MSG_LOCK: Self = Self(206);
-    pub const MSG_READY: Self = Self(207);
-    pub const MSG_RESIZE: Self = Self(208);
-    pub const MSG_SHELL: Self = Self(209);
-    pub const MSG_SHUTDOWN: Self = Self(210);
-    pub const MSG_OLDSTDERR: Self = Self(211);
-    pub const MSG_OLDSTDIN: Self = Self(212);
-    pub const MSG_OLDSTDOUT: Self = Self(213);
-    pub const MSG_SUSPEND: Self = Self(214);
-    pub const MSG_UNLOCK: Self = Self(215);
-    pub const MSG_WAKEUP: Self = Self(216);
-    pub const MSG_EXEC: Self = Self(217);
-    pub const MSG_FLAGS: Self = Self(218);
-    pub const MSG_READ_OPEN: Self = Self(300);
-    pub const MSG_READ: Self = Self(301);
-    pub const MSG_READ_DONE: Self = Self(302);
-    pub const MSG_WRITE_OPEN: Self = Self(303);
-    pub const MSG_WRITE: Self = Self(304);
-    pub const MSG_WRITE_READY: Self = Self(305);
-    pub const MSG_WRITE_CLOSE: Self = Self(306);
-    pub const MSG_READ_CANCEL: Self = Self(307);
-    pub const MSG_WRITE_DONE: Self = Self(308);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_files {
-    pub rbh_root: *mut client_file,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct client_file {
-    pub c: *mut client,
-    pub peer: *mut tmuxpeer,
-    pub tree: *mut client_files,
-    pub references: ::core::ffi::c_int,
-    pub stream: ::core::ffi::c_int,
-    pub path: *mut ::core::ffi::c_char,
-    pub buffer: *mut evbuffer,
-    pub event: *mut bufferevent,
-    pub fd: ::core::ffi::c_int,
-    pub error: ::core::ffi::c_int,
-    pub closed: ::core::ffi::c_int,
-    pub cb: client_file_cb,
-    pub data: *mut ::core::ffi::c_void,
-    pub entry: C2Rust_Unnamed_11,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub rbe_left: *mut client_file,
-    pub rbe_right: *mut client_file,
-    pub rbe_parent: *mut client_file,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type client_file_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *const ::core::ffi::c_char,
-        ::core::ffi::c_int,
-        ::core::ffi::c_int,
-        *mut evbuffer,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
-pub type overlay_resize_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_free_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_key_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut key_event,
-    ) -> ::core::ffi::c_int,
->;
-pub type key_code = ::core::ffi::c_ulonglong;
-pub type overlay_draw_cb =
-    Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
-pub type overlay_mode_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        *mut u_int,
-        *mut u_int,
-    ) -> *mut screen,
->;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct progress_bar {
-    pub state: progress_bar_state,
-    pub progress: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct progress_bar_state(pub ::core::ffi::c_uint);
-impl progress_bar_state {
-    pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
-    pub const PROGRESS_BAR_NORMAL: Self = Self(1);
-    pub const PROGRESS_BAR_ERROR: Self = Self(2);
-    pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
-    pub const PROGRESS_BAR_PAUSED: Self = Self(4);
-}
-
-pub type utf8_char = u_int;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub offset: u_int,
-    pub data: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub attr: u_char,
-    pub fg: u_char,
-    pub bg: u_char,
-    pub data: u_char,
-}
-
-pub type overlay_check_cb = Option<
-    unsafe extern "C" fn(
-        *mut client,
-        *mut ::core::ffi::c_void,
-        u_int,
-        u_int,
-        u_int,
-    ) -> *mut visible_ranges,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_ranges {
-    pub ranges: *mut visible_range,
-    pub used: u_int,
-    pub size: u_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct visible_range {
-    pub px: u_int,
-    pub nx: u_int,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cell {
-    pub r#type: layout_type,
-    pub flags: ::core::ffi::c_int,
-    pub parent: *mut layout_cell,
-    pub g: layout_geometry,
-    pub fg: layout_geometry,
-    pub wp: *mut window_pane,
-    pub cells: layout_cells,
-    pub entry: C2Rust_Unnamed_22,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_22 {
-    pub tqe_next: *mut layout_cell,
-    pub tqe_prev: *mut *mut layout_cell,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_cells {
-    pub tqh_first: *mut layout_cell,
-    pub tqh_last: *mut *mut layout_cell,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode_entry {
-    pub wp: *mut window_pane,
-    pub swp: *mut window_pane,
-    pub mode: *const window_mode,
-    pub data: *mut ::core::ffi::c_void,
-    pub screen: *mut screen,
-    pub prefix: u_int,
-    pub kill: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_28,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_28 {
-    pub tqe_next: *mut window_mode_entry,
-    pub tqe_prev: *mut *mut window_mode_entry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_mode {
-    pub name: *const ::core::ffi::c_char,
-    pub default_format: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub init: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut cmdq_item,
-            *mut cmd_find_state,
-            *mut args,
-        ) -> *mut screen,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub resize: Option<unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()>,
-    pub update: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub style_changed: Option<unsafe extern "C" fn(*mut window_mode_entry) -> ()>,
-    pub key: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            key_code,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub key_table:
-        Option<unsafe extern "C" fn(*mut window_mode_entry) -> *const ::core::ffi::c_char>,
-    pub command: Option<
-        unsafe extern "C" fn(
-            *mut window_mode_entry,
-            *mut client,
-            *mut session,
-            *mut winlink,
-            *mut args,
-            *mut mouse_event,
-        ) -> (),
-    >,
-    pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
-    pub get_screen: Option<unsafe extern "C" fn(*mut window_mode_entry) -> *mut screen>,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_line_entry {
-    pub expanded: *mut ::core::ffi::c_char,
-    pub ranges: style_ranges,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_ranges {
-    pub tqh_first: *mut style_range,
-    pub tqh_last: *mut *mut style_range,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style_range {
-    pub r#type: style_range_type,
-    pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
-    pub start: u_int,
-    pub end: u_int,
-    pub entry: C2Rust_Unnamed_29,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_29 {
-    pub tqe_next: *mut style_range,
-    pub tqe_prev: *mut *mut style_range,
-}
+pub use crate::platform::libc_bindings::{size_t, time_t, u_char, u_int, u_short, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_ctx {
     pub wp: *mut window_pane,
-    pub event: *mut bufferevent,
     pub ctx: screen_write_ctx,
     pub palette: *mut colour_palette,
     pub c: *mut client,
@@ -687,15 +271,7 @@ pub struct input_ctx {
     pub flags: ::core::ffi::c_int,
     pub requests: input_requests,
     pub request_count: u_int,
-    pub since_ground: *mut evbuffer,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_requests {
-    pub tqh_first: *mut input_request,
-    pub tqh_last: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_request {
     pub c: *mut client,
@@ -704,7 +280,17 @@ pub struct input_request {
     pub t: uint64_t,
     pub end: input_end_type,
     pub idx: ::core::ffi::c_int,
-    pub data: *mut ::core::ffi::c_void,
+    /// The complete reply an `INPUT_REQUEST_QUEUE` request holds back until the
+    /// requests queued before it have been answered.
+    ///
+    /// Only that type owns a reply. A palette or clipboard request is answered
+    /// from `input_request_reply`, whose data belongs to its caller, so it
+    /// leaves this empty and nothing here can release the wrong payload.
+    ///
+    /// The owner is declared through [`OpaqueCString`] because this struct is
+    /// still reached from generated `extern` declarations; it holds exactly the
+    /// bytes `xvasprintf` used to produce.
+    pub reply: Option<OpaqueCString>,
     pub entry: C2Rust_Unnamed_31,
     pub centry: C2Rust_Unnamed_30,
 }
@@ -781,413 +367,6 @@ pub struct input_cell {
 }
 pub type screen_write_init_ctx_cb =
     Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_style_ctx {
-    pub defaults: *const grid_cell,
-    pub palette: *mut colour_palette,
-    pub dim: u_int,
-    pub hyperlinks: *mut hyperlinks,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_34 {
-    pub n: u_int,
-    pub data: C2Rust_Unnamed_36,
-    pub sel: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub clip: *const ::core::ffi::c_char,
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_36 {
-    pub data: *const ::core::ffi::c_char,
-    pub size: size_t,
-}
-pub type tty_ctx_set_client_cb =
-    Option<unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
-pub type tty_ctx_redraw_cb = Option<unsafe extern "C" fn(*const tty_ctx) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resizes {
-    pub tqh_first: *mut window_pane_resize,
-    pub tqh_last: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_pane_resize {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub osx: u_int,
-    pub osy: u_int,
-    pub entry: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub tqe_next: *mut window_pane_resize,
-    pub tqe_prev: *mut *mut window_pane_resize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_geometry {
-    pub sx: u_int,
-    pub sy: u_int,
-    pub xoff: ::core::ffi::c_int,
-    pub yoff: ::core::ffi::c_int,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct layout_type(pub ::core::ffi::c_uint);
-impl layout_type {
-    pub const LAYOUT_LEFTRIGHT: Self = Self(0);
-    pub const LAYOUT_TOPBOTTOM: Self = Self(1);
-    pub const LAYOUT_WINDOWPANE: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct window_panes {
-    pub tqh_first: *mut window_pane,
-    pub tqh_last: *mut *mut window_pane,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_table {
-    pub name: *const ::core::ffi::c_char,
-    pub activity_time: timeval,
-    pub key_bindings: key_bindings,
-    pub default_key_bindings: key_bindings,
-    pub references: u_int,
-    pub entry: C2Rust_Unnamed_38,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_38 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_binding {
-    pub key: key_code,
-    pub cmdlist: *mut cmd_list,
-    pub note: *const ::core::ffi::c_char,
-    pub tablename: *const ::core::ffi::c_char,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_39,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_39 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_list {
-    pub references: ::core::ffi::c_int,
-    pub group: u_int,
-    pub list: *mut cmds,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_40(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_40 {
-    pub const CLIENT_EXIT_RETURN: Self = Self(0);
-    pub const CLIENT_EXIT_SHUTDOWN: Self = Self(1);
-    pub const CLIENT_EXIT_DETACH: Self = Self(2);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct status_line {
-    pub timer: event,
-    pub screen: screen,
-    pub active: *mut screen,
-    pub references: ::core::ffi::c_int,
-    pub prompt_cx: u_int,
-    pub style: grid_cell,
-    pub entries: [style_line_entry; 5],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term {
-    pub name: *mut ::core::ffi::c_char,
-    pub tty: *mut tty,
-    pub applied_features: ::core::ffi::c_int,
-    pub acs: [[::core::ffi::c_char; 2]; 256],
-    pub codes: *mut tty_code,
-    pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_41,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_41 {
-    pub le_next: *mut tty_term,
-    pub le_prev: *mut *mut tty_term,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct tty_code_code(pub ::core::ffi::c_uint);
-impl tty_code_code {
-    pub const TTYC_ACSC: Self = Self(0);
-    pub const TTYC_AM: Self = Self(1);
-    pub const TTYC_AX: Self = Self(2);
-    pub const TTYC_BCE: Self = Self(3);
-    pub const TTYC_BEL: Self = Self(4);
-    pub const TTYC_BIDI: Self = Self(5);
-    pub const TTYC_BLINK: Self = Self(6);
-    pub const TTYC_BOLD: Self = Self(7);
-    pub const TTYC_CIVIS: Self = Self(8);
-    pub const TTYC_CLEAR: Self = Self(9);
-    pub const TTYC_CLMG: Self = Self(10);
-    pub const TTYC_CMG: Self = Self(11);
-    pub const TTYC_CNORM: Self = Self(12);
-    pub const TTYC_COLORS: Self = Self(13);
-    pub const TTYC_CR: Self = Self(14);
-    pub const TTYC_CS: Self = Self(15);
-    pub const TTYC_CSR: Self = Self(16);
-    pub const TTYC_CUB: Self = Self(17);
-    pub const TTYC_CUB1: Self = Self(18);
-    pub const TTYC_CUD: Self = Self(19);
-    pub const TTYC_CUD1: Self = Self(20);
-    pub const TTYC_CUF: Self = Self(21);
-    pub const TTYC_CUF1: Self = Self(22);
-    pub const TTYC_CUP: Self = Self(23);
-    pub const TTYC_CUU: Self = Self(24);
-    pub const TTYC_CUU1: Self = Self(25);
-    pub const TTYC_CVVIS: Self = Self(26);
-    pub const TTYC_DCH: Self = Self(27);
-    pub const TTYC_DCH1: Self = Self(28);
-    pub const TTYC_DIM: Self = Self(29);
-    pub const TTYC_DL: Self = Self(30);
-    pub const TTYC_DL1: Self = Self(31);
-    pub const TTYC_DSBP: Self = Self(32);
-    pub const TTYC_DSEKS: Self = Self(33);
-    pub const TTYC_DSFCS: Self = Self(34);
-    pub const TTYC_DSMG: Self = Self(35);
-    pub const TTYC_E3: Self = Self(36);
-    pub const TTYC_ECH: Self = Self(37);
-    pub const TTYC_ED: Self = Self(38);
-    pub const TTYC_EL: Self = Self(39);
-    pub const TTYC_EL1: Self = Self(40);
-    pub const TTYC_ENACS: Self = Self(41);
-    pub const TTYC_ENBP: Self = Self(42);
-    pub const TTYC_ENEKS: Self = Self(43);
-    pub const TTYC_ENFCS: Self = Self(44);
-    pub const TTYC_ENMG: Self = Self(45);
-    pub const TTYC_FSL: Self = Self(46);
-    pub const TTYC_HLS: Self = Self(47);
-    pub const TTYC_HOME: Self = Self(48);
-    pub const TTYC_HPA: Self = Self(49);
-    pub const TTYC_ICH: Self = Self(50);
-    pub const TTYC_ICH1: Self = Self(51);
-    pub const TTYC_IL: Self = Self(52);
-    pub const TTYC_IL1: Self = Self(53);
-    pub const TTYC_IND: Self = Self(54);
-    pub const TTYC_INDN: Self = Self(55);
-    pub const TTYC_INVIS: Self = Self(56);
-    pub const TTYC_KCBT: Self = Self(57);
-    pub const TTYC_KCUB1: Self = Self(58);
-    pub const TTYC_KCUD1: Self = Self(59);
-    pub const TTYC_KCUF1: Self = Self(60);
-    pub const TTYC_KCUU1: Self = Self(61);
-    pub const TTYC_KDC2: Self = Self(62);
-    pub const TTYC_KDC3: Self = Self(63);
-    pub const TTYC_KDC4: Self = Self(64);
-    pub const TTYC_KDC5: Self = Self(65);
-    pub const TTYC_KDC6: Self = Self(66);
-    pub const TTYC_KDC7: Self = Self(67);
-    pub const TTYC_KDCH1: Self = Self(68);
-    pub const TTYC_KDN2: Self = Self(69);
-    pub const TTYC_KDN3: Self = Self(70);
-    pub const TTYC_KDN4: Self = Self(71);
-    pub const TTYC_KDN5: Self = Self(72);
-    pub const TTYC_KDN6: Self = Self(73);
-    pub const TTYC_KDN7: Self = Self(74);
-    pub const TTYC_KEND: Self = Self(75);
-    pub const TTYC_KEND2: Self = Self(76);
-    pub const TTYC_KEND3: Self = Self(77);
-    pub const TTYC_KEND4: Self = Self(78);
-    pub const TTYC_KEND5: Self = Self(79);
-    pub const TTYC_KEND6: Self = Self(80);
-    pub const TTYC_KEND7: Self = Self(81);
-    pub const TTYC_KF1: Self = Self(82);
-    pub const TTYC_KF10: Self = Self(83);
-    pub const TTYC_KF11: Self = Self(84);
-    pub const TTYC_KF12: Self = Self(85);
-    pub const TTYC_KF13: Self = Self(86);
-    pub const TTYC_KF14: Self = Self(87);
-    pub const TTYC_KF15: Self = Self(88);
-    pub const TTYC_KF16: Self = Self(89);
-    pub const TTYC_KF17: Self = Self(90);
-    pub const TTYC_KF18: Self = Self(91);
-    pub const TTYC_KF19: Self = Self(92);
-    pub const TTYC_KF2: Self = Self(93);
-    pub const TTYC_KF20: Self = Self(94);
-    pub const TTYC_KF21: Self = Self(95);
-    pub const TTYC_KF22: Self = Self(96);
-    pub const TTYC_KF23: Self = Self(97);
-    pub const TTYC_KF24: Self = Self(98);
-    pub const TTYC_KF25: Self = Self(99);
-    pub const TTYC_KF26: Self = Self(100);
-    pub const TTYC_KF27: Self = Self(101);
-    pub const TTYC_KF28: Self = Self(102);
-    pub const TTYC_KF29: Self = Self(103);
-    pub const TTYC_KF3: Self = Self(104);
-    pub const TTYC_KF30: Self = Self(105);
-    pub const TTYC_KF31: Self = Self(106);
-    pub const TTYC_KF32: Self = Self(107);
-    pub const TTYC_KF33: Self = Self(108);
-    pub const TTYC_KF34: Self = Self(109);
-    pub const TTYC_KF35: Self = Self(110);
-    pub const TTYC_KF36: Self = Self(111);
-    pub const TTYC_KF37: Self = Self(112);
-    pub const TTYC_KF38: Self = Self(113);
-    pub const TTYC_KF39: Self = Self(114);
-    pub const TTYC_KF4: Self = Self(115);
-    pub const TTYC_KF40: Self = Self(116);
-    pub const TTYC_KF41: Self = Self(117);
-    pub const TTYC_KF42: Self = Self(118);
-    pub const TTYC_KF43: Self = Self(119);
-    pub const TTYC_KF44: Self = Self(120);
-    pub const TTYC_KF45: Self = Self(121);
-    pub const TTYC_KF46: Self = Self(122);
-    pub const TTYC_KF47: Self = Self(123);
-    pub const TTYC_KF48: Self = Self(124);
-    pub const TTYC_KF49: Self = Self(125);
-    pub const TTYC_KF5: Self = Self(126);
-    pub const TTYC_KF50: Self = Self(127);
-    pub const TTYC_KF51: Self = Self(128);
-    pub const TTYC_KF52: Self = Self(129);
-    pub const TTYC_KF53: Self = Self(130);
-    pub const TTYC_KF54: Self = Self(131);
-    pub const TTYC_KF55: Self = Self(132);
-    pub const TTYC_KF56: Self = Self(133);
-    pub const TTYC_KF57: Self = Self(134);
-    pub const TTYC_KF58: Self = Self(135);
-    pub const TTYC_KF59: Self = Self(136);
-    pub const TTYC_KF6: Self = Self(137);
-    pub const TTYC_KF60: Self = Self(138);
-    pub const TTYC_KF61: Self = Self(139);
-    pub const TTYC_KF62: Self = Self(140);
-    pub const TTYC_KF63: Self = Self(141);
-    pub const TTYC_KF7: Self = Self(142);
-    pub const TTYC_KF8: Self = Self(143);
-    pub const TTYC_KF9: Self = Self(144);
-    pub const TTYC_KHOM2: Self = Self(145);
-    pub const TTYC_KHOM3: Self = Self(146);
-    pub const TTYC_KHOM4: Self = Self(147);
-    pub const TTYC_KHOM5: Self = Self(148);
-    pub const TTYC_KHOM6: Self = Self(149);
-    pub const TTYC_KHOM7: Self = Self(150);
-    pub const TTYC_KHOME: Self = Self(151);
-    pub const TTYC_KIC2: Self = Self(152);
-    pub const TTYC_KIC3: Self = Self(153);
-    pub const TTYC_KIC4: Self = Self(154);
-    pub const TTYC_KIC5: Self = Self(155);
-    pub const TTYC_KIC6: Self = Self(156);
-    pub const TTYC_KIC7: Self = Self(157);
-    pub const TTYC_KICH1: Self = Self(158);
-    pub const TTYC_KIND: Self = Self(159);
-    pub const TTYC_KLFT2: Self = Self(160);
-    pub const TTYC_KLFT3: Self = Self(161);
-    pub const TTYC_KLFT4: Self = Self(162);
-    pub const TTYC_KLFT5: Self = Self(163);
-    pub const TTYC_KLFT6: Self = Self(164);
-    pub const TTYC_KLFT7: Self = Self(165);
-    pub const TTYC_KMOUS: Self = Self(166);
-    pub const TTYC_KNP: Self = Self(167);
-    pub const TTYC_KNXT2: Self = Self(168);
-    pub const TTYC_KNXT3: Self = Self(169);
-    pub const TTYC_KNXT4: Self = Self(170);
-    pub const TTYC_KNXT5: Self = Self(171);
-    pub const TTYC_KNXT6: Self = Self(172);
-    pub const TTYC_KNXT7: Self = Self(173);
-    pub const TTYC_KPP: Self = Self(174);
-    pub const TTYC_KPRV2: Self = Self(175);
-    pub const TTYC_KPRV3: Self = Self(176);
-    pub const TTYC_KPRV4: Self = Self(177);
-    pub const TTYC_KPRV5: Self = Self(178);
-    pub const TTYC_KPRV6: Self = Self(179);
-    pub const TTYC_KPRV7: Self = Self(180);
-    pub const TTYC_KRI: Self = Self(181);
-    pub const TTYC_KRIT2: Self = Self(182);
-    pub const TTYC_KRIT3: Self = Self(183);
-    pub const TTYC_KRIT4: Self = Self(184);
-    pub const TTYC_KRIT5: Self = Self(185);
-    pub const TTYC_KRIT6: Self = Self(186);
-    pub const TTYC_KRIT7: Self = Self(187);
-    pub const TTYC_KUP2: Self = Self(188);
-    pub const TTYC_KUP3: Self = Self(189);
-    pub const TTYC_KUP4: Self = Self(190);
-    pub const TTYC_KUP5: Self = Self(191);
-    pub const TTYC_KUP6: Self = Self(192);
-    pub const TTYC_KUP7: Self = Self(193);
-    pub const TTYC_MS: Self = Self(194);
-    pub const TTYC_NOBR: Self = Self(195);
-    pub const TTYC_OL: Self = Self(196);
-    pub const TTYC_OP: Self = Self(197);
-    pub const TTYC_RECT: Self = Self(198);
-    pub const TTYC_REV: Self = Self(199);
-    pub const TTYC_RGB: Self = Self(200);
-    pub const TTYC_RI: Self = Self(201);
-    pub const TTYC_RIN: Self = Self(202);
-    pub const TTYC_RMACS: Self = Self(203);
-    pub const TTYC_RMCUP: Self = Self(204);
-    pub const TTYC_RMKX: Self = Self(205);
-    pub const TTYC_SE: Self = Self(206);
-    pub const TTYC_SETAB: Self = Self(207);
-    pub const TTYC_SETAF: Self = Self(208);
-    pub const TTYC_SETAL: Self = Self(209);
-    pub const TTYC_SETRGBB: Self = Self(210);
-    pub const TTYC_SETRGBF: Self = Self(211);
-    pub const TTYC_SETULC: Self = Self(212);
-    pub const TTYC_SETULC1: Self = Self(213);
-    pub const TTYC_SGR0: Self = Self(214);
-    pub const TTYC_SITM: Self = Self(215);
-    pub const TTYC_SMACS: Self = Self(216);
-    pub const TTYC_SMCUP: Self = Self(217);
-    pub const TTYC_SMKX: Self = Self(218);
-    pub const TTYC_SMOL: Self = Self(219);
-    pub const TTYC_SMSO: Self = Self(220);
-    pub const TTYC_SMUL: Self = Self(221);
-    pub const TTYC_SMULX: Self = Self(222);
-    pub const TTYC_SMXX: Self = Self(223);
-    pub const TTYC_SPB: Self = Self(224);
-    pub const TTYC_SXL: Self = Self(225);
-    pub const TTYC_SS: Self = Self(226);
-    pub const TTYC_SWD: Self = Self(227);
-    pub const TTYC_SYNC: Self = Self(228);
-    pub const TTYC_TC: Self = Self(229);
-    pub const TTYC_TSL: Self = Self(230);
-    pub const TTYC_U8: Self = Self(231);
-    pub const TTYC_VPA: Self = Self(232);
-    pub const TTYC_XT: Self = Self(233);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct utf8_state(pub ::core::ffi::c_uint);
-impl utf8_state {
-    pub const UTF8_MORE: Self = Self(0);
-    pub const UTF8_DONE: Self = Self(1);
-    pub const UTF8_ERROR: Self = Self(2);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_request_palette_data {
@@ -1200,40 +379,6 @@ pub struct input_request_clipboard_data {
     pub buf: *mut ::core::ffi::c_char,
     pub len: size_t,
     pub clip: ::core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct clients {
-    pub tqh_first: *mut client,
-    pub tqh_last: *mut *mut client,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct paste_buffer {
-    pub data: *mut ::core::ffi::c_char,
-    pub size: size_t,
-    pub name: *mut ::core::ffi::c_char,
-    pub created: time_t,
-    pub automatic: ::core::ffi::c_int,
-    pub order: u_int,
-    pub name_entry: C2Rust_Unnamed_43,
-    pub time_entry: C2Rust_Unnamed_42,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_42 {
-    pub rbe_left: *mut paste_buffer,
-    pub rbe_right: *mut paste_buffer,
-    pub rbe_parent: *mut paste_buffer,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_43 {
-    pub rbe_left: *mut paste_buffer,
-    pub rbe_right: *mut paste_buffer,
-    pub rbe_parent: *mut paste_buffer,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -3061,182 +2206,159 @@ static mut input_state_consume_st_table: [input_transition; 8] = [
 ];
 static mut input_buffer_size: size_t = INPUT_BUF_DEFAULT_SIZE as size_t;
 
-#[derive(Clone, Copy)]
-enum InputDeadlineUpdate {
-    Unchanged,
-    Arm(Instant),
-    Cancel,
-}
-
 struct InputDeadlineState {
-    owner: Cell<Option<InputDeadlineOwner>>,
-    context: Cell<Option<NonNull<input_ctx>>>,
-    ground_update: Cell<InputDeadlineUpdate>,
+    core: CoreHandle,
+    owner: InputDeadlineOwner,
+    registered: Cell<bool>,
+    ground_order: DeadlineDispatchOrder,
     ground_revision: Cell<Option<DeadlineRevision>>,
-    request_update: Cell<InputDeadlineUpdate>,
+    request_order: DeadlineDispatchOrder,
     request_revision: Cell<Option<DeadlineRevision>>,
 }
 
-#[repr(C)]
+#[repr(C, align(64))]
 struct InputContextAllocation {
     context: input_ctx,
-    deadline_state: Rc<InputDeadlineState>,
+    native: InputNative,
+}
+
+struct InputNative {
+    deadline_state: InputDeadlineState,
     replies: RefCell<Option<Vec<u8>>>,
+    since_ground: Buffer,
 }
 
 #[derive(Default)]
-pub(crate) struct InputDeadlineContexts {
-    next_owner: u64,
-    active: Vec<DriverInputDeadlineContext>,
+pub(crate) struct InputContexts {
+    active: Vec<DriverInputContext>,
 }
 
-struct DriverInputDeadlineContext {
+struct DriverInputContext {
     owner: InputDeadlineOwner,
-    state: Weak<InputDeadlineState>,
+    context: NonNull<input_ctx>,
 }
 
 impl InputDeadlineState {
-    fn new(context: NonNull<input_ctx>) -> Self {
+    fn new(
+        core: CoreHandle,
+        owner: InputDeadlineOwner,
+        orders: [DeadlineDispatchOrder; 2],
+    ) -> Self {
         Self {
-            owner: Cell::new(None),
-            context: Cell::new(Some(context)),
-            ground_update: Cell::new(InputDeadlineUpdate::Unchanged),
+            core,
+            owner,
+            registered: Cell::new(true),
+            ground_order: orders[0],
             ground_revision: Cell::new(None),
-            request_update: Cell::new(InputDeadlineUpdate::Unchanged),
+            request_order: orders[1],
             request_revision: Cell::new(None),
         }
     }
 }
 
-impl InputDeadlineContexts {
-    unsafe fn register(&mut self, state: &Rc<InputDeadlineState>) -> InputDeadlineOwner {
-        if let Some(owner) = state.owner.get() {
-            return owner;
-        }
-        if self.active.try_reserve(1).is_err() {
-            fatalx(b"out of memory\0".as_ptr().cast());
-        }
-        self.next_owner = self
-            .next_owner
-            .checked_add(1)
-            .unwrap_or_else(|| panic!("input deadline owner identity exhausted"));
-        let owner = InputDeadlineOwner::new(self.next_owner)
-            .expect("input deadline owner identity must be nonzero");
-        state.owner.set(Some(owner));
-        self.active.push(DriverInputDeadlineContext {
-            owner,
-            state: Rc::downgrade(state),
+impl Drop for InputDeadlineState {
+    fn drop(&mut self) {
+        input_unregister_deadlines(self);
+    }
+}
+
+impl InputContextAllocation {
+    unsafe fn new(core: CoreHandle) -> Box<Self> {
+        let size = ::core::mem::size_of::<Self>();
+        let mut allocation = Box::<Self>::try_new_uninit().unwrap_or_else(|_| {
+            *__errno_location() = ENOMEM;
+            fatal(
+                b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
+                size,
+            )
         });
-        owner
+        let allocation_ptr = allocation.as_mut_ptr();
+        ::core::ptr::addr_of_mut!((*allocation_ptr).context)
+            .write(::core::mem::MaybeUninit::<input_ctx>::zeroed().assume_init());
+        let context = NonNull::new_unchecked(&raw mut (*allocation_ptr).context);
+        let (owner, orders) = core
+            .try_register_input_context(context)
+            .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+        ::core::ptr::addr_of_mut!((*allocation_ptr).native).write(InputNative {
+            deadline_state: InputDeadlineState::new(core, owner, orders),
+            replies: RefCell::new(None),
+            since_ground: Buffer::new(),
+        });
+        allocation.assume_init()
+    }
+}
+
+impl InputContexts {
+    pub(crate) fn try_register(
+        &mut self,
+        owner: InputDeadlineOwner,
+        context: NonNull<input_ctx>,
+    ) -> Result<(), crate::runtime::deadline::DeadlineRegistrationError> {
+        self.active
+            .try_reserve(1)
+            .map_err(|_| crate::runtime::deadline::DeadlineRegistrationError::OutOfMemory)?;
+        self.active.push(DriverInputContext { owner, context });
+        Ok(())
     }
 
-    fn state(&self, owner: InputDeadlineOwner) -> Option<Rc<InputDeadlineState>> {
+    pub(crate) fn context(&self, owner: InputDeadlineOwner) -> Option<NonNull<input_ctx>> {
         self.active
             .iter()
             .find(|context| context.owner == owner)
-            .and_then(|context| context.state.upgrade())
+            .map(|context| context.context)
     }
 
-    fn reap_destroyed(&mut self, deadlines: &mut Deadlines) {
-        let mut index = 0;
-        while index < self.active.len() {
-            if self.active[index].state.upgrade().is_some() {
-                index += 1;
-                continue;
-            }
-            let owner = self.active.swap_remove(index).owner;
-            deadlines.remove_owner(DeadlineOwner::Input(owner));
-        }
+    pub(crate) fn remove(&mut self, owner: InputDeadlineOwner) -> bool {
+        let Some(index) = self
+            .active
+            .iter()
+            .position(|context| context.owner == owner)
+        else {
+            return false;
+        };
+        self.active.swap_remove(index);
+        true
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.active
-            .iter()
-            .filter(|context| context.state.strong_count() != 0)
-            .count()
+        self.active.len()
     }
 }
 
-unsafe fn input_update_deadline(
-    ictx: *mut input_ctx,
-    kind: DeadlineKind,
-    update: InputDeadlineUpdate,
-) {
+unsafe fn input_arm_deadline(ictx: *mut input_ctx, kind: DeadlineKind, at: Instant) {
     let state = input_deadline_state(ictx);
+    let (order, revision) = match kind {
+        DeadlineKind::InputGround => (state.ground_order, &state.ground_revision),
+        DeadlineKind::InputRequest => (state.request_order, &state.request_revision),
+        _ => unreachable!("non-input deadline routed through input parser"),
+    };
+    revision.set(Some(
+        state
+            .core
+            .try_arm(DeadlineOwner::Input(state.owner), kind, order, at)
+            .unwrap_or_else(|_| unsafe { fatalx(b"out of memory\0".as_ptr().cast()) }),
+    ));
+}
+
+unsafe fn input_cancel_deadline(ictx: *mut input_ctx, kind: DeadlineKind) {
+    let state = input_deadline_state(ictx);
+    state.core.disarm(DeadlineOwner::Input(state.owner), kind);
     match kind {
-        DeadlineKind::InputGround => state.ground_update.set(update),
-        DeadlineKind::InputRequest => state.request_update.set(update),
+        DeadlineKind::InputGround => state.ground_revision.set(None),
+        DeadlineKind::InputRequest => state.request_revision.set(None),
         _ => unreachable!("non-input deadline routed through input parser"),
     }
 }
 
-unsafe fn input_sync_deadline_state(
-    state: &Rc<InputDeadlineState>,
-    contexts: &mut InputDeadlineContexts,
-    deadlines: &mut Deadlines,
-) {
-    let owner = DeadlineOwner::Input(contexts.register(state));
-    for (kind, order, update, revision) in [
-        (
-            DeadlineKind::InputGround,
-            5,
-            &state.ground_update,
-            &state.ground_revision,
-        ),
-        (
-            DeadlineKind::InputRequest,
-            6,
-            &state.request_update,
-            &state.request_revision,
-        ),
-    ] {
-        match update.replace(InputDeadlineUpdate::Unchanged) {
-            InputDeadlineUpdate::Unchanged => {}
-            InputDeadlineUpdate::Arm(deadline) => {
-                let dispatch_order =
-                    DeadlineDispatchOrder::new(order).expect("input deadline rank must be nonzero");
-                revision.set(Some(
-                    deadlines
-                        .try_register(owner, kind, dispatch_order, deadline)
-                        .unwrap_or_else(|_| unsafe { fatalx(b"out of memory\0".as_ptr().cast()) }),
-                ));
-            }
-            InputDeadlineUpdate::Cancel => {
-                deadlines.cancel(owner, kind);
-                revision.set(None);
-            }
-        }
-    }
-}
-
-pub(crate) unsafe fn input_reap_deadlines(
-    contexts: &mut InputDeadlineContexts,
-    deadlines: &mut Deadlines,
-) {
-    contexts.reap_destroyed(deadlines);
-}
-
-pub(crate) unsafe fn input_sync_deadlines(
-    ictx: *mut input_ctx,
-    contexts: &mut InputDeadlineContexts,
-    deadlines: &mut Deadlines,
-) {
-    input_sync_deadline_state(&input_deadline_state(ictx), contexts, deadlines);
-}
-
-pub(crate) unsafe fn input_handle_deadline(
-    due: DueDeadline,
-    contexts: &mut InputDeadlineContexts,
-    deadlines: &mut Deadlines,
-) {
+pub(crate) unsafe fn input_handle_deadline(core: CoreHandle, due: DueDeadline) {
     let DeadlineOwner::Input(owner) = due.owner else {
         return;
     };
-    let Some(state) = contexts.state(owner) else {
-        deadlines.remove_owner(DeadlineOwner::Input(owner));
+    let Some(context) = core.input_context(owner) else {
         return;
     };
+    let state = input_deadline_state(context.as_ptr());
     let revision = match due.kind {
         DeadlineKind::InputGround => &state.ground_revision,
         DeadlineKind::InputRequest => &state.request_revision,
@@ -3246,16 +2368,11 @@ pub(crate) unsafe fn input_handle_deadline(
         return;
     }
     revision.set(None);
-    let Some(context) = state.context.get() else {
-        deadlines.remove_owner(DeadlineOwner::Input(owner));
-        return;
-    };
     match due.kind {
         DeadlineKind::InputGround => input_ground_timer_callback(0, 0, context.as_ptr().cast()),
         DeadlineKind::InputRequest => input_request_timer_callback(0, 0, context.as_ptr().cast()),
         _ => unreachable!("non-input deadline dispatched to input parser"),
     }
-    input_sync_deadline_state(&state, contexts, deadlines);
 }
 unsafe extern "C" fn input_table_compare(
     mut key: *const ::core::ffi::c_void,
@@ -3337,10 +2454,10 @@ unsafe extern "C" fn input_ground_timer_callback(
     input_reset(ictx, 0 as ::core::ffi::c_int);
 }
 unsafe extern "C" fn input_start_ground_timer(mut ictx: *mut input_ctx) {
-    input_update_deadline(
+    input_arm_deadline(
         ictx,
         DeadlineKind::InputGround,
-        InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
+        Instant::now() + Duration::from_secs(5),
     );
 }
 unsafe extern "C" fn input_reset_cell(mut ictx: *mut input_ctx) {
@@ -3391,89 +2508,55 @@ unsafe extern "C" fn input_restore_state(mut ictx: *mut input_ctx) {
         0 as ::core::ffi::c_int,
     );
 }
-// Keep the hot 32-byte cell accesses within a cache line without changing C layout.
-// input_free still owns this allocation and releases it with libc free.
-const INPUT_CTX_ALIGNMENT: size_t = 64;
-unsafe fn input_deadline_state(ictx: *mut input_ctx) -> Rc<InputDeadlineState> {
-    Rc::clone(&(*ictx.cast::<InputContextAllocation>()).deadline_state)
+const INPUT_CTX_ALIGNMENT: size_t = ::core::mem::align_of::<InputContextAllocation>();
+unsafe fn input_deadline_state(ictx: *mut input_ctx) -> &'static InputDeadlineState {
+    &(*ictx.cast::<InputContextAllocation>())
+        .native
+        .deadline_state
 }
 
-unsafe fn input_calloc() -> *mut input_ctx {
-    let size = ::core::mem::size_of::<InputContextAllocation>();
-    let mut allocation = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    let error = posix_memalign(&raw mut allocation, INPUT_CTX_ALIGNMENT, size);
-    if error != 0 {
-        *__errno_location() = error;
-        fatal(
-            b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size,
-        );
+fn input_unregister_deadlines(state: &InputDeadlineState) {
+    if state.registered.replace(false) {
+        unsafe { state.core.remove_input_context(state.owner) };
     }
-    let allocation = allocation.cast::<InputContextAllocation>();
-    memset(
-        (&raw mut (*allocation).context).cast(),
-        0,
-        ::core::mem::size_of::<input_ctx>(),
-    );
-    let context = &raw mut (*allocation).context;
-    ::core::ptr::addr_of_mut!((*allocation).deadline_state).write(Rc::new(
-        InputDeadlineState::new(NonNull::new_unchecked(context)),
-    ));
-    ::core::ptr::addr_of_mut!((*allocation).replies).write(RefCell::new(None));
-    context
-}
-
-unsafe fn input_dealloc(ictx: *mut input_ctx) {
-    let allocation = ictx.cast::<InputContextAllocation>();
-    let deadline_state = ::core::ptr::read(&raw const (*allocation).deadline_state);
-    let replies = ::core::ptr::read(&raw const (*allocation).replies);
-    deadline_state.context.set(None);
-    deadline_state
-        .ground_update
-        .set(InputDeadlineUpdate::Unchanged);
-    deadline_state
-        .request_update
-        .set(InputDeadlineUpdate::Unchanged);
-    drop(deadline_state);
-    drop(replies);
-    free(allocation.cast());
 }
 
 #[cfg(test)]
 mod input_allocation_tests;
+#[cfg(test)]
+mod pending_tests;
+#[cfg(test)]
+mod reply_tests;
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_init(
+pub(crate) unsafe fn input_init(
+    core: CoreHandle,
     mut wp: *mut window_pane,
-    mut bev: *mut bufferevent,
     mut palette: *mut colour_palette,
     mut c: *mut client,
 ) -> *mut input_ctx {
-    let mut ictx: *mut input_ctx = ::core::ptr::null_mut::<input_ctx>();
-    ictx = input_calloc();
+    let mut allocation = InputContextAllocation::new(core);
+    let ictx = &raw mut allocation.context;
     (*ictx).wp = wp;
-    (*ictx).event = bev;
     (*ictx).palette = palette;
     (*ictx).c = c;
     (*ictx).input_space = INPUT_BUF_START as size_t;
     (*ictx).input_buf = xmalloc(INPUT_BUF_START as size_t) as *mut u_char;
-    (*ictx).since_ground = evbuffer_new() as *mut evbuffer;
-    if (*ictx).since_ground.is_null() {
-        fatalx(b"out of memory\0".as_ptr() as *const ::core::ffi::c_char);
-    }
     (*ictx).requests.tqh_first = ::core::ptr::null_mut::<input_request>();
     (*ictx).requests.tqh_last = &raw mut (*ictx).requests.tqh_first;
     input_reset(ictx, 0 as ::core::ffi::c_int);
-    return ictx;
+    let _allocation = Box::into_raw(allocation);
+    ictx
 }
 
 pub unsafe fn input_init_bytes(
+    core: CoreHandle,
     wp: *mut window_pane,
     palette: *mut colour_palette,
     c: *mut client,
 ) -> *mut input_ctx {
-    let ictx = input_init(wp, ::core::ptr::null_mut(), palette, c);
+    let ictx = input_init(core, wp, palette, c);
     *(*ictx.cast::<InputContextAllocation>())
+        .native
         .replies
         .borrow_mut() = Some(Vec::new());
     ictx
@@ -3481,17 +2564,19 @@ pub unsafe fn input_init_bytes(
 
 pub unsafe fn input_take_replies(ictx: *mut input_ctx) -> Vec<u8> {
     (*ictx.cast::<InputContextAllocation>())
+        .native
         .replies
         .borrow_mut()
         .as_mut()
         .map(std::mem::take)
         .unwrap_or_default()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
+pub(crate) unsafe fn input_free(mut ictx: *mut input_ctx) {
+    let allocation = Box::from_raw(ictx.cast::<InputContextAllocation>());
     let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut ir1: *mut input_request = ::core::ptr::null_mut::<input_request>();
     let mut i: u_int = 0;
+    input_unregister_deadlines(input_deadline_state(ictx));
     i = 0 as u_int;
     while i < (*ictx).param_list_len {
         if (*ictx).param_list[i as usize].r#type.0 == C2Rust_Unnamed_33::INPUT_STRING.0 {
@@ -3508,9 +2593,8 @@ pub unsafe extern "C" fn input_free(mut ictx: *mut input_ctx) {
         ir = ir1;
     }
     free((*ictx).input_buf as *mut ::core::ffi::c_void);
-    evbuffer_free((*ictx).since_ground);
     screen_write_stop_sync((*ictx).wp);
-    input_dealloc(ictx);
+    drop(allocation);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn input_reset(mut ictx: *mut input_ctx, mut clear: ::core::ffi::c_int) {
@@ -3530,9 +2614,9 @@ pub unsafe extern "C" fn input_reset(mut ictx: *mut input_ctx, mut clear: ::core
     (*ictx).state = &raw const input_state_ground as *const input_state;
     (*ictx).flags = 0 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_pending(mut ictx: *mut input_ctx) -> *mut evbuffer {
-    return (*ictx).since_ground;
+pub(crate) unsafe fn input_pending(ictx: &input_ctx) -> &[u8] {
+    let allocation = (ictx as *const input_ctx).cast::<InputContextAllocation>();
+    (*allocation).native.since_ground.as_bytes()
 }
 unsafe extern "C" fn input_set_state(mut ictx: *mut input_ctx, mut itr: *const input_transition) {
     if (*(*ictx).state).exit.is_some() {
@@ -3592,10 +2676,12 @@ unsafe extern "C" fn input_parse(
             input_set_state(ictx, itr);
         }
         if (*ictx).state != &raw const input_state_ground {
-            evbuffer_add(
-                (*ictx).since_ground,
-                &raw mut (*ictx).ch as *const ::core::ffi::c_void,
-                1 as size_t,
+            let byte = (*ictx).ch as u8;
+            drop(
+                (*ictx.cast::<InputContextAllocation>())
+                    .native
+                    .since_ground
+                    .append(::core::slice::from_ref(&byte)),
             );
         }
     }
@@ -3771,7 +2857,7 @@ unsafe extern "C" fn input_get(
 }
 unsafe fn input_write_reply(ictx: *mut input_ctx, data: *const u8, size: usize) {
     let allocation = ictx.cast::<InputContextAllocation>();
-    if let Some(replies) = (*allocation).replies.borrow_mut().as_mut() {
+    if let Some(replies) = (*allocation).native.replies.borrow_mut().as_mut() {
         replies.extend_from_slice(::core::slice::from_raw_parts(data, size));
     } else if !(*ictx).wp.is_null() {
         // Replies go back to the pane PTY (upstream: bufferevent_write(ictx->event)).
@@ -3779,38 +2865,41 @@ unsafe fn input_write_reply(ictx: *mut input_ctx, data: *const u8, size: usize) 
     }
 }
 
-unsafe extern "C" fn input_send_reply(
-    mut ictx: *mut input_ctx,
-    mut reply: *const ::core::ffi::c_char,
-) {
+unsafe fn input_send_reply(ictx: *mut input_ctx, reply: &[u8]) {
     log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
+        b"%s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
         b"input_send_reply\0".as_ptr() as *const ::core::ffi::c_char,
-        reply,
+        reply.len() as ::core::ffi::c_int,
+        reply.as_ptr(),
     );
-    input_write_reply(ictx, reply.cast(), strlen(reply));
+    input_write_reply(ictx, reply.as_ptr(), reply.len());
 }
-unsafe extern "C" fn input_reply(
-    mut ictx: *mut input_ctx,
-    mut add: ::core::ffi::c_int,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
-    let mut ap: ::core::ffi::VaList;
-    let mut reply: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut reply, fmt, ap.clone());
-    if add != 0 && !(*ictx).requests.tqh_first.is_null() {
-        ir = input_make_request(ictx, input_request_type::INPUT_REQUEST_QUEUE);
-        (*ir).data = reply as *mut ::core::ffi::c_void;
+
+/// Sends the reply a queued request was holding, once the requests ahead of it
+/// are done. Taking it keeps the request's own teardown from sending it twice.
+unsafe fn input_send_queued_reply(ir: *mut input_request) {
+    if let Some(reply) = (*ir).reply.take() {
+        input_send_reply((*ir).ictx, reply.as_bytes());
+    }
+}
+
+/// Answers the terminal with one complete escape sequence.
+///
+/// The reply exists in full before anything can happen to it, so a refused
+/// allocation ends the process under `xvasprintf`'s diagnostic rather than
+/// letting half a sequence reach the pane. With `add` the reply waits behind
+/// the requests already outstanding instead of overtaking their answers.
+unsafe fn input_reply(ictx: *mut input_ctx, add: bool, build: impl FnOnce(&mut ByteWriter)) {
+    let reply = OpaqueCString::new(build_c_string_or_fatal(build));
+    if add && !(*ictx).requests.tqh_first.is_null() {
+        let ir = input_make_request(ictx, input_request_type::INPUT_REQUEST_QUEUE);
+        (*ir).reply = Some(reply);
     } else {
-        input_send_reply(ictx, reply);
-        free(reply as *mut ::core::ffi::c_void);
-    };
+        input_send_reply(ictx, reply.as_bytes());
+    }
 }
 unsafe extern "C" fn input_clear(mut ictx: *mut input_ctx) {
-    input_update_deadline(ictx, DeadlineKind::InputGround, InputDeadlineUpdate::Cancel);
+    input_cancel_deadline(ictx, DeadlineKind::InputGround);
     *(&raw mut (*ictx).interm_buf as *mut u_char) = '\0' as u_char;
     (*ictx).interm_len = 0 as size_t;
     *(&raw mut (*ictx).param_buf as *mut u_char) = '\0' as u_char;
@@ -3821,11 +2910,11 @@ unsafe extern "C" fn input_clear(mut ictx: *mut input_ctx) {
     (*ictx).flags &= !INPUT_DISCARD;
 }
 unsafe extern "C" fn input_ground(mut ictx: *mut input_ctx) {
-    input_update_deadline(ictx, DeadlineKind::InputGround, InputDeadlineUpdate::Cancel);
-    evbuffer_drain(
-        (*ictx).since_ground,
-        evbuffer_get_length((*ictx).since_ground as *const evbuffer),
-    );
+    input_cancel_deadline(ictx, DeadlineKind::InputGround);
+    (*ictx.cast::<InputContextAllocation>())
+        .native
+        .since_ground
+        .drain(usize::MAX);
     if (*ictx).input_space > INPUT_BUF_START as size_t {
         (*ictx).input_space = INPUT_BUF_START as size_t;
         (*ictx).input_buf = xrealloc(
@@ -4341,11 +3430,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
             ) {
                 -1 => {}
                 0 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[?1;2c\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    input_reply(ictx, true, |reply| reply.bytes(b"\x1B[?1;2c"));
                 }
                 _ => {
                     log_debug(
@@ -4365,11 +3450,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
             ) {
                 -1 => {}
                 0 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[>84;0;0c\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    input_reply(ictx, true, |reply| reply.bytes(b"\x1B[>84;0;0c"));
                 }
                 _ => {
                     log_debug(
@@ -4467,13 +3548,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 }
             }
             if m > 0 as ::core::ffi::c_int {
-                input_reply(
-                    ictx,
-                    1 as ::core::ffi::c_int,
-                    b"\x1B[%d;%d$y\0".as_ptr() as *const ::core::ffi::c_char,
-                    m,
-                    n,
-                );
+                input_reply(ictx, true, |reply| write!(reply, "\x1B[{m};{n}$y"));
             }
         }
         25 => {
@@ -4619,13 +3694,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 }
             }
             if m > 0 as ::core::ffi::c_int {
-                input_reply(
-                    ictx,
-                    1 as ::core::ffi::c_int,
-                    b"\x1B[?%d;%d$y\0".as_ptr() as *const ::core::ffi::c_char,
-                    m,
-                    n,
-                );
+                input_reply(ictx, true, |reply| write!(reply, "\x1B[?{m};{n}$y"));
             }
         }
         14 => {
@@ -4637,20 +3706,14 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
             ) {
                 -1 => {}
                 5 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[0n\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
+                    input_reply(ictx, true, |reply| reply.bytes(b"\x1B[0n"));
                 }
                 6 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[%u;%uR\0".as_ptr() as *const ::core::ffi::c_char,
+                    let (row, column) = (
                         (*s).cy.wrapping_add(1 as u_int),
                         (*s).cx.wrapping_add(1 as u_int),
                     );
+                    input_reply(ictx, true, |reply| write!(reply, "\x1B[{row};{column}R"));
                 }
                 _ => {
                     log_debug(
@@ -4925,12 +3988,11 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                 0 as ::core::ffi::c_int,
             );
             if n == 0 as ::core::ffi::c_int {
-                input_reply(
-                    ictx,
-                    1 as ::core::ffi::c_int,
-                    b"\x1BP>|tmux %s\x1B\\\0".as_ptr() as *const ::core::ffi::c_char,
-                    getversion(),
-                );
+                input_reply(ictx, true, |reply| {
+                    reply.bytes(b"\x1BP>|tmux ");
+                    reply.c_str(getversion());
+                    reply.bytes(b"\x1B\\");
+                });
             }
         }
         _ => {}
@@ -5202,13 +4264,11 @@ unsafe extern "C" fn input_csi_dispatch_winops(mut ictx: *mut input_ctx) {
                     if w.is_null() {
                         break 's_198;
                     } else {
-                        input_reply(
-                            ictx,
-                            1 as ::core::ffi::c_int,
-                            b"\x1B[4;%u;%ut\0".as_ptr() as *const ::core::ffi::c_char,
-                            y.wrapping_mul((*w).ypixel),
-                            x.wrapping_mul((*w).xpixel),
-                        );
+                        let (height, width) =
+                            (y.wrapping_mul((*w).ypixel), x.wrapping_mul((*w).xpixel));
+                        input_reply(ictx, true, |reply| {
+                            write!(reply, "\x1B[4;{height};{width}t")
+                        });
                         break 's_198;
                     }
                 }
@@ -5216,13 +4276,11 @@ unsafe extern "C" fn input_csi_dispatch_winops(mut ictx: *mut input_ctx) {
                     if w.is_null() {
                         break 's_198;
                     } else {
-                        input_reply(
-                            ictx,
-                            1 as ::core::ffi::c_int,
-                            b"\x1B[5;%u;%ut\0".as_ptr() as *const ::core::ffi::c_char,
-                            y.wrapping_mul((*w).ypixel),
-                            x.wrapping_mul((*w).xpixel),
-                        );
+                        let (height, width) =
+                            (y.wrapping_mul((*w).ypixel), x.wrapping_mul((*w).xpixel));
+                        input_reply(ictx, true, |reply| {
+                            write!(reply, "\x1B[5;{height};{width}t")
+                        });
                         break 's_198;
                     }
                 }
@@ -5230,34 +4288,19 @@ unsafe extern "C" fn input_csi_dispatch_winops(mut ictx: *mut input_ctx) {
                     if w.is_null() {
                         break 's_198;
                     } else {
-                        input_reply(
-                            ictx,
-                            1 as ::core::ffi::c_int,
-                            b"\x1B[6;%u;%ut\0".as_ptr() as *const ::core::ffi::c_char,
-                            (*w).ypixel,
-                            (*w).xpixel,
-                        );
+                        let (ypixel, xpixel) = ((*w).ypixel, (*w).xpixel);
+                        input_reply(ictx, true, |reply| {
+                            write!(reply, "\x1B[6;{ypixel};{xpixel}t")
+                        });
                         break 's_198;
                     }
                 }
                 18 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[8;%u;%ut\0".as_ptr() as *const ::core::ffi::c_char,
-                        y,
-                        x,
-                    );
+                    input_reply(ictx, true, |reply| write!(reply, "\x1B[8;{y};{x}t"));
                     break 's_198;
                 }
                 19 => {
-                    input_reply(
-                        ictx,
-                        1 as ::core::ffi::c_int,
-                        b"\x1B[9;%u;%ut\0".as_ptr() as *const ::core::ffi::c_char,
-                        y,
-                        x,
-                    );
+                    input_reply(ictx, true, |reply| write!(reply, "\x1B[9;{y};{x}t"));
                     break 's_198;
                 }
                 22 => {
@@ -5735,11 +4778,7 @@ unsafe extern "C" fn input_handle_decrqss(mut ictx: *mut input_ctx) -> ::core::f
         || *buf.offset(1isize) as ::core::ffi::c_int != ' ' as ::core::ffi::c_int
         || *buf.offset(2isize) as ::core::ffi::c_int != 'q' as ::core::ffi::c_int
     {
-        input_reply(
-            ictx,
-            1 as ::core::ffi::c_int,
-            b"\x1BP0$r\x1B\\\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        input_reply(ictx, true, |reply| reply.bytes(b"\x1BP0$r\x1B\\"));
         return 0 as ::core::ffi::c_int;
     } else {
         if (*s).cstyle.0 == screen_cursor_style::SCREEN_CURSOR_BLOCK.0
@@ -5796,12 +4835,7 @@ unsafe extern "C" fn input_handle_decrqss(mut ictx: *mut input_ctx) -> ::core::f
             (*s).cstyle.0,
             (*s).mode,
         );
-        input_reply(
-            ictx,
-            1 as ::core::ffi::c_int,
-            b"\x1BP1$r q%d q\x1B\\\0".as_ptr() as *const ::core::ffi::c_char,
-            ps,
-        );
+        input_reply(ictx, true, |reply| write!(reply, "\x1BP1$r q{ps} q\x1B\\"));
         return 0 as ::core::ffi::c_int;
     };
 }
@@ -6160,38 +5194,15 @@ unsafe extern "C" fn input_osc_colour_reply(
     } else {
         end = b"\x1B\\\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if n == 4 as u_int {
-        input_reply(
-            ictx,
-            add,
-            b"\x1B]%u;%d;rgb:%02hhx%02hhx/%02hhx%02hhx/%02hhx%02hhx%s\0".as_ptr()
-                as *const ::core::ffi::c_char,
-            n,
-            idx,
-            r as ::core::ffi::c_int,
-            r as ::core::ffi::c_int,
-            g as ::core::ffi::c_int,
-            g as ::core::ffi::c_int,
-            b as ::core::ffi::c_int,
-            b as ::core::ffi::c_int,
-            end,
-        );
-    } else {
-        input_reply(
-            ictx,
-            add,
-            b"\x1B]%u;rgb:%02hhx%02hhx/%02hhx%02hhx/%02hhx%02hhx%s\0".as_ptr()
-                as *const ::core::ffi::c_char,
-            n,
-            r as ::core::ffi::c_int,
-            r as ::core::ffi::c_int,
-            g as ::core::ffi::c_int,
-            g as ::core::ffi::c_int,
-            b as ::core::ffi::c_int,
-            b as ::core::ffi::c_int,
-            end,
-        );
-    };
+    input_reply(ictx, add != 0, |reply| {
+        write!(reply, "\x1B]{n};");
+        // Only OSC 4 names which palette entry it is answering about.
+        if n == 4 as u_int {
+            write!(reply, "{idx};");
+        }
+        write!(reply, "rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}");
+        reply.c_str(end);
+    });
 }
 unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -7070,7 +6081,7 @@ unsafe extern "C" fn input_request_timer_callback(
     } {
         if (*ir).t < t.wrapping_sub(INPUT_REQUEST_TIMEOUT as uint64_t) {
             if (*ir).r#type.0 == input_request_type::INPUT_REQUEST_QUEUE.0 {
-                input_send_reply((*ir).ictx, (*ir).data as *const ::core::ffi::c_char);
+                input_send_queued_reply(ir);
             }
             input_free_request(ir);
         }
@@ -7081,21 +6092,35 @@ unsafe extern "C" fn input_request_timer_callback(
     }
 }
 unsafe extern "C" fn input_start_request_timer(mut ictx: *mut input_ctx) {
-    input_update_deadline(
+    input_arm_deadline(
         ictx,
         DeadlineKind::InputRequest,
-        InputDeadlineUpdate::Arm(Instant::now() + Duration::from_micros(100_000)),
+        Instant::now() + Duration::from_micros(100_000),
     );
 }
 unsafe extern "C" fn input_make_request(
     mut ictx: *mut input_ctx,
     mut r#type: input_request_type,
 ) -> *mut input_request {
-    let mut ir: *mut input_request = ::core::ptr::null_mut::<input_request>();
-    ir = xcalloc(1 as size_t, ::core::mem::size_of::<input_request>()) as *mut input_request;
-    (*ir).r#type = r#type;
-    (*ir).ictx = ictx as *mut input_ctx;
-    (*ir).t = get_timer();
+    let request = Box::try_new(input_request {
+        c: ::core::ptr::null_mut(),
+        ictx,
+        r#type,
+        t: get_timer(),
+        end: input_end_type::INPUT_END_ST,
+        idx: 0,
+        reply: None,
+        entry: C2Rust_Unnamed_31 {
+            tqe_next: ::core::ptr::null_mut(),
+            tqe_prev: ::core::ptr::null_mut(),
+        },
+        centry: C2Rust_Unnamed_30 {
+            tqe_next: ::core::ptr::null_mut(),
+            tqe_prev: ::core::ptr::null_mut(),
+        },
+    })
+    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    let ir = Box::into_raw(request);
     (*ictx).request_count = (*ictx).request_count.wrapping_add(1);
     if (*ictx).request_count == 1 as u_int {
         input_start_request_timer(ictx);
@@ -7123,8 +6148,7 @@ unsafe extern "C" fn input_free_request(mut ir: *mut input_request) {
         (*ictx).requests.tqh_last = (*ir).entry.tqe_prev as *mut *mut input_request;
     }
     *(*ir).entry.tqe_prev = (*ir).entry.tqe_next;
-    free((*ir).data);
-    free(ir as *mut ::core::ffi::c_void);
+    drop(Box::from_raw(ir));
 }
 unsafe extern "C" fn input_add_request(
     mut ictx: *mut input_ctx,
@@ -7141,7 +6165,7 @@ unsafe extern "C" fn input_add_request(
         return -1 as ::core::ffi::c_int;
     }
     w = (*wp).window as *mut window;
-    r#loop = clients.tqh_first;
+    r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
         if (*r#loop).flags & CLIENT_UNATTACHEDFLAGS as uint64_t == 0 {
             if !((*r#loop).session.is_null() || session_has((*r#loop).session, w) == 0) {
@@ -7295,7 +6319,7 @@ pub unsafe extern "C" fn input_request_reply(
             break;
         }
         if (*ir).r#type.0 == input_request_type::INPUT_REQUEST_QUEUE.0 {
-            input_send_reply((*ir).ictx, (*ir).data as *const ::core::ffi::c_char);
+            input_send_queued_reply(ir);
         } else if ir == found {
             if (*ir).r#type.0 == input_request_type::INPUT_REQUEST_PALETTE.0 {
                 input_request_palette_reply(ir, data);
@@ -7325,12 +6349,13 @@ pub unsafe extern "C" fn input_cancel_requests(mut c: *mut client) {
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+    use crate::app::core::CoreState;
     use crate::runtime::backend::{shutdown, start_legacy_for_test};
     use crate::terminal::screen_write::screen_write_cline;
 
-    unsafe fn parser() -> *mut input_ctx {
+    unsafe fn parser(core: CoreHandle) -> *mut input_ctx {
         input_init(
-            ::core::ptr::null_mut(),
+            core,
             ::core::ptr::null_mut(),
             ::core::ptr::null_mut(),
             ::core::ptr::null_mut(),
@@ -7338,70 +6363,97 @@ mod deadline_tests {
     }
 
     #[test]
-    fn parser_deadlines_rearm_cancel_and_drop_by_driver_owned_context() {
+    fn parser_deadlines_rearm_cancel_and_drop_immediately() {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
         start_legacy_for_test().expect("failed to start test backend");
-        let context = unsafe { parser() };
-        let mut contexts = InputDeadlineContexts::default();
-        let mut deadlines = Deadlines::default();
+        let core = Box::new(CoreState::new());
+        let handle = core.handle();
+        let context = unsafe { parser(handle) };
+        let state = unsafe { input_deadline_state(context) };
+        let owner = DeadlineOwner::Input(state.owner);
 
         unsafe {
-            input_update_deadline(
+            input_arm_deadline(
                 context,
                 DeadlineKind::InputGround,
-                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
+                Instant::now() + Duration::from_secs(5),
             );
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
         }
-        assert_eq!(contexts.len(), 1);
-        assert_eq!(deadlines.len(), 1);
+        assert_eq!(unsafe { handle.input_context_count() }, 1);
+        assert_eq!(unsafe { handle.deadline_count() }, 1);
+        assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputGround) });
 
         unsafe {
-            input_update_deadline(
+            input_arm_deadline(
                 context,
                 DeadlineKind::InputGround,
-                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(6)),
+                Instant::now() + Duration::from_secs(6),
             );
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
         }
-        assert_eq!(deadlines.len(), 1, "rearm inserted a stale record");
+        assert_eq!(
+            unsafe { handle.deadline_count() },
+            1,
+            "rearm inserted a stale record"
+        );
+
+        unsafe { input_cancel_deadline(context, DeadlineKind::InputGround) };
+        assert_eq!(unsafe { handle.deadline_count() }, 0);
 
         unsafe {
-            input_update_deadline(
+            input_arm_deadline(
                 context,
                 DeadlineKind::InputGround,
-                InputDeadlineUpdate::Cancel,
+                Instant::now() + Duration::from_secs(5),
             );
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
-        }
-        assert!(deadlines.is_empty());
-
-        unsafe {
-            input_update_deadline(
-                context,
-                DeadlineKind::InputGround,
-                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_secs(5)),
-            );
-            input_update_deadline(
+            input_arm_deadline(
                 context,
                 DeadlineKind::InputRequest,
-                InputDeadlineUpdate::Arm(Instant::now() + Duration::from_micros(100_000)),
+                Instant::now() + Duration::from_micros(100_000),
             );
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
         }
-        assert_eq!(deadlines.len(), 2);
+        assert_eq!(unsafe { handle.deadline_count() }, 2);
 
-        unsafe {
-            input_free(context);
-            input_reap_deadlines(&mut contexts, &mut deadlines);
-        }
-        assert_eq!(contexts.len(), 0);
-        assert!(
-            deadlines.is_empty(),
+        unsafe { input_free(context) };
+        assert_eq!(unsafe { handle.input_context_count() }, 0);
+        assert_eq!(
+            unsafe { handle.deadline_count() },
+            0,
             "parser drop retained driver deadlines"
         );
-        drop(deadlines);
+        drop(entered);
+        shutdown();
+    }
+
+    #[test]
+    fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
+        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+        let entered = runtime.enter();
+        start_legacy_for_test().expect("failed to start test backend");
+        let core = Box::new(CoreState::new());
+        let handle = core.handle();
+        let pane = unsafe { parser(handle) };
+        let popup = unsafe { parser(handle) };
+        let copy = unsafe { parser(handle) };
+        let pane_state = unsafe { input_deadline_state(pane) };
+        let popup_state = unsafe { input_deadline_state(popup) };
+        let copy_state = unsafe { input_deadline_state(copy) };
+
+        assert_ne!(pane_state.owner, popup_state.owner);
+        assert_ne!(pane_state.owner, copy_state.owner);
+        assert_ne!(popup_state.owner, copy_state.owner);
+        assert_ne!(pane_state.ground_order, popup_state.ground_order);
+        assert_ne!(popup_state.ground_order, copy_state.ground_order);
+        assert_ne!(pane_state.request_order, popup_state.request_order);
+        assert_ne!(popup_state.request_order, copy_state.request_order);
+        assert_eq!(unsafe { handle.input_context_count() }, 3);
+
+        unsafe {
+            input_free(pane);
+            input_free(popup);
+            input_free(copy);
+        }
+        assert_eq!(unsafe { handle.input_context_count() }, 0);
         drop(entered);
         shutdown();
     }
@@ -7411,7 +6463,9 @@ mod deadline_tests {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
         start_legacy_for_test().expect("failed to start test backend");
-        let context = unsafe { parser() };
+        let core = Box::new(CoreState::new());
+        let handle = core.handle();
+        let context = unsafe { parser(handle) };
         let mut target = unsafe { ::core::mem::MaybeUninit::<screen>::zeroed().assume_init() };
         let mut line =
             unsafe { ::core::mem::MaybeUninit::<screen_write_cline>::zeroed().assume_init() };
@@ -7422,31 +6476,23 @@ mod deadline_tests {
             (*context).ctx.s = &raw mut target;
             (*context).ctx.item = &raw mut item;
         }
-        let mut contexts = InputDeadlineContexts::default();
-        let mut deadlines = Deadlines::default();
         let partial = b"\x1b]0;partial";
 
-        unsafe {
-            input_parse(context, partial.as_ptr(), partial.len());
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
-        }
+        unsafe { input_parse(context, partial.as_ptr(), partial.len()) };
         assert_ne!(unsafe { (*context).state }, &raw const input_state_ground);
-        assert_eq!(deadlines.len(), 1);
+        assert_eq!(unsafe { handle.deadline_count() }, 1);
 
-        let mut due = Vec::new();
-        deadlines.dispatch_due(Instant::now() + Duration::from_secs(6), 1, |_, item| {
-            due.push(item)
-        });
-        assert_eq!(due.len(), 1);
-        unsafe { input_handle_deadline(due[0], &mut contexts, &mut deadlines) };
+        let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(6)) }
+            .expect("ground deadline was not due");
+        unsafe { input_handle_deadline(handle, due) };
 
         assert_eq!(unsafe { (*context).state }, &raw const input_state_ground);
-        assert!(deadlines.is_empty(), "ground timeout remained armed");
-        unsafe {
-            input_free(context);
-            input_reap_deadlines(&mut contexts, &mut deadlines);
-        }
-        drop(deadlines);
+        assert_eq!(
+            unsafe { handle.deadline_count() },
+            0,
+            "ground timeout remained armed"
+        );
+        unsafe { input_free(context) };
         drop(entered);
         shutdown();
     }
@@ -7456,42 +6502,20 @@ mod deadline_tests {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
         start_legacy_for_test().expect("failed to start test backend");
-        let context = unsafe { parser() };
-        let state = unsafe { input_deadline_state(context) };
-        let mut contexts = InputDeadlineContexts::default();
-        let mut deadlines = Deadlines::default();
+        let core = Box::new(CoreState::new());
+        let handle = core.handle();
+        let context = unsafe { parser(handle) };
 
         unsafe {
-            input_update_deadline(
-                context,
-                DeadlineKind::InputGround,
-                InputDeadlineUpdate::Arm(Instant::now()),
-            );
-            input_sync_deadlines(context, &mut contexts, &mut deadlines);
+            input_arm_deadline(context, DeadlineKind::InputGround, Instant::now());
         }
-        let owner = state.owner.get().expect("parser was not registered");
-        let revision = state
-            .ground_revision
-            .get()
-            .expect("ground deadline has no revision");
+        let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(1)) }
+            .expect("ground deadline was not due");
         unsafe { input_free(context) };
-        drop(state);
 
-        unsafe {
-            input_handle_deadline(
-                DueDeadline {
-                    owner: DeadlineOwner::Input(owner),
-                    kind: DeadlineKind::InputGround,
-                    revision,
-                },
-                &mut contexts,
-                &mut deadlines,
-            );
-            input_reap_deadlines(&mut contexts, &mut deadlines);
-        }
-        assert_eq!(contexts.len(), 0);
-        assert!(deadlines.is_empty());
-        drop(deadlines);
+        unsafe { input_handle_deadline(handle, due) };
+        assert_eq!(unsafe { handle.input_context_count() }, 0);
+        assert_eq!(unsafe { handle.deadline_count() }, 0);
         drop(entered);
         shutdown();
     }
@@ -7508,11 +6532,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
                     b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id.get(),
                 );
-                input_reply(
-                    ictx,
-                    0 as ::core::ffi::c_int,
-                    b"\x1B[?997;1n\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                input_reply(ictx, false, |reply| reply.bytes(b"\x1B[?997;1n"));
             }
             client_theme::THEME_LIGHT => {
                 log_debug(
@@ -7520,11 +6540,7 @@ unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
                     b"input_report_current_theme\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id.get(),
                 );
-                input_reply(
-                    ictx,
-                    0 as ::core::ffi::c_int,
-                    b"\x1B[?997;2n\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                input_reply(ictx, false, |reply| reply.bytes(b"\x1B[?997;2n"));
             }
             client_theme::THEME_UNKNOWN => {
                 log_debug(

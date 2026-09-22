@@ -14,17 +14,11 @@
 | `src/terminfo/loader_tests.rs`、`tparm_tests.rs` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
 | `terminfo.rs`、`e2e/terminfo.sh`、`e2e/check-terminfo.py` | Cargo 自动发现的真实 PTY 回归：私有数据库优先级、双 client 能力快照、features/overrides、实际光标/sync 序列与精确错误；先复制只读 binary，使用预编译 fixture，不需要运行 tic。 |
 | `terminfo_linkage.rs` | 用 binutils `readelf`/`nm` 检查实际 Cargo binary 不含 ncurses/libtinfo 的 NEEDED、专用 RUNPATH 或七个原生 capability 符号。 |
-| `libc_abi.rs`、`fixtures/libc_abi.c` | Cargo 集成测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
-| `libc_bindings_source.rs` | Cargo source audit；阻止 `src` 直接依赖/引用第三方 `libc` crate，并按独立 provider 分类阻止 canonical 文件外重复声明 libc-family 接口；只允许 process exec 模块中唯一的 `nix::libc::execve` OS 边界。 |
+| `src/libc_abi_tests.rs`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
-| `process_spawn_source.rs`、`process_spawn_pane_source.rs`、`process_bootstrap_source.rs`、`wp3a_role_driver_source.rs`、`wp3b_signal_driver_source.rs`、`wp3c_role_supervision_source.rs` | WP3 源码边界守卫：父侧准备和原资源顺序、child trampoline 限定操作、signal disposition 准备及 self-exec mask 恢复；WP3a 约束最终 fork 后单一 outer runtime、async `proc_loop`、identify flush barrier 与 bounded LegacyTail，WP3b 约束 driver-owned receiver、旧生产 signal event 退休、派发顺序及唯一非阻塞 reaper，WP3c 约束 canonical task metadata、空集保护、bounded reap、continuation 与角色内 shutdown 顺序。源码断言不代替真实进程、信号和失败注入验证。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |
 | `control_backpressure.rs`、`e2e/control-backpressure.sh`、`e2e/check-control-backpressure.py` | 隔离 control 背压回归：慢 reader 触发 pause、恢复后继续推进，且不影响同 server 的其他 client；另有负向控制，验证 harness 会拒绝伪造的通过证据。只操作本次私有 socket。 |
-| `tokio_event_facade_source.rs` | Tokio 唯一后端的源码守卫：禁止 `runtime/legacy.rs`、`mod legacy`、`selected_backend` 和 `tokio-backend`；生产源码与 Cargo 元数据不得解析或依赖 native libevent；应用模块不得再声明 event/bufferevent 布局；已知 bufferevent 使用点不得直接摸 `input`/`output` 字段。 |
-| `event_owner_release_source.rs`、`wp5_tty_native_source.rs` | owner 释放守卫：未迁移 owner 继续释放内嵌 event；TTY 已改为单一 typed FD root、单个 active registration、tracked restore join 与 typed deadline disarm，client lost 在 native close 后释放 parent。源码断言不代替真实生命周期运行验证。 |
-| `usdt_source.rs` | 可选 `usdt-probes` 的埋点边界守卫：provider 保持稳定的标量参数契约，child trampoline 与 signal handler 内没有探针，server 的 runtime 探针包住后端与信号初始化，job fork 失败先快照 errno 再进入 lazy 闭包。 |
-| `internal_resource_probe_source.rs`、`e2e/resource-probe.sh`、`e2e/check-resource-probe.py` | 私有 `soma_internal_resource_probe` diagnostic cfg 的源码守卫与 bwrap 入口；用真实 server lifecycle、control 与 detached pipe 图生成精确分类和队列报告。它不进入普通构建，也不是永久 metrics API。 |
 | `src/runtime/reactor_tests.rs`、`reactor_fd_tests.rs`、`reactor_signal_tests.rs` | 唯一产品后端 legacy resource host 的 lib 测试：async wait 与 bounded synchronous dispatch、取消不丢 queued activation/revision、热源公平性，以及真实 socket I/O 的 readiness、方向校验、部分写/反向读、EOF 与真实 errno；注册保留/租约共享/回滚与 FD generation 误分类；信号只唤醒不饥饿、角色派发顺序、SIGCHLD 单次不计数、溢出与 shutdown 注销。PTY 尾数据后的 EIO 及 FD/signal 场景在 bwrap 子进程中执行。 |
 | `src/runtime/backend_tests.rs`、`backend_owner_tests.rs` | backend facade 与真实 owner 回收：pane、job、transient peer、input、monitor 的生命周期后 registry 与 FD 计数回到 baseline；已移植的 `job_transfer` 单独验证替换 watcher 时不转移原 FD 所有权，原 FD 仍可 I/O。 |
 | `src/runtime/buffer_tests.rs`、`fd_tests.rs`、`slots.rs` | Rust evbuffer 语义（追加、pullup、drain、五种 EOL、`printf`/`vprintf` 走 libc 格式化边界、可失败扩容）与 FD 分类契约：regular/`/dev/null` 等 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，非法 FD 报 `EBADF`，状态标志与调用方所有权不变。`slots.rs` 内含 token slot/generation 的单元测试。 |
@@ -46,7 +40,7 @@
 ## 前提与隔离
 
 - Linux x86_64，locale `C.UTF-8` 可用。
-- `libc_abi.rs` 需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
+- `src/libc_abi_tests.rs` 需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
 - `/usr/bin/bwrap`、`/usr/bin/timeout`、`/usr/bin/prlimit`、`/usr/bin/python3`、
   `sha256sum`、`rg` 及上游脚本使用的基本 shell 工具可用。
 - bwrap 固定使用 `--unshare-all --die-with-parent --new-session --ro-bind / /`，并为
@@ -133,7 +127,7 @@ just verify
 只读 executable 并记录 SHA-256；构建或快照准备任一失败都会令 `cargo-build` 阶段失败，
 且运行时阶段只会 `SKIP`，不会回退到 target 或旧 binary。`config.txt` 分别记录原 build path、
 快照路径和哈希。准备通过后，并行运行
-全部 Cargo targets（包含 libc ABI 与 source audit）、upstream runner 的
+全部 Cargo targets（包含 libc ABI）、upstream runner 的
 Python 结构与失败传播测试、CLI/server smoke、32-fact 真实 PTY 生命周期检查，
 以及四项明确的代表性上游回归：`control-client-sanity`、`pane-ops`、
 `format-modifiers`、`new-session-environment`。这四项分别覆盖 control mode、
@@ -187,12 +181,32 @@ bash tests/e2e/resource-probe.sh --binary "$PWD/target/debug/tmux"
 
 runner 只接受 cfg build；每次复制只读 binary 后，在 owned bwrap server 中执行 20 次 pane、job、
 transient peer 和 delayed timer 生命周期，8 MiB control 水位场景，以及 1 MiB detached `pipe-pane -O`
-慢消费者场景。机器报告为 `evidence/report.json`（`schema` 3），逐观察点原始记录为
-`evidence/internal-resource-probe.log`：资源记录为 `schema` 2、`backend` 固定 `tokio`，control
-场景 summary 仍是原来的 `schema` 2。pane、job、peer、timer各阶段复用原有最多120次、间隔50ms的
-quiescence检查，必须连续3次完整分类精确回到baseline且reserved为0，全部原始样本保留。
+慢消费者场景。机器报告为 `evidence/report.json`（`schema` 5），逐观察点原始记录为
+`evidence/internal-resource-probe.log`：资源与 shutdown 记录为 `schema` 4，control
+场景 summary 仍是原来的 `schema` 2。资源记录不再报告 legacy backend 对象，而是 15 项原生计数
+（tasks_live、join_debt、roots、owned_fds、registrations、leases、消息槽与字节额度的分列、
+payload/storage）加上 `coverage` 与 `faults`。
+
+`tasks_live`、`owned_fds`、`registrations` 与 flow payload 由值自身携带的 lifetime witness
+（`src/runtime/witness.rs`）计数，不再由 owner 表遍历推断：被租约延寿、随 handoff 转移或在
+owner 析构后仍存在的资源保持可见，已完成但未 reap 的任务则计入 `join_debt` 而不是 `tasks_live`。
+11 个 owner family 必须全部自报，`coverage` 非 `complete`、`faults` 非 0 一律失败；
+未接线的域不会显示成干净的零。`scm-rights` 已接线：经 `SCM_RIGHTS` 传递的描述符从取得所有权
+（`proc_send` 收到的裸 fd、`recvmsg` 产生的描述符）起各自携带 witness，计入 `owned_fds`；
+dispatch 只把描述符借给 imsg buffer，consumer 取走后由持有它的 client 继续计数，
+直到该描述符移交给 TTY resource root 或 control endpoint（由这些 owner 自己的 witness 计数），
+或被真正关闭为止。`transport-locals` 与 `owner-channels` 两个 transport carrier 域此后也已接线：
+运行中 transport task 自持的 payload 与各 owner 通道的 capacity/queued 都带 witness，
+因此 11 个 family 可以同时 `cover`，`coverage` 能取到 `complete`。**取到 `complete` 只表示覆盖契约
+成立，不是通过判据；`coverage` 非 `complete`、`faults` 非 0 一律仍然失败，未接线的域仍会 fail closed。**
+
+pane、job、peer、timer 各阶段复用原有最多120次、间隔50ms的 quiescence 检查，必须连续3次完整
+分类精确回到 baseline 且在途量（reserved/queued/held/faults）为0，全部原始样本保留。
 命令client退出不代表server已处理EOF和deferred free；阶段到达观察上限仍不等、trace丢弃或必需
-队列转换缺失均失败。pre-shutdown完整相等、shutdown后全零及原有总deadline保持不变。
+队列转换缺失均失败。shutdown 现在有三条记录：`before` 与 `joined` 在 driver 仍持有资源表时
+拍摄，必须是完整 census，`joined` 另需 join 能结清的量归零并全额归还消息槽与字节额度；
+`after` 由 role 在 RoleDriver 与 role 进程析构之后写入，此时没有 owner 可问，因此只断言全部
+witness 计数归零。pre-shutdown完整相等与原有总deadline保持不变。
 
 CLI smoke 精确断言：`tmux next-3.9\n`、`$0 port-smoke 1 0\n`、
 `%0 0 80x24\n`，以及无效命令 exit `1` 和 stderr

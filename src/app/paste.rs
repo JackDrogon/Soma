@@ -1,6 +1,8 @@
 pub use crate::config::options::options;
 
+use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
+use crate::events::payload::{event_payload_create, event_payload_set_string};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -20,14 +22,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn event_payload_create() -> *mut event_payload;
-    unsafe fn event_payload_set_string(
-        _: *mut event_payload,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
-    unsafe fn events_fire(_: *const ::core::ffi::c_char, _: *mut event_payload);
     unsafe fn options_get_number(
         _: *mut options,
         _: *const ::core::ffi::c_char,
