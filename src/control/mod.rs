@@ -22,9 +22,11 @@ pub use crate::mux::session::session;
 use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{window, window_pane, window_pane_offset, winlink, winlinks};
 
+use crate::app::core::CoreHandle;
 pub use crate::command::cmd_queue::cmdq_state;
 use crate::events::monitor::{monitor_add, monitor_create_client, monitor_destroy, monitor_remove};
-pub use crate::events::monitor::{monitor_change, monitor_set, monitor_type};
+pub use crate::events::monitor::{monitor_change, monitor_type};
+use crate::mux::model::MonitorKey;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -81,7 +83,9 @@ pub struct control_state {
     read_eof_pending: ::core::ffi::c_int,
     pub lifecycle: ::core::ffi::c_int,
     pub close_failure_reported: ::core::ffi::c_int,
-    pub subs: *mut monitor_set,
+    /// The monitor set this client's `%subscribe` requests go through, taken
+    /// when it is torn down so no later teardown destroys it twice.
+    subs: Option<MonitorKey>,
     pub guard_depth: ::core::ffi::c_int,
     deferred: OpaqueBox<DeferredLines>,
 }
@@ -1742,10 +1746,7 @@ unsafe fn control_encode(c: *mut client) {
         }
     }
 }
-unsafe extern "C" fn control_sub_change(
-    mut change: *mut monitor_change,
-    _data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_sub_change(mut change: *mut monitor_change, _data: *mut ::core::ffi::c_void) {
     let mut c: *mut client = (*change).c;
     let mut s: *mut session = (*change).s;
     let mut wl: *mut winlink = (*change).wl;
@@ -1769,6 +1770,15 @@ unsafe extern "C" fn control_sub_change(
         line.c_str((*change).value);
     });
 }
+/// The role that owns this control client's monitor set.
+///
+/// Only reached once a monitor exists, so the handle the client was created
+/// with is always there by then.
+unsafe fn control_core(c: *mut client) -> CoreHandle {
+    (*c).core_handle
+        .expect("control client missing core handle")
+}
+
 /// Builds one empty control state, owned by the `Box` that produced it and
 /// released by [`control_finalize`].
 ///
@@ -1804,7 +1814,7 @@ unsafe fn control_state_new() -> *mut control_state {
         read_eof_pending: 0,
         lifecycle: CONTROL_LIFECYCLE_OPEN_PENDING,
         close_failure_reported: 0,
-        subs: ::core::ptr::null_mut::<monitor_set>(),
+        subs: None,
         guard_depth: 0,
         deferred,
     }));
@@ -1827,14 +1837,7 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
     }
     cs = control_state_new();
     (*c).control_state = cs;
-    (*cs).subs = monitor_create_client(
-        c,
-        Some(
-            control_sub_change
-                as unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> (),
-        ),
-        NULL,
-    ) as *mut monitor_set;
+    (*cs).subs = Some(monitor_create_client(c, Some(control_sub_change), NULL));
     let key = (*c).model_key.expect("control client missing model key");
     // Reading is enabled by control_ready (upstream EV_READ enable). The owner
     // pump opens and closes the endpoints that exist. A direction whose
@@ -1913,8 +1916,9 @@ pub unsafe extern "C" fn control_stop(mut c: *mut client) {
     {
         return;
     }
-    monitor_destroy((*cs).subs);
-    (*cs).subs = ::core::ptr::null_mut();
+    if let Some(key) = (*cs).subs.take() {
+        monitor_destroy(control_core(c), key);
+    }
     (*cs).encode_requested = 0;
     let read = (*cs).read_endpoint.get();
     if !read.is_null() {
@@ -1935,8 +1939,8 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
         return;
     }
     let immediate = (*cs).write_immediate.cast::<ImmediateControlOutput>();
-    if !(*cs).subs.is_null() {
-        monitor_destroy((*cs).subs);
+    if let Some(key) = (*cs).subs.take() {
+        monitor_destroy(control_core(c), key);
     }
     (*cs).read_endpoint = EndpointHandle::NULL;
     (*cs).write_endpoint = EndpointHandle::NULL;
@@ -1975,6 +1979,9 @@ mod immediate_output_tests;
 #[cfg(test)]
 #[path = "line_tests.rs"]
 mod line_tests;
+#[cfg(test)]
+#[path = "subscription_tests.rs"]
+mod subscription_tests;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_add_sub(
     mut c: *mut client,
@@ -1984,7 +1991,17 @@ pub unsafe extern "C" fn control_add_sub(
     mut format: *const ::core::ffi::c_char,
 ) {
     let mut cs: *mut control_state = (*c).control_state;
-    monitor_add((*cs).subs, name, r#type, id, format, MONITOR_NOTIFY_INITIAL);
+    if let Some(key) = (*cs).subs {
+        monitor_add(
+            control_core(c),
+            key,
+            name,
+            r#type,
+            id,
+            format,
+            MONITOR_NOTIFY_INITIAL,
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_remove_sub(
@@ -1992,5 +2009,7 @@ pub unsafe extern "C" fn control_remove_sub(
     mut name: *const ::core::ffi::c_char,
 ) {
     let mut cs: *mut control_state = (*c).control_state;
-    monitor_remove((*cs).subs, name);
+    if let Some(key) = (*cs).subs {
+        monitor_remove(control_core(c), key, name);
+    }
 }

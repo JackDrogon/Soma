@@ -14,6 +14,11 @@
 //!
 //! The registry owns each sink in a `Box`, so the `*mut events_sink` a caller
 //! holds stays valid however the registry's own storage moves.
+//!
+//! Which names are hook events is the same question as which sinks the registry
+//! holds, so it is answered here too. tmux kept a second `TAILQ` of hook names
+//! beside the sinks and had to keep the two in step; a hook event is now just a
+//! sink the registry registered for itself, told apart by its [`SinkRole`].
 
 pub mod hooks;
 pub mod monitor;
@@ -68,6 +73,18 @@ fn events_own_c_string(value: &CStr) -> CString {
     try_own(value).unwrap_or_else(|_| unsafe { fatal(c"xstrdup".as_ptr()) })
 }
 
+/// Who a sink belongs to, which is what tells a subscription apart from the
+/// registry's own record that a name is a hook event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SinkRole {
+    /// Registered by a caller, which holds the handle and removes it again.
+    /// Hook monitors are ordinary too: each is one subscriber among others.
+    Ordinary,
+    /// The registry's own sink for a hook event, which is also what makes the
+    /// name a hook event. There is at most one per name.
+    HookEvent,
+}
+
 /// One registered sink: the event it waits for, what to call, and the data to
 /// call it with.
 ///
@@ -79,10 +96,15 @@ pub struct events_sink {
     /// Borrowed from whoever registered the sink. The registry never releases
     /// it; the owner removes the sink before dropping what this points at.
     data: *mut c_void,
+    role: SinkRole,
     /// Set by a removal that arrived while a fire was running. The sink is
     /// skipped from then on and dropped once the outermost fire returns.
     dead: bool,
     generation: u_int,
+    /// Told when this sink is dropped, so a test can see the registry release
+    /// a sink rather than infer it from what the registry still lists.
+    #[cfg(test)]
+    drop_witness: Option<&'static DropWitness>,
 }
 
 impl events_sink {
@@ -91,6 +113,42 @@ impl events_sink {
     /// the fire is not one of its sinks.
     fn wants(&self, name: &CStr, generation: u_int) -> bool {
         !self.dead && self.generation <= generation && self.name.as_c_str() == name
+    }
+
+    /// Whether this sink is what makes `name` a hook event. A sink somebody
+    /// else registered for the same name says nothing about the name.
+    fn is_hook_event(&self, name: &CStr) -> bool {
+        !self.dead && self.role == SinkRole::HookEvent && self.name.as_c_str() == name
+    }
+}
+
+/// A flag a test arms on one real sink to see that sink dropped.
+#[cfg(test)]
+pub(crate) struct DropWitness(::core::sync::atomic::AtomicBool);
+
+#[cfg(test)]
+impl DropWitness {
+    pub(crate) const fn new() -> Self {
+        Self(::core::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub(crate) fn dropped(&self) -> bool {
+        self.0.load(::core::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn reset(&self) {
+        self.0.store(false, ::core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+impl Drop for events_sink {
+    fn drop(&mut self) {
+        if let Some(witness) = self.drop_witness {
+            witness
+                .0
+                .store(true, ::core::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -141,6 +199,44 @@ pub(crate) unsafe fn events_add_sink(
     cb: events_cb,
     data: *mut c_void,
 ) -> *mut events_sink {
+    events_insert_sink(name, cb, data, SinkRole::Ordinary)
+}
+
+/// Whether `name` is one of the hook events this registry dispatches.
+///
+/// Only the registry's own hook sink answers for the name. An ordinary sink
+/// registered for the same name is somebody's subscription to it, which says
+/// nothing about whether the name is a hook.
+pub(crate) unsafe fn events_is_hook_event(name: *const c_char) -> bool {
+    let wanted = CStr::from_ptr(name);
+    events_registry()
+        .sinks
+        .iter()
+        .any(|sink| sink.is_hook_event(wanted))
+}
+
+/// Makes `name` a hook event dispatched by `cb`, if it is not one already.
+///
+/// Callers register the same hook name again whenever a user hook is set, so
+/// this has to be repeatable: a name that is already a hook event is left
+/// exactly as it stands, with nothing allocated, the generation where it was
+/// and the order a fire walks its sinks in unchanged.
+pub(crate) unsafe fn events_add_hook_event(name: *const c_char, cb: events_cb) {
+    if events_is_hook_event(name) {
+        return;
+    }
+    events_insert_sink(name, cb, ::core::ptr::null_mut(), SinkRole::HookEvent);
+}
+
+/// Puts one sink in the registry, whichever role it is there in. Every sink
+/// this domain has is allocated and appended here, so the order a fire sees and
+/// the failure policy do not depend on who asked.
+unsafe fn events_insert_sink(
+    name: *const c_char,
+    cb: events_cb,
+    data: *mut c_void,
+    role: SinkRole,
+) -> *mut events_sink {
     // Everything that can fail happens before the registry changes, so a
     // refused allocation cannot leave a half-registered sink behind.
     let name = events_own_c_string(CStr::from_ptr(name));
@@ -154,8 +250,11 @@ pub(crate) unsafe fn events_add_sink(
         name,
         cb,
         data,
+        role,
         dead: false,
         generation,
+        #[cfg(test)]
+        drop_witness: None,
     })
     .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<events_sink>()));
 
@@ -247,6 +346,21 @@ unsafe fn events_sink_count(name: &CStr) -> usize {
         .iter()
         .filter(|sink| sink.name.as_c_str() == name)
         .count()
+}
+
+/// The registration counter, which a test reads to tell a registration that
+/// allocated a sink from one that decided there was nothing to do.
+#[cfg(test)]
+unsafe fn events_generation() -> u_int {
+    events_registry().generation
+}
+
+/// Arms `witness` on a registered sink, so a test can see the registry drop
+/// that very sink.
+#[cfg(test)]
+unsafe fn events_watch_sink_drop(es: *mut events_sink, witness: &'static DropWitness) {
+    witness.reset();
+    (*es).drop_witness = Some(witness);
 }
 pub(crate) unsafe fn events_fire_client(mut name: *const ::core::ffi::c_char, mut c: *mut client) {
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
@@ -389,6 +503,8 @@ pub(crate) unsafe fn events_fire_winlink(
     );
     events_fire(name, ep);
 }
+#[cfg(test)]
+mod hooks_event_tests;
 #[cfg(test)]
 mod sink_allocation_tests;
 
@@ -567,6 +683,9 @@ pub(crate) mod tests {
         /// Whether the removed sink was still readable and marked dead later
         /// in the same fire, which is what defers the drop.
         victim_dead_mid_fire: bool,
+        /// Whether the registry still owned the removed sink's `Box` at that
+        /// point, which is what makes reading it sound.
+        victim_held_mid_fire: bool,
         /// How many sinks the registry still held for the event at that point.
         /// A removal mid-fire must not have reclaimed one yet.
         sinks_mid_fire: usize,
@@ -600,6 +719,7 @@ pub(crate) mod tests {
             return;
         }
         state.victim_dead_mid_fire = (*state.victim).dead;
+        state.victim_held_mid_fire = !VICTIM_DROPPED.dropped();
         state.sinks_mid_fire = events_sink_count(EVENT);
         state.victim = ::core::ptr::null_mut::<events_sink>();
     }
@@ -612,6 +732,11 @@ pub(crate) mod tests {
         dispatch_of(data).late_calls += 1;
     }
 
+    /// Armed on the sinks below so the test sees the registry drop those very
+    /// sinks, rather than reading a drop out of how many it still lists.
+    static VICTIM_DROPPED: DropWitness = DropWitness::new();
+    static DRIVER_DROPPED: DropWitness = DropWitness::new();
+
     #[test]
     fn a_fire_skips_sinks_removed_or_added_during_it_and_defers_the_removed_drop() {
         let _turn = registry_turn();
@@ -619,6 +744,7 @@ pub(crate) mod tests {
             let mut state = Dispatch {
                 victim: ::core::ptr::null_mut::<events_sink>(),
                 victim_dead_mid_fire: false,
+                victim_held_mid_fire: false,
                 sinks_mid_fire: 0,
                 late: ::core::ptr::null_mut::<events_sink>(),
                 driver_calls: 0,
@@ -633,6 +759,8 @@ pub(crate) mod tests {
             let driver = events_add_sink(EVENT.as_ptr(), Some(driver_cb), data);
             let checker = events_add_sink(EVENT.as_ptr(), Some(checker_cb), data);
             state.victim = events_add_sink(EVENT.as_ptr(), Some(victim_cb), data);
+            events_watch_sink_drop(driver, &DRIVER_DROPPED);
+            events_watch_sink_drop(state.victim, &VICTIM_DROPPED);
 
             events_fire(EVENT.as_ptr(), event_payload_create());
 
@@ -643,9 +771,17 @@ pub(crate) mod tests {
                 state.victim_dead_mid_fire,
                 "the removed sink was dropped before the fire finished",
             );
+            assert!(
+                state.victim_held_mid_fire,
+                "the registry dropped a sink the fire was still walking",
+            );
             assert_eq!(
                 state.sinks_mid_fire, 4,
                 "a removal mid-fire reclaimed a sink the fire was still walking",
+            );
+            assert!(
+                VICTIM_DROPPED.dropped(),
+                "the sink removed mid-fire was not dropped when the fire ended",
             );
             assert_eq!(
                 events_sink_count(EVENT),
@@ -662,6 +798,10 @@ pub(crate) mod tests {
             events_remove_sink(state.late);
             events_remove_sink(checker);
             events_remove_sink(driver);
+            assert!(
+                DRIVER_DROPPED.dropped(),
+                "a sink removed outside a fire outlived the removal of its handle",
+            );
             assert_eq!(
                 events_sink_count(EVENT),
                 0,

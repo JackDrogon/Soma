@@ -25,11 +25,14 @@ unsafe extern "C" {
 }
 use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
 pub use crate::platform::libc_bindings::{time_t, u_int};
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ffi::{CStr, CString};
 use std::time::Duration;
 use tokio::time::Instant;
+
+// This domain's allocation-failure policy, kept where the rest of the events
+// domain keeps it so a refused monitor allocation ends the way a refused sink
+// allocation does.
+use super::{events_out_of_memory, events_own_c_string};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -52,100 +55,79 @@ pub struct monitor_change {
     pub wl: *mut winlink,
     pub wp: *mut window_pane,
 }
-pub type monitor_cb =
-    Option<unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
+pub type monitor_cb = Option<unsafe fn(*mut monitor_change, *mut ::core::ffi::c_void) -> ()>;
+/// One client's or session's subscriptions, and the timer that checks them.
+///
+/// Outside this file a set is named by its [`MonitorKey`]; what it owns and
+/// where it lives are this file's business. [`ModelRegistry`] holds the `Box`,
+/// and [`monitor_destroy`] is the only way to get it back.
+///
+/// [`ModelRegistry`]: crate::mux::model::ModelRegistry
 pub struct monitor_set {
     pub client: *mut client,
     pub session: *mut session,
     pub cb: monitor_cb,
     pub data: *mut ::core::ffi::c_void,
-    pub items: monitor_items,
-    pub(crate) core: CoreHandle,
-    pub(crate) key: Option<MonitorKey>,
+    items: MonitorItems,
     pub(crate) deadline_order: DeadlineDispatchOrder,
     pub generation: u_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_items {
-    pub rbh_root: *mut monitor_item,
+
+/// The set `key` names, or `None` once it has been destroyed.
+///
+/// The pointer deliberately leaves the registry borrow: a check expands
+/// formats and runs the subscriber's callback, and both reach back into the
+/// registry, so nothing may still be holding it borrowed when they run.
+///
+/// A key that no longer resolves is not an error. Owners destroy their set
+/// while their own teardown is still unwinding, so every operation here is a
+/// no-op once the set is gone.
+unsafe fn monitor_resolve(core: CoreHandle, key: MonitorKey) -> Option<*mut monitor_set> {
+    core.with_registry(|registry| registry.monitor_mut(key).map(|ms| &raw mut *ms))
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_item {
-    pub name: *mut ::core::ffi::c_char,
-    pub format: *mut ::core::ffi::c_char,
-    pub r#type: monitor_type,
-    pub id: u_int,
-    pub flags: ::core::ffi::c_int,
-    pub last: *mut ::core::ffi::c_char,
-    pub panes: monitor_panes,
-    pub windows: monitor_windows,
-    pub fire_count: u_int,
-    pub fire_time: time_t,
-    pub entry: C2Rust_Unnamed_35,
+
+/// One subscription: what to expand, where to expand it, and what it last
+/// reported.
+struct MonitorItem {
+    name: CString,
+    format: CString,
+    r#type: monitor_type,
+    id: u_int,
+    flags: ::core::ffi::c_int,
+    /// Value a session subscription last reported. The pane and window kinds
+    /// keep one of these per target instead, because they expand the format
+    /// once for each.
+    last: Option<CString>,
+    panes: MonitorTargets,
+    windows: MonitorTargets,
+    fire_count: u_int,
+    fire_time: time_t,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut monitor_item,
-    pub rbe_right: *mut monitor_item,
-    pub rbe_parent: *mut monitor_item,
-    pub rbe_color: ::core::ffi::c_int,
+
+/// Which pane or window, in which winlink, a value was observed for.
+///
+/// Upstream kept two trees keyed on `(pane, idx)` and `(window, idx)`. They
+/// differed only in the name of the id, so both orders are this one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct MonitorTargetKey {
+    id: u_int,
+    idx: u_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_windows {
-    pub rbh_root: *mut monitor_window,
+
+/// One target a subscription is observing.
+struct MonitorTarget {
+    key: MonitorTargetKey,
+    /// Value last reported for this target, absent until the first scan.
+    last: Option<CString>,
+    /// Scan that last refreshed this target; see [`MonitorTargets::sweep`].
+    generation: u_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_window {
-    pub window: u_int,
-    pub idx: u_int,
-    pub last: *mut ::core::ffi::c_char,
-    pub generation: u_int,
-    pub entry: C2Rust_Unnamed_36,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_36 {
-    pub rbe_left: *mut monitor_window,
-    pub rbe_right: *mut monitor_window,
-    pub rbe_parent: *mut monitor_window,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_panes {
-    pub rbh_root: *mut monitor_pane,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct monitor_pane {
-    pub pane: u_int,
-    pub idx: u_int,
-    pub last: *mut ::core::ffi::c_char,
-    pub generation: u_int,
-    pub entry: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub rbe_left: *mut monitor_pane,
-    pub rbe_right: *mut monitor_pane,
-    pub rbe_parent: *mut monitor_pane,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
+
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const MONITOR_NOTIFY_INITIAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MONITOR_NOTIFY_TRUE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-unsafe extern "C" fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
+unsafe fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     if !(*ms).client.is_null() {
         return (*(*ms).client).session;
@@ -159,7 +141,7 @@ unsafe extern "C" fn monitor_get_session(mut ms: *mut monitor_set) -> *mut sessi
     }
     return s;
 }
-unsafe extern "C" fn monitor_create_formats(
+unsafe fn monitor_create_formats(
     mut c: *mut client,
     mut s: *mut session,
     mut wl: *mut winlink,
@@ -175,323 +157,147 @@ unsafe extern "C" fn monitor_create_formats(
     format_defaults(ft, c, s, wl, wp);
     return ft;
 }
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
+/// The targets one subscription is observing, in `(id, idx)` order.
+///
+/// That order is the one upstream's RB tree gave the sweep and teardown walks,
+/// and keeping the entries sorted also keeps a lookup logarithmic. Each target
+/// is boxed so the `last` slot handed to [`monitor_check_value`] keeps its
+/// address while the report callback runs.
+struct MonitorTargets {
+    entries: Vec<Box<MonitorTarget>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct MonitorPaneKey {
-    pane: u_int,
-    idx: u_int,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct MonitorWindowKey {
-    window: u_int,
-    idx: u_int,
-}
-
-static mut MONITOR_ITEM_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut monitor_item>> =
-    BTreeMap::new();
-static mut MONITOR_ITEM_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
-static mut MONITOR_PANE_TREES: BTreeMap<usize, BTreeMap<MonitorPaneKey, *mut monitor_pane>> =
-    BTreeMap::new();
-static mut MONITOR_PANE_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
-static mut MONITOR_WINDOW_TREES: BTreeMap<usize, BTreeMap<MonitorWindowKey, *mut monitor_window>> =
-    BTreeMap::new();
-static mut MONITOR_WINDOW_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
-
-unsafe fn monitor_items_empty(head: *mut monitor_items) -> ::core::ffi::c_int {
-    (*(&raw mut MONITOR_ITEM_TREES))
-        .get(&(head as usize))
-        .is_none_or(|tree| tree.is_empty()) as ::core::ffi::c_int
-}
-
-unsafe fn monitor_pane_key(elm: *mut monitor_pane) -> MonitorPaneKey {
-    MonitorPaneKey {
-        pane: (*elm).pane,
-        idx: (*elm).idx,
-    }
-}
-
-unsafe fn monitor_window_key(elm: *mut monitor_window) -> MonitorWindowKey {
-    MonitorWindowKey {
-        window: (*elm).window,
-        idx: (*elm).idx,
-    }
-}
-
-unsafe extern "C" fn monitor_items_RB_FIND(
-    mut head: *mut monitor_items,
-    mut elm: *mut monitor_item,
-) -> *mut monitor_item {
-    return (*(&raw mut MONITOR_ITEM_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&CStrKey((*elm).name)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_items_RB_MINMAX(
-    mut head: *mut monitor_items,
-    mut val: ::core::ffi::c_int,
-) -> *mut monitor_item {
-    let Some(tree) = (*(&raw mut MONITOR_ITEM_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_items_RB_NEXT(mut elm: *mut monitor_item) -> *mut monitor_item {
-    let Some(head) = (*(&raw mut MONITOR_ITEM_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut MONITOR_ITEM_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_items_RB_REMOVE(
-    mut head: *mut monitor_items,
-    mut elm: *mut monitor_item,
-) -> *mut monitor_item {
-    (*(&raw mut MONITOR_ITEM_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut MONITOR_ITEM_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&CStrKey((*elm).name));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
-    }
-    return elm;
-}
-unsafe extern "C" fn monitor_items_RB_INSERT(
-    mut head: *mut monitor_items,
-    mut elm: *mut monitor_item,
-) -> *mut monitor_item {
-    let tree = (*(&raw mut MONITOR_ITEM_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(CStrKey((*elm).name)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+impl MonitorTargets {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
     }
-    (*(&raw mut MONITOR_ITEM_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<monitor_item>();
+
+    /// The target for `key`, registering one that has not been seen before.
+    ///
+    /// The pointer borrows from the registry, which owns the target until the
+    /// subscription is dropped or a sweep drops it.
+    unsafe fn observe(&mut self, key: MonitorTargetKey) -> *mut MonitorTarget {
+        let slot = match self.entries.binary_search_by_key(&key, |target| target.key) {
+            Ok(slot) => slot,
+            Err(slot) => {
+                if self.entries.try_reserve(1).is_err() {
+                    events_out_of_memory(::core::mem::size_of::<Box<MonitorTarget>>());
+                }
+                let target = Box::try_new(MonitorTarget {
+                    key,
+                    last: None,
+                    generation: 0,
+                })
+                .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorTarget>()));
+                self.entries.insert(slot, target);
+                slot
+            }
+        };
+        &raw mut *self.entries[slot]
+    }
+
+    /// Drops every target the scan `generation` did not refresh, which is how
+    /// the all-panes and all-windows kinds forget what has gone away.
+    fn sweep(&mut self, generation: u_int) {
+        self.entries
+            .retain(|target| target.generation == generation);
+    }
 }
-unsafe extern "C" fn monitor_panes_RB_INSERT(
-    mut head: *mut monitor_panes,
-    mut elm: *mut monitor_pane,
-) -> *mut monitor_pane {
-    let tree = (*(&raw mut MONITOR_PANE_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(monitor_pane_key(elm)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+
+/// The subscriptions one monitor set owns, in name order.
+///
+/// Upstream keyed the RB tree on `strcmp` of the name, so the order is
+/// bytewise and every walk in this file reads it. Each subscription is boxed so
+/// the `*mut MonitorItem` a walk hands on keeps its address for as long as the
+/// registry holds it.
+struct MonitorItems {
+    entries: Vec<Box<MonitorItem>>,
+}
+
+impl MonitorItems {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
     }
-    (*(&raw mut MONITOR_PANE_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<monitor_pane>();
-}
-unsafe extern "C" fn monitor_panes_RB_FIND(
-    mut head: *mut monitor_panes,
-    mut elm: *mut monitor_pane,
-) -> *mut monitor_pane {
-    return (*(&raw mut MONITOR_PANE_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&monitor_pane_key(elm)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_panes_RB_MINMAX(
-    mut head: *mut monitor_panes,
-    mut val: ::core::ffi::c_int,
-) -> *mut monitor_pane {
-    let Some(tree) = (*(&raw mut MONITOR_PANE_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_panes_RB_NEXT(mut elm: *mut monitor_pane) -> *mut monitor_pane {
-    let Some(head) = (*(&raw mut MONITOR_PANE_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut MONITOR_PANE_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded(monitor_pane_key(elm)), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_panes_RB_REMOVE(
-    mut head: *mut monitor_panes,
-    mut elm: *mut monitor_pane,
-) -> *mut monitor_pane {
-    (*(&raw mut MONITOR_PANE_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut MONITOR_PANE_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&monitor_pane_key(elm));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+
+    fn slot(&self, name: &CStr) -> Result<usize, usize> {
+        self.entries
+            .binary_search_by(|item| item.name.as_bytes().cmp(name.to_bytes()))
     }
-    return elm;
-}
-unsafe extern "C" fn monitor_windows_RB_NEXT(mut elm: *mut monitor_window) -> *mut monitor_window {
-    let Some(head) = (*(&raw mut MONITOR_WINDOW_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut MONITOR_WINDOW_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded(monitor_window_key(elm)), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_windows_RB_FIND(
-    mut head: *mut monitor_windows,
-    mut elm: *mut monitor_window,
-) -> *mut monitor_window {
-    return (*(&raw mut MONITOR_WINDOW_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&monitor_window_key(elm)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_windows_RB_MINMAX(
-    mut head: *mut monitor_windows,
-    mut val: ::core::ffi::c_int,
-) -> *mut monitor_window {
-    let Some(tree) = (*(&raw mut MONITOR_WINDOW_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn monitor_windows_RB_INSERT(
-    mut head: *mut monitor_windows,
-    mut elm: *mut monitor_window,
-) -> *mut monitor_window {
-    let tree = (*(&raw mut MONITOR_WINDOW_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(monitor_window_key(elm)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+
+    fn find(&mut self, name: &CStr) -> Option<*mut MonitorItem> {
+        let slot = self.slot(name).ok()?;
+        Some(&raw mut *self.entries[slot])
+    }
+
+    /// The subscription in `index` position, in name order.
+    ///
+    /// Walking by position rather than by borrow leaves the registry free
+    /// while a check runs, which is what upstream bought with the successor
+    /// `RB_FOREACH_SAFE` precomputed.
+    fn nth(&mut self, index: usize) -> Option<*mut MonitorItem> {
+        self.entries.get_mut(index).map(|item| &raw mut **item)
+    }
+
+    /// Takes ownership of `item`. A name that is already subscribed loses its
+    /// old subscription, which is released here along with everything it
+    /// observed.
+    unsafe fn replace(&mut self, item: Box<MonitorItem>) {
+        match self.slot(&item.name) {
+            Ok(slot) => self.entries[slot] = item,
+            Err(slot) => {
+                if self.entries.try_reserve(1).is_err() {
+                    events_out_of_memory(::core::mem::size_of::<Box<MonitorItem>>());
+                }
+                self.entries.insert(slot, item);
+            }
         }
     }
-    (*(&raw mut MONITOR_WINDOW_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<monitor_window>();
-}
-unsafe extern "C" fn monitor_windows_RB_REMOVE(
-    mut head: *mut monitor_windows,
-    mut elm: *mut monitor_window,
-) -> *mut monitor_window {
-    (*(&raw mut MONITOR_WINDOW_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut MONITOR_WINDOW_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&monitor_window_key(elm));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+
+    /// Releases the subscription held under `name`, if there is one.
+    fn forget(&mut self, name: &CStr) {
+        if let Ok(slot) = self.slot(name) {
+            drop(self.entries.remove(slot));
+        }
     }
-    return elm;
-}
-unsafe extern "C" fn monitor_free_item(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
-    let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    let mut mp1: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    let mut mw1: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    mp = monitor_panes_RB_MINMAX(&raw mut (*me).panes, RB_NEGINF);
-    while !mp.is_null() && {
-        mp1 = monitor_panes_RB_NEXT(mp);
-        1 as ::core::ffi::c_int != 0
-    } {
-        monitor_panes_RB_REMOVE(&raw mut (*me).panes, mp);
-        free((*mp).last as *mut ::core::ffi::c_void);
-        drop(Box::from_raw(mp));
-        mp = mp1;
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
-    mw = monitor_windows_RB_MINMAX(&raw mut (*me).windows, RB_NEGINF);
-    while !mw.is_null() && {
-        mw1 = monitor_windows_RB_NEXT(mw);
-        1 as ::core::ffi::c_int != 0
-    } {
-        monitor_windows_RB_REMOVE(&raw mut (*me).windows, mw);
-        free((*mw).last as *mut ::core::ffi::c_void);
-        drop(Box::from_raw(mw));
-        mw = mw1;
+
+    /// Hands every subscription to the caller and leaves the registry empty,
+    /// so teardown can release them before the set around them goes.
+    fn take_all(&mut self) -> Vec<Box<MonitorItem>> {
+        ::core::mem::take(&mut self.entries)
     }
-    free((*me).last as *mut ::core::ffi::c_void);
-    monitor_items_RB_REMOVE(&raw mut (*ms).items, me);
-    free((*me).name as *mut ::core::ffi::c_void);
-    free((*me).format as *mut ::core::ffi::c_void);
-    drop(Box::from_raw(me));
 }
-unsafe extern "C" fn monitor_report(
+
+/// Runs `body` on every subscription of `ms`, in name order.
+unsafe fn monitor_for_each_item(ms: *mut monitor_set, mut body: impl FnMut(*mut MonitorItem)) {
+    let mut index = 0;
+    while let Some(me) = (*ms).items.nth(index) {
+        body(me);
+        index += 1;
+    }
+}
+
+/// Takes over one format expansion.
+///
+/// `format_expand` still answers with a C allocation, so the copy out of it and
+/// the release of it both happen here, at the one boundary that produces one,
+/// rather than leaving a C-owned pointer inside a native subscription.
+unsafe fn monitor_adopt_value(value: *mut ::core::ffi::c_char) -> CString {
+    let owned = events_own_c_string(CStr::from_ptr(value));
+    free(value as *mut ::core::ffi::c_void);
+    owned
+}
+
+unsafe fn monitor_report(
     mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
+    mut me: *mut MonitorItem,
     mut s: *mut session,
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
@@ -510,12 +316,12 @@ unsafe extern "C" fn monitor_report(
     log_debug(
         b"%s: %s changed to %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"monitor_report\0".as_ptr() as *const ::core::ffi::c_char,
-        (*me).name,
+        (*me).name.as_ptr(),
         value,
     );
     (*me).fire_count = (*me).fire_count.wrapping_add(1);
     (*me).fire_time = current_time;
-    change.name = (*me).name;
+    change.name = (*me).name.as_ptr();
     change.value = value;
     change.last = last;
     change.c = (*ms).client;
@@ -524,50 +330,55 @@ unsafe extern "C" fn monitor_report(
     change.wp = wp;
     (*ms).cb.expect("non-null function pointer")(&raw mut change, (*ms).data);
 }
-unsafe extern "C" fn monitor_check_value(
-    mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
-    mut s: *mut session,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-    mut value: *mut ::core::ffi::c_char,
-    mut last: *mut *mut ::core::ffi::c_char,
+/// Records one expansion against the value `last` holds and reports a change.
+///
+/// `last` names the slot this observation belongs to: the subscription's own
+/// for a session, or the observed pane's or window's for the other kinds.
+unsafe fn monitor_check_value(
+    ms: *mut monitor_set,
+    me: *mut MonitorItem,
+    s: *mut session,
+    wl: *mut winlink,
+    wp: *mut window_pane,
+    value: *mut ::core::ffi::c_char,
+    last: *mut Option<CString>,
 ) {
-    if (*last).is_null() {
-        *last = value;
-        if (*me).flags & MONITOR_NOTIFY_INITIAL != 0
-            && (!(*me).flags & MONITOR_NOTIFY_TRUE != 0 || format_true(value) != 0)
-        {
-            monitor_report(
-                ms,
-                me,
-                s,
-                wl,
-                wp,
-                value,
-                ::core::ptr::null::<::core::ffi::c_char>(),
-            );
-        }
+    let value = monitor_adopt_value(value);
+    if (*last).as_deref() == Some(value.as_c_str()) {
         return;
     }
-    if strcmp(value, *last) == 0 as ::core::ffi::c_int {
-        free(value as *mut ::core::ffi::c_void);
+
+    // The value being replaced is what the report quotes as "last", so it is
+    // held until the callback has read it and released when this returns.
+    let previous = (*last).replace(value);
+    let current = (*last).as_ref().expect("the expansion was just stored");
+
+    // A first value is only reported when the subscription asked to hear one.
+    if previous.is_none() && (*me).flags & MONITOR_NOTIFY_INITIAL == 0 {
         return;
     }
-    if !(*me).flags & MONITOR_NOTIFY_TRUE != 0 || format_true(value) != 0 {
-        monitor_report(ms, me, s, wl, wp, value, *last);
+    if !(*me).flags & MONITOR_NOTIFY_TRUE != 0 || format_true(current.as_ptr()) != 0 {
+        monitor_report(
+            ms,
+            me,
+            s,
+            wl,
+            wp,
+            current.as_ptr(),
+            previous
+                .as_ref()
+                .map_or(::core::ptr::null(), |last| last.as_ptr()),
+        );
     }
-    free(*last as *mut ::core::ffi::c_void);
-    *last = value;
 }
-unsafe extern "C" fn monitor_check_session(
+unsafe fn monitor_check_session(
     mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
+    mut me: *mut MonitorItem,
     mut ft: *mut format_tree,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    value = format_expand(ft, (*me).format);
+    value = format_expand(ft, (*me).format.as_ptr());
     monitor_check_value(
         ms,
         me,
@@ -578,7 +389,7 @@ unsafe extern "C" fn monitor_check_session(
         &raw mut (*me).last,
     );
 }
-unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
+unsafe fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -586,19 +397,7 @@ unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut m
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    let mut find: monitor_pane = monitor_pane {
-        pane: 0,
-        idx: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        generation: 0,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_color: 0,
-        },
-    };
+    let mut mp: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
     wp = window_pane_find_by_id(PaneId::new((*me).id));
     if wp.is_null() || (*wp).fd == -1 as ::core::ffi::c_int {
         return;
@@ -608,111 +407,43 @@ unsafe extern "C" fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut m
     while !wl.is_null() {
         if (*wl).session == s {
             ft = monitor_create_formats(c, s, wl, wp);
-            value = format_expand(ft, (*me).format);
+            value = format_expand(ft, (*me).format.as_ptr());
             format_free(ft);
-            find.pane = (*wp).id.get();
-            find.idx = (*wl).idx as u_int;
-            mp = monitor_panes_RB_FIND(&raw mut (*me).panes, &raw mut find);
-            if mp.is_null() {
-                mp = Box::into_raw(Box::new(monitor_pane {
-                    pane: (*wp).id.get(),
-                    idx: (*wl).idx as u_int,
-                    last: ::core::ptr::null_mut(),
-                    generation: 0,
-                    entry: C2Rust_Unnamed_37 {
-                        rbe_left: ::core::ptr::null_mut(),
-                        rbe_right: ::core::ptr::null_mut(),
-                        rbe_parent: ::core::ptr::null_mut(),
-                        rbe_color: 0,
-                    },
-                }));
-                monitor_panes_RB_INSERT(&raw mut (*me).panes, mp);
-            }
+            mp = (*me).panes.observe(MonitorTargetKey {
+                id: (*wp).id.get(),
+                idx: (*wl).idx as u_int,
+            });
             monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
         }
         wl = (*wl).wentry.tqe_next;
     }
 }
-unsafe extern "C" fn monitor_check_all_panes_one(
+unsafe fn monitor_check_all_panes_one(
     mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
+    mut me: *mut MonitorItem,
     mut ft: *mut format_tree,
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    let mut find: monitor_pane = monitor_pane {
-        pane: 0,
-        idx: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        generation: 0,
-        entry: C2Rust_Unnamed_37 {
-            rbe_left: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_pane>(),
-            rbe_color: 0,
-        },
-    };
-    value = format_expand(ft, (*me).format);
-    find.pane = (*wp).id.get();
-    find.idx = (*wl).idx as u_int;
-    mp = monitor_panes_RB_FIND(&raw mut (*me).panes, &raw mut find);
-    if mp.is_null() {
-        mp = Box::into_raw(Box::new(monitor_pane {
-            pane: (*wp).id.get(),
-            idx: (*wl).idx as u_int,
-            last: ::core::ptr::null_mut(),
-            generation: 0,
-            entry: C2Rust_Unnamed_37 {
-                rbe_left: ::core::ptr::null_mut(),
-                rbe_right: ::core::ptr::null_mut(),
-                rbe_parent: ::core::ptr::null_mut(),
-                rbe_color: 0,
-            },
-        }));
-        monitor_panes_RB_INSERT(&raw mut (*me).panes, mp);
-    }
+    let mut mp: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    value = format_expand(ft, (*me).format.as_ptr());
+    mp = (*me).panes.observe(MonitorTargetKey {
+        id: (*wp).id.get(),
+        idx: (*wl).idx as u_int,
+    });
     (*mp).generation = (*ms).generation;
     monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
 }
-unsafe extern "C" fn monitor_sweep_all_panes(mut me: *mut monitor_item, mut generation: u_int) {
-    let mut mp: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    let mut mp1: *mut monitor_pane = ::core::ptr::null_mut::<monitor_pane>();
-    mp = monitor_panes_RB_MINMAX(&raw mut (*me).panes, RB_NEGINF);
-    while !mp.is_null() && {
-        mp1 = monitor_panes_RB_NEXT(mp);
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*mp).generation != generation {
-            monitor_panes_RB_REMOVE(&raw mut (*me).panes, mp);
-            free((*mp).last as *mut ::core::ffi::c_void);
-            drop(Box::from_raw(mp));
-        }
-        mp = mp1;
-    }
-}
-unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut monitor_item) {
+unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    let mut find: monitor_window = monitor_window {
-        window: 0,
-        idx: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        generation: 0,
-        entry: C2Rust_Unnamed_36 {
-            rbe_left: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_color: 0,
-        },
-    };
+    let mut mw: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
     w = window_find_by_id(WindowId::new((*me).id));
     if w.is_null() {
         return;
@@ -721,26 +452,12 @@ unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut
     while !wl.is_null() {
         if (*wl).session == s {
             ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
-            value = format_expand(ft, (*me).format);
+            value = format_expand(ft, (*me).format.as_ptr());
             format_free(ft);
-            find.window = (*w).id.get();
-            find.idx = (*wl).idx as u_int;
-            mw = monitor_windows_RB_FIND(&raw mut (*me).windows, &raw mut find);
-            if mw.is_null() {
-                mw = Box::into_raw(Box::new(monitor_window {
-                    window: (*w).id.get(),
-                    idx: (*wl).idx as u_int,
-                    last: ::core::ptr::null_mut(),
-                    generation: 0,
-                    entry: C2Rust_Unnamed_36 {
-                        rbe_left: ::core::ptr::null_mut(),
-                        rbe_right: ::core::ptr::null_mut(),
-                        rbe_parent: ::core::ptr::null_mut(),
-                        rbe_color: 0,
-                    },
-                }));
-                monitor_windows_RB_INSERT(&raw mut (*me).windows, mw);
-            }
+            mw = (*me).windows.observe(MonitorTargetKey {
+                id: (*w).id.get(),
+                idx: (*wl).idx as u_int,
+            });
             monitor_check_value(
                 ms,
                 me,
@@ -754,47 +471,21 @@ unsafe extern "C" fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut
         wl = (*wl).wentry.tqe_next;
     }
 }
-unsafe extern "C" fn monitor_check_all_windows_one(
+unsafe fn monitor_check_all_windows_one(
     mut ms: *mut monitor_set,
-    mut me: *mut monitor_item,
+    mut me: *mut MonitorItem,
     mut ft: *mut format_tree,
     mut wl: *mut winlink,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
     let mut w: *mut window = (*wl).window;
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    let mut find: monitor_window = monitor_window {
-        window: 0,
-        idx: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        generation: 0,
-        entry: C2Rust_Unnamed_36 {
-            rbe_left: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_window>(),
-            rbe_color: 0,
-        },
-    };
-    value = format_expand(ft, (*me).format);
-    find.window = (*w).id.get();
-    find.idx = (*wl).idx as u_int;
-    mw = monitor_windows_RB_FIND(&raw mut (*me).windows, &raw mut find);
-    if mw.is_null() {
-        mw = Box::into_raw(Box::new(monitor_window {
-            window: (*w).id.get(),
-            idx: (*wl).idx as u_int,
-            last: ::core::ptr::null_mut(),
-            generation: 0,
-            entry: C2Rust_Unnamed_36 {
-                rbe_left: ::core::ptr::null_mut(),
-                rbe_right: ::core::ptr::null_mut(),
-                rbe_parent: ::core::ptr::null_mut(),
-                rbe_color: 0,
-            },
-        }));
-        monitor_windows_RB_INSERT(&raw mut (*me).windows, mw);
-    }
+    let mut mw: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    value = format_expand(ft, (*me).format.as_ptr());
+    mw = (*me).windows.observe(MonitorTargetKey {
+        id: (*w).id.get(),
+        idx: (*wl).idx as u_int,
+    });
     (*mw).generation = (*ms).generation;
     monitor_check_value(
         ms,
@@ -806,27 +497,9 @@ unsafe extern "C" fn monitor_check_all_windows_one(
         &raw mut (*mw).last,
     );
 }
-unsafe extern "C" fn monitor_sweep_all_windows(mut me: *mut monitor_item, mut generation: u_int) {
-    let mut mw: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    let mut mw1: *mut monitor_window = ::core::ptr::null_mut::<monitor_window>();
-    mw = monitor_windows_RB_MINMAX(&raw mut (*me).windows, RB_NEGINF);
-    while !mw.is_null() && {
-        mw1 = monitor_windows_RB_NEXT(mw);
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*mw).generation != generation {
-            monitor_windows_RB_REMOVE(&raw mut (*me).windows, mw);
-            free((*mw).last as *mut ::core::ffi::c_void);
-            drop(Box::from_raw(mw));
-        }
-        mw = mw1;
-    }
-}
-unsafe extern "C" fn monitor_check_sessions(mut ms: *mut monitor_set) {
+unsafe fn monitor_check_sessions(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     ft = monitor_create_formats(
         c,
@@ -834,26 +507,15 @@ unsafe extern "C" fn monitor_check_sessions(mut ms: *mut monitor_set) {
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null() && {
-        me1 = monitor_items_RB_NEXT(me);
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*me).r#type.0 == monitor_type::MONITOR_SESSION.0 {
+    monitor_for_each_item(ms, |me| unsafe {
+        if (*me).r#type == monitor_type::MONITOR_SESSION {
             monitor_check_session(ms, me, ft);
         }
-        me = me1;
-    }
+    });
     format_free(ft);
 }
-unsafe extern "C" fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null() && {
-        me1 = monitor_items_RB_NEXT(me);
-        1 as ::core::ffi::c_int != 0
-    } {
+unsafe fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
+    monitor_for_each_item(ms, |me| unsafe {
         match (*me).r#type {
             monitor_type::MONITOR_PANE => {
                 monitor_check_pane(ms, me);
@@ -866,111 +528,85 @@ unsafe extern "C" fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
             | monitor_type::MONITOR_ALL_WINDOWS
             | _ => {}
         }
-        me = me1;
-    }
+    });
 }
-unsafe extern "C" fn monitor_check_all_panes(mut ms: *mut monitor_set) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+/// The scan every all-panes and all-windows subscription is stamped with next.
+///
+/// Wrapping past zero skips it, because zero is what a target that no scan has
+/// reached yet carries.
+unsafe fn monitor_next_generation(ms: *mut monitor_set) -> u_int {
     (*ms).generation = (*ms).generation.wrapping_add(1);
     if (*ms).generation == 0 as u_int {
         (*ms).generation = 1 as u_int;
     }
+    (*ms).generation
+}
+unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
+    let mut c: *mut client = (*ms).client;
+    let mut s: *mut session = monitor_get_session(ms);
+    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
+    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+    let generation = monitor_next_generation(ms);
     wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
     while !wl.is_null() {
         wp = (*(*wl).window).panes.tqh_first;
         while !wp.is_null() {
             ft = monitor_create_formats(c, s, wl, wp);
-            me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-            while !me.is_null() && {
-                me1 = monitor_items_RB_NEXT(me);
-                1 as ::core::ffi::c_int != 0
-            } {
-                if (*me).r#type.0 == monitor_type::MONITOR_ALL_PANES.0 {
+            monitor_for_each_item(ms, |me| unsafe {
+                if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
                     monitor_check_all_panes_one(ms, me, ft, wl, wp);
                 }
-                me = me1;
-            }
+            });
             format_free(ft);
             wp = (*wp).entry.tqe_next;
         }
         wl = winlinks_RB_NEXT(wl);
     }
-    me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null() && {
-        me1 = monitor_items_RB_NEXT(me);
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*me).r#type.0 == monitor_type::MONITOR_ALL_PANES.0 {
-            monitor_sweep_all_panes(me, (*ms).generation);
+    monitor_for_each_item(ms, |me| unsafe {
+        if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
+            (*me).panes.sweep(generation);
         }
-        me = me1;
-    }
+    });
 }
-unsafe extern "C" fn monitor_check_all_windows(mut ms: *mut monitor_set) {
+unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    (*ms).generation = (*ms).generation.wrapping_add(1);
-    if (*ms).generation == 0 as u_int {
-        (*ms).generation = 1 as u_int;
-    }
+    let generation = monitor_next_generation(ms);
     wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
     while !wl.is_null() {
         ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
-        me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-        while !me.is_null() && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        } {
-            if (*me).r#type.0 == monitor_type::MONITOR_ALL_WINDOWS.0 {
+        monitor_for_each_item(ms, |me| unsafe {
+            if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
                 monitor_check_all_windows_one(ms, me, ft, wl);
             }
-            me = me1;
-        }
+        });
         format_free(ft);
         wl = winlinks_RB_NEXT(wl);
     }
-    me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null() && {
-        me1 = monitor_items_RB_NEXT(me);
-        1 as ::core::ffi::c_int != 0
-    } {
-        if (*me).r#type.0 == monitor_type::MONITOR_ALL_WINDOWS.0 {
-            monitor_sweep_all_windows(me, (*ms).generation);
+    monitor_for_each_item(ms, |me| unsafe {
+        if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
+            (*me).windows.sweep(generation);
         }
-        me = me1;
-    }
+    });
 }
-unsafe fn monitor_arm(ms: *mut monitor_set) {
-    let owner = DeadlineOwner::Monitor((*ms).key.expect("registered monitor missing key"));
-    if (*ms)
-        .core
-        .is_armed(owner, DeadlineKind::MonitorSubscriptions)
-    {
+unsafe fn monitor_arm(core: CoreHandle, key: MonitorKey, ms: *mut monitor_set) {
+    let owner = DeadlineOwner::Monitor(key);
+    if core.is_armed(owner, DeadlineKind::MonitorSubscriptions) {
         return;
     }
-    (*ms)
-        .core
-        .try_arm(
-            owner,
-            DeadlineKind::MonitorSubscriptions,
-            (*ms).deadline_order,
-            Instant::now() + Duration::from_secs(1),
-        )
-        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    core.try_arm(
+        owner,
+        DeadlineKind::MonitorSubscriptions,
+        (*ms).deadline_order,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
 }
 
-unsafe fn monitor_timer(mut ms: *mut monitor_set) {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
+unsafe fn monitor_timer(core: CoreHandle, key: MonitorKey, mut ms: *mut monitor_set) {
     let mut have_session: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut have_all_panes: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut have_all_windows: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -978,12 +614,11 @@ unsafe fn monitor_timer(mut ms: *mut monitor_set) {
         b"%s: timer fired\0".as_ptr() as *const ::core::ffi::c_char,
         b"monitor_timer\0".as_ptr() as *const ::core::ffi::c_char,
     );
-    monitor_arm(ms);
+    monitor_arm(core, key, ms);
     if monitor_get_session(ms).is_null() {
         return;
     }
-    me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-    while !me.is_null() {
+    monitor_for_each_item(ms, |me| unsafe {
         match (*me).r#type {
             monitor_type::MONITOR_SESSION => {
                 have_session = 1 as ::core::ffi::c_int;
@@ -996,8 +631,7 @@ unsafe fn monitor_timer(mut ms: *mut monitor_set) {
             }
             monitor_type::MONITOR_PANE | monitor_type::MONITOR_WINDOW | _ => {}
         }
-        me = monitor_items_RB_NEXT(me);
-    }
+    });
     if have_session != 0 {
         monitor_check_sessions(ms);
     }
@@ -1015,43 +649,31 @@ unsafe fn monitor_create(
     session: *mut session,
     mut cb: monitor_cb,
     mut data: *mut ::core::ffi::c_void,
-) -> *mut monitor_set {
+) -> MonitorKey {
     let deadline_order = core
         .allocate_deadline_order()
         .unwrap_or_else(|_| fatalx(b"monitor deadline order exhausted\0".as_ptr().cast()));
-    let mut owner = Box::new(monitor_set {
+    let owner = Box::try_new(monitor_set {
         client,
         session,
         cb,
         data,
-        items: monitor_items {
-            rbh_root: ::core::ptr::null_mut(),
-        },
-        core,
-        key: None,
+        items: MonitorItems::new(),
         deadline_order,
         generation: 0,
-    });
-    let ms = owner.as_mut() as *mut monitor_set;
-    let key = core.with_registry(|registry| {
-        let key = registry
-            .try_insert_monitor(owner)
-            .unwrap_or_else(|_| fatalx(b"monitor registry full\0".as_ptr().cast()));
+    })
+    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<monitor_set>()));
+    core.with_registry(|registry| {
         registry
-            .monitor_mut(key)
-            .expect("newly registered monitor disappeared")
-            .key = Some(key);
-        key
-    });
-    debug_assert_eq!((*ms).key, Some(key));
-    return ms;
+            .try_insert_monitor(owner)
+            .unwrap_or_else(|_| fatalx(b"monitor registry full\0".as_ptr().cast()))
+    })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_create_client(
+pub(crate) unsafe fn monitor_create_client(
     mut c: *mut client,
     mut cb: monitor_cb,
     mut data: *mut ::core::ffi::c_void,
-) -> *mut monitor_set {
+) -> MonitorKey {
     let core = (*c)
         .core_handle
         .expect("monitor client missing core handle");
@@ -1062,7 +684,7 @@ pub(crate) unsafe fn monitor_create_session(
     core: CoreHandle,
     mut cb: monitor_cb,
     mut data: *mut ::core::ffi::c_void,
-) -> *mut monitor_set {
+) -> MonitorKey {
     if !s.is_null() {
         session_add_ref(
             s,
@@ -1071,34 +693,26 @@ pub(crate) unsafe fn monitor_create_session(
     }
     monitor_create(core, ::core::ptr::null_mut(), s, cb, data)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_destroy(mut ms: *mut monitor_set) {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut me1: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    if !ms.is_null() {
-        let core = (*ms).core;
-        let key = (*ms).key.expect("registered monitor missing key");
-        core.remove_deadline_owner(DeadlineOwner::Monitor(key));
-        let mut owner = core
-            .with_registry(|registry| registry.remove_monitor(key))
-            .expect("registered monitor disappeared before destroy");
-        ms = owner.as_mut();
-        me = monitor_items_RB_MINMAX(&raw mut (*ms).items, RB_NEGINF);
-        while !me.is_null() && {
-            me1 = monitor_items_RB_NEXT(me);
-            1 as ::core::ffi::c_int != 0
-        } {
-            monitor_free_item(ms, me);
-            me = me1;
-        }
-        if !(*ms).session.is_null() {
-            session_remove_ref(
-                (*ms).session,
-                b"monitor_destroy\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        drop(owner);
+/// Releases the set `key` names; a key that has already been destroyed is
+/// nothing left to do.
+pub(crate) unsafe fn monitor_destroy(core: CoreHandle, key: MonitorKey) {
+    core.remove_deadline_owner(DeadlineOwner::Monitor(key));
+    // The registry borrow ends here: what follows releases the session
+    // reference this set held, which reaches the registry again.
+    let Some(mut owner) = core.with_registry(|registry| registry.remove_monitor(key)) else {
+        return;
+    };
+    let ms: *mut monitor_set = owner.as_mut();
+    // The subscriptions go before the set that held them; dropping each
+    // releases the targets it observed and the values it remembered.
+    drop((*ms).items.take_all());
+    if !(*ms).session.is_null() {
+        session_remove_ref(
+            (*ms).session,
+            b"monitor_destroy\0".as_ptr() as *const ::core::ffi::c_char,
+        );
     }
+    drop(owner);
 }
 
 pub(crate) unsafe fn monitor_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
@@ -1108,13 +722,9 @@ pub(crate) unsafe fn monitor_handle_deadline(io: &mut IoContext<'_>, due: DueDea
     if due.kind != DeadlineKind::MonitorSubscriptions {
         return;
     }
-    let ms = io.core_handle().with_registry(|registry| {
-        registry
-            .monitor_mut(key)
-            .map(|monitor| monitor as *mut monitor_set)
-    });
-    if let Some(ms) = ms {
-        monitor_timer(ms);
+    let core = io.core_handle();
+    if let Some(ms) = monitor_resolve(core, key) {
+        monitor_timer(core, key, ms);
     }
 }
 #[unsafe(no_mangle)]
@@ -1174,169 +784,80 @@ pub unsafe extern "C" fn monitor_parse(
     free(copy as *mut ::core::ffi::c_void);
     return -1 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_add(
-    mut ms: *mut monitor_set,
+pub(crate) unsafe fn monitor_add(
+    core: CoreHandle,
+    key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
     mut r#type: monitor_type,
     mut id: ::core::ffi::c_int,
     mut format: *const ::core::ffi::c_char,
     mut flags: ::core::ffi::c_int,
 ) {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut find: monitor_item = monitor_item {
-        name: name as *mut ::core::ffi::c_char,
-        format: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        r#type: monitor_type::MONITOR_SESSION,
-        id: 0,
-        flags: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        panes: monitor_panes {
-            rbh_root: ::core::ptr::null_mut::<monitor_pane>(),
-        },
-        windows: monitor_windows {
-            rbh_root: ::core::ptr::null_mut::<monitor_window>(),
-        },
-        fire_count: 0,
-        fire_time: 0,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_color: 0,
-        },
+    let Some(ms) = monitor_resolve(core, key) else {
+        return;
     };
-    me = monitor_items_RB_FIND(&raw mut (*ms).items, &raw mut find);
-    if !me.is_null() {
-        monitor_free_item(ms, me);
-    }
-    me = Box::into_raw(Box::new(monitor_item {
-        name: xstrdup(name),
-        format: xstrdup(format),
+    let me = Box::try_new(MonitorItem {
+        name: events_own_c_string(CStr::from_ptr(name)),
+        format: events_own_c_string(CStr::from_ptr(format)),
         r#type,
         id: id as u_int,
         flags,
-        last: ::core::ptr::null_mut(),
-        panes: monitor_panes {
-            rbh_root: ::core::ptr::null_mut(),
-        },
-        windows: monitor_windows {
-            rbh_root: ::core::ptr::null_mut(),
-        },
+        last: None,
+        panes: MonitorTargets::new(),
+        windows: MonitorTargets::new(),
         fire_count: 0,
         fire_time: 0,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut(),
-            rbe_right: ::core::ptr::null_mut(),
-            rbe_parent: ::core::ptr::null_mut(),
-            rbe_color: 0,
-        },
-    }));
-    monitor_items_RB_INSERT(&raw mut (*ms).items, me);
-    monitor_arm(ms);
+    })
+    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorItem>()));
+    (*ms).items.replace(me);
+    monitor_arm(core, key, ms);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_remove(
-    mut ms: *mut monitor_set,
+pub(crate) unsafe fn monitor_remove(
+    core: CoreHandle,
+    key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
 ) {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut find: monitor_item = monitor_item {
-        name: name as *mut ::core::ffi::c_char,
-        format: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        r#type: monitor_type::MONITOR_SESSION,
-        id: 0,
-        flags: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        panes: monitor_panes {
-            rbh_root: ::core::ptr::null_mut::<monitor_pane>(),
-        },
-        windows: monitor_windows {
-            rbh_root: ::core::ptr::null_mut::<monitor_window>(),
-        },
-        fire_count: 0,
-        fire_time: 0,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_color: 0,
-        },
+    let Some(ms) = monitor_resolve(core, key) else {
+        return;
     };
-    me = monitor_items_RB_FIND(&raw mut (*ms).items, &raw mut find);
-    if !me.is_null() {
-        monitor_free_item(ms, me);
-    }
-    if monitor_items_empty(&raw mut (*ms).items) != 0 {
-        let owner = DeadlineOwner::Monitor((*ms).key.expect("registered monitor missing key"));
-        (*ms).core.disarm(owner, DeadlineKind::MonitorSubscriptions);
+    (*ms).items.forget(CStr::from_ptr(name));
+    if (*ms).items.is_empty() {
+        core.disarm(
+            DeadlineOwner::Monitor(key),
+            DeadlineKind::MonitorSubscriptions,
+        );
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_get_fire_count(
-    mut ms: *mut monitor_set,
+pub(crate) unsafe fn monitor_get_fire_count(
+    core: CoreHandle,
+    key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
 ) -> u_int {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut find: monitor_item = monitor_item {
-        name: name as *mut ::core::ffi::c_char,
-        format: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        r#type: monitor_type::MONITOR_SESSION,
-        id: 0,
-        flags: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        panes: monitor_panes {
-            rbh_root: ::core::ptr::null_mut::<monitor_pane>(),
-        },
-        windows: monitor_windows {
-            rbh_root: ::core::ptr::null_mut::<monitor_window>(),
-        },
-        fire_count: 0,
-        fire_time: 0,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_color: 0,
-        },
-    };
-    me = monitor_items_RB_FIND(&raw mut (*ms).items, &raw mut find);
-    if me.is_null() {
-        return 0 as u_int;
+    match monitor_find_item(core, key, name) {
+        Some(me) => (*me).fire_count,
+        None => 0 as u_int,
     }
-    return (*me).fire_count;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn monitor_get_fire_time(
-    mut ms: *mut monitor_set,
+pub(crate) unsafe fn monitor_get_fire_time(
+    core: CoreHandle,
+    key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
 ) -> time_t {
-    let mut me: *mut monitor_item = ::core::ptr::null_mut::<monitor_item>();
-    let mut find: monitor_item = monitor_item {
-        name: name as *mut ::core::ffi::c_char,
-        format: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        r#type: monitor_type::MONITOR_SESSION,
-        id: 0,
-        flags: 0,
-        last: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        panes: monitor_panes {
-            rbh_root: ::core::ptr::null_mut::<monitor_pane>(),
-        },
-        windows: monitor_windows {
-            rbh_root: ::core::ptr::null_mut::<monitor_window>(),
-        },
-        fire_count: 0,
-        fire_time: 0,
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_right: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_parent: ::core::ptr::null_mut::<monitor_item>(),
-            rbe_color: 0,
-        },
-    };
-    me = monitor_items_RB_FIND(&raw mut (*ms).items, &raw mut find);
-    if me.is_null() {
-        return 0 as time_t;
+    match monitor_find_item(core, key, name) {
+        Some(me) => (*me).fire_time,
+        None => 0 as time_t,
     }
-    return (*me).fire_time;
 }
+
+/// The subscription `name` names in the set `key` names, if both still exist.
+unsafe fn monitor_find_item(
+    core: CoreHandle,
+    key: MonitorKey,
+    name: *const ::core::ffi::c_char,
+) -> Option<*mut MonitorItem> {
+    let ms = monitor_resolve(core, key)?;
+    (*ms).items.find(CStr::from_ptr(name))
+}
+#[cfg(test)]
+#[path = "monitor_registry_tests.rs"]
+mod monitor_registry_tests;

@@ -14,12 +14,16 @@ use crate::events::payload::{
     event_payload_set_session, event_payload_set_string, event_payload_set_target,
     event_payload_set_window,
 };
-use crate::events::{events_add_sink, events_fire, events_remove_sink};
+use crate::events::{
+    events_add_hook_event, events_add_sink, events_fire, events_is_hook_event,
+    events_out_of_memory, events_own_c_string, events_remove_sink,
+};
 use crate::format::{
     format_add, format_create_defaults, format_create_no_jobs, format_expand, format_free,
     format_log_debug, format_merge,
 };
-use crate::platform::libc_bindings::{free, memset, strcmp};
+use crate::platform::libc_bindings::{free, memset};
+use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::cmd_list;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -43,14 +47,13 @@ use crate::events::monitor::{
     monitor_add, monitor_create_session, monitor_destroy, monitor_get_fire_count,
     monitor_get_fire_time,
 };
-pub use crate::events::monitor::{monitor_change, monitor_set, monitor_type};
+pub use crate::events::monitor::{monitor_change, monitor_type};
 pub use crate::events::payload::event_payload;
+use crate::mux::model::MonitorKey;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -88,27 +91,8 @@ unsafe extern "C" {
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
+pub use crate::platform::libc_bindings::{time_t, u_int};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hooks_event {
-    pub name: *mut ::core::ffi::c_char,
-    pub sink: *mut events_sink,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub tqe_next: *mut hooks_event,
-    pub tqe_prev: *mut *mut hooks_event,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hooks_events {
-    pub tqh_first: *mut hooks_event,
-    pub tqh_last: *mut *mut hooks_event,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hooks_data {
@@ -119,26 +103,33 @@ pub struct hooks_data {
     pub client: *mut client,
     pub expand: ::core::ffi::c_int,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hooks_monitor {
-    pub oo: *mut options,
-    pub set: *mut monitor_set,
-    pub sink: *mut events_sink,
-    pub fs: cmd_find_state,
-    pub r#type: monitor_type,
-    pub id: ::core::ffi::c_int,
-    pub format: *mut ::core::ffi::c_char,
+/// What a hook option owns while it monitors.
+///
+/// The option holds one of these through its untyped `monitor_data` slot, so
+/// [`hooks_monitor_add`] leaks the box into that slot and
+/// [`hooks_monitor_free`] is the sole place it is taken back and dropped. The
+/// address handed to the monitor and sink callbacks is that box's, which is why
+/// it must not move for as long as the option keeps it.
+struct hooks_monitor {
+    oo: *mut options,
+    /// The monitor set this hook subscribes through, named by the role that
+    /// owns it. Set once the monitor exists and taken when it is destroyed, so
+    /// no teardown path can destroy it twice.
+    monitor: Option<(CoreHandle, MonitorKey)>,
+    sink: *mut events_sink,
+    fs: cmd_find_state,
+    r#type: monitor_type,
+    id: ::core::ffi::c_int,
+    /// The format this hook monitors. Callers read it as a borrowed C string
+    /// through [`hooks_monitor_get`], which stays good until the hook is
+    /// replaced or removed.
+    format: CString,
 }
 pub use crate::platform::libc_bindings::NULL;
 pub const CMDQ_STATE_NOHOOKS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const OPTIONS_TABLE_IS_HOOK: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-static mut hooks_events: hooks_events = hooks_events {
-    tqh_first: ::core::ptr::null_mut::<hooks_event>(),
-    tqh_last: ::core::ptr::null_mut::<*mut hooks_event>(),
-};
 unsafe extern "C" fn hooks_insert_one(
     mut item: *mut cmdq_item,
     mut hd: *mut hooks_data,
@@ -405,37 +396,17 @@ unsafe fn hooks_event_cb(
         );
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_add_event(mut name: *const ::core::ffi::c_char) {
-    let mut he: *mut hooks_event = ::core::ptr::null_mut::<hooks_event>();
-    he = hooks_events.tqh_first;
-    while !he.is_null() {
-        if strcmp((*he).name, name) == 0 as ::core::ffi::c_int {
-            return;
-        }
-        he = (*he).entry.tqe_next;
-    }
-    he = xcalloc(1 as size_t, ::core::mem::size_of::<hooks_event>()) as *mut hooks_event;
-    (*he).name = xstrdup(name);
-    (*he).sink = events_add_sink(name, Some(hooks_event_cb), NULL);
-    (*he).entry.tqe_next = ::core::ptr::null_mut::<hooks_event>();
-    (*he).entry.tqe_prev = hooks_events.tqh_last;
-    *hooks_events.tqh_last = he;
-    hooks_events.tqh_last = &raw mut (*he).entry.tqe_next;
+/// Makes `name` a hook event, so firing it inserts whatever commands the
+/// matching option holds.
+///
+/// tmux recorded the name in a list of its own beside the sink it registered.
+/// The sink is that record now, so this keeps the list's one rule: a name
+/// already known stays as it is, with nothing added a second time.
+pub(crate) unsafe fn hooks_add_event(name: *const ::core::ffi::c_char) {
+    events_add_hook_event(name, Some(hooks_event_cb));
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_is_event(
-    mut name: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut he: *mut hooks_event = ::core::ptr::null_mut::<hooks_event>();
-    he = hooks_events.tqh_first;
-    while !he.is_null() {
-        if strcmp((*he).name, name) == 0 as ::core::ffi::c_int {
-            return 1 as ::core::ffi::c_int;
-        }
-        he = (*he).entry.tqe_next;
-    }
-    return 0 as ::core::ffi::c_int;
+pub(crate) unsafe fn hooks_is_event(name: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
+    events_is_hook_event(name) as ::core::ffi::c_int
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hooks_valid_event_name(
@@ -448,8 +419,7 @@ pub unsafe extern "C" fn hooks_valid_event_name(
     oe = options_search(name);
     return (!oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0) as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_build_events() {
+pub(crate) unsafe fn hooks_build_events() {
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
     oe = &raw const options_table as *const options_table_entry;
     while !(*oe).name.is_null() {
@@ -502,13 +472,16 @@ pub(crate) unsafe fn hooks_run(
     hooks_insert(Some(core), item, &raw mut hd);
     format_free(hd.formats);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_monitor_free(mut data: *mut ::core::ffi::c_void) {
-    let mut hm: *mut hooks_monitor = data as *mut hooks_monitor;
-    events_remove_sink((*hm).sink);
-    monitor_destroy((*hm).set);
-    free((*hm).format as *mut ::core::ffi::c_void);
-    free(hm as *mut ::core::ffi::c_void);
+pub(crate) unsafe fn hooks_monitor_free(mut data: *mut ::core::ffi::c_void) {
+    // The option's slot named this box, so taking it back here is what drops
+    // it. Nothing may still name it by then: the sink is unregistered and the
+    // monitor set destroyed first, exactly as they were before the box owned
+    // the format.
+    let mut hm: Box<hooks_monitor> = Box::from_raw(data as *mut hooks_monitor);
+    events_remove_sink(hm.sink);
+    if let Some((core, key)) = hm.monitor.take() {
+        monitor_destroy(core, key);
+    }
 }
 pub(crate) unsafe fn hooks_monitor_remove(
     mut oo: *mut options,
@@ -538,7 +511,7 @@ unsafe fn hooks_monitor_hook_cb(
     ) == hm as *mut ::core::ffi::c_void
     {
         hooks_insert_event(
-            Some((*(*hm).set).core),
+            (*hm).monitor.map(|(core, _)| core),
             cmdq_running(::core::ptr::null_mut::<client>()),
             name,
             ep,
@@ -547,10 +520,7 @@ unsafe fn hooks_monitor_hook_cb(
         );
     }
 }
-unsafe extern "C" fn hooks_monitor_cb(
-    mut change: *mut monitor_change,
-    mut data: *mut ::core::ffi::c_void,
-) {
+unsafe fn hooks_monitor_cb(mut change: *mut monitor_change, mut data: *mut ::core::ffi::c_void) {
     let mut hm: *mut hooks_monitor = data as *mut hooks_monitor;
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     let mut wl: *mut winlink = (*change).wl;
@@ -651,7 +621,6 @@ pub(crate) unsafe fn hooks_monitor_add(
     mut s: *mut session,
 ) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut hm: *mut hooks_monitor = ::core::ptr::null_mut::<hooks_monitor>();
     hooks_monitor_remove(oo, name);
     o = options_get_only(oo, name);
     if o.is_null() {
@@ -663,31 +632,41 @@ pub(crate) unsafe fn hooks_monitor_add(
             b"\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    hm = xcalloc(1 as size_t, ::core::mem::size_of::<hooks_monitor>()) as *mut hooks_monitor;
-    (*hm).oo = oo;
-    cmd_find_copy_state(&raw mut (*hm).fs, fs);
-    (*hm).r#type = r#type;
-    (*hm).id = id;
-    (*hm).format = xstrdup(format);
-    (*hm).set = monitor_create_session(
+    // `cmd_find_copy_state` carries five of the seven fields, so the rest keep
+    // the zeroes the hook monitor was allocated with.
+    let mut state: cmd_find_state = ::core::mem::zeroed();
+    cmd_find_copy_state(&raw mut state, fs);
+    let hm = Box::try_new(hooks_monitor {
+        oo,
+        monitor: None,
+        sink: ::core::ptr::null_mut::<events_sink>(),
+        fs: state,
+        r#type,
+        id,
+        format: events_own_c_string(CStr::from_ptr(format)),
+    })
+    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<hooks_monitor>()));
+
+    // From here the box's address is what the monitor, the sink and the option
+    // all name, so it is released to the option's slot and comes back only
+    // through `hooks_monitor_free`.
+    let hm: *mut hooks_monitor = Box::into_raw(hm);
+    let key = monitor_create_session(
         s,
         core,
-        Some(
-            hooks_monitor_cb
-                as unsafe extern "C" fn(*mut monitor_change, *mut ::core::ffi::c_void) -> (),
-        ),
+        Some(hooks_monitor_cb),
         hm as *mut ::core::ffi::c_void,
     );
+    (*hm).monitor = Some((core, key));
     (*hm).sink = events_add_sink(
         name,
         Some(hooks_monitor_hook_cb),
         hm as *mut ::core::ffi::c_void,
     );
     options_set_monitor_data(o, hm as *mut ::core::ffi::c_void);
-    monitor_add((*hm).set, name, r#type, id, format, flags);
+    monitor_add(core, key, name, r#type, id, format, flags);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_monitor_to_string(
+pub(crate) unsafe fn hooks_monitor_to_string(
     mut o: *mut options_entry,
 ) -> *mut ::core::ffi::c_char {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
@@ -702,7 +681,7 @@ pub unsafe extern "C" fn hooks_monitor_to_string(
                 &raw mut s,
                 b"%s::%s\0".as_ptr() as *const ::core::ffi::c_char,
                 name,
-                (*hm).format,
+                (*hm).format.as_ptr(),
             );
         }
         monitor_type::MONITOR_PANE => {
@@ -711,7 +690,7 @@ pub unsafe extern "C" fn hooks_monitor_to_string(
                 b"%s:%%%d:%s\0".as_ptr() as *const ::core::ffi::c_char,
                 name,
                 (*hm).id,
-                (*hm).format,
+                (*hm).format.as_ptr(),
             );
         }
         monitor_type::MONITOR_ALL_PANES => {
@@ -719,7 +698,7 @@ pub unsafe extern "C" fn hooks_monitor_to_string(
                 &raw mut s,
                 b"%s:%%*:%s\0".as_ptr() as *const ::core::ffi::c_char,
                 name,
-                (*hm).format,
+                (*hm).format.as_ptr(),
             );
         }
         monitor_type::MONITOR_WINDOW => {
@@ -728,7 +707,7 @@ pub unsafe extern "C" fn hooks_monitor_to_string(
                 b"%s:@%d:%s\0".as_ptr() as *const ::core::ffi::c_char,
                 name,
                 (*hm).id,
-                (*hm).format,
+                (*hm).format.as_ptr(),
             );
         }
         monitor_type::MONITOR_ALL_WINDOWS => {
@@ -736,15 +715,14 @@ pub unsafe extern "C" fn hooks_monitor_to_string(
                 &raw mut s,
                 b"%s:@*:%s\0".as_ptr() as *const ::core::ffi::c_char,
                 name,
-                (*hm).format,
+                (*hm).format.as_ptr(),
             );
         }
         _ => {}
     }
     return s;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_monitor_get(
+pub(crate) unsafe fn hooks_monitor_get(
     mut o: *mut options_entry,
     mut r#type: *mut monitor_type,
     mut id: *mut ::core::ffi::c_int,
@@ -756,33 +734,31 @@ pub unsafe extern "C" fn hooks_monitor_get(
     }
     *r#type = (*hm).r#type;
     *id = (*hm).id;
-    *format = (*hm).format;
+    // Borrowed from the hook monitor, which keeps it until the option is
+    // replaced or removed.
+    *format = (*hm).format.as_ptr();
     return 1 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_monitor_get_fire_count(mut o: *mut options_entry) -> u_int {
+pub(crate) unsafe fn hooks_monitor_get_fire_count(mut o: *mut options_entry) -> u_int {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     if hm.is_null() {
         return 0 as u_int;
     }
-    return monitor_get_fire_count((*hm).set, options_name(o));
+    let Some((core, key)) = (*hm).monitor else {
+        return 0 as u_int;
+    };
+    return monitor_get_fire_count(core, key, options_name(o));
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_monitor_get_fire_time(mut o: *mut options_entry) -> time_t {
+pub(crate) unsafe fn hooks_monitor_get_fire_time(mut o: *mut options_entry) -> time_t {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     if hm.is_null() {
         return 0 as time_t;
     }
-    return monitor_get_fire_time((*hm).set, options_name(o));
-}
-unsafe extern "C" fn c2rust_run_static_initializers() {
-    hooks_events = hooks_events {
-        tqh_first: ::core::ptr::null_mut::<hooks_event>(),
-        tqh_last: &raw mut hooks_events.tqh_first,
+    let Some((core, key)) = (*hm).monitor else {
+        return 0 as time_t;
     };
+    return monitor_get_fire_time(core, key, options_name(o));
 }
-#[used]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
-#[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XIB"))]
-#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [c2rust_run_static_initializers];
+#[cfg(test)]
+#[path = "hooks_monitor_tests.rs"]
+mod hooks_monitor_tests;

@@ -32,6 +32,7 @@ use crate::app::driver::{RoleDriver, run_role};
 use crate::app::endpoint::endpoint_dispatch;
 use crate::app::file::file_dispatch;
 use crate::control::control_dispatch;
+use crate::events::hooks::hooks_build_events;
 use crate::format::{format_job_dispatch, format_tidy_jobs};
 use crate::ipc::transport::run_listener;
 use crate::process::job::{job_check_died, job_dispatch, job_still_running};
@@ -58,7 +59,6 @@ unsafe extern "C" {
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
-    unsafe fn hooks_build_events();
     unsafe fn tty_create_log();
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;

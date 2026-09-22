@@ -1287,43 +1287,39 @@ unsafe extern "C" fn window_copy_next_paragraph(mut wme: *mut window_mode_entry)
     ox = window_copy_find_length(wme, oy);
     window_copy_scroll_to(wme, ox, oy, 0 as ::core::ffi::c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_get_word(
-    mut wp: *mut window_pane,
-    mut x: u_int,
-    mut y: u_int,
-) -> *mut ::core::ffi::c_char {
+/// The word at coordinates the pane's own view names: copy mode reads the
+/// scrolled-back text, so the offset it is scrolled by is taken off here.
+pub unsafe fn window_copy_get_word(wp: *mut window_pane, x: u_int, y: u_int) -> Option<CString> {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*(*data).backing).grid;
     return format_grid_word(gd, x, (*gd).hsize.wrapping_add(y).wrapping_sub((*data).oy));
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_get_line(
-    mut wp: *mut window_pane,
-    mut y: u_int,
-) -> *mut ::core::ffi::c_char {
+/// The line at a coordinate the pane's own view names; see
+/// [`window_copy_get_word`] for the offset.
+pub unsafe fn window_copy_get_line(wp: *mut window_pane, y: u_int) -> Option<CString> {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*(*data).backing).grid;
     return format_grid_line(gd, (*gd).hsize.wrapping_add(y).wrapping_sub((*data).oy));
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_get_hyperlink(
-    mut wp: *mut window_pane,
-    mut x: u_int,
-    mut y: u_int,
-) -> *mut ::core::ffi::c_char {
+/// The hyperlink at coordinates the pane's own view names. This one reads the
+/// mode's own screen, which is not scrolled back, so no offset applies.
+pub unsafe fn window_copy_get_hyperlink(
+    wp: *mut window_pane,
+    x: u_int,
+    y: u_int,
+) -> Option<CString> {
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*data).screen.grid;
     return format_grid_hyperlink(gd, x, (*gd).hsize.wrapping_add(y), (*wp).screen);
 }
-/// Adopts a value one of the copy-mode producers below allocated.
+/// Adopts a value [`window_copy_match_at_cursor`] allocated.
 ///
-/// They are still C allocations, so the bytes are copied into the value the
-/// format tree keeps and the C block released here; nothing takes ownership of
-/// the foreign pointer.
+/// That producer still returns a C allocation, so the bytes are copied into the
+/// value the format tree keeps and the C block released here; nothing takes
+/// ownership of the foreign pointer.
 unsafe fn adopted_copy_value(produced: *mut ::core::ffi::c_char) -> Option<CString> {
     if produced.is_null() {
         return None;
@@ -1338,24 +1334,24 @@ unsafe fn window_copy_cursor_hyperlink_cb(mut ft: *mut format_tree) -> Option<CS
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*data).screen.grid;
-    return adopted_copy_value(format_grid_hyperlink(
+    return format_grid_hyperlink(
         gd,
         (*data).cx,
         (*gd).hsize.wrapping_add((*data).cy),
         &raw mut (*data).screen,
-    ));
+    );
 }
 unsafe fn window_copy_cursor_word_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    return adopted_copy_value(window_copy_get_word(wp, (*data).cx, (*data).cy));
+    return window_copy_get_word(wp, (*data).cx, (*data).cy);
 }
 unsafe fn window_copy_cursor_line_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    return adopted_copy_value(window_copy_get_line(wp, (*data).cy));
+    return window_copy_get_line(wp, (*data).cy);
 }
 unsafe fn window_copy_search_match_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);

@@ -25,10 +25,11 @@ use crate::command::arguments::{args_count, args_get, args_has, args_string};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_print_c_str};
 use crate::config::options::{
-    options_array_first, options_array_item_key, options_array_next, options_first, options_get,
-    options_get_fire_count, options_get_fire_time, options_get_monitor_data, options_get_only,
-    options_is_array, options_is_string, options_match, options_name, options_next,
-    options_scope_from_flags, options_scope_from_name, options_table_entry, options_to_string,
+    options_array_first, options_array_item_key, options_array_next, options_copied_string,
+    options_first, options_get, options_get_fire_count, options_get_fire_time,
+    options_get_monitor_data, options_get_only, options_is_array, options_is_string, options_match,
+    options_name, options_next, options_scope_from_flags, options_scope_from_name,
+    options_table_entry, options_to_string,
 };
 use crate::config::options_table::options_table;
 use crate::events::hooks::{
@@ -37,6 +38,7 @@ use crate::events::hooks::{
 };
 pub use crate::platform::libc_bindings::{time_t, u_char, u_int};
 use crate::platform::xmalloc::{xasprintf, xstrdup};
+use std::ffi::CString;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const OPTIONS_TABLE_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -282,7 +284,7 @@ unsafe extern "C" fn cmd_show_options_print(
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let value: CString;
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fire_count: u_int = 0;
     let mut fire_time: time_t = 0;
@@ -305,7 +307,9 @@ unsafe extern "C" fn cmd_show_options_print(
         if template.is_null() && args_has(args, 'v' as u_char) != 0 {
             return;
         }
-        value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+        // An array with no elements prints the same empty value as any other
+        // option, so it joins the same owned representation here.
+        value = options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
         has_value = 0 as ::core::ffi::c_int;
     } else {
         value = options_to_string(
@@ -324,7 +328,9 @@ unsafe extern "C" fn cmd_show_options_print(
     }
     ft = format_create_from_target(core, item);
     format_add(ft, c"option_name".as_ptr(), |message| message.c_str(name));
-    format_add(ft, c"option_value".as_ptr(), |message| message.c_str(value));
+    format_add(ft, c"option_value".as_ptr(), |message| {
+        message.bytes(value.as_bytes())
+    });
     format_add(ft, c"option_value_only".as_ptr(), |message| {
         write!(message, "{}", args_has(args, 'v' as u_char))
     });
@@ -379,7 +385,6 @@ unsafe extern "C" fn cmd_show_options_print(
     format_free(ft);
     cmdq_print_c_str(item, line);
     free(line as *mut ::core::ffi::c_void);
-    free(value as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn cmd_show_hooks_print_monitor(
     core: CoreHandle,

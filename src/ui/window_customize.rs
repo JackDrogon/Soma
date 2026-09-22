@@ -1,6 +1,10 @@
 pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::events::hooks::{
+    hooks_add_event, hooks_is_event, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time,
+    hooks_monitor_to_string,
+};
 use crate::platform::bytes::ByteWriter;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{screen_write_nputs, screen_write_text};
@@ -42,7 +46,7 @@ pub use crate::config::options::options_entry;
 
 use crate::config::options::{
     options_array_first, options_array_get, options_array_get_index, options_array_item_key,
-    options_array_next, options_array_set, options_create, options_default,
+    options_array_next, options_array_set, options_copied_string, options_create, options_default,
     options_default_to_string, options_first, options_free, options_from_string, options_get,
     options_get_fire_count, options_get_fire_time, options_get_monitor_data, options_get_number,
     options_get_only, options_get_parent, options_match, options_name, options_next, options_owner,
@@ -51,6 +55,7 @@ use crate::config::options::{
 };
 pub use crate::config::options::{options_array_item, options_table_entry, options_table_type};
 use crate::config::options_table::options_table;
+use std::ffi::CString;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -88,11 +93,6 @@ unsafe extern "C" {
     static mut global_s_options: *mut options;
     static mut global_w_options: *mut options;
     static mut global_environ: *mut environ;
-    unsafe fn hooks_add_event(_: *const ::core::ffi::c_char);
-    unsafe fn hooks_is_event(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn hooks_monitor_to_string(_: *mut options_entry) -> *mut ::core::ffi::c_char;
-    unsafe fn hooks_monitor_get_fire_count(_: *mut options_entry) -> u_int;
-    unsafe fn hooks_monitor_get_fire_time(_: *mut options_entry) -> time_t;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
@@ -968,9 +968,6 @@ unsafe extern "C" fn window_customize_option_is_changed(
     let mut defaults: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut default_item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut default_value: *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut changed: ::core::ffi::c_int = 0;
     if oe.is_null() || !options_get_monitor_data(o).is_null() {
         return 1 as ::core::ffi::c_int;
@@ -992,23 +989,19 @@ unsafe extern "C" fn window_customize_option_is_changed(
                 return changed;
             }
         }
-        value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-        default_value = options_to_string(defaults, array_key, 0 as ::core::ffi::c_int);
-        changed = (strcmp(value, default_value) != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
-        free(value as *mut ::core::ffi::c_void);
-        free(default_value as *mut ::core::ffi::c_void);
+        let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+        let default_value = options_to_string(defaults, array_key, 0 as ::core::ffi::c_int);
+        changed = (value != default_value) as ::core::ffi::c_int;
         options_free(oo);
         return changed;
     }
-    value = options_to_string(
+    let value = options_to_string(
         o,
         ::core::ptr::null::<::core::ffi::c_char>(),
         0 as ::core::ffi::c_int,
     );
-    default_value = options_default_to_string(oe);
-    changed = (strcmp(value, default_value) != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
-    free(value as *mut ::core::ffi::c_void);
-    free(default_value as *mut ::core::ffi::c_void);
+    let default_value = options_default_to_string(oe);
+    changed = (value != default_value) as ::core::ffi::c_int;
     return changed;
 }
 unsafe extern "C" fn window_customize_key_is_changed(
@@ -1054,7 +1047,6 @@ unsafe extern "C" fn window_customize_build_array(
         ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut ai: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tag: uint64_t = 0;
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -1076,11 +1068,11 @@ unsafe extern "C" fn window_customize_build_array(
                 b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
                 |message| message.c_str(name),
             );
-            value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+            let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
             format_add(
                 ft,
                 b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.c_str(value),
+                |message| message.bytes(value.as_bytes()),
             );
             item = window_customize_add_item(data);
             (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
@@ -1104,7 +1096,6 @@ unsafe extern "C" fn window_customize_build_array(
             );
             free(text as *mut ::core::ffi::c_void);
             free(name as *mut ::core::ffi::c_void);
-            free(value as *mut ::core::ffi::c_void);
             count = count.wrapping_add(1);
             ai = options_array_next(ai);
         }
@@ -1245,7 +1236,7 @@ unsafe extern "C" fn window_customize_build_option(
         );
     }
     if array == 0 {
-        value = options_to_string(
+        let option_value = options_to_string(
             o,
             ::core::ptr::null::<::core::ffi::c_char>(),
             0 as ::core::ffi::c_int,
@@ -1253,9 +1244,8 @@ unsafe extern "C" fn window_customize_build_option(
         format_add(
             ft,
             b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.c_str(value),
+            |message| message.bytes(option_value.as_bytes()),
         );
-        free(value as *mut ::core::ffi::c_void);
     }
     if !filter.is_null() {
         expanded = format_expand(ft, filter);
@@ -2099,12 +2089,13 @@ unsafe extern "C" fn window_customize_draw_option(
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut space: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut unit: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let value: CString;
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut monitor: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut label: [::core::ffi::c_char; 64] = [0; 64];
-    let mut default_value: *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<::core::ffi::c_char>();
+    // The default is dropped once it matches the value, which is how C spelled
+    // "there is no separate default to show" with a NULL.
+    let mut default_value: Option<CString> = None;
     let mut choices: [::core::ffi::c_char; 256] = ::core::mem::transmute::<
         [u8; 256],
         [::core::ffi::c_char; 256],
@@ -2345,10 +2336,9 @@ unsafe extern "C" fn window_customize_draw_option(
                 if (*s).cy < cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
                     value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
                     if !oe.is_null() && array_key.is_null() {
-                        default_value = options_default_to_string(oe);
-                        if strcmp(default_value, value) == 0 as ::core::ffi::c_int {
-                            free(default_value as *mut ::core::ffi::c_void);
-                            default_value = ::core::ptr::null_mut::<::core::ffi::c_char>();
+                        let default = options_default_to_string(oe);
+                        if default != value {
+                            default_value = Some(default);
                         }
                     }
                     if is_any_hook != 0 {
@@ -2359,7 +2349,9 @@ unsafe extern "C" fn window_customize_draw_option(
                             sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
                             0 as ::core::ffi::c_int,
                             b"Hook command: \0".as_ptr() as *const ::core::ffi::c_char,
-                            |out| window_customize_value_with_unit(out, value, space, unit),
+                            |out| {
+                                window_customize_value_with_unit(out, value.as_ptr(), space, unit)
+                            },
                         ) == 0
                         {
                             break '_out;
@@ -2380,15 +2372,15 @@ unsafe extern "C" fn window_customize_draw_option(
                         sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
                         0 as ::core::ffi::c_int,
                         b"Option value: \0".as_ptr() as *const ::core::ffi::c_char,
-                        |out| window_customize_value_with_unit(out, value, space, unit),
+                        |out| window_customize_value_with_unit(out, value.as_ptr(), space, unit),
                     ) == 0
                     {
                         break '_out;
                     }
                     if oe.is_null() || (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0
                     {
-                        expanded = format_expand(ft, value);
-                        if strcmp(expanded, value) != 0 as ::core::ffi::c_int {
+                        expanded = format_expand(ft, value.as_ptr());
+                        if strcmp(expanded, value.as_ptr()) != 0 as ::core::ffi::c_int {
                             if window_customize_write_value(
                                 ctx,
                                 cx,
@@ -2526,7 +2518,7 @@ unsafe extern "C" fn window_customize_draw_option(
                             }
                         }
                     }
-                    if !default_value.is_null() {
+                    if let Some(default_value) = default_value.as_ref() {
                         if window_customize_write_value(
                             ctx,
                             cx,
@@ -2534,7 +2526,14 @@ unsafe extern "C" fn window_customize_draw_option(
                             sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
                             0 as ::core::ffi::c_int,
                             b"The default is: \0".as_ptr() as *const ::core::ffi::c_char,
-                            |out| window_customize_value_with_unit(out, default_value, space, unit),
+                            |out| {
+                                window_customize_value_with_unit(
+                                    out,
+                                    default_value.as_ptr(),
+                                    space,
+                                    unit,
+                                )
+                            },
                         ) == 0
                         {
                             break '_out;
@@ -2570,7 +2569,7 @@ unsafe extern "C" fn window_customize_draw_option(
                         if !wo.is_null() && !std::ptr::addr_eq(options_owner(o), wo) {
                             parent = options_get_only(wo, name);
                             if !parent.is_null() {
-                                value = options_to_string(
+                                let window_value = options_to_string(
                                     parent,
                                     ::core::ptr::null::<::core::ffi::c_char>(),
                                     0 as ::core::ffi::c_int,
@@ -2589,7 +2588,14 @@ unsafe extern "C" fn window_customize_draw_option(
                                     sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
                                     0 as ::core::ffi::c_int,
                                     &raw const label as *const ::core::ffi::c_char,
-                                    |out| window_customize_value_with_unit(out, value, space, unit),
+                                    |out| {
+                                        window_customize_value_with_unit(
+                                            out,
+                                            window_value.as_ptr(),
+                                            space,
+                                            unit,
+                                        )
+                                    },
                                 ) == 0
                                 {
                                     break '_out;
@@ -2599,7 +2605,7 @@ unsafe extern "C" fn window_customize_draw_option(
                         if !go.is_null() && !std::ptr::addr_eq(options_owner(o), go) {
                             parent = options_get_only(go, name);
                             if !parent.is_null() {
-                                value = options_to_string(
+                                let global_value = options_to_string(
                                     parent,
                                     ::core::ptr::null::<::core::ffi::c_char>(),
                                     0 as ::core::ffi::c_int,
@@ -2611,7 +2617,14 @@ unsafe extern "C" fn window_customize_draw_option(
                                     sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
                                     0 as ::core::ffi::c_int,
                                     b"Global value: \0".as_ptr() as *const ::core::ffi::c_char,
-                                    |out| window_customize_value_with_unit(out, value, space, unit),
+                                    |out| {
+                                        window_customize_value_with_unit(
+                                            out,
+                                            global_value.as_ptr(),
+                                            space,
+                                            unit,
+                                        )
+                                    },
                                 ) == 0
                                 {
                                     break '_out;
@@ -2623,8 +2636,6 @@ unsafe extern "C" fn window_customize_draw_option(
             }
         }
     }
-    free(value as *mut ::core::ffi::c_void);
-    free(default_value as *mut ::core::ffi::c_void);
     format_free(ft);
 }
 unsafe extern "C" fn window_customize_draw_environment(
@@ -3529,7 +3540,7 @@ unsafe extern "C" fn window_customize_start_edit(
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let value: CString;
     let mut len: size_t = 0;
     let mut edit_type: window_customize_edit_type =
         window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION;
@@ -3546,6 +3557,8 @@ unsafe extern "C" fn window_customize_start_edit(
         }
         value = options_to_string(o, (*item).array_key, 0 as ::core::ffi::c_int);
         edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION;
+        // The branches below join the same owned value, so their C producers are
+        // copied and released where they are read.
     } else if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0 {
         name = mode_tree_get_current_name((*data).data);
         if window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd)
@@ -3556,15 +3569,17 @@ unsafe extern "C" fn window_customize_start_edit(
         if strcmp(name, b"Command\0".as_ptr() as *const ::core::ffi::c_char)
             == 0 as ::core::ffi::c_int
         {
-            value = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
+            let printed = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
+            value = options_copied_string(printed);
+            free(printed as *mut ::core::ffi::c_void);
             edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_KEY_COMMAND;
         } else if strcmp(name, b"Note\0".as_ptr() as *const ::core::ffi::c_char)
             == 0 as ::core::ffi::c_int
         {
             if (*bd).note.is_null() {
-                value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+                value = options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
             } else {
-                value = xstrdup((*bd).note);
+                value = options_copied_string((*bd).note);
             }
             edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_KEY_NOTE;
         } else {
@@ -3580,7 +3595,7 @@ unsafe extern "C" fn window_customize_start_edit(
         let EnvironmentValue::Value(environ_value) = envent.value() else {
             return;
         };
-        value = xstrdup(environ_value);
+        value = options_copied_string(environ_value);
         edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_ENVIRONMENT;
     } else {
         return;
@@ -3592,8 +3607,8 @@ unsafe extern "C" fn window_customize_start_edit(
     (*ed).wp_id = (*(*data).wp).id.get();
     (*ed).edit_type = edit_type;
     (*ed).item = window_customize_copy_item(item);
-    buf = value;
-    len = strlen(value);
+    buf = value.as_ptr();
+    len = value.as_bytes().len() as size_t;
     if len == 0 as size_t {
         buf = b"\n\0".as_ptr() as *const ::core::ffi::c_char;
         len = 1 as size_t;
@@ -3612,7 +3627,6 @@ unsafe extern "C" fn window_customize_start_edit(
         ),
         ed as *mut ::core::ffi::c_void,
     );
-    free(value as *mut ::core::ffi::c_void);
     if (*ed).editor.is_null() {
         window_customize_finish_edit(ed);
     } else {
@@ -3639,7 +3653,6 @@ unsafe extern "C" fn window_customize_set_option(
     let mut space: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut array_key: *const ::core::ffi::c_char = (*item).array_key;
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fs: cmd_find_state = cmd_find_state {
         flags: 0,
@@ -3779,7 +3792,7 @@ unsafe extern "C" fn window_customize_set_option(
             );
         }
         free(text as *mut ::core::ffi::c_void);
-        value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+        let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
         new_item = xcalloc(
             1 as size_t,
             ::core::mem::size_of::<window_customize_itemdata>(),
@@ -3798,7 +3811,7 @@ unsafe extern "C" fn window_customize_set_option(
             (*data).data,
             c,
             prompt,
-            value,
+            value.as_ptr(),
             prompt_type::PROMPT_TYPE_COMMAND,
             PROMPT_NOFORMAT,
             Some(
@@ -3817,7 +3830,6 @@ unsafe extern "C" fn window_customize_set_option(
             new_item as *mut ::core::ffi::c_void,
         );
         free(prompt as *mut ::core::ffi::c_void);
-        free(value as *mut ::core::ffi::c_void);
     };
 }
 unsafe extern "C" fn window_customize_set_array_key_callback(
@@ -3832,7 +3844,6 @@ unsafe extern "C" fn window_customize_set_array_key_callback(
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if item.is_null() {
         return prompt_result::PROMPT_CLOSE;
@@ -3855,11 +3866,15 @@ unsafe extern "C" fn window_customize_set_array_key_callback(
     if !options_array_get(o, s).is_null() {
         return prompt_result::PROMPT_CLOSE;
     }
-    value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-    if options_array_set(o, s, value, 0 as ::core::ffi::c_int, &raw mut cause)
-        != 0 as ::core::ffi::c_int
+    let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+    if options_array_set(
+        o,
+        s,
+        value.as_ptr(),
+        0 as ::core::ffi::c_int,
+        &raw mut cause,
+    ) != 0 as ::core::ffi::c_int
     {
-        free(value as *mut ::core::ffi::c_void);
         *cause = toupper(*cause as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
         status_message_set(
             c,
@@ -3872,7 +3887,6 @@ unsafe extern "C" fn window_customize_set_array_key_callback(
         free(cause as *mut ::core::ffi::c_void);
         return prompt_result::PROMPT_CLOSE;
     } else {
-        free(value as *mut ::core::ffi::c_void);
         options_array_set(
             o,
             array_key,

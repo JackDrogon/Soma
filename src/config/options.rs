@@ -1,9 +1,10 @@
+use crate::app::log::fatal;
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_set_key_table, server_client_update_theme_colours};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::config::key_string::key_code;
 use crate::config::key_string::key_code_special;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::bytes::{build_c_string_or_fatal, try_build_c_string};
 use crate::platform::libc_bindings::strtonum;
 
 use crate::app::server::clients as server_clients;
@@ -14,6 +15,7 @@ use crate::command::cmd_parse::{
     cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
 };
 use crate::config::options_table::{options_other_names, options_table};
+use crate::events::hooks::hooks_monitor_free;
 use crate::format::format_expand;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
@@ -56,7 +58,6 @@ unsafe extern "C" {
     static mut global_s_options: *mut options;
     static mut global_w_options: *mut options;
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn hooks_monitor_free(_: *mut ::core::ffi::c_void);
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
@@ -100,7 +101,8 @@ use crate::platform::libc_bindings::{
 };
 pub use crate::platform::libc_bindings::{size_t, time_t, u_char, u_int};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, TryReserveError};
+use std::ffi::{CStr, CString};
 use std::ops::Bound;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -532,16 +534,57 @@ unsafe extern "C" fn options_value_free(mut o: *mut options_entry, mut ov: *mut 
         cmd_list_free((*ov).cmdlist);
     }
 }
-unsafe extern "C" fn options_value_to_string(
+/// One finished option string, or the process end C reported for the allocation
+/// it refused.
+///
+/// The diagnostic belongs to the branch that would have allocated: a copied
+/// value failed under `xstrdup`, a formatted number under `xvasprintf`. There is
+/// no partial option value worth showing, so neither is recoverable here.
+fn options_owned_string(built: Result<Vec<u8>, TryReserveError>, diagnostic: &CStr) -> CString {
+    let message = built.unwrap_or_else(|_| unsafe { fatal(diagnostic.as_ptr()) });
+    CString::from_vec_with_nul(message)
+        .expect("try_build_c_string ends the message at its first NUL")
+}
+
+/// Copies a NUL-terminated string into the owned representation option text
+/// uses, the old `xstrdup`.
+///
+/// Consumers that have to join that representation from a source of their own,
+/// such as an empty value C also spelled `xstrdup("")`, come through here too.
+///
+/// # Safety
+/// `value` must point at a NUL-terminated string valid for this call.
+pub(crate) unsafe fn options_copied_string(value: *const ::core::ffi::c_char) -> CString {
+    options_owned_string(
+        try_build_c_string(|message| message.c_str(value)),
+        c"xstrdup",
+    )
+}
+
+/// One option number, the old `xasprintf("%lld")`.
+fn options_number_string(number: ::core::ffi::c_longlong) -> CString {
+    options_owned_string(
+        try_build_c_string(|message| write!(message, "{number}")),
+        c"xvasprintf",
+    )
+}
+
+/// One stored value rendered as text, owned by the caller.
+unsafe fn options_value_to_string(
     mut o: *mut options_entry,
     mut ov: *mut options_value,
     mut numeric: ::core::ffi::c_int,
-) -> *mut ::core::ffi::c_char {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+) -> CString {
     if !(*o).tableentry.is_null()
         && (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_COMMAND.0
     {
-        return cmd_list_print((*ov).cmdlist, 0 as ::core::ffi::c_int);
+        // `cmd_list_print` is still a C producer, so its allocation is copied
+        // into the owned value and released at this boundary rather than
+        // travelling any further.
+        let printed = cmd_list_print((*ov).cmdlist, 0 as ::core::ffi::c_int);
+        let value = options_copied_string(printed);
+        free(printed as *mut ::core::ffi::c_void);
+        return value;
     }
     if !(*o).tableentry.is_null()
         && ((*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_NUMBER.0
@@ -550,53 +593,40 @@ unsafe extern "C" fn options_value_to_string(
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_FLAG.0
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0)
     {
-        match (*(*o).tableentry).r#type {
-            options_table_type::OPTIONS_TABLE_NUMBER => {
-                xasprintf(
-                    &raw mut s,
-                    b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*ov).number,
-                );
-            }
-            options_table_type::OPTIONS_TABLE_KEY => {
-                s = xstrdup(key_string_lookup_key(
-                    (*ov).number as key_code,
-                    0 as ::core::ffi::c_int,
-                ));
-            }
+        return match (*(*o).tableentry).r#type {
+            options_table_type::OPTIONS_TABLE_NUMBER => options_number_string((*ov).number),
+            options_table_type::OPTIONS_TABLE_KEY => options_copied_string(key_string_lookup_key(
+                (*ov).number as key_code,
+                0 as ::core::ffi::c_int,
+            )),
             options_table_type::OPTIONS_TABLE_COLOUR => {
-                s = xstrdup(colour_tostring((*ov).number as ::core::ffi::c_int));
+                options_copied_string(colour_tostring((*ov).number as ::core::ffi::c_int))
             }
             options_table_type::OPTIONS_TABLE_FLAG => {
                 if numeric != 0 {
-                    xasprintf(
-                        &raw mut s,
-                        b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*ov).number,
-                    );
+                    options_number_string((*ov).number)
                 } else {
-                    s = xstrdup(if (*ov).number != 0 {
+                    options_copied_string(if (*ov).number != 0 {
                         b"on\0".as_ptr() as *const ::core::ffi::c_char
                     } else {
                         b"off\0".as_ptr() as *const ::core::ffi::c_char
-                    });
+                    })
                 }
             }
             options_table_type::OPTIONS_TABLE_CHOICE => {
-                s = xstrdup(*(*(*o).tableentry).choices.offset((*ov).number as isize));
+                options_copied_string(*(*(*o).tableentry).choices.offset((*ov).number as isize))
             }
             _ => {
                 fatalx(b"not a number option type\0".as_ptr() as *const ::core::ffi::c_char);
             }
-        }
-        return s;
+        };
     }
     if (*o).tableentry.is_null()
         || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0
     {
-        return xstrdup((*ov).string);
+        return options_copied_string((*ov).string);
     }
-    return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+    return options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_create(mut parent: *mut options) -> *mut options {
@@ -790,46 +820,37 @@ pub unsafe extern "C" fn options_default(
     }
     return o;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_default_to_string(
-    mut oe: *const options_table_entry,
-) -> *mut ::core::ffi::c_char {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+/// One table default rendered as text, owned by the caller.
+///
+/// A command default is its configured text, not a parsed command list, so it is
+/// copied like any other string.
+pub(crate) unsafe fn options_default_to_string(mut oe: *const options_table_entry) -> CString {
     match (*oe).r#type {
         options_table_type::OPTIONS_TABLE_STRING | options_table_type::OPTIONS_TABLE_COMMAND => {
-            s = xstrdup((*oe).default_str);
+            options_copied_string((*oe).default_str)
         }
-        options_table_type::OPTIONS_TABLE_NUMBER => {
-            xasprintf(
-                &raw mut s,
-                b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                (*oe).default_num,
-            );
-        }
-        options_table_type::OPTIONS_TABLE_KEY => {
-            s = xstrdup(key_string_lookup_key(
-                (*oe).default_num as key_code,
-                0 as ::core::ffi::c_int,
-            ));
-        }
+        options_table_type::OPTIONS_TABLE_NUMBER => options_number_string((*oe).default_num),
+        options_table_type::OPTIONS_TABLE_KEY => options_copied_string(key_string_lookup_key(
+            (*oe).default_num as key_code,
+            0 as ::core::ffi::c_int,
+        )),
         options_table_type::OPTIONS_TABLE_COLOUR => {
-            s = xstrdup(colour_tostring((*oe).default_num as ::core::ffi::c_int));
+            options_copied_string(colour_tostring((*oe).default_num as ::core::ffi::c_int))
         }
         options_table_type::OPTIONS_TABLE_FLAG => {
-            s = xstrdup(if (*oe).default_num != 0 {
+            options_copied_string(if (*oe).default_num != 0 {
                 b"on\0".as_ptr() as *const ::core::ffi::c_char
             } else {
                 b"off\0".as_ptr() as *const ::core::ffi::c_char
-            });
+            })
         }
         options_table_type::OPTIONS_TABLE_CHOICE => {
-            s = xstrdup(*(*oe).choices.offset((*oe).default_num as isize));
+            options_copied_string(*(*oe).choices.offset((*oe).default_num as isize))
         }
         _ => {
             fatalx(b"unknown option type\0".as_ptr() as *const ::core::ffi::c_char);
         }
     }
-    return s;
 }
 unsafe extern "C" fn options_add(
     mut oo: *mut options,
@@ -1231,50 +1252,46 @@ pub unsafe extern "C" fn options_is_string(mut o: *mut options_entry) -> ::core:
         || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0)
         as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_to_string(
+/// One option rendered as text, owned by the caller.
+///
+/// A whole array joins its elements in stored key order with a single space,
+/// including the elements that render as nothing; a missing or unusable key
+/// renders as the empty value, the way C returned `xstrdup("")`.
+pub(crate) unsafe fn options_to_string(
     mut o: *mut options_entry,
     mut key: *const ::core::ffi::c_char,
     mut numeric: ::core::ffi::c_int,
-) -> *mut ::core::ffi::c_char {
-    let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut last: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut next: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+) -> CString {
     if !(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
         if key.is_null() {
-            a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
-            while !a.is_null() {
-                next = options_value_to_string(o, &raw mut (*a).value, numeric);
-                if last.is_null() {
-                    result = next;
-                } else {
-                    xasprintf(
-                        &raw mut result,
-                        b"%s %s\0".as_ptr() as *const ::core::ffi::c_char,
-                        last,
-                        next,
-                    );
-                    free(last as *mut ::core::ffi::c_void);
-                    free(next as *mut ::core::ffi::c_void);
-                }
-                last = result;
-                a = options_array_RB_NEXT(a);
-            }
-            if result.is_null() {
-                return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-            }
-            return result;
+            return options_owned_string(
+                try_build_c_string(|message| {
+                    let mut a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
+                    let mut separate = false;
+                    while !a.is_null() {
+                        if separate {
+                            message.bytes(b" ");
+                        }
+                        separate = true;
+                        message.bytes(
+                            options_value_to_string(o, &raw mut (*a).value, numeric).as_bytes(),
+                        );
+                        a = options_array_RB_NEXT(a);
+                    }
+                }),
+                c"xvasprintf",
+            );
         }
-        new_key = options_array_correct_key(key);
+        // `options_array_correct_key` is still a C producer: it owns the
+        // corrected key only until the lookup is done.
+        let new_key = options_array_correct_key(key);
         if new_key.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+            return options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        a = options_array_item(o, new_key);
+        let a = options_array_item(o, new_key);
         free(new_key as *mut ::core::ffi::c_void);
         if a.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+            return options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
         return options_value_to_string(o, &raw mut (*a).value, numeric);
     }
@@ -2507,3 +2524,7 @@ pub unsafe extern "C" fn options_remove_or_default(
 #[cfg(test)]
 #[path = "options_array_get_index_tests.rs"]
 mod options_array_get_index_tests;
+
+#[cfg(test)]
+#[path = "options_string_tests.rs"]
+mod options_string_tests;

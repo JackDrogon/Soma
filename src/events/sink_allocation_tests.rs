@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::app::log::{log_add_level, log_open};
+use crate::events::hooks::hooks_add_event;
 use crate::platform::alloc_failure_harness::{
     arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
     run_child,
@@ -47,6 +48,30 @@ enum Site {
 
 const SITES: [Site; 3] = [Site::Name, Site::Room, Site::Sink];
 
+/// Which way into the registry the case takes. Both reach the same three
+/// allocations, so a hook event has the same failure policy the sink it is made
+/// of always had, and the dead node tmux would have allocated for it is gone
+/// rather than replaced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// A caller registering its own sink.
+    AddSink,
+    /// The registry recording a name as a hook event, through
+    /// [`hooks_add_event`].
+    AddHookEvent,
+}
+
+const ENTRIES: [Entry; 2] = [Entry::AddSink, Entry::AddHookEvent];
+
+impl Entry {
+    fn case(self) -> &'static str {
+        match self {
+            Self::AddSink => "sink",
+            Self::AddHookEvent => "hook",
+        }
+    }
+}
+
 impl Site {
     fn case(self) -> &'static str {
         match self {
@@ -56,11 +81,14 @@ impl Site {
         }
     }
 
-    fn child_test(self) -> &'static str {
-        match self {
-            Self::Name => "events::sink_allocation_tests::name_child",
-            Self::Room => "events::sink_allocation_tests::room_child",
-            Self::Sink => "events::sink_allocation_tests::sink_child",
+    fn child_test(self, entry: Entry) -> &'static str {
+        match (entry, self) {
+            (Entry::AddSink, Self::Name) => "events::sink_allocation_tests::name_child",
+            (Entry::AddSink, Self::Room) => "events::sink_allocation_tests::room_child",
+            (Entry::AddSink, Self::Sink) => "events::sink_allocation_tests::sink_child",
+            (Entry::AddHookEvent, Self::Name) => "events::sink_allocation_tests::hook_name_child",
+            (Entry::AddHookEvent, Self::Room) => "events::sink_allocation_tests::hook_room_child",
+            (Entry::AddHookEvent, Self::Sink) => "events::sink_allocation_tests::hook_sink_child",
         }
     }
 
@@ -107,17 +135,32 @@ fn room_reserve_malloc_size() -> usize {
 
 #[test]
 fn sink_name_allocation_failure_exits_like_fatal() {
-    prove_fatal(Site::Name);
+    prove_fatal(Site::Name, Entry::AddSink);
 }
 
 #[test]
 fn sink_room_allocation_failure_exits_like_fatal() {
-    prove_fatal(Site::Room);
+    prove_fatal(Site::Room, Entry::AddSink);
 }
 
 #[test]
 fn sink_allocation_failure_exits_like_fatal() {
-    prove_fatal(Site::Sink);
+    prove_fatal(Site::Sink, Entry::AddSink);
+}
+
+#[test]
+fn hook_event_name_allocation_failure_exits_like_fatal() {
+    prove_fatal(Site::Name, Entry::AddHookEvent);
+}
+
+#[test]
+fn hook_event_room_allocation_failure_exits_like_fatal() {
+    prove_fatal(Site::Room, Entry::AddHookEvent);
+}
+
+#[test]
+fn hook_event_sink_allocation_failure_exits_like_fatal() {
+    prove_fatal(Site::Sink, Entry::AddHookEvent);
 }
 
 /// Negative control: the same children registering the same sinks with only the
@@ -126,10 +169,13 @@ fn sink_allocation_failure_exits_like_fatal() {
 /// registry or the child harness.
 #[test]
 fn sink_allocation_paths_proceed_without_the_injected_failure() {
-    for site in SITES {
-        let run_root = new_run_root(&format!("events-sink-control-{}", site.case()));
+    for (entry, site) in ENTRIES
+        .into_iter()
+        .flat_map(|entry| SITES.into_iter().map(move |site| (entry, site)))
+    {
+        let run_root = new_run_root(&format!("events-{}-control-{}", entry.case(), site.case()));
 
-        let output = spawn(&run_root, site, None);
+        let output = spawn(&run_root, site, entry, None);
         let log = child_log(&run_root, LOG_PREFIX);
 
         assert_eq!(
@@ -156,11 +202,11 @@ fn sink_allocation_paths_proceed_without_the_injected_failure() {
     }
 }
 
-fn prove_fatal(site: Site) {
-    let run_root = new_run_root(&format!("events-sink-{}", site.case()));
+fn prove_fatal(site: Site, entry: Entry) {
+    let run_root = new_run_root(&format!("events-{}-{}", entry.case(), site.case()));
     let preload = compile_interposer(&run_root);
 
-    let output = spawn(&run_root, site, Some(&preload));
+    let output = spawn(&run_root, site, entry, Some(&preload));
     let log = child_log(&run_root, LOG_PREFIX);
 
     assert_eq!(
@@ -188,11 +234,11 @@ fn prove_fatal(site: Site) {
     std::fs::remove_dir_all(&run_root).expect("failed to clean the sink failure directory");
 }
 
-fn spawn(run_root: &Path, site: Site, preload: Option<&Path>) -> Output {
+fn spawn(run_root: &Path, site: Site, entry: Entry, preload: Option<&Path>) -> Output {
     run_child(
         run_root,
         CHILD_ENV,
-        site.child_test(),
+        site.child_test(entry),
         site.fail_size(),
         preload,
     )
@@ -202,7 +248,7 @@ unsafe fn idle_cb(_name: *const c_char, _ep: *mut event_payload, _data: *mut c_v
 
 /// Registers one sink in the child with the interposer already armed, so the
 /// only reservation that can be refused is the case's own.
-fn run_site(site: Site) {
+fn run_site(site: Site, entry: Entry) {
     if std::env::var_os(CHILD_ENV).is_none() {
         return;
     }
@@ -223,24 +269,49 @@ fn run_site(site: Site) {
 
     unsafe {
         arm_interposer();
-        let sink = events_add_sink(name.as_ptr(), Some(idle_cb), ::core::ptr::null_mut());
-
-        std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
-        events_remove_sink(sink);
+        match entry {
+            Entry::AddSink => {
+                let sink = events_add_sink(name.as_ptr(), Some(idle_cb), ::core::ptr::null_mut());
+                std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
+                events_remove_sink(sink);
+            }
+            Entry::AddHookEvent => {
+                // A hook event is the registry's own, so there is no handle to
+                // give back and nothing else was allocated to account for.
+                hooks_add_event(name.as_ptr());
+                std::fs::write(PROCEEDED, b"1")
+                    .expect("failed to record hook event allocation progress");
+            }
+        }
     }
 }
 
 #[test]
 fn name_child() {
-    run_site(Site::Name);
+    run_site(Site::Name, Entry::AddSink);
 }
 
 #[test]
 fn room_child() {
-    run_site(Site::Room);
+    run_site(Site::Room, Entry::AddSink);
 }
 
 #[test]
 fn sink_child() {
-    run_site(Site::Sink);
+    run_site(Site::Sink, Entry::AddSink);
+}
+
+#[test]
+fn hook_name_child() {
+    run_site(Site::Name, Entry::AddHookEvent);
+}
+
+#[test]
+fn hook_room_child() {
+    run_site(Site::Room, Entry::AddHookEvent);
+}
+
+#[test]
+fn hook_sink_child() {
+    run_site(Site::Sink, Entry::AddHookEvent);
 }

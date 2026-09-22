@@ -8,9 +8,15 @@ mod allocation_tests;
 #[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
+mod grid_allocation_tests;
+#[cfg(test)]
+mod grid_value_tests;
+#[cfg(test)]
 mod job_tests;
 #[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod scratch_tests;
 
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
 use crate::app::paste::{
@@ -48,6 +54,9 @@ use crate::ui::sort::sort_get_clients;
 use crate::ui::status::status_get_range;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
+use crate::ui::window_copy::{
+    window_copy_get_hyperlink, window_copy_get_line, window_copy_get_word,
+};
 use crate::ui::window_tree::window_tree_mode;
 use std::ffi::{CStr, CString};
 
@@ -92,7 +101,6 @@ use tokio::time::Instant;
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
         _: *mut ::core::ffi::c_void,
         _: size_t,
@@ -211,20 +219,8 @@ unsafe extern "C" {
         _: *mut layout_cell,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn window_copy_get_word(
-        _: *mut window_pane,
-        _: u_int,
-        _: u_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn window_copy_get_line(_: *mut window_pane, _: u_int) -> *mut ::core::ffi::c_char;
-    unsafe fn window_copy_get_hyperlink(
-        _: *mut window_pane,
-        _: u_int,
-        _: u_int,
-    ) -> *mut ::core::ffi::c_char;
     unsafe fn parse_window_name(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_tocstr(_: *mut utf8_data) -> *mut ::core::ffi::c_char;
     unsafe fn utf8_padcstr(_: *const ::core::ffi::c_char, _: u_int) -> *mut ::core::ffi::c_char;
     unsafe fn utf8_rpadcstr(_: *const ::core::ffi::c_char, _: u_int) -> *mut ::core::ffi::c_char;
     unsafe fn utf8_cstrhas(
@@ -238,6 +234,7 @@ unsafe extern "C" {
     unsafe fn osdep_get_cwd(_: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
+    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn regsub(
         _: *const ::core::ffi::c_char,
@@ -1226,6 +1223,82 @@ unsafe fn adopted_c_value(produced: *mut ::core::ffi::c_char) -> Option<CString>
     free(produced as *mut ::core::ffi::c_void);
     Some(copied)
 }
+
+/// One list value a callback joins item by item, the old per-item `xrealloc`
+/// scratch buffer.
+///
+/// C regrew one C buffer at every item and asked for exactly the joined bytes
+/// plus the byte it kept for the terminator, so a refused growth reported that
+/// size. Both facts are kept: the bytes are owned here rather than handed to C,
+/// and a refused growth still ends the process under `xreallocarray`'s own
+/// diagnostic instead of aborting inside the allocator.
+struct JoinedValue {
+    joined: Vec<u8>,
+}
+
+impl JoinedValue {
+    fn new() -> Self {
+        Self { joined: Vec::new() }
+    }
+
+    /// Appends `pieces` as one item's step of the walk, first reserving the size
+    /// C asked for there: everything joined afterwards, plus the terminator's
+    /// byte. A callback that spends that byte on a trailing separator asks for
+    /// the same size C did, because the separator is one of its pieces.
+    fn append(&mut self, pieces: &[&[u8]]) {
+        let appended: usize = pieces.iter().map(|piece| piece.len()).sum();
+        let requested = self.joined.len() + appended + 1;
+        if self.joined.try_reserve_exact(appended + 1).is_err() {
+            // `errno` is the refused allocation's, as it was when `reallocarray`
+            // returned NULL under C.
+            unsafe {
+                fatal(
+                    c"xreallocarray: allocating %zu bytes".as_ptr(),
+                    requested as size_t,
+                );
+            }
+        }
+        for piece in pieces {
+            self.joined.extend_from_slice(piece);
+        }
+    }
+
+    fn into_c_string(self) -> CString {
+        reallocated_value(self.joined)
+    }
+
+    /// The joined value with its trailing separator replaced by the terminator,
+    /// C's overwrite of the separator it had appended after the last item.
+    ///
+    /// Only for a non-empty walk, which the empty list's own value covers.
+    fn into_c_string_over_trailing_separator(mut self) -> CString {
+        self.joined.pop();
+        self.into_c_string()
+    }
+}
+
+fn reallocated_value(mut bytes: Vec<u8>) -> CString {
+    let visible = c_string_bytes(&bytes).len();
+    bytes.truncate(visible);
+    let size = bytes.len() + 1;
+    // CString boxes the vector and may shrink spare capacity infallibly. Keep
+    // an already exact allocation, or make the final copy explicitly fallible.
+    if bytes.capacity() != size {
+        let mut exact = Vec::new();
+        if exact.try_reserve_exact(size).is_err() {
+            unsafe {
+                fatal(
+                    c"xreallocarray: allocating %zu bytes".as_ptr(),
+                    size as size_t,
+                )
+            };
+        }
+        exact.extend_from_slice(&bytes);
+        bytes = exact;
+    }
+    bytes.push(0);
+    CString::from_vec_with_nul(bytes).expect("the value was cut at the first NUL")
+}
 unsafe fn format_cb_host(_ft: *mut format_tree) -> Option<CString> {
     let mut host: [::core::ffi::c_char; 65] = [0; 65];
     if gethostname(
@@ -1589,32 +1662,28 @@ unsafe fn format_cb_start_command(mut ft: *mut format_tree) -> Option<CString> {
     return adopted_c_value(cmd_stringify_argv((*wp).argc, (*wp).argv));
 }
 unsafe fn format_cb_start_command_list(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut len: size_t = 0 as size_t;
-    let mut i: ::core::ffi::c_int = 0;
+    let wp: *mut window_pane = (*ft).wp;
     if wp.is_null() {
         return None;
     }
     if (*wp).argc == 0 as ::core::ffi::c_int {
         return Some(literal_value(b""));
     }
-    i = 0 as ::core::ffi::c_int;
-    while i < (*wp).argc {
-        s = format_quote_shell_single(*(*wp).argv.offset(i as isize));
-        len = len.wrapping_add(strlen(s).wrapping_add(1 as size_t));
-        buf = xrealloc(buf as *mut ::core::ffi::c_void, len) as *mut ::core::ffi::c_char;
+
+    let mut joined = JoinedValue::new();
+    for i in 0 as ::core::ffi::c_int..(*wp).argc {
+        // The quoting rules and the quoted copy's allocation both stay C's; the
+        // copy is released before the next argument is quoted.
+        let quoted = format_quote_shell_single(*(*wp).argv.offset(i as isize));
+        let argument = CStr::from_ptr(quoted).to_bytes();
         if i == 0 as ::core::ffi::c_int {
-            *buf = '\0' as ::core::ffi::c_char;
+            joined.append(&[argument]);
         } else {
-            strlcat(buf, b" \0".as_ptr() as *const ::core::ffi::c_char, len);
+            joined.append(&[b" ".as_slice(), argument]);
         }
-        strlcat(buf, s, len);
-        free(s as *mut ::core::ffi::c_void);
-        i += 1;
+        free(quoted as *mut ::core::ffi::c_void);
     }
-    return adopted_c_value(buf);
+    Some(joined.into_c_string())
 }
 unsafe fn format_cb_start_path(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
@@ -1986,12 +2055,12 @@ unsafe fn format_cb_mouse_word(mut ft: *mut format_tree) -> Option<CString> {
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return adopted_c_value(window_copy_get_word(wp, x, y));
+            return window_copy_get_word(wp, x, y);
         }
         return None;
     }
     gd = (*wp).base.grid;
-    return adopted_c_value(format_grid_word(gd, x, (*gd).hsize.wrapping_add(y)));
+    return format_grid_word(gd, x, (*gd).hsize.wrapping_add(y));
 }
 unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -2021,17 +2090,12 @@ unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString>
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return adopted_c_value(window_copy_get_hyperlink(wp, x, y));
+            return window_copy_get_hyperlink(wp, x, y);
         }
         return None;
     }
     gd = (*wp).base.grid;
-    return adopted_c_value(format_grid_hyperlink(
-        gd,
-        x,
-        (*gd).hsize.wrapping_add(y),
-        (*wp).screen,
-    ));
+    return format_grid_hyperlink(gd, x, (*gd).hsize.wrapping_add(y), (*wp).screen);
 }
 unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -2061,12 +2125,12 @@ unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return adopted_c_value(window_copy_get_line(wp, y));
+            return window_copy_get_line(wp, y);
         }
         return None;
     }
     gd = (*wp).base.grid;
-    return adopted_c_value(format_grid_line(gd, (*gd).hsize.wrapping_add(y)));
+    return format_grid_line(gd, (*gd).hsize.wrapping_add(y));
 }
 unsafe fn format_cb_mouse_status_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut y: u_int = 0;
@@ -2411,30 +2475,18 @@ unsafe fn format_cb_client_theme(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_config_files(_ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut slen: size_t = 0 as size_t;
-    let mut i: u_int = 0;
-    let mut n: size_t = 0;
-    i = 0 as u_int;
-    while i < cfg_nfiles {
-        n = strlen(*cfg_files.offset(i as isize)).wrapping_add(1 as size_t);
-        s = xrealloc(
-            s as *mut ::core::ffi::c_void,
-            slen.wrapping_add(n).wrapping_add(1 as size_t),
-        ) as *mut ::core::ffi::c_char;
-        slen = slen.wrapping_add(xsnprintf(
-            s.offset(slen as isize),
-            n.wrapping_add(1 as size_t),
-            b"%s,\0".as_ptr() as *const ::core::ffi::c_char,
-            *cfg_files.offset(i as isize),
-        ) as size_t);
-        i = i.wrapping_add(1);
-    }
-    if s.is_null() {
+    // No file at all is still a value, not an absent key: C's scratch stayed
+    // NULL and it returned an empty string for it.
+    if cfg_nfiles == 0 as u_int {
         return Some(literal_value(b""));
     }
-    *s.offset(slen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
-    return adopted_c_value(s);
+
+    let mut joined = JoinedValue::new();
+    for i in 0 as u_int..cfg_nfiles {
+        let name = CStr::from_ptr(*cfg_files.offset(i as isize)).to_bytes();
+        joined.append(&[name, b",".as_slice()]);
+    }
+    Some(joined.into_c_string_over_trailing_separator())
 }
 unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
@@ -5184,7 +5236,10 @@ unsafe extern "C" fn format_find(
     }
     '_found: {
         if !o.is_null() {
-            found = options_to_string(o, array_key, 1 as ::core::ffi::c_int);
+            // The rest of this function hands `found` to `free`, so the
+            // option's owned value is copied back into a C allocation here.
+            let value = options_to_string(o, array_key, 1 as ::core::ffi::c_int);
+            found = xstrdup(value.as_ptr());
             free(array_key as *mut ::core::ffi::c_void);
         } else {
             let builtin = format_table_get(CStr::from_ptr(key).to_bytes());
@@ -6139,7 +6194,6 @@ unsafe extern "C" fn format_add_window_neighbour(
     let mut oname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut prefixed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut oval: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     xasprintf(
         &raw mut key,
         b"%s_window_index\0".as_ptr() as *const ::core::ffi::c_char,
@@ -6166,13 +6220,12 @@ unsafe extern "C" fn format_add_window_neighbour(
                 prefix,
                 oname,
             );
-            oval = options_to_string(
+            let oval = options_to_string(
                 o,
                 ::core::ptr::null::<::core::ffi::c_char>(),
                 1 as ::core::ffi::c_int,
             );
-            format_add(nft, prefixed, |message| message.c_str(oval));
-            free(oval as *mut ::core::ffi::c_void);
+            format_add(nft, prefixed, |message| message.bytes(oval.as_bytes()));
             free(prefixed as *mut ::core::ffi::c_void);
         }
         o = options_next(o);
@@ -6482,7 +6535,6 @@ unsafe extern "C" fn format_loop_add_option(
     let mut oe: *const options_table_entry = options_table_entry(o);
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut is_array: ::core::ffi::c_int = options_is_array(o);
     format_log(
         es,
@@ -6498,7 +6550,7 @@ unsafe extern "C" fn format_loop_add_option(
         b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
         |message| message.c_str(name),
     );
-    s = options_to_string(
+    let s = options_to_string(
         o,
         ::core::ptr::null::<::core::ffi::c_char>(),
         0 as ::core::ffi::c_int,
@@ -6506,9 +6558,8 @@ unsafe extern "C" fn format_loop_add_option(
     format_add(
         nft,
         b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(s),
+        |message| message.bytes(s.as_bytes()),
     );
-    free(s as *mut ::core::ffi::c_void);
     format_add(
         nft,
         b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
@@ -6618,7 +6669,6 @@ unsafe extern "C" fn format_loop_add_array_item(
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     array_key = options_array_item_key(a);
     format_log(
         es,
@@ -6637,13 +6687,12 @@ unsafe extern "C" fn format_loop_add_array_item(
         b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
         |message| message.c_str(name),
     );
-    s = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+    let s = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
     format_add(
         nft,
         b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(s),
+        |message| message.bytes(s.as_bytes()),
     );
-    free(s as *mut ::core::ffi::c_void);
     format_add(
         nft,
         b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
@@ -9196,14 +9245,9 @@ unsafe extern "C" fn format_is_word_separator(
         && *(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int
             == ' ' as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_grid_word(
-    mut gd: *mut grid,
-    mut x: u_int,
-    mut y: u_int,
-) -> *mut ::core::ffi::c_char {
-    let mut gl: *const grid_line = ::core::ptr::null::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
+/// An empty cell, the `struct grid_cell` the two grid walks below read into.
+fn empty_grid_cell() -> grid_cell {
+    grid_cell {
         data: utf8_data {
             data: [0; 32],
             have: 0,
@@ -9216,60 +9260,142 @@ pub unsafe extern "C" fn format_grid_word(
         bg: 0,
         us: 0,
         link: 0,
-    };
-    let mut ws: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut end: u_int = 0;
-    let mut size: size_t = 0 as size_t;
-    let mut found: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    ws = options_get_string(
-        global_s_options,
-        b"word-separators\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    loop {
-        grid_get_cell(gd, x, y, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0
-            && format_is_word_separator(ws, &raw mut gc) != 0
-        {
-            found = 1 as ::core::ffi::c_int;
-            break;
-        } else {
-            if x == 0 as u_int {
-                if y == 0 as u_int {
-                    break;
-                }
-                gl = grid_peek_line(gd, y.wrapping_sub(1 as u_int));
-                if !((*gl).flags as ::core::ffi::c_int) & GRID_LINE_WRAPPED != 0 {
-                    break;
-                }
-                y = y.wrapping_sub(1);
-                x = grid_line_length(gd, y);
-                if x == 0 as u_int {
-                    break;
-                }
-            }
-            x = x.wrapping_sub(1);
+    }
+}
+
+/// The scratch array the two grid walks below filled cell by cell, and the walk
+/// `utf8_tocstr` then made over it.
+///
+/// C kept whole `utf8_data` cells and only turned them into bytes at the end,
+/// where that second walk stopped at the first cell whose `size` was 0: the
+/// terminator slot written past the last cell, but equally a collected cell
+/// that carries no bytes of its own. Appending each cell's bytes as it arrives
+/// keeps that rule at the step which decides it, and leaves one buffer where C
+/// grew two.
+struct GridCells {
+    bytes: Vec<u8>,
+    /// Cells collected, not bytes: C produced a value as soon as one cell had
+    /// been appended, including a cell that contributed nothing.
+    collected: usize,
+    /// Set by the first zero-size cell, which ends `utf8_tocstr`'s walk. Later
+    /// cells are still collected, but none of their bytes are visible.
+    ended: bool,
+}
+
+impl GridCells {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            collected: 0,
+            ended: false,
         }
     }
+
+    /// Appends one cell.
+    ///
+    /// A refused growth still ends the process under `xreallocarray`'s own
+    /// diagnostic rather than aborting inside the allocator. The size reported
+    /// is this buffer's: the bytes are owned here now, so neither the cell array
+    /// nor `utf8_tocstr`'s second buffer is allocated any more.
+    fn push(&mut self, data: &utf8_data) {
+        self.collected += 1;
+        if self.ended {
+            return;
+        }
+        if data.size == 0 {
+            self.ended = true;
+            return;
+        }
+
+        let appended = &data.data[..usize::from(data.size)];
+        if self.bytes.try_reserve(appended.len()).is_err() {
+            // `errno` is the refused allocation's, as it was when `reallocarray`
+            // returned NULL under C.
+            unsafe {
+                fatal(
+                    c"xreallocarray: allocating %zu bytes".as_ptr(),
+                    (self.bytes.len() + appended.len()) as size_t,
+                );
+            }
+        }
+        self.bytes.extend_from_slice(appended);
+    }
+
+    /// The collected value, or nothing when the walk reached no cell at all.
+    /// That is how C told a missing word or line from an empty one, so a walk
+    /// that collected only zero-size cells still has a value.
+    ///
+    /// The bytes are already owned here. What remains is the terminated copy
+    /// `utf8_tocstr` finished with `xreallocarray`, cut at the first NUL the way
+    /// a C string reader stops. That failure is not `xvasprintf`: this value was
+    /// not composed by a format callback.
+    fn into_value(self) -> Option<CString> {
+        if self.collected == 0 {
+            return None;
+        }
+        Some(reallocated_value(self.bytes))
+    }
+}
+
+/// The word at given coordinates: the cells around them that no word separator
+/// interrupts, following a wrapped line in either direction.
+pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Option<CString> {
+    let mut gc = empty_grid_cell();
+    let ws = options_get_string(global_s_options, c"word-separators".as_ptr());
+    let mut gl: *const grid_line;
+
+    // Step 1: walk back to the separator in front of the word. Reaching the
+    // start of the text instead leaves `found` unset, so the collecting walk
+    // starts on the current cell rather than after it.
+    let mut found = false;
     loop {
-        if found != 0 {
-            end = grid_line_length(gd, y);
-            if end == 0 as u_int || x == end.wrapping_sub(1 as u_int) {
-                if y == (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int) {
+        grid_get_cell(gd, x, y, &raw mut gc);
+        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0
+            && format_is_word_separator(ws, &raw mut gc) != 0
+        {
+            found = true;
+            break;
+        }
+        if x == 0 as u_int {
+            if y == 0 as u_int {
+                break;
+            }
+            gl = grid_peek_line(gd, y - 1);
+            if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0 {
+                break;
+            }
+            y -= 1;
+            x = grid_line_length(gd, y);
+            if x == 0 as u_int {
+                break;
+            }
+        }
+        x -= 1;
+    }
+
+    // Step 2: collect forward until the next separator or the end of the
+    // wrapped line. Padding cells belong to the character before them, so they
+    // are stepped over rather than collected.
+    let mut cells = GridCells::new();
+    loop {
+        if found {
+            let end = grid_line_length(gd, y);
+            if end == 0 as u_int || x == end - 1 {
+                if y == (*gd).hsize + (*gd).sy - 1 {
                     break;
                 }
                 gl = grid_peek_line(gd, y);
-                if !((*gl).flags as ::core::ffi::c_int) & GRID_LINE_WRAPPED != 0 {
+                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0 {
                     break;
                 }
-                y = y.wrapping_add(1);
+                y += 1;
                 x = 0 as u_int;
             } else {
-                x = x.wrapping_add(1);
+                x += 1;
             }
         }
-        found = 1 as ::core::ffi::c_int;
+        found = true;
+
         grid_get_cell(gd, x, y, &raw mut gc);
         if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
             continue;
@@ -9277,115 +9403,60 @@ pub unsafe extern "C" fn format_grid_word(
         if format_is_word_separator(ws, &raw mut gc) != 0 {
             break;
         }
-        ud = xreallocarray(
-            ud as *mut ::core::ffi::c_void,
-            size.wrapping_add(2 as size_t),
-            ::core::mem::size_of::<utf8_data>(),
-        ) as *mut utf8_data;
-        let c2rust_fresh7 = size;
-        size = size.wrapping_add(1);
-        memcpy(
-            ud.offset(c2rust_fresh7 as isize) as *mut ::core::ffi::c_void,
-            &raw mut gc.data as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<utf8_data>(),
-        );
+        cells.push(&gc.data);
     }
-    if size != 0 as size_t {
-        (*ud.offset(size as isize)).size = 0 as u_char;
-        s = utf8_tocstr(ud);
-        free(ud as *mut ::core::ffi::c_void);
-    }
-    return s;
+    cells.into_value()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_grid_line(
-    mut gd: *mut grid,
-    mut y: u_int,
-) -> *mut ::core::ffi::c_char {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut x: u_int = 0;
-    let mut size: size_t = 0 as size_t;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    x = 0 as u_int;
+
+/// The line at the given coordinate, up to its last used cell.
+pub unsafe fn format_grid_line(gd: *mut grid, y: u_int) -> Option<CString> {
+    let mut gc = empty_grid_cell();
+    let mut cells = GridCells::new();
+
+    let mut x = 0 as u_int;
     while x < grid_line_length(gd, y) {
         grid_get_cell(gd, x, y, &raw mut gc);
         if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
-            ud = xreallocarray(
-                ud as *mut ::core::ffi::c_void,
-                size.wrapping_add(2 as size_t),
-                ::core::mem::size_of::<utf8_data>(),
-            ) as *mut utf8_data;
             if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
-                let c2rust_fresh8 = size;
-                size = size.wrapping_add(1);
-                utf8_set(ud.offset(c2rust_fresh8 as isize), '\t' as u_char);
+                // A tab reads back as the tab itself, not as the spacing the
+                // cell holds.
+                let mut tab = empty_grid_cell().data;
+                utf8_set(&raw mut tab, '\t' as u_char);
+                cells.push(&tab);
             } else {
-                let c2rust_fresh9 = size;
-                size = size.wrapping_add(1);
-                memcpy(
-                    ud.offset(c2rust_fresh9 as isize) as *mut ::core::ffi::c_void,
-                    &raw mut gc.data as *const ::core::ffi::c_void,
-                    ::core::mem::size_of::<utf8_data>(),
-                );
+                cells.push(&gc.data);
             }
         }
-        x = x.wrapping_add(1);
+        x += 1;
     }
-    if size != 0 as size_t {
-        (*ud.offset(size as isize)).size = 0 as u_char;
-        s = utf8_tocstr(ud);
-        free(ud as *mut ::core::ffi::c_void);
-    }
-    return s;
+    cells.into_value()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_grid_hyperlink(
-    mut gd: *mut grid,
+
+/// The hyperlink at given coordinates, or nothing when the cell carries none.
+pub unsafe fn format_grid_hyperlink(
+    gd: *mut grid,
     mut x: u_int,
-    mut y: u_int,
-    mut s: *mut screen,
-) -> *mut ::core::ffi::c_char {
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    y: u_int,
+    s: *mut screen,
+) -> Option<CString> {
+    let mut gc = empty_grid_cell();
+    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null();
+
+    // A padding cell continues the character to its left, which is the cell
+    // that carries the link.
     loop {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
             break;
         }
         if x == 0 as u_int {
-            return ::core::ptr::null_mut::<::core::ffi::c_char>();
+            return None;
         }
-        x = x.wrapping_sub(1);
+        x -= 1;
     }
+
     if (*s).hyperlinks.is_null() || gc.link == 0 as u_int {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
+        return None;
     }
     if hyperlinks_get(
         (*s).hyperlinks,
@@ -9395,10 +9466,28 @@ pub unsafe extern "C" fn format_grid_hyperlink(
         ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
     ) == 0
     {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
+        return None;
     }
-    return xstrdup(uri);
+    Some(copied_hyperlink(uri))
 }
+
+/// The URI `xstrdup` used to return.
+///
+/// A refused copy ends under that diagnostic. [`copied_value`] reports
+/// `xvasprintf`, which is the callback helper, not this site.
+///
+/// # Safety
+/// `uri` must point at a NUL-terminated string valid for this call.
+unsafe fn copied_hyperlink(uri: *const ::core::ffi::c_char) -> CString {
+    let bytes = CStr::from_ptr(uri).to_bytes_with_nul();
+    let mut owned = Vec::new();
+    if owned.try_reserve_exact(bytes.len()).is_err() {
+        fatal(c"xstrdup".as_ptr());
+    }
+    owned.extend_from_slice(bytes);
+    CString::from_vec_with_nul(owned).expect("the copy kept its single trailing NUL")
+}
+
 pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
