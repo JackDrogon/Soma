@@ -25,7 +25,7 @@
  * holders shall not be used in advertising or otherwise to promote the     *
  * sale, use or other dealings in this Software without prior written       *
  * authorization.                                                           *
- ************************************************************************** */
+ ************************************************************* */
 
 //! Typed Rust port of ncurses 6.6 terminfo parameter expansion.
 //!
