@@ -18,10 +18,7 @@ use crate::format::{format_create_no_jobs, format_expand, format_free, format_tr
 pub use crate::events::events_sink;
 use crate::events::hooks::hooks_valid_event_name;
 pub use crate::events::payload::event_payload;
-use crate::events::payload::{
-    event_payload_add_formats, event_payload_first, event_payload_item, event_payload_item_name,
-    event_payload_item_print, event_payload_next,
-};
+use crate::events::payload::{event_payload_add_formats, event_payload_visit_public};
 use crate::events::{events_add_sink, events_remove_sink};
 
 pub use crate::command::arguments::args_parse;
@@ -244,25 +241,15 @@ unsafe extern "C" fn cmd_wait_for_event_print(
     mut wei: *mut wait_event_item,
     mut ep: *mut event_payload,
 ) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    epi = event_payload_first(ep);
-    while !epi.is_null() {
-        key = event_payload_item_name(epi);
-        if *key as ::core::ffi::c_int != '_' as ::core::ffi::c_int {
-            value = event_payload_item_print(epi);
-            cmdq_print_fmt((*wei).item, |message| {
-                message.c_str(key);
-                message.bytes(b"=");
-                message.c_str(value);
-            });
-            free(value as *mut ::core::ffi::c_void);
-        }
-        epi = event_payload_next(epi);
-    }
+    event_payload_visit_public(ep, |key, value| {
+        cmdq_print_fmt((*wei).item, |message| {
+            message.bytes(key.to_bytes());
+            message.bytes(b"=");
+            message.bytes(value);
+        });
+    });
 }
-unsafe extern "C" fn cmd_wait_for_event_cb(
+unsafe fn cmd_wait_for_event_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     mut item_data: *mut ::core::ffi::c_void,
@@ -336,14 +323,7 @@ unsafe extern "C" fn cmd_wait_for_event(
     (*wei).verbose = args_has(args, 'v' as u_char);
     (*wei).sink = events_add_sink(
         name,
-        Some(
-            cmd_wait_for_event_cb
-                as unsafe extern "C" fn(
-                    *const ::core::ffi::c_char,
-                    *mut event_payload,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
+        Some(cmd_wait_for_event_cb),
         wei as *mut ::core::ffi::c_void,
     );
     (*wei).entry.tqe_next = ::core::ptr::null_mut::<wait_event_item>();

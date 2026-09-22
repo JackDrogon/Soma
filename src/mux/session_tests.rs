@@ -1,4 +1,5 @@
 use crate::app::core::CoreState;
+use crate::app::server::server_message_tests::global_options_guard;
 use crate::config::options::options_create;
 use crate::environment::environ_create;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, Deadlines};
@@ -166,6 +167,7 @@ fn stale_session_slot_deadline_does_not_resolve_or_dispatch() {
 
 #[test]
 fn deferred_free_rechecks_references_before_removing_registry_owner() {
+    let _options = global_options_guard();
     let mut fixture = RegisteredSession::new(0);
     unsafe {
         (*fixture.pointer).name = xstrdup(b"deferred-test\0".as_ptr().cast());

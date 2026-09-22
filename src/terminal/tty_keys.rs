@@ -22,9 +22,10 @@ pub use crate::terminal::input::{
     input_request_clipboard_data, input_request_palette_data, input_request_type,
 };
 
-use crate::config::options::options_array_get_index;
 pub use crate::config::options::options_entry;
-pub use crate::config::options::options_value;
+use crate::config::options::{
+    options_array_get_index, options_array_item_string, options_get, options_get_number,
+};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -32,11 +33,6 @@ unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_options: *mut options;
     unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
@@ -1279,7 +1275,6 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
     let mut j: u_int = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut copy: [::core::ffi::c_char; 16] = [0; 16];
     let mut key: key_code = 0;
     if !(*tty).key_tree.is_null() {
@@ -1344,11 +1339,11 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
     if !o.is_null() {
         i = 0 as u_int;
         while i <= KEYC_NUSER as u_int {
-            ov = options_array_get_index(o, i);
-            if !ov.is_null() {
+            let item = options_array_get_index(o, i);
+            if !item.is_null() {
                 tty_keys_add(
                     tty,
-                    (*ov).string,
+                    options_array_item_string(item),
                     key_code_special::KEYC_USER
                         .0
                         .wrapping_add(i as ::core::ffi::c_ulong) as key_code,

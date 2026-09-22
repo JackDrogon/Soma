@@ -570,8 +570,7 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     use super::*;
-    use crate::ipc::codec::WIRE_HEADER_LEN;
-    use crate::ipc::imsg::IMSG_FD_MARK;
+    use crate::ipc::codec::{IMSG_FD_MARK, WIRE_HEADER_LEN};
     use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::data_entry;

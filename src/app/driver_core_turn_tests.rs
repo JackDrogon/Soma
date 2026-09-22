@@ -81,7 +81,6 @@ fn requested_core_turn_is_consumed_once_child() {
             .shutdown()
             .await
             .expect("failed to shut down role driver");
-        crate::runtime::backend::shutdown();
     })
     .expect("failed to create core-turn test runtime");
 }

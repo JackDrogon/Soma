@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 
 pub use crate::config::options::options_entry;
 
-pub use crate::config::options::{options_array_item, options_value};
+pub use crate::config::options::options_array_item;
+use crate::config::options::{
+    options_array_first, options_array_item_string, options_array_next, options_get,
+};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -19,10 +22,6 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_options: *mut options;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
@@ -1215,7 +1214,7 @@ pub unsafe extern "C" fn utf8_update_width_cache() {
     );
     a = options_array_first(o);
     while !a.is_null() {
-        utf8_add_to_width_cache((*options_array_item_value(a)).string);
+        utf8_add_to_width_cache(options_array_item_string(a));
         a = options_array_next(a);
     }
 }

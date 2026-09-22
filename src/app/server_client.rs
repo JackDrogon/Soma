@@ -17,7 +17,7 @@ use crate::format::{
     format_create, format_create_no_jobs, format_defaults, format_expand, format_expand_time,
     format_free, format_lost_client,
 };
-pub use crate::ipc::imsg::imsg;
+use crate::ipc::owned::PeerMessage;
 use crate::mux::model::{ClientKey, FileScope};
 pub use crate::mux::session::{options, session};
 use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
@@ -65,7 +65,7 @@ use crate::ui::status::{
     status_timer_start,
 };
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -87,7 +87,9 @@ pub use crate::terminal::tty::tty_code_code;
 pub use crate::ui::prompt::prompt;
 pub use crate::ui::screen_redraw::redraw_scene;
 
-pub use crate::config::options::options_entry;
+use crate::config::options::{
+    options_get_command, options_get_number, options_get_string, options_set_number,
+};
 
 use crate::app::server::clients as server_clients;
 use crate::app::server_fn::{server_redraw_client, server_status_client};
@@ -114,7 +116,6 @@ use crate::ui::window_copy::window_copy_add;
 pub use crate::command::cmd_queue::cmdq_state;
 
 unsafe extern "C" {
-    unsafe fn imsg_get_fd(_: *mut imsg) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
@@ -147,20 +148,6 @@ unsafe extern "C" {
     unsafe fn find_home() -> *const ::core::ffi::c_char;
     static mut cfg_finished: ::core::ffi::c_int;
     unsafe fn start_cfg();
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn options_get_command(_: *mut options, _: *const ::core::ffi::c_char) -> *mut cmd_list;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
     unsafe fn tty_term_free_list(_: *mut *mut ::core::ffi::c_char, _: u_int);
     unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn cmd_find_from_mouse(
@@ -494,7 +481,6 @@ pub use crate::platform::libc_bindings::{
     EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub use crate::ipc::imsg::IMSG_HEADER_SIZE;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
@@ -4224,7 +4210,7 @@ unsafe extern "C" fn server_client_set_progress_bar(mut c: *mut client) {
     tty_set_progress_bar(&raw mut (*c).tty, &raw mut (*c).progress_bar);
 }
 unsafe fn server_client_dispatch(
-    mut imsg: *mut imsg,
+    message: Option<&mut PeerMessage>,
     mut arg: *mut ::core::ffi::c_void,
     driver: &mut crate::app::driver::RoleDriver,
 ) {
@@ -4236,22 +4222,23 @@ unsafe fn server_client_dispatch(
     if (*c).flags & CLIENT_DEAD as uint64_t != 0 {
         return;
     }
-    if imsg.is_null() {
+    let Some(message) = message else {
         server_client_lost(c);
         return;
-    }
+    };
     let (core, key) = server_client_core(c);
     let file_scope = FileScope::Client(key);
-    datalen = ((*imsg).hdr.len as usize).wrapping_sub(IMSG_HEADER_SIZE) as ssize_t;
+    let header = message.header();
+    datalen = message.payload().len() as ssize_t;
     '_bad: {
-        match (*imsg).hdr.r#type {
+        match header.message_type {
             107 | 108 | 105 | 109 | 100 | 111 | 104 | 110 | 101 | 112 | 102 | 106 => {
-                if server_client_dispatch_identify(c, imsg, driver) != 0 as ::core::ffi::c_int {
+                if server_client_dispatch_identify(c, message, driver) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
             200 => {
-                if server_client_dispatch_command(c, imsg) != 0 as ::core::ffi::c_int {
+                if server_client_dispatch_command(c, message) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
@@ -4321,22 +4308,22 @@ unsafe fn server_client_dispatch(
                 }
             }
             305 => {
-                if file_write_ready(core, file_scope, imsg) != 0 as ::core::ffi::c_int {
+                if file_write_ready(core, file_scope, message) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
             308 => {
-                if file_write_done(core, file_scope, imsg) != 0 as ::core::ffi::c_int {
+                if file_write_done(core, file_scope, message) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
             301 => {
-                if file_read_data(core, file_scope, imsg) != 0 as ::core::ffi::c_int {
+                if file_read_data(core, file_scope, message) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
             302 => {
-                if file_read_done(core, file_scope, imsg) != 0 as ::core::ffi::c_int {
+                if file_read_done(core, file_scope, message) != 0 as ::core::ffi::c_int {
                     break '_bad;
                 }
             }
@@ -4347,7 +4334,7 @@ unsafe fn server_client_dispatch(
     log_debug(
         b"client %p invalid message type %d\0".as_ptr() as *const ::core::ffi::c_char,
         c,
-        (*imsg).hdr.r#type,
+        header.message_type,
     );
     proc_kill_peer((*c).peer);
 }
@@ -4408,9 +4395,9 @@ unsafe extern "C" fn server_client_command_done(
     }
     return cmd_retval::CMD_RETURN_NORMAL;
 }
-unsafe extern "C" fn server_client_dispatch_command(
+unsafe fn server_client_dispatch_command(
     mut c: *mut client,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
     let mut data: msg_command = msg_command { argc: 0 };
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4425,21 +4412,20 @@ unsafe extern "C" fn server_client_dispatch_command(
     if (*c).flags & CLIENT_EXIT as uint64_t != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if ((*imsg).hdr.len as usize).wrapping_sub(IMSG_HEADER_SIZE)
-        < ::core::mem::size_of::<msg_command>()
-    {
+    let datalen = message.payload().len();
+    if datalen < ::core::mem::size_of::<msg_command>() {
         return -1 as ::core::ffi::c_int;
     }
+    let payload = message.payload_mut().as_mut_ptr();
     memcpy(
         &raw mut data as *mut ::core::ffi::c_void,
-        (*imsg).data,
+        payload.cast::<::core::ffi::c_void>(),
         ::core::mem::size_of::<msg_command>(),
     );
-    buf = ((*imsg).data as *mut ::core::ffi::c_char)
+    buf = payload
+        .cast::<::core::ffi::c_char>()
         .offset(::core::mem::size_of::<msg_command>() as isize);
-    len = ((*imsg).hdr.len as usize)
-        .wrapping_sub(IMSG_HEADER_SIZE)
-        .wrapping_sub(::core::mem::size_of::<msg_command>()) as size_t;
+    len = datalen.wrapping_sub(::core::mem::size_of::<msg_command>()) as size_t;
     if len > 0 as size_t
         && *buf.offset(len.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
             != '\0' as ::core::ffi::c_int
@@ -4544,20 +4530,19 @@ unsafe extern "C" fn server_client_dispatch_command(
 /// diagnostic and may be -1 when no descriptor came with the message.
 unsafe fn server_client_receive_descriptor(
     slot: &mut Option<Descriptor<OwnedFd>>,
-    imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let fd = imsg_get_fd(imsg);
-    *slot = if fd < 0 {
-        None
-    } else {
-        Some(Descriptor::owned(OwnedFd::from_raw_fd(fd)))
-    };
+    let received = message.take_descriptor();
+    let fd = received
+        .as_ref()
+        .map_or(-1, |received| received.as_raw_fd());
+    *slot = received;
     fd
 }
 
-unsafe extern "C" fn server_client_dispatch_identify(
+unsafe fn server_client_dispatch_identify(
     mut c: *mut client,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
     driver: &mut crate::app::driver::RoleDriver,
 ) -> ::core::ffi::c_int {
     let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -4570,9 +4555,10 @@ unsafe extern "C" fn server_client_dispatch_identify(
     if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0 {
         return -1 as ::core::ffi::c_int;
     }
-    data = (*imsg).data as *const ::core::ffi::c_char;
-    datalen = ((*imsg).hdr.len as usize).wrapping_sub(IMSG_HEADER_SIZE) as size_t;
-    match (*imsg).hdr.r#type {
+    let header = message.header();
+    data = message.payload().as_ptr().cast::<::core::ffi::c_char>();
+    datalen = message.payload().len();
+    match header.message_type {
         109 => {
             if datalen != ::core::mem::size_of::<::core::ffi::c_int>() {
                 return -1 as ::core::ffi::c_int;
@@ -4697,7 +4683,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
             if datalen != 0 as size_t {
                 return -1 as ::core::ffi::c_int;
             }
-            let fd = server_client_receive_descriptor(&mut client_identified(c).stdin, imsg);
+            let fd = server_client_receive_descriptor(&mut client_identified(c).stdin, message);
             log_debug(
                 b"client %p IDENTIFY_STDIN %d\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
@@ -4708,7 +4694,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
             if datalen != 0 as size_t {
                 return -1 as ::core::ffi::c_int;
             }
-            let fd = server_client_receive_descriptor(&mut client_identified(c).stdout, imsg);
+            let fd = server_client_receive_descriptor(&mut client_identified(c).stdout, message);
             log_debug(
                 b"client %p IDENTIFY_STDOUT %d\0".as_ptr() as *const ::core::ffi::c_char,
                 c,
@@ -4748,7 +4734,7 @@ unsafe extern "C" fn server_client_dispatch_identify(
         }
         _ => {}
     }
-    if (*imsg).hdr.r#type != msgtype::MSG_IDENTIFY_DONE.0 as ::core::ffi::c_int as uint32_t {
+    if header.message_type != msgtype::MSG_IDENTIFY_DONE.0 as ::core::ffi::c_int as uint32_t {
         return 0 as ::core::ffi::c_int;
     }
     (*c).flags |= CLIENT_IDENTIFIED as uint64_t;
@@ -5261,13 +5247,12 @@ unsafe extern "C" fn server_client_report_theme(mut c: *mut client, mut theme: c
 mod identified_descriptor_tests {
     use std::io::{ErrorKind, Read};
     use std::mem::MaybeUninit;
-    use std::os::fd::IntoRawFd;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     use super::*;
-    use crate::ipc::imsg::imsg_hdr;
-    use crate::ipc::imsg_buffer::{ibuf, ibuf_fd_get, ibuf_fd_set, ibuf_free, ibuf_open};
+    use crate::ipc::codec::WIRE_HEADER_LEN;
+    use crate::ipc::owned::PeerMessageHeader;
     use crate::runtime::witness::live_counts;
 
     /// A client allocated the way the server allocates one, minus everything
@@ -5298,20 +5283,20 @@ mod identified_descriptor_tests {
         fn identify(&mut self, slot: Slot, descriptor: Option<UnixStream>) -> ::core::ffi::c_int {
             let c = self.pointer();
             unsafe {
-                let message = IdentifyMessage::new(descriptor);
+                let mut message = identify_message(descriptor);
                 let identified = client_identified(c);
                 let logged = server_client_receive_descriptor(
                     match slot {
                         Slot::Stdin => &mut identified.stdin,
                         Slot::Stdout => &mut identified.stdout,
                     },
-                    message.as_ptr(),
+                    &mut message,
                 );
-                assert_eq!(
-                    message.remaining_fd(),
-                    -1,
+                assert!(
+                    message.descriptor().is_none(),
                     "the carrier must be left with nothing to close"
                 );
+                drop(message);
                 logged
             }
         }
@@ -5352,43 +5337,20 @@ mod identified_descriptor_tests {
         Stdout,
     }
 
-    /// A real `imsg` over a real `ibuf`, which is where `imsg_get_fd` takes a
-    /// received descriptor from and how it marks it as taken.
-    struct IdentifyMessage {
-        message: Box<imsg>,
-        buffer: *mut ibuf,
-    }
-
-    impl IdentifyMessage {
-        fn new(descriptor: Option<UnixStream>) -> Self {
-            unsafe {
-                let buffer = ibuf_open(0);
-                assert!(!buffer.is_null(), "failed to allocate an identify buffer");
-                if let Some(descriptor) = descriptor {
-                    ibuf_fd_set(buffer, OwnedFd::from(descriptor).into_raw_fd());
-                }
-                let message = Box::new(imsg {
-                    hdr: std::mem::zeroed::<imsg_hdr>(),
-                    data: std::ptr::null_mut(),
-                    buf: buffer,
-                });
-                Self { message, buffer }
-            }
-        }
-
-        fn as_ptr(&self) -> *mut imsg {
-            std::ptr::from_ref(self.message.as_ref()).cast_mut()
-        }
-
-        fn remaining_fd(&self) -> ::core::ffi::c_int {
-            unsafe { ibuf_fd_get(self.buffer) }
-        }
-    }
-
-    impl Drop for IdentifyMessage {
-        fn drop(&mut self) {
-            unsafe { ibuf_free(self.buffer) };
-        }
+    /// One `MSG_IDENTIFY_STDIN`/`STDOUT` frame as the dispatch delivers it:
+    /// no payload, and the descriptor owned by the message until a consumer
+    /// takes it.
+    fn identify_message(descriptor: Option<UnixStream>) -> PeerMessage {
+        PeerMessage::from_parts(
+            PeerMessageHeader {
+                message_type: msgtype::MSG_IDENTIFY_STDIN.0,
+                encoded_len: WIRE_HEADER_LEN as u32,
+                peer_id: 0,
+                process_id: 0,
+            },
+            Vec::new(),
+            descriptor.map(|descriptor| Descriptor::owned(OwnedFd::from(descriptor))),
+        )
     }
 
     fn socket_pair() -> (UnixStream, UnixStream) {

@@ -16,6 +16,7 @@ use crate::command::cmd_pipe_pane::{
     complete_pipe_pane_request, fail_pipe_pane_close,
 };
 use crate::command::cmd_queue::cmdq_get_client;
+use crate::config::options::{options_create, options_free, options_get_number};
 use crate::mux::model::{ClientFileKey, ModelHandle, PaneKey, WindowKey};
 use crate::mux::session::session_has;
 pub use crate::mux::session::{options, session};
@@ -69,36 +70,6 @@ use crate::events::payload::{
 use crate::events::{events_fire, events_fire_pane, events_fire_window};
 
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_free"]
-    unsafe fn bufferevent_free(bufev: *mut bufferevent);
-    #[link_name = "soma_bufferevent_get_input"]
-    unsafe fn bufferevent_get_input(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_get_output"]
-    unsafe fn bufferevent_get_output(bufev: *mut bufferevent) -> *mut evbuffer;
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_enable"]
-    unsafe fn bufferevent_enable(
-        bufev: *mut bufferevent,
-        event: ::core::ffi::c_short,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_disable"]
-    unsafe fn bufferevent_disable(
-        bufev: *mut bufferevent,
-        event: ::core::ffi::c_short,
-    ) -> ::core::ffi::c_int;
-    #[link_name = "soma_bufferevent_new"]
-    unsafe fn bufferevent_new(
-        fd: ::core::ffi::c_int,
-        readcb: bufferevent_data_cb,
-        writecb: bufferevent_data_cb,
-        errorcb: bufferevent_event_cb,
-        cbarg: *mut ::core::ffi::c_void,
-    ) -> *mut bufferevent;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xreallocarray(
@@ -119,12 +90,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_create(_: *mut options) -> *mut options;
-    unsafe fn options_free(_: *mut options);
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
     unsafe fn cmd_mouse_at(
@@ -227,7 +192,6 @@ pub use crate::platform::libc_bindings::{
     FIONREAD, FNM_CASEFOLD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX, pid_t,
     re_dfa_t, regex_t, regmatch_t, size_t, time_t, timeval, u_char, u_int, uint64_t, winsize,
 };
-pub use crate::runtime::{bufferevent, bufferevent_data_cb, bufferevent_event_cb, evbuffer};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct visible_ranges {
@@ -1173,18 +1137,8 @@ unsafe extern "C" fn window_fire_renamed(
     cmd_find_from_window(&raw mut fs, w, 0 as ::core::ffi::c_int);
     event_payload_set_target(ep, &raw mut fs);
     event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, w);
-    event_payload_set_string(
-        ep,
-        b"old_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        old_name,
-    );
-    event_payload_set_string(
-        ep,
-        b"new_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).name,
-    );
+    event_payload_set_string(ep, c"old_name".as_ptr(), |value| value.c_str(old_name));
+    event_payload_set_string(ep, c"new_name".as_ptr(), |value| value.c_str((*w).name));
     events_fire(
         b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char,
         ep,
@@ -1308,20 +1262,10 @@ unsafe extern "C" fn window_fire_pane_mode_changed(
         (*wp).window,
     );
     if !current.is_null() {
-        event_payload_set_string(
-            ep,
-            b"current_mode\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            current,
-        );
+        event_payload_set_string(ep, c"current_mode".as_ptr(), |value| value.c_str(current));
     }
     if !previous.is_null() {
-        event_payload_set_string(
-            ep,
-            b"previous_mode\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            previous,
-        );
+        event_payload_set_string(ep, c"previous_mode".as_ptr(), |value| value.c_str(previous));
     }
     event_payload_set_int(
         ep,
@@ -1355,12 +1299,9 @@ unsafe extern "C" fn window_fire_pane_prompt(
         b"window\0".as_ptr() as *const ::core::ffi::c_char,
         (*wp).window,
     );
-    event_payload_set_string(
-        ep,
-        b"prompt_type\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        type_string,
-    );
+    event_payload_set_string(ep, c"prompt_type".as_ptr(), |value| {
+        value.c_str(type_string)
+    });
     events_fire(name, ep);
 }
 #[unsafe(no_mangle)]

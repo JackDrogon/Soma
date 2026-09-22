@@ -1,22 +1,16 @@
 use crate::platform::libc_bindings::{free, strcmp, strlen, strncmp};
 
 pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 use crate::mux::layout::{layout_make_node, layout_resize_adjust};
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_cells;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::{window, window_pane};
 
+use crate::events::events_fire_window;
+
 unsafe extern "C" {
-    unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn args_string_percentage(
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_longlong,

@@ -32,7 +32,9 @@
 | `upstream/case-durations.tsv` | 各 case 的历史耗时（毫秒），只作为 driver 从长到短启动 case 的顺序提示。 |
 | `upstream/tmux-regress.sha256` | 冻结 `regress/` 的 299 文件 canonical tree SHA-256、151 case 数、`tmux.c` SHA-256 和来源 commit。 |
 | `runtime/check-libevent-contracts.sh`、`fixtures/*_contract.c` | **固定 C 参考对照工具，不是 Soma 的构建或运行依赖。**用固定 libevent `2.1.13-stable` 采集 native 行为合约，供 Rust 实现逐项对照：默认 109 行 suite，`--reactor-suite` 为 126 行事件 suite，`--buffer-suite` 为纯 byte-buffer suite，`--signal-suite` 为 47 行混合信号 suite。 |
-| `e2e/test_resource_probe.py`、`e2e/test_control_backpressure.py`、`e2e/test_perf_tools.py`、`e2e/test_performance_measurement_boundary.py` | 确定性 Python 单元测试，直接 `python3` 运行即可，不需要真实 server、BCC 或 workload。它们只覆盖 driver 的数据处理、参数校验与失败传播；最后一项检查的是延期性能工作所用的测量边界脚本，不产生也不代表性能结论。 |
+| `e2e/build_manifest.py`、`e2e/freeze-resource-build.py` | 构建身份的唯一定义与它的生产者：源码输入清单、`sources_sha256`、冻结产物哈希，以及观测一次有界 Cargo 调用并在调用前后比对源码身份。 |
+| `e2e/resource_contract.py`、`e2e/resource_proofs.py`、`e2e/collect-resource-proofs.py` | 原生资源记录/阶段判据、负控 case 清单与 manifest 校验，以及按具名测试逐个执行并写 receipt 的收集器。 |
+| `e2e/test_resource_probe.py`、`e2e/test_resource_proofs.py`、`e2e/test_control_backpressure.py`、`e2e/test_perf_tools.py`、`e2e/test_performance_measurement_boundary.py` | 确定性 Python 单元测试，直接 `python3` 运行即可，不需要真实 server、BCC 或 workload。它们只覆盖 driver 的数据处理、参数校验与失败传播；最后一项检查的是延期性能工作所用的测量边界脚本，不产生也不代表性能结论。 |
 | `lib/sandbox.sh` | 三个运行时入口共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
 | `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 `cargo test` 替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
@@ -179,11 +181,58 @@ RUSTFLAGS="--cfg soma_internal_resource_probe" cargo build --locked
 bash tests/e2e/resource-probe.sh --binary "$PWD/target/debug/tmux"
 ```
 
+这样运行得到的是**独立诊断**：报告不含身份，`identity`、`source_manifest`、`proofs` 均为 null。
+WP9 资源验收要求三步都做完，缺一不可：
+
+```bash
+# 1. 观测一次有界构建，冻结产物与日志，得到 build manifest。
+python3 tests/e2e/freeze-resource-build.py \
+  --source-root "$PWD" --output-root "$PWD/_ref/tmp/native-resource-build-$RUN_ID" \
+  --source-identity "$CANDIDATE_SOURCE_IDENTITY" \
+  --toolchain nightly-2026-03-03 --profile debug \
+  --cfg soma_internal_resource_probe \
+  --artifact probe=target/debug/tmux \
+  --artifact lib=target/debug/deps/soma-<hash> \
+  --artifact identify_lifecycle=target/debug/deps/identify_lifecycle-<hash> \
+  --timeout 180 -- cargo test --locked --all-targets --no-run
+
+# 2. 按具名测试逐个执行负控，得到 proof manifest。
+python3 tests/e2e/collect-resource-proofs.py \
+  --build-manifest "$PWD/_ref/tmp/native-resource-build-$RUN_ID/build-manifest.json" \
+  --source-root "$PWD" --production \
+  --output-root "$PWD/_ref/tmp/native-resource-proofs-$RUN_ID"
+
+# 3. 带上两份 manifest 运行 probe，得到可验收的 schema 6 报告。
+bash tests/e2e/resource-probe.sh --binary "$PWD/target/debug/tmux" \
+  --build-manifest "$PWD/_ref/tmp/native-resource-build-$RUN_ID/build-manifest.json" \
+  --proof-manifest "$PWD/_ref/tmp/native-resource-proofs-$RUN_ID/manifest.json"
+```
+
+`freeze-resource-build.py` 在真实 Cargo 调用**前后各采一次源码身份**，两次不一致直接拒绝，
+不会事后为已有二进制补写构建身份；argv、toolchain、RUSTFLAGS、cfg 和 profile 按实际调用记录，
+可执行产物复制成 0555、build 日志复制成 0444 的冻结副本。source manifest 覆盖 `src/**`、`tests/**`、`.cargo/**`
+与 `Cargo.toml`/`Cargo.lock`/`build.rs`/`rust-toolchain.toml`，逐文件 SHA-256 加一个整体
+`sources_sha256`；`build_manifest.py` 是这份定义的唯一出处，collector、probe checker 与
+comparator 都重新哈希核对，不接受"built from HEAD"这类标签。probe、libtest 与普通 release
+产物哈希不同是预期的，必须相同的是它们的源码身份。
+
+`collect-resource-proofs.py` 用冻结 libtest executable 按 `--exact` 逐个执行具名测试；每个 case
+的 wall 预算取该测试自身声明的 deadline，不设统一放宽值：普通单测 15 秒，`run_isolated_child`
+类 30 秒，`tests/identify_lifecycle.rs` 的两项外层 runner 因其自带 `timeout … 70s` 而为 75 秒。
+零测试、只 filtered/ignored、guarded child 空跑、超时或非预期失败都不通过。六类负控的
+**测试结果为 PASS，而其持有态快照的验收结果必须为 FAIL**，两者不合并为一个 verdict。
+
 runner 只接受 cfg build；每次复制只读 binary 后，在 owned bwrap server 中执行 20 次 pane、job、
 transient peer 和 delayed timer 生命周期，8 MiB control 水位场景，以及 1 MiB detached `pipe-pane -O`
-慢消费者场景。机器报告为 `evidence/report.json`（`schema` 5），逐观察点原始记录为
+慢消费者场景。机器报告为 `evidence/report.json`（`schema` 6），逐观察点原始记录为
 `evidence/internal-resource-probe.log`：资源与 shutdown 记录为 `schema` 4，control
-场景 summary 仍是原来的 `schema` 2。资源记录不再报告 legacy backend 对象，而是 15 项原生计数
+场景 summary 仍是原来的 `schema` 2。schema 6 报告在原有 snapshots/summaries 之外保存
+`identity`（source、profile=probe、cargo profile、cfg、toolchain、artifact SHA-256）、
+`source_manifest`、`artifacts`（冻结 binary、binary receipt、原始 trace、runner actions 的
+路径与哈希）、按 `before`/`joined`/`after` 有序保存的 `shutdown` 完整计数与诊断，以及指向
+proof manifest 的 `{path, sha256}`。报告的 `status` 只表示 **probe 场景本身**是否通过；最终的
+`resource_acceptance_verdict` 由 comparator 在身份、原始 trace 与 proofs 全部核对之后单独给出，
+没有 proofs 的独立诊断可以照常 PASS，但不构成 WP9 资源验收。资源记录不再报告 legacy backend 对象，而是 15 项原生计数
 （tasks_live、join_debt、roots、owned_fds、registrations、leases、消息槽与字节额度的分列、
 payload/storage）加上 `coverage` 与 `faults`。
 

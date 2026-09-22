@@ -1,15 +1,11 @@
 use std::collections::VecDeque;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 use crate::app::driver::{CoreStep, PeerDriverEvent, RoleDriver};
-pub use crate::ipc::imsg::{imsg, imsg_hdr};
-use crate::ipc::imsg_buffer::{
-    ibuf, ibuf_add, ibuf_data, ibuf_fd_get, ibuf_fd_set, ibuf_free, ibuf_open, ibuf_skip,
-};
 use crate::ipc::owned::{AcceptedConnection, PeerCredentials, PeerMessage, PeerMessageHeader};
 use crate::ipc::transport::{
     PeerOutputSender, PeerTerminalCause, PeerTransport, peer_output_channel,
@@ -91,12 +87,16 @@ impl msgtype {
 pub struct tmuxpeer {
     _private: [u8; 0],
 }
+/// What a role installs to receive one peer's messages. The message is
+/// borrowed for the length of the dispatch; `None` is the end of the peer.
+pub type PeerDispatch =
+    unsafe fn(Option<&mut PeerMessage>, *mut ::core::ffi::c_void, &mut RoleDriver) -> ();
 struct Peer {
     pub parent: *mut tmuxproc,
     pub uid: uid_t,
     pub gid: gid_t,
     pub flags: ::core::ffi::c_int,
-    pub dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
+    pub dispatchcb: Option<PeerDispatch>,
     pub arg: *mut ::core::ffi::c_void,
     resource: ResourceId,
     output: Option<PeerOutputSender>,
@@ -147,7 +147,7 @@ pub(crate) fn census(census: &mut crate::runtime::census::ResourceCensus) {
 
 pub(crate) unsafe fn proc_dispatch_peer_message(
     peer: *mut tmuxpeer,
-    message: *mut imsg,
+    message: Option<&mut PeerMessage>,
     driver: &mut RoleDriver,
 ) -> CoreStep {
     (*peer.cast::<Peer>())
@@ -156,13 +156,13 @@ pub(crate) unsafe fn proc_dispatch_peer_message(
     CoreStep::Complete
 }
 
-unsafe extern "C" fn peer_check_version(
+unsafe fn peer_check_version(
     mut peer: *mut tmuxpeer,
-    mut imsg: *mut imsg,
+    header: PeerMessageHeader,
 ) -> ::core::ffi::c_int {
     let mut version: ::core::ffi::c_int = 0;
-    version = ((*imsg).hdr.peerid & 0xff as uint32_t) as ::core::ffi::c_int;
-    if (*imsg).hdr.r#type != msgtype::MSG_VERSION.0 as ::core::ffi::c_int as uint32_t
+    version = (header.peer_id & 0xff as uint32_t) as ::core::ffi::c_int;
+    if header.message_type != msgtype::MSG_VERSION.0 as ::core::ffi::c_int as uint32_t
         && version != PROTOCOL_VERSION
     {
         log_debug(
@@ -357,88 +357,27 @@ unsafe fn proc_find_peer(tp: *mut tmuxproc, resource: ResourceId) -> Option<*mut
         .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
 }
 
+/// Offer one received message to this peer's dispatcher.
+///
+/// The role owns the message for exactly the length of the dispatch. A
+/// consumer that keeps the descriptor it carried takes the witness out of the
+/// message; whatever is still in the message when this returns belonged to
+/// nobody, so dropping it here is the one real close.
 unsafe fn proc_dispatch_owned_message(
     peer: *mut tmuxpeer,
-    message: PeerMessage,
+    mut message: PeerMessage,
     driver: &mut RoleDriver,
 ) {
-    let (header, payload, descriptor) = message.into_parts();
-    let total = ::core::mem::size_of::<imsg_hdr>() + payload.len();
-    let buffer = ibuf_open(total);
-    if buffer.is_null() {
-        (*peer.cast::<Peer>()).terminal = true;
-        proc_dispatch_peer_message(peer, ::core::ptr::null_mut(), driver);
-        return;
-    }
-    let header = imsg_hdr {
-        r#type: header.message_type,
-        len: header.encoded_len,
-        peerid: header.peer_id,
-        pid: header.process_id,
-    };
-    if ibuf_add(
-        buffer,
-        (&raw const header).cast::<core::ffi::c_void>(),
-        ::core::mem::size_of::<imsg_hdr>(),
-    ) == -1
-        || ibuf_add(
-            buffer,
-            payload.as_ptr().cast::<core::ffi::c_void>(),
-            payload.len(),
-        ) == -1
-    {
-        ibuf_free(buffer);
-        (*peer.cast::<Peer>()).terminal = true;
-        proc_dispatch_peer_message(peer, ::core::ptr::null_mut(), driver);
-        return;
-    }
-    if let Some(descriptor) = descriptor.as_ref() {
-        // The buffer only borrows the descriptor for the length of this
-        // dispatch. Whether it survives depends on the consumer, which is not
-        // known until the dispatch returns, so the carrier keeps owning it.
-        ibuf_fd_set(buffer, descriptor.as_raw_fd());
-    }
-    let _ = ibuf_skip(buffer, ::core::mem::size_of::<imsg_hdr>());
-    let mut legacy = imsg {
-        hdr: header,
-        data: if payload.is_empty() {
-            core::ptr::null_mut()
-        } else {
-            ibuf_data(buffer)
-        },
-        buf: buffer,
-    };
+    let header = message.header();
     log_debug(
         b"peer %p message %d\0".as_ptr() as *const core::ffi::c_char,
         peer,
-        legacy.hdr.r#type,
+        header.message_type,
     );
-    if peer_check_version(peer, &raw mut legacy) == 0 {
-        let _ = proc_dispatch_peer_message(peer, &raw mut legacy, driver);
-    }
-    settle_dispatched_descriptor(buffer, descriptor);
-}
-
-/// Free the dispatch buffer and settle who owns the descriptor it carried.
-///
-/// A consumer that keeps a received descriptor takes it out of the buffer and
-/// becomes its owner: `server_client_dispatch_identify` parks it in the client,
-/// where the client walk of the census goes on counting it. A descriptor no
-/// consumer wanted is still the carrier's, and taking it back before the buffer
-/// is freed is what keeps the carrier's drop the one real close instead of a
-/// second one.
-unsafe fn settle_dispatched_descriptor(buffer: *mut ibuf, descriptor: Option<Descriptor<OwnedFd>>) {
-    let consumer_kept_it = ibuf_fd_get(buffer) < 0;
-    ibuf_free(buffer);
-    let Some(descriptor) = descriptor else {
-        return;
-    };
-    if consumer_kept_it {
-        let _ = descriptor.release_ownership().into_raw_fd();
+    if peer_check_version(peer, header) != 0 {
         return;
     }
-    // Nobody wanted it, so dropping the carrier here is the real close.
-    drop(descriptor);
+    let _ = proc_dispatch_peer_message(peer, Some(&mut message), driver);
 }
 
 unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) {
@@ -469,7 +408,7 @@ unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) 
                 if let Some(peer) = proc_find_peer(tp, terminal.source.resource()) {
                     (*peer.cast::<Peer>()).terminal = true;
                     if !matches!(terminal.cause, PeerTerminalCause::Cancelled) {
-                        let _ = proc_dispatch_peer_message(peer, core::ptr::null_mut(), driver);
+                        let _ = proc_dispatch_peer_message(peer, None, driver);
                     }
                 }
             }
@@ -489,7 +428,7 @@ unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) 
         .collect();
     for peer in drained_bad {
         (*peer.cast::<Peer>()).terminal = true;
-        let _ = proc_dispatch_peer_message(peer, core::ptr::null_mut(), driver);
+        let _ = proc_dispatch_peer_message(peer, None, driver);
     }
     (*tp.cast::<Process>())
         .retired_resources
@@ -522,7 +461,6 @@ where
         driver.wait_for_progress().await?;
         proc_dispatch_signals(tp, driver)?;
         proc_dispatch_peer_events(tp, driver);
-        driver.dispatch_legacy_turn()?;
         driver.dispatch_io_turn()?;
         if (*tp.cast::<Process>()).exit != 0 || loopcb(driver) != 0 {
             break;
@@ -603,7 +541,7 @@ pub unsafe extern "C" fn proc_clear_signals(_tp: *mut tmuxproc, mut defaults: ::
 pub unsafe fn proc_add_peer(
     mut tp: *mut tmuxproc,
     mut fd: ::core::ffi::c_int,
-    mut dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
+    mut dispatchcb: Option<PeerDispatch>,
     mut arg: *mut ::core::ffi::c_void,
     driver: &mut RoleDriver,
 ) -> *mut tmuxpeer {
@@ -620,7 +558,7 @@ pub unsafe fn proc_add_peer(
 pub(crate) unsafe fn proc_add_peer_connection(
     tp: *mut tmuxproc,
     connection: AcceptedConnection,
-    dispatchcb: Option<unsafe fn(*mut imsg, *mut ::core::ffi::c_void, &mut RoleDriver) -> ()>,
+    dispatchcb: Option<PeerDispatch>,
     arg: *mut ::core::ffi::c_void,
     driver: &mut RoleDriver,
 ) -> *mut tmuxpeer {
@@ -758,7 +696,6 @@ async unsafe fn proc_flush_peer_inner(
         driver.wait_for_progress().await?;
         proc_dispatch_signals((*peer.cast::<Peer>()).parent, driver)?;
         proc_dispatch_peer_events((*peer.cast::<Peer>()).parent, driver);
-        driver.dispatch_legacy_turn()?;
         driver.dispatch_io_turn()?;
     }
     Ok(())
@@ -865,17 +802,21 @@ mod received_descriptor_tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::ipc::imsg_buffer::ibuf_fd_avail;
     use crate::runtime::witness::live_counts;
 
-    /// The buffer a dispatch hands to the legacy consumer, carrying the
-    /// received descriptor for the length of that dispatch.
-    unsafe fn dispatch_buffer(descriptor: &Descriptor<OwnedFd>) -> *mut ibuf {
-        let buffer = ibuf_open(::core::mem::size_of::<imsg_hdr>());
-        assert!(!buffer.is_null(), "failed to open a dispatch test buffer");
-        ibuf_fd_set(buffer, descriptor.as_raw_fd());
-        assert_eq!(ibuf_fd_avail(buffer), 1);
-        buffer
+    /// A received message as a dispatch gets it: the role owns both the frame
+    /// and the descriptor that arrived with it.
+    fn dispatched_message(descriptor: Descriptor<OwnedFd>) -> PeerMessage {
+        PeerMessage::from_parts(
+            PeerMessageHeader {
+                message_type: msgtype::MSG_IDENTIFY_STDIN.0,
+                encoded_len: crate::ipc::codec::WIRE_HEADER_LEN as u32,
+                peer_id: PROTOCOL_VERSION as u32,
+                process_id: 0,
+            },
+            Vec::new(),
+            Some(descriptor),
+        )
     }
 
     /// Cross-check a claimed close. Only a real close makes this read return
@@ -901,23 +842,21 @@ mod received_descriptor_tests {
     fn a_descriptor_a_consumer_kept_survives_the_dispatch_that_delivered_it() {
         let (received, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let baseline = live_counts().descriptors;
-        let descriptor = Descriptor::owned(OwnedFd::from(received));
-        let raw = descriptor.as_raw_fd();
+        let mut message = dispatched_message(Descriptor::owned(OwnedFd::from(received)));
 
-        unsafe {
-            let buffer = dispatch_buffer(&descriptor);
-            // What `imsg_get_fd` does for a consumer that keeps the
-            // descriptor, such as `MSG_IDENTIFY_STDIN`.
-            assert_eq!(ibuf_fd_get(buffer), raw);
-            settle_dispatched_descriptor(buffer, Some(descriptor));
-        }
+        // What a consumer that keeps the descriptor does, such as
+        // `MSG_IDENTIFY_STDIN` parking it in the client.
+        let kept = message
+            .take_descriptor()
+            .expect("the dispatched message carried no descriptor");
+        drop(message);
 
         assert_eq!(
             live_counts().descriptors,
-            baseline,
-            "the carrier kept counting a descriptor it no longer owns"
+            baseline + 1,
+            "a descriptor its new owner still holds stopped being counted"
         );
-        let mut kept = unsafe { StdUnixStream::from_raw_fd(raw) };
+        let mut kept = StdUnixStream::from(kept.release_ownership());
         kept.write_all(b"kept")
             .expect("the descriptor a consumer kept was closed instead of handed over");
         let mut received = [0; 4];
@@ -936,12 +875,11 @@ mod received_descriptor_tests {
     fn a_descriptor_no_consumer_wanted_is_closed_by_its_carrier() {
         let (received, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let baseline = live_counts().descriptors;
-        let descriptor = Descriptor::owned(OwnedFd::from(received));
 
-        unsafe {
-            let buffer = dispatch_buffer(&descriptor);
-            settle_dispatched_descriptor(buffer, Some(descriptor));
-        }
+        // Nobody took it out of the message, so the drop is the real close.
+        drop(dispatched_message(Descriptor::owned(OwnedFd::from(
+            received,
+        ))));
 
         assert_eq!(
             live_counts().descriptors,

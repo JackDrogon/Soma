@@ -5,7 +5,7 @@ pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
-use crate::environment::{self as environment, environ};
+use crate::environment::{self as environment, ENVIRON_HIDDEN, environ};
 use crate::format::format_single_from_target;
 use crate::platform::libc_bindings::{free, strchr};
 
@@ -118,9 +118,9 @@ unsafe extern "C" fn cmd_set_environment_exec(
             cmdq_error_fmt(item, |message| message.bytes(b"no value specified"));
             retval = cmd_retval::CMD_RETURN_ERROR;
         } else if args_has(args, 'h' as u_char) != 0 {
-            environment::set_value(env, name, value, true);
+            environment::set_value(env, name, value, ENVIRON_HIDDEN);
         } else {
-            environment::set_value(env, name, value, false);
+            environment::set_value(env, name, value, 0 as ::core::ffi::c_int);
         }
     }
     free(expanded as *mut ::core::ffi::c_void);

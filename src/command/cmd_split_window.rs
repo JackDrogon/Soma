@@ -437,12 +437,7 @@ unsafe extern "C" fn cmd_split_window_exec(
                     b"window\0".as_ptr() as *const ::core::ffi::c_char,
                     (*new_wp).window,
                 );
-                event_payload_set_string(
-                    ep,
-                    b"new_title\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    title,
-                );
+                event_payload_set_string(ep, c"new_title".as_ptr(), |value| value.c_str(title));
                 events_fire(
                     b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
                     ep,
@@ -492,12 +487,9 @@ unsafe extern "C" fn cmd_split_window_exec(
                 free(cp as *mut ::core::ffi::c_void);
             }
             cmd_find_from_winlink_pane(&raw mut fs, wl, new_wp, 0 as ::core::ffi::c_int);
-            cmdq_insert_hook(
-                s,
-                item,
-                &raw mut fs,
-                b"after-split-window\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            cmdq_insert_hook(s, item, &raw mut fs, |name| {
+                name.bytes(b"after-split-window")
+            });
             if !sc.argv.is_null() {
                 cmd_free_argv(sc.argc, sc.argv);
             }

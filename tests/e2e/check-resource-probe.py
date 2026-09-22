@@ -9,10 +9,40 @@ import os
 import select
 import selectors
 import subprocess
+import sys
 import termios
 import time
 import traceback
 from pathlib import Path
+
+# The shared contract sits beside this script; importlib-based consumers do not
+# get that directory on the path for free.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import build_manifest  # noqa: E402 - path is prepared just above.
+from resource_contract import (  # noqa: E402 - path is prepared just above.
+    COUNT_KEYS,
+    DIAGNOSTIC_KEYS,
+    OWNERSHIP_KEYS,
+    SETTLED_KEYS,
+    CheckFailure,
+    ResourceContract,
+)
+from resource_proofs import MANIFEST_SCHEMA as PROOF_MANIFEST_SCHEMA  # noqa: E402
+
+REPORT_SCHEMA = 6
+# The probe binary as the build manifest names it. A libtest executable and a
+# plain release binary come out of the same tree and are expected to hash
+# differently; what has to match is this one.
+PROBE_ARTIFACT = "probe"
+PROBE_CFG = "soma_internal_resource_probe"
+# Files this run is prepared to speak for, beyond the counts themselves.
+ARTIFACT_RECEIPTS = (
+    ("binary_receipt", "binary.sha256"),
+    ("raw_trace", "internal-resource-probe.log"),
+    ("runner_actions", "actions.jsonl"),
+    ("driver_argv", "driver-argv.nul"),
+)
 
 RUN_LIMIT = 120.0
 COMMAND_TIMEOUT = 4.0
@@ -21,51 +51,6 @@ CONTROL_BYTES = 8 * 1024 * 1024
 PIPE_BYTES = 1024 * 1024
 PIPE_CAPACITY = 4096
 RESPONSE_PREFIX = b"%soma-resource-probe-v1 "
-# Native ownership counts. Each must fall to zero on its own once the owner
-# releases the resource; none of them may be defaulted when a family is unwired.
-OWNERSHIP_KEYS = (
-    "tasks_live",
-    "join_debt",
-    "roots",
-    "owned_fds",
-    "registrations",
-    "leases",
-    "msg_reserved",
-    "msg_queued",
-    "byte_held",
-    "payload_bytes",
-    "payload_storage",
-)
-# Bounded pools. Their capacity is fixed; what matters is that everything
-# committed out of them comes back.
-POOL_KEYS = ("msg_capacity", "msg_available", "byte_capacity", "byte_available")
-RESOURCE_KEYS = OWNERSHIP_KEYS + POOL_KEYS + ("faults",)
-# Lifetimes carried by a witness inside the value itself rather than read off
-# an owner table. They stay observable after every owner is gone, which is the
-# only thing the post-teardown record can still be asked about.
-WITNESSED_KEYS = (
-    "tasks_live",
-    "owned_fds",
-    "registrations",
-    "payload_bytes",
-    "payload_storage",
-)
-# What joining every task has to settle on its own. Roots, descriptors and
-# registrations are deliberately absent: the role still owns its peer and
-# listener until its process is freed, which the post-teardown record proves.
-SETTLED_BY_JOIN_KEYS = (
-    "tasks_live",
-    "join_debt",
-    "leases",
-    "msg_reserved",
-    "msg_queued",
-    "byte_held",
-    "payload_bytes",
-)
-# A settled role has nothing in flight: no reservation, no queued fact, no
-# committed credit. Long-lived roots, tasks and leases stay, so they belong to
-# the baseline comparison rather than to this predicate.
-SETTLED_KEYS = ("msg_reserved", "msg_queued", "byte_held", "faults")
 SUMMARY_STRING_KEYS = {
     "kind",
     "scenario",
@@ -74,19 +59,6 @@ SUMMARY_STRING_KEYS = {
     "control_recovery_reason",
     "pipe_before_free_queue",
 }
-
-
-class CheckFailure(RuntimeError):
-    pass
-
-
-def parse_fields(line: bytes):
-    fields = {}
-    for field in line.decode("ascii").strip().split(" "):
-        if "=" in field:
-            key, value = field.split("=", 1)
-            fields[key] = value
-    return fields
 
 
 class ControlConnection:
@@ -139,7 +111,7 @@ class ControlConnection:
         self.process.stdin.flush()
         self.check.trace("probe-request", label=self.label, request=os.fsdecode(request))
         response = self.read_until(lambda line: line.startswith(RESPONSE_PREFIX), "probe response")
-        fields = parse_fields(response)
+        fields = self.check.parse_fields(response)
         if fields.get("kind") == "error":
             self.check.fail(f"probe rejected {request!r}: {response!r}")
         self.check.trace(
@@ -170,8 +142,26 @@ class ControlConnection:
             self.check.fail("; ".join(errors))
 
 
-class ResourceCheck:
-    def __init__(self, binary, socket, evidence):
+class Provenance:
+    """Where this run's identity comes from, if it was given one.
+
+    A standalone diagnostic is allowed to run without any of it and still say
+    something useful about the counts. It just cannot produce acceptance
+    evidence, which is why every field here defaults to absent rather than to
+    a placeholder that would read like a claim.
+    """
+
+    def __init__(self, build=None, proofs=None, source_root=None):
+        self.build = Path(build) if build else None
+        self.proofs = Path(proofs) if proofs else None
+        self.source_root = Path(source_root) if source_root else None
+
+
+class ResourceCheck(ResourceContract):
+    def __init__(self, binary, socket, evidence, *, provenance=None):
+        super().__init__()
+        self.provenance = provenance or Provenance()
+        self.binary_path = Path(binary)
         self.binary = os.fsencode(binary)
         self.socket = os.fsencode(socket)
         self.evidence = evidence
@@ -183,10 +173,12 @@ class ResourceCheck:
         self.server_start_identity = None
         self.lifecycle_baseline = None
         self.control_target = None
-        self.assertions = []
         self.snapshots = {}
         self.summaries = {}
-        self.first_failure = None
+        self.shutdown_records = []
+        self.identity = None
+        self.source_manifest = None
+        self.proofs = None
         self.trace_path = evidence / "internal-resource-probe.log"
         self.binary_sha256 = self.hash_file(Path(binary))
         (evidence / "commands").mkdir()
@@ -218,20 +210,11 @@ class ResourceCheck:
         with (self.evidence / "actions.jsonl").open("a", encoding="utf-8") as output:
             output.write(json.dumps(record, sort_keys=True) + "\n")
 
-    def fail(self, message):
-        if self.first_failure is None:
-            self.first_failure = message
-        self.trace("failure", message=message)
-        raise CheckFailure(message)
-
-    def assert_true(self, label, condition, details=None):
-        if not condition:
-            self.fail(f"{label}: {details or 'condition is false'}")
-        self.assertions.append(label)
+    def on_assertion(self, label):
         self.trace("assertion", label=label, passed=True)
 
-    def assert_equal(self, label, actual, expected):
-        self.assert_true(label, actual == expected, f"expected {expected!r}, got {actual!r}")
+    def on_failure(self, message):
+        self.trace("failure", message=message)
 
     def finish_control_process(self, label, process, timeout):
         errors = []
@@ -343,21 +326,9 @@ class ResourceCheck:
     def probe_connection(self, label):
         return ControlConnection(self, label, b"probe")
 
-    def validate_census(self, label, fields):
-        # An unwired owner family reports itself as missing instead of adding a
-        # clean zero, so anything but complete coverage fails the gate.
-        self.assert_equal(f"{label}-coverage", fields.get("coverage"), "complete")
-        self.assert_equal(f"{label}-faults", fields.get("faults"), "0")
-        self.assert_equal(f"{label}-first-fault", fields.get("first_fault"), "none")
-        for key in RESOURCE_KEYS:
-            self.assert_true(f"{label}-has-{key}", key in fields)
-
     def snapshot(self, connection, label):
         fields = connection.request(b"__soma-resource-probe-v1 snapshot " + label.encode())
-        self.assert_equal(f"{label}-resource-kind", fields.get("kind"), "resource")
-        self.assert_equal(f"{label}-resource-schema", fields.get("schema"), "4")
-        self.validate_census(label, fields)
-        snapshot = {key: int(fields[key]) for key in RESOURCE_KEYS}
+        snapshot = self.read_resource_record(label, fields)
         self.snapshots[label] = snapshot
         return snapshot
 
@@ -524,7 +495,7 @@ class ResourceCheck:
             response.extend(chunk)
             for line in response.splitlines(keepends=True):
                 if line.endswith(b"\n") and line.startswith(RESPONSE_PREFIX):
-                    fields = parse_fields(line)
+                    fields = self.parse_fields(line)
                     break
         (self.evidence / "control-reset-response.stdout").write_bytes(response)
         self.assert_true("control-reset-response-received", fields is not None)
@@ -762,47 +733,21 @@ class ResourceCheck:
             ),
         )
         shutdown_lines = [
-            parse_fields(line.encode())
+            self.parse_fields(line)
             for line in self.trace_path.read_text(encoding="utf-8").splitlines()
             if "kind=shutdown" in line
         ]
-        self.assert_equal("shutdown-record-count", len(shutdown_lines), 3)
-        before, joined, after = shutdown_lines
-        self.assert_equal("shutdown-before-phase", before["phase"], "before")
-        self.assert_equal("shutdown-joined-phase", joined["phase"], "joined")
-        self.assert_equal("shutdown-after-phase", after["phase"], "after")
-        for record in (before, joined, after):
-            self.assert_equal(f"shutdown-{record['phase']}-schema", record.get("schema"), "4")
-            for key in RESOURCE_KEYS:
-                self.assert_true(f"shutdown-{record['phase']}-has-{key}", key in record)
-        # `before` and `joined` are taken while the driver still owns the
-        # resource table, so both must be complete censuses.
-        self.validate_census("shutdown-before", before)
-        self.validate_census("shutdown-joined", joined)
-        # Joining the tasks settles everything the tasks were holding. It does
-        # not end the role: the peer and listener roots survive until the role
-        # process is freed, so their release is proved by `after` instead.
-        for key in SETTLED_BY_JOIN_KEYS:
-            self.assert_equal(f"shutdown-joined-{key}", int(joined[key]), 0)
-        # Every committed slot and credit came back to its pool.
-        self.assert_equal(
-            "shutdown-joined-message-slots-returned",
-            int(joined["msg_available"]),
-            int(joined["msg_capacity"]),
-        )
-        self.assert_equal(
-            "shutdown-joined-byte-credits-returned",
-            int(joined["byte_available"]),
-            int(joined["byte_capacity"]),
-        )
-        # `after` is written once the driver and the role process are gone, so
-        # no owner family can report and coverage is incomplete by
-        # construction. What it proves is the part no owner could have hidden:
-        # every witnessed lifetime is released.
-        self.assert_equal("shutdown-after-faults", after.get("faults"), "0")
-        self.assert_equal("shutdown-after-first-fault", after.get("first_fault"), "none")
-        for key in WITNESSED_KEYS:
-            self.assert_equal(f"shutdown-after-{key}", int(after[key]), 0)
+        self.read_shutdown_sequence("shutdown", shutdown_lines)
+        # Kept whole, counts and diagnostics alike, so a consumer compares the
+        # report against the raw trace rather than against a projection of it.
+        self.shutdown_records = [
+            {
+                "phase": record["phase"],
+                "counts": {key: int(record[key]) for key in COUNT_KEYS},
+                **{key: record[key] for key in DIAGNOSTIC_KEYS},
+            }
+            for record in shutdown_lines
+        ]
         self.assert_true(
             "owned-server-terminal-cleanup",
             self.finish_owned_server(send_kill=False),
@@ -911,7 +856,96 @@ class ResourceCheck:
         self.server_owned = False
         return True
 
+    # -- provenance ---------------------------------------------------------
+
+    def read_provenance(self):
+        """Bind this run to a build that was actually watched happening.
+
+        Without a build manifest the probe still runs; it just records no
+        identity, and a consumer that needs one has nothing to accept. With
+        one, the manifest is re-hashed against the tree and against its own
+        frozen artifacts, and the binary about to be exercised has to be the
+        artifact that build produced.
+        """
+        if self.provenance.build is None:
+            self.trace("provenance-absent")
+            return
+        raw = self.provenance.build.read_bytes()
+        build = json.loads(raw)
+        build_manifest.read_manifest(
+            self, build, label="build", source_root=self.provenance.source_root
+        )
+        self.assert_true(
+            "build-states-the-probe-cfg", PROBE_CFG in build["cfg"], repr(build["cfg"])
+        )
+        probe = build["executables"].get(PROBE_ARTIFACT) or {}
+        self.assert_equal(
+            "build-probe-artifact-is-the-binary-under-test",
+            probe.get("sha256"),
+            self.binary_sha256,
+        )
+        self.identity = {
+            "source": build["source"],
+            "profile": PROBE_ARTIFACT,
+            "cargo_profile": build["profile"],
+            "cfg": build["cfg"],
+            "toolchain": build["toolchain"],
+            "rustflags": build["rustflags"],
+            "artifact_sha256": self.binary_sha256,
+        }
+        self.source_manifest = {
+            "path": str(self.provenance.build),
+            "sha256": build_manifest.sha256_bytes(raw),
+            "sources_sha256": build["sources_sha256"],
+            "files": build["sources"],
+        }
+        self.read_proof_reference(build)
+
+    def read_proof_reference(self, build):
+        """Record which proof manifest this report stands beside.
+
+        The proofs themselves are re-executed and re-read by the acceptance
+        consumer, not here. What this run is in a position to decide is that
+        the proofs were collected from the same tree it was built from, and
+        that they are not a fixture.
+        """
+        if self.provenance.proofs is None:
+            self.trace("proofs-absent")
+            return
+        raw = self.provenance.proofs.read_bytes()
+        document = json.loads(raw)
+        self.assert_equal("proofs-schema", document.get("schema"), PROOF_MANIFEST_SCHEMA)
+        self.assert_equal("proofs-are-not-a-fixture", document.get("fixture"), False)
+        self.assert_equal(
+            "proofs-share-this-source-identity",
+            (document.get("build") or {}).get("sources_sha256"),
+            build["sources_sha256"],
+        )
+        self.proofs = {
+            "path": str(self.provenance.proofs),
+            "sha256": build_manifest.sha256_bytes(raw),
+        }
+
+    def artifact_receipts(self):
+        """Path and checksum for every file this report rests on.
+
+        Run-local files are named relative to this evidence directory so a
+        host consumer can join them to the report's parent. The sandbox
+        absolute is not a host path and is not rewritten into one.
+        """
+        receipts = {}
+        candidates = [("binary", self.binary_path)]
+        candidates += [(name, self.evidence / relative) for name, relative in ARTIFACT_RECEIPTS]
+        for name, path in candidates:
+            if path.is_file():
+                receipts[name] = {
+                    "path": path.relative_to(self.evidence, walk_up=True).as_posix(),
+                    "sha256": build_manifest.sha256_file(path),
+                }
+        return receipts
+
     def run(self):
+        self.read_provenance()
         self.write_fixtures()
         self.server_owned = True
         self.run_tmux(
@@ -934,12 +968,20 @@ class ResourceCheck:
     def cleanup(self):
         return self.finish_owned_server(send_kill=True)
 
-    def write_report(self, status, cleanup_ok):
+    def write_report(self, status, cleanup_ok, exit_status):
         report = {
-            "schema": 5,
+            "schema": REPORT_SCHEMA,
             "binary_sha256": self.binary_sha256,
+            # The probe scenario's own result. The resource acceptance verdict
+            # is a later, wider decision and is deliberately not named here.
             "status": status,
             "cleanup_ok": cleanup_ok,
+            "driver_exit_status": exit_status,
+            "identity": self.identity,
+            "source_manifest": self.source_manifest,
+            "artifacts": self.artifact_receipts(),
+            "proofs": self.proofs,
+            "shutdown": self.shutdown_records,
             "server_identity": {
                 "pid": self.server_pid,
                 "start_time_ticks": self.server_start_identity,
@@ -962,8 +1004,18 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--socket", required=True, type=Path)
     parser.add_argument("--evidence", required=True, type=Path)
+    # Optional for a standalone diagnostic, required for anything that will be
+    # read as acceptance evidence.
+    parser.add_argument("--build-manifest", type=Path)
+    parser.add_argument("--proof-manifest", type=Path)
+    parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
-    check = ResourceCheck(args.binary, args.socket, args.evidence)
+    check = ResourceCheck(
+        args.binary,
+        args.socket,
+        args.evidence,
+        provenance=Provenance(args.build_manifest, args.proof_manifest, args.source_root),
+    )
     status = "FAIL"
     exit_code = 1
     try:
@@ -978,7 +1030,7 @@ def main():
     if not cleanup_ok:
         status = "FAIL"
         exit_code = 1
-    check.write_report(status, cleanup_ok)
+    check.write_report(status, cleanup_ok, exit_code)
     return exit_code
 
 

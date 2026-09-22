@@ -421,6 +421,24 @@ pub(crate) fn collect_after_owners() -> NativeResourceSnapshot {
     census.finish()
 }
 
+/// TEST-ONLY one-line observation of a real native snapshot.
+///
+/// libtest captures stdout unless `--nocapture` is set, so this stays out of
+/// ordinary test output. The prefix is the stable parse key; the rest is
+/// [`NativeResourceSnapshot::fields`] taken from the snap the test already
+/// holds. Nothing here edits a count.
+#[cfg(test)]
+pub(crate) fn emit_native_resource_proof(
+    case: &'static str,
+    phase: &'static str,
+    snapshot: NativeResourceSnapshot,
+) {
+    println!(
+        "native-resource-proof case={case} phase={phase} {}",
+        snapshot.fields()
+    );
+}
+
 #[cfg(test)]
 #[path = "census_tests.rs"]
 mod owner_tests;

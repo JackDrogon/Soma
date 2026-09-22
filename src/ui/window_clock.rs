@@ -8,7 +8,7 @@ use crate::terminal::screen_write::screen_write_puts;
 
 pub use crate::command::arguments::args;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
@@ -20,10 +20,6 @@ pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     static grid_default_cell: grid_cell;
     unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
     unsafe fn screen_write_stop(_: *mut screen_write_ctx);

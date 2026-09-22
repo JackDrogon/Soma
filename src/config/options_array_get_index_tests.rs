@@ -9,6 +9,7 @@ use core::ffi::c_char;
 use std::ffi::{CStr, CString};
 
 use crate::app::log::{log_add_level, log_open};
+use crate::app::server::server_message_tests::{global_options_guard, try_global_options_guard};
 use crate::platform::alloc_failure_harness::{
     arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
     run_child,
@@ -25,6 +26,7 @@ const PROCEEDED: &str = "proceeded";
 const MAX_INDEX: u_int = UINT_MAX;
 
 fn with_string_array(body: impl FnOnce(*mut options_entry)) {
+    let _guard = global_options_guard();
     unsafe {
         let oo = options_create(::core::ptr::null_mut());
         assert!(!oo.is_null(), "options_create must yield an object");
@@ -39,6 +41,16 @@ fn with_string_array(body: impl FnOnce(*mut options_entry)) {
     }
 }
 
+#[test]
+fn array_fixtures_hold_the_canonical_global_options_guard() {
+    with_string_array(|_| {
+        assert!(
+            try_global_options_guard().is_none(),
+            "array fixture did not hold the shared global-options guard"
+        );
+    });
+}
+
 unsafe fn set_at(o: *mut options_entry, key: &CStr, value: &CStr) {
     let rc = options_array_set(
         o,
@@ -50,9 +62,9 @@ unsafe fn set_at(o: *mut options_entry, key: &CStr, value: &CStr) {
     assert_eq!(rc, 0, "options_array_set {} failed", key.to_string_lossy());
 }
 
-unsafe fn string_at(ov: *mut options_value) -> &'static [u8] {
-    assert!(!ov.is_null(), "expected an array item");
-    CStr::from_ptr((*ov).string).to_bytes()
+unsafe fn string_at(item: *mut options_array_item) -> &'static [u8] {
+    assert!(!item.is_null(), "expected an array item");
+    CStr::from_ptr(options_array_item_string(item)).to_bytes()
 }
 
 fn c_percent_u(index: u_int) -> Vec<u8> {
@@ -112,6 +124,7 @@ fn missing_and_hole_return_null() {
 
 #[test]
 fn non_array_entry_returns_null() {
+    let _guard = global_options_guard();
     unsafe {
         let oo = options_create(::core::ptr::null_mut());
         let mut table: options_table_entry = ::core::mem::zeroed();
@@ -156,6 +169,7 @@ fn numeric_keys_are_canonical_percent_u() {
 
 #[test]
 fn parent_pointer_is_untouched() {
+    let _guard = global_options_guard();
     unsafe {
         let parent = options_create(::core::ptr::null_mut());
         let oo = options_create(parent);
@@ -173,6 +187,57 @@ fn parent_pointer_is_untouched() {
 
         options_free(oo);
         options_free(parent);
+    }
+}
+
+/// Missing stays a null handle. A stored null string and a stored number 0
+/// are payloads on an existing item, not sentinels for absence.
+#[test]
+fn accessors_keep_missing_null_string_and_number_zero_distinct() {
+    let _guard = global_options_guard();
+    unsafe {
+        let oo = options_create(::core::ptr::null_mut());
+        let mut table: options_table_entry = ::core::mem::zeroed();
+        table.name = c"test-array".as_ptr();
+        table.r#type = options_table_type::OPTIONS_TABLE_STRING;
+        table.flags = OPTIONS_TABLE_IS_ARRAY;
+        let o = options_empty(oo, &raw const table);
+
+        assert!(
+            options_array_get(o, c"".as_ptr()).is_null(),
+            "a bad key must stay missing"
+        );
+
+        let fresh = options_array_new(o, c"fresh".as_ptr());
+        assert_eq!(options_array_get(o, c"fresh".as_ptr()), fresh);
+        assert!(
+            options_array_item_string(fresh).is_null(),
+            "a stored null string is not a missing item"
+        );
+        assert!(
+            options_array_item_command(fresh).is_null(),
+            "a stored null command list is not a missing item"
+        );
+
+        let raw = CString::from_vec_with_nul(vec![0xff, b'k', 0]).expect("raw key has one NUL");
+        set_at(o, raw.as_c_str(), c"raw");
+        assert_eq!(string_at(options_array_get(o, raw.as_ptr())), b"raw");
+
+        options_free(oo);
+
+        let oo = options_create(::core::ptr::null_mut());
+        table.name = c"colour-array".as_ptr();
+        table.r#type = options_table_type::OPTIONS_TABLE_COLOUR;
+        let o = options_empty(oo, &raw const table);
+        set_at(o, c"0", c"0");
+        let zero = options_array_get_index(o, 0);
+        assert!(!zero.is_null());
+        assert_eq!(options_array_item_number(zero), 0);
+        assert!(
+            options_array_get_index(o, 1).is_null(),
+            "a missing index must stay a null handle, not number 0"
+        );
+        options_free(oo);
     }
 }
 

@@ -13,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REF_ROOT = REPO_ROOT / "_ref"
 PROVIDER = "soma"
+TRACE_CONTRACT_VERSION = 2
 MAX_DURATION_SECONDS = 3600.0
 HISTOGRAM_BUCKETS = 64
 
@@ -21,58 +22,28 @@ PROBE_CONTRACT = {
     "runtime-ready": (("role", "u8"),),
     "runtime-stop": (),
     "runtime-stopped": (),
-    "wait-start": (("mode", "u8"),),
-    "wait-done": (("outcome", "u8"),),
-    "dispatch-start": (("token", "u64"), ("fd", "i32"), ("events", "i16")),
-    "dispatch-done": (("token", "u64"),),
-    "fd-register": (("fd", "i32"), ("kind", "u8"), ("status", "i32")),
-    "buffer-read": (
-        ("token", "u64"),
-        ("fd", "i32"),
-        ("result", "i64"),
-        ("errno", "i32"),
-    ),
-    "buffer-write": (
-        ("token", "u64"),
-        ("fd", "i32"),
-        ("result", "i64"),
-        ("errno", "i32"),
-    ),
     "spawn-start": (("kind", "u8"),),
     "spawn-parent": (("kind", "u8"), ("pid", "i32"), ("error", "i32")),
 }
 
 TYPE_LAYOUT = {
     "u8": {"size": 1, "signed": False},
-    "u64": {"size": 8, "signed": False},
-    "i16": {"size": 2, "signed": True},
     "i32": {"size": 4, "signed": True},
-    "i64": {"size": 8, "signed": True},
 }
 
 HANDLERS = {
     name: "trace_" + name.replace("-", "_") for name in PROBE_CONTRACT
 }
 PROBE_GROUPS = tuple(dict.fromkeys(name.split("-", 1)[0] for name in PROBE_CONTRACT))
+RETIRED_PROBE_GROUPS = ("wait", "dispatch", "fd", "buffer")
 
 COUNTER_NAMES = (
     "runtime_start",
     "runtime_ready",
     "runtime_stop",
     "runtime_stopped",
-    "wait_start",
-    "wait_done",
-    "dispatch_start",
-    "dispatch_done",
-    "fd_register",
-    "buffer_read",
-    "buffer_write",
     "spawn_start",
     "spawn_parent",
-    "wait_overwrite",
-    "wait_orphan_done",
-    "dispatch_overwrite",
-    "dispatch_orphan_done",
     "spawn_overwrite",
     "spawn_orphan_parent",
     "runtime_overwrite",
@@ -85,93 +56,57 @@ COUNTER_NAMES = (
 ARGUMENT_GROUPS = {
     0: "runtime_start_role",
     1: "runtime_ready_role",
-    2: "wait_start_mode",
-    3: "wait_done_outcome",
-    4: "fd_register_kind_status",
-    5: "buffer_read_result_class_errno",
-    6: "buffer_write_result_class_errno",
-    7: "spawn_start_kind",
-    8: "spawn_parent_kind_error",
+    2: "spawn_start_kind",
+    3: "spawn_parent_kind_error",
 }
 
-PAIR_NAMES = ("wait", "dispatch", "spawn", "runtime_ready", "runtime_stop")
+PAIR_NAMES = ("spawn", "runtime_ready", "runtime_stop")
 INTEGRITY_COUNTERS = (
     "argument_read_failure",
     "map_update_failure",
     "spawn_kind_mismatch",
-    "wait_overwrite",
-    "dispatch_overwrite",
     "spawn_overwrite",
     "runtime_overwrite",
 )
 
 BPF_SOURCE = r"""
 #define HISTOGRAM_BUCKETS 64
-#define PAIR_COUNT 5
+#define PAIR_COUNT 3
 
 enum counter_index {
     COUNTER_RUNTIME_START = 0,
     COUNTER_RUNTIME_READY = 1,
     COUNTER_RUNTIME_STOP = 2,
     COUNTER_RUNTIME_STOPPED = 3,
-    COUNTER_WAIT_START = 4,
-    COUNTER_WAIT_DONE = 5,
-    COUNTER_DISPATCH_START = 6,
-    COUNTER_DISPATCH_DONE = 7,
-    COUNTER_FD_REGISTER = 8,
-    COUNTER_BUFFER_READ = 9,
-    COUNTER_BUFFER_WRITE = 10,
-    COUNTER_SPAWN_START = 11,
-    COUNTER_SPAWN_PARENT = 12,
-    COUNTER_WAIT_OVERWRITE = 13,
-    COUNTER_WAIT_ORPHAN_DONE = 14,
-    COUNTER_DISPATCH_OVERWRITE = 15,
-    COUNTER_DISPATCH_ORPHAN_DONE = 16,
-    COUNTER_SPAWN_OVERWRITE = 17,
-    COUNTER_SPAWN_ORPHAN_PARENT = 18,
-    COUNTER_RUNTIME_OVERWRITE = 19,
-    COUNTER_RUNTIME_ORPHAN_END = 20,
-    COUNTER_ARGUMENT_READ_FAILURE = 21,
-    COUNTER_MAP_UPDATE_FAILURE = 22,
-    COUNTER_SPAWN_KIND_MISMATCH = 23,
-    COUNTER_COUNT = 24,
+    COUNTER_SPAWN_START = 4,
+    COUNTER_SPAWN_PARENT = 5,
+    COUNTER_SPAWN_OVERWRITE = 6,
+    COUNTER_SPAWN_ORPHAN_PARENT = 7,
+    COUNTER_RUNTIME_OVERWRITE = 8,
+    COUNTER_RUNTIME_ORPHAN_END = 9,
+    COUNTER_ARGUMENT_READ_FAILURE = 10,
+    COUNTER_MAP_UPDATE_FAILURE = 11,
+    COUNTER_SPAWN_KIND_MISMATCH = 12,
+    COUNTER_COUNT = 13,
 };
 
 enum argument_group {
     ARG_RUNTIME_START_ROLE = 0,
     ARG_RUNTIME_READY_ROLE = 1,
-    ARG_WAIT_START_MODE = 2,
-    ARG_WAIT_DONE_OUTCOME = 3,
-    ARG_FD_REGISTER_KIND_STATUS = 4,
-    ARG_BUFFER_READ_RESULT_ERRNO = 5,
-    ARG_BUFFER_WRITE_RESULT_ERRNO = 6,
-    ARG_SPAWN_START_KIND = 7,
-    ARG_SPAWN_PARENT_KIND_ERROR = 8,
+    ARG_SPAWN_START_KIND = 2,
+    ARG_SPAWN_PARENT_KIND_ERROR = 3,
 };
 
 enum pair_index {
-    PAIR_WAIT = 0,
-    PAIR_DISPATCH = 1,
-    PAIR_SPAWN = 2,
-    PAIR_RUNTIME_READY = 3,
-    PAIR_RUNTIME_STOP = 4,
+    PAIR_SPAWN = 0,
+    PAIR_RUNTIME_READY = 1,
+    PAIR_RUNTIME_STOP = 2,
 };
 
 struct argument_key_t {
     u32 group;
     s64 first;
     s64 second;
-};
-
-struct wait_state_t {
-    u64 started_ns;
-    u64 mode;
-};
-
-struct dispatch_state_t {
-    u64 started_ns;
-    s64 fd;
-    s64 events;
 };
 
 struct spawn_state_t {
@@ -191,15 +126,12 @@ struct runtime_state_t {
 
 BPF_ARRAY(counters, u64, COUNTER_COUNT);
 BPF_ARRAY(duration_histograms, u64, PAIR_COUNT * HISTOGRAM_BUCKETS);
-BPF_ARRAY(buffer_bytes, u64, 2);
 struct collection_window_t {
     u64 start_ns;
     u64 end_ns;
 };
 BPF_ARRAY(collection_window, struct collection_window_t, 1);
 BPF_HASH(argument_counts, struct argument_key_t, u64, 1024);
-BPF_HASH(wait_inflight, u64, struct wait_state_t, 4096);
-BPF_HASH(dispatch_inflight, u64, struct dispatch_state_t, 4096);
 BPF_HASH(spawn_inflight, struct spawn_key_t, struct spawn_state_t, 4096);
 BPF_HASH(runtime_inflight, u64, struct runtime_state_t, 16);
 
@@ -242,14 +174,6 @@ static inline void record_duration(u32 pair, u64 started_ns) {
     u64 *count = duration_histograms.lookup(&key);
     if (count != 0)
         __sync_fetch_and_add(count, 1);
-}
-
-static inline s64 result_class(s64 result) {
-    if (result < 0)
-        return -1;
-    if (result == 0)
-        return 0;
-    return 1;
 }
 
 #ifdef SOMA_TRACE_RUNTIME
@@ -315,161 +239,6 @@ int trace_runtime_stopped(struct pt_regs *ctx) {
     record_duration(PAIR_RUNTIME_STOP, state->started_ns);
     runtime_inflight.delete(&key);
     return 0;
-}
-
-#endif
-#ifdef SOMA_TRACE_WAIT
-int trace_wait_start(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    u8 mode = 0;
-    u64 key = bpf_get_current_pid_tgid();
-    if (bpf_usdt_readarg(1, ctx, &mode) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    increment_counter(COUNTER_WAIT_START);
-    record_argument(ARG_WAIT_START_MODE, mode, 0);
-    struct wait_state_t state = {.started_ns = bpf_ktime_get_ns(), .mode = mode};
-    if (wait_inflight.lookup(&key) != 0)
-        increment_counter(COUNTER_WAIT_OVERWRITE);
-    if (wait_inflight.update(&key, &state) < 0)
-        increment_counter(COUNTER_MAP_UPDATE_FAILURE);
-    return 0;
-}
-
-int trace_wait_done(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    u8 outcome = 0;
-    u64 key = bpf_get_current_pid_tgid();
-    if (bpf_usdt_readarg(1, ctx, &outcome) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    increment_counter(COUNTER_WAIT_DONE);
-    record_argument(ARG_WAIT_DONE_OUTCOME, outcome, 0);
-    struct wait_state_t *state = wait_inflight.lookup(&key);
-    if (state == 0) {
-        increment_counter(COUNTER_WAIT_ORPHAN_DONE);
-        return 0;
-    }
-    record_duration(PAIR_WAIT, state->started_ns);
-    wait_inflight.delete(&key);
-    return 0;
-}
-
-#endif
-#ifdef SOMA_TRACE_DISPATCH
-int trace_dispatch_start(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    u64 token = 0;
-    s32 fd = 0;
-    s16 events = 0;
-    if (bpf_usdt_readarg(1, ctx, &token) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    if (bpf_usdt_readarg(2, ctx, &fd) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    if (bpf_usdt_readarg(3, ctx, &events) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    increment_counter(COUNTER_DISPATCH_START);
-    struct dispatch_state_t state = {
-        .started_ns = bpf_ktime_get_ns(), .fd = fd, .events = events
-    };
-    if (dispatch_inflight.lookup(&token) != 0)
-        increment_counter(COUNTER_DISPATCH_OVERWRITE);
-    if (dispatch_inflight.update(&token, &state) < 0)
-        increment_counter(COUNTER_MAP_UPDATE_FAILURE);
-    return 0;
-}
-
-int trace_dispatch_done(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    u64 token = 0;
-    if (bpf_usdt_readarg(1, ctx, &token) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    increment_counter(COUNTER_DISPATCH_DONE);
-    struct dispatch_state_t *state = dispatch_inflight.lookup(&token);
-    if (state == 0) {
-        increment_counter(COUNTER_DISPATCH_ORPHAN_DONE);
-        return 0;
-    }
-    record_duration(PAIR_DISPATCH, state->started_ns);
-    dispatch_inflight.delete(&token);
-    return 0;
-}
-
-#endif
-#ifdef SOMA_TRACE_FD
-int trace_fd_register(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    u8 kind = 0;
-    s32 status = 0;
-    if (bpf_usdt_readarg(2, ctx, &kind) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    if (bpf_usdt_readarg(3, ctx, &status) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    increment_counter(COUNTER_FD_REGISTER);
-    record_argument(ARG_FD_REGISTER_KIND_STATUS, kind, status);
-    return 0;
-}
-
-#endif
-#ifdef SOMA_TRACE_BUFFER
-static inline int record_buffer(u32 direction, s64 result, s64 error_number) {
-    increment_counter(direction == 0 ? COUNTER_BUFFER_READ : COUNTER_BUFFER_WRITE);
-    record_argument(
-        direction == 0 ? ARG_BUFFER_READ_RESULT_ERRNO : ARG_BUFFER_WRITE_RESULT_ERRNO,
-        result_class(result), error_number
-    );
-    if (result > 0) {
-        u64 *bytes = buffer_bytes.lookup(&direction);
-        if (bytes != 0)
-            __sync_fetch_and_add(bytes, result);
-    }
-    return 0;
-}
-
-int trace_buffer_read(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    // BCC resolves USDT argument locations in the attached handler's context.
-    // Keep decoding here; only the scalar aggregation may live in a helper.
-    s64 result = 0;
-    s32 error_number = 0;
-    if (bpf_usdt_readarg(3, ctx, &result) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    if (bpf_usdt_readarg(4, ctx, &error_number) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    return record_buffer(0, result, error_number);
-}
-
-int trace_buffer_write(struct pt_regs *ctx) {
-    if (!collecting()) return 0;
-    s64 result = 0;
-    s32 error_number = 0;
-    if (bpf_usdt_readarg(3, ctx, &result) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    if (bpf_usdt_readarg(4, ctx, &error_number) != 0) {
-        increment_counter(COUNTER_ARGUMENT_READ_FAILURE);
-        return 0;
-    }
-    return record_buffer(1, result, error_number);
 }
 
 #endif
@@ -539,11 +308,28 @@ def bounded_duration(value):
     return duration
 
 
+def probe_group(value):
+    if value in RETIRED_PROBE_GROUPS:
+        supported = ", ".join(PROBE_GROUPS)
+        raise argparse.ArgumentTypeError(
+            f"probe group '{value}' retired with EventHost; supported groups: {supported}"
+        )
+    if value not in PROBE_GROUPS:
+        supported = ", ".join(PROBE_GROUPS)
+        raise argparse.ArgumentTypeError(
+            f"unknown probe group '{value}'; supported groups: {supported}"
+        )
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--group", action="append", choices=PROBE_GROUPS,
-        help="probe group to enable; repeatable, default: all (pairs stay together)",
+        "--group", action="append", type=probe_group,
+        help=(
+            "probe group to enable; repeatable, default: all "
+            f"({', '.join(PROBE_GROUPS)}; pairs stay together)"
+        ),
     )
     parser.add_argument("--pid", type=positive_pid, required=True, help="owned Soma PID")
     parser.add_argument(
@@ -784,6 +570,7 @@ def contract_report(available, target_executable):
     )
     return {
         "schema": 1,
+        "trace_contract_version": TRACE_CONTRACT_VERSION,
         "provider": PROVIDER,
         "target_executable": target_binary,
         "required": required,
@@ -837,23 +624,6 @@ def summarize_bpf(bpf):
         histograms[pair_name] = buckets
 
     incomplete = {
-        "wait": [
-            {
-                "pid_tgid": int(key.value),
-                "started_ns": int(value.started_ns),
-                "mode": int(value.mode),
-            }
-            for key, value in bpf["wait_inflight"].items()
-        ],
-        "dispatch": [
-            {
-                "token": int(key.value),
-                "started_ns": int(value.started_ns),
-                "fd": int(value.fd),
-                "events": int(value.events),
-            }
-            for key, value in bpf["dispatch_inflight"].items()
-        ],
         "spawn": [
             {
                 "pid_tgid": int(key.pid_tgid),
@@ -878,16 +648,10 @@ def summarize_bpf(bpf):
         "counters": counters,
         "argument_counts": arguments,
         "duration_histograms_log2_us": histograms,
-        "buffer_positive_bytes": {
-            "read": table_array_value(bpf["buffer_bytes"], 0),
-            "write": table_array_value(bpf["buffer_bytes"], 1),
-        },
         "incomplete_pairs": incomplete,
         "incomplete_pair_count": sum(len(values) for values in incomplete.values()),
         "map_limits": {
             "argument_counts": 1024,
-            "wait_inflight": 4096,
-            "dispatch_inflight": 4096,
             "spawn_inflight": 4096,
             "runtime_inflight": 16,
         },
@@ -995,6 +759,7 @@ def run(args):
         "schema": 1,
         "collector": "collect-soma-usdt-bcc.py",
         "provider": PROVIDER,
+        "trace_contract_version": TRACE_CONTRACT_VERSION,
         "pid": args.pid,
         "requested_duration_seconds": args.duration,
         "started_wall_ns": started_wall_ns,
@@ -1105,6 +870,7 @@ def run(args):
         status = result_status(completion, identity_stable, raw_summary)
         summary = {
             "schema": 1,
+            "trace_contract_version": TRACE_CONTRACT_VERSION,
             "status": status,
             "completion_reason": completion,
             "integrity_failures": integrity_failures(raw_summary),

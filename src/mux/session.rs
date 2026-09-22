@@ -2,6 +2,7 @@ use crate::app::core::{CoreHandle, DeferredFree};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
 pub use crate::config::options::options;
+use crate::config::options::{options_free, options_get_number};
 use crate::environment::{environ, environ_free};
 use crate::mux::SessionId;
 use crate::mux::model::SessionKey;
@@ -38,11 +39,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    unsafe fn options_free(_: *mut options);
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     static mut marked_pane: cmd_find_state;
     unsafe fn server_clear_marked();
     unsafe fn server_lock_session(_: *mut session);
@@ -1090,12 +1086,7 @@ unsafe extern "C" fn session_group_fire(
         event_payload_set_target(ep, &raw mut fs);
     }
     event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
-    event_payload_set_string(
-        ep,
-        b"group\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*sg).name,
-    );
+    event_payload_set_string(ep, c"group".as_ptr(), |value| value.c_str((*sg).name));
     event_payload_set_uint(
         ep,
         b"group_size\0".as_ptr() as *const ::core::ffi::c_char,

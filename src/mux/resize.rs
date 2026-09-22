@@ -1,6 +1,7 @@
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 pub use crate::mux::session::session;
 use crate::mux::session::{sessions, sessions_RB_MINMAX};
 pub use crate::mux::window::{window, window_pane, winlink};
@@ -18,14 +19,6 @@ use crate::ui::status::status_line_size;
 
 unsafe extern "C" {
     static mut global_w_options: *mut options;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn tty_update_window_offset(_: *mut window);
     unsafe fn cmd_find_from_window(
         _: *mut cmd_find_state,

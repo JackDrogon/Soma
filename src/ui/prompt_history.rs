@@ -1,4 +1,5 @@
 pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 pub use crate::ui::prompt::prompt_type;
 use crate::ui::prompt::{prompt_type_0 as prompt_type_from_string, prompt_type_string};
 
@@ -16,14 +17,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::platform::libc_bindings::{

@@ -1419,7 +1419,6 @@ fn job_raw_exec_contracts() {
                 .shutdown()
                 .await
                 .expect("job test driver shutdown failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create job test runtime");
         release_job_globals(global);
@@ -1473,7 +1472,6 @@ fn job_unselected_environment_oom_is_ignored(allocation: usize) {
                 .shutdown()
                 .await
                 .expect("OOM job driver shutdown failed");
-            crate::runtime::backend::shutdown();
             result
         })
         .expect("failed to create OOM job runtime");
@@ -1544,7 +1542,6 @@ fn job_selected_environment_oom_is_asynchronous(allocation: usize) {
                 .shutdown()
                 .await
                 .expect("selected OOM driver shutdown failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create selected OOM runtime");
         assert!(
@@ -1597,7 +1594,6 @@ fn job_selected_argv_oom_is_asynchronous() {
                 .shutdown()
                 .await
                 .expect("argv OOM driver shutdown failed");
-            crate::runtime::backend::shutdown();
             result
         })
         .expect("failed to create argv OOM runtime");
@@ -1706,7 +1702,6 @@ fn job_socket_stderr_contract() {
                 .shutdown()
                 .await
                 .expect("command job driver shutdown failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create command job runtime");
         release_job_globals(global);
@@ -1786,7 +1781,6 @@ fn job_pty_contract() {
                 .shutdown()
                 .await
                 .expect("PTY job driver shutdown failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create PTY job runtime");
         release_job_globals(global);

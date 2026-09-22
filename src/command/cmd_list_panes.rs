@@ -173,12 +173,7 @@ unsafe extern "C" fn cmd_list_panes_window(
             FORMAT_NONE,
             0 as ::core::ffi::c_int,
         );
-        format_add(
-            ft,
-            b"line\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
-        );
+        format_add(ft, c"line".as_ptr(), |value| write!(value, "{n}"));
         format_defaults(ft, c, s, wl, wp);
         if !filter.is_null() {
             expanded = format_expand(ft, filter);

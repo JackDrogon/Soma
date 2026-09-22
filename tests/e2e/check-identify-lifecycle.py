@@ -27,7 +27,6 @@ SESSION = b"identify-lifecycle"
 RUN_LIMIT_SECONDS = 35.0
 PROTOCOL_SOURCE = Path("src/process/proc.rs")
 CODEC_SOURCE = Path("src/ipc/codec.rs")
-IMSG_SOURCE = Path("src/ipc/imsg.rs")
 HEADER = struct.Struct("=IIII")
 
 HARNESS.SESSION = SESSION
@@ -46,7 +45,6 @@ class Protocol:
     def __init__(self):
         proc_source = PROTOCOL_SOURCE.read_text(encoding="utf-8")
         codec_source = CODEC_SOURCE.read_text(encoding="utf-8")
-        imsg_source = IMSG_SOURCE.read_text(encoding="utf-8")
 
         versions = re.findall(r"pub const PROTOCOL_VERSION:[^=]+?=\s*(\d+)\s+as", proc_source)
         if len(versions) != 1:
@@ -61,9 +59,12 @@ class Protocol:
             raise HARNESS.CheckFailure(f"missing identify constants in protocol source: {sorted(missing)}")
         self.messages = {name: int(value) for name, value in constants.items()}
 
-        marks = re.findall(r"pub const IMSG_FD_MARK:[^=]+?=\s*(0x[0-9a-fA-F]+)", imsg_source)
+        marks = re.findall(
+            r"pub(?:\(crate\))? const IMSG_FD_MARK:[^=]+?=\s*(0x[0-9a-fA-F]+)",
+            codec_source,
+        )
         if len(marks) != 1:
-            raise HARNESS.CheckFailure(f"expected one FD mark in {IMSG_SOURCE}")
+            raise HARNESS.CheckFailure(f"expected one FD mark in {CODEC_SOURCE}")
         self.fd_mark = int(marks[0], 16)
 
         header_contract = "pub(crate) const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();"
@@ -72,7 +73,7 @@ class Protocol:
 
         self.sources = {
             str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (PROTOCOL_SOURCE, CODEC_SOURCE, IMSG_SOURCE)
+            for path in (PROTOCOL_SOURCE, CODEC_SOURCE)
         }
 
 

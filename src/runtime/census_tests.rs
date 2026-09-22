@@ -60,6 +60,11 @@ fn a_retained_task_lease_and_root_only_clear_when_they_are_released() {
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "a_retained_task_lease_and_root_only_clear_when_they_are_released",
+            "baseline",
+            start,
+        );
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -82,6 +87,11 @@ fn a_retained_task_lease_and_root_only_clear_when_they_are_released() {
         resources.track_reserved_task(handle.id(), metadata);
 
         let live = census_of(&resources);
+        emit_native_resource_proof(
+            "a_retained_task_lease_and_root_only_clear_when_they_are_released",
+            "retained",
+            live,
+        );
         assert_eq!(live.roots, start.roots + 1);
         assert_eq!(live.owned_fds, start.owned_fds + 1);
         assert_eq!(
@@ -136,6 +146,11 @@ fn a_retained_task_lease_and_root_only_clear_when_they_are_released() {
 
         // The closed root leaves its slot behind; the slot is not a root.
         let released = census_of(&resources);
+        emit_native_resource_proof(
+            "a_retained_task_lease_and_root_only_clear_when_they_are_released",
+            "released",
+            released,
+        );
         assert_eq!(released.roots, start.roots);
         assert_eq!(released.owned_fds, start.owned_fds);
         assert_eq!(released.registrations, start.registrations);
@@ -151,6 +166,11 @@ fn a_finished_task_stops_being_live_while_its_join_debt_remains() {
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "a_finished_task_stops_being_live_while_its_join_debt_remains",
+            "baseline",
+            start,
+        );
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -185,6 +205,11 @@ fn a_finished_task_stops_being_live_while_its_join_debt_remains() {
         assert_eq!(tasks.len(), 1, "the finished task is still unreaped");
 
         let settled = census_of(&resources);
+        emit_native_resource_proof(
+            "a_finished_task_stops_being_live_while_its_join_debt_remains",
+            "retained",
+            settled,
+        );
         assert_eq!(settled.tasks_live, start.tasks_live);
         assert_eq!(
             settled.join_debt,
@@ -200,7 +225,13 @@ fn a_finished_task_stops_being_live_while_its_join_debt_remains() {
         resources
             .observe_task_exit(task, exit)
             .expect("the census test exit was not observed");
-        assert_eq!(census_of(&resources).join_debt, start.join_debt);
+        let released = census_of(&resources);
+        emit_native_resource_proof(
+            "a_finished_task_stops_being_live_while_its_join_debt_remains",
+            "released",
+            released,
+        );
+        assert_eq!(released.join_debt, start.join_debt);
     }));
 }
 
@@ -213,6 +244,11 @@ fn an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone() {
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone",
+            "baseline",
+            start,
+        );
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -232,6 +268,11 @@ fn an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone() {
 
         drop(resources);
         let abandoned = collect_after_owners();
+        emit_native_resource_proof(
+            "an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone",
+            "abandoned",
+            abandoned,
+        );
         assert_eq!(abandoned.join_debt, start.join_debt + 1);
         assert_eq!(abandoned.tasks_live, start.tasks_live + 1);
         assert_ne!(
@@ -344,6 +385,11 @@ fn a_leased_descriptor_survives_the_owner_that_registered_it() {
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "a_leased_descriptor_survives_the_owner_that_registered_it",
+            "baseline",
+            start,
+        );
         let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -360,6 +406,11 @@ fn a_leased_descriptor_survives_the_owner_that_registered_it() {
         // observer could consult, but the lease keeps the socket alive.
         drop(resources);
         let abandoned = collect_after_owners();
+        emit_native_resource_proof(
+            "a_leased_descriptor_survives_the_owner_that_registered_it",
+            "abandoned",
+            abandoned,
+        );
         assert_eq!(abandoned.owned_fds, start.owned_fds + 1);
         assert_eq!(abandoned.registrations, start.registrations + 1);
         assert_eq!(
@@ -377,6 +428,11 @@ fn a_leased_descriptor_survives_the_owner_that_registered_it() {
 
         drop(lease);
         let released = collect_after_owners();
+        emit_native_resource_proof(
+            "a_leased_descriptor_survives_the_owner_that_registered_it",
+            "released",
+            released,
+        );
         assert_eq!(released.owned_fds, start.owned_fds);
         assert_eq!(released.registrations, start.registrations);
         assert_eq!(released.roots, start.roots);
@@ -392,6 +448,11 @@ fn a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it() {
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
+            "baseline",
+            start,
+        );
         let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -413,13 +474,24 @@ fn a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it() {
         // The root is gone, so a table walk now reports nothing -- but the
         // descriptor moved, it did not close.
         let after_handoff = census_of(&resources);
+        emit_native_resource_proof(
+            "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
+            "retained",
+            after_handoff,
+        );
         assert_eq!(after_handoff.roots, start.roots);
         assert_eq!(after_handoff.owned_fds, start.owned_fds + 1);
         assert_eq!(after_handoff.faults, 0);
         assert_peer_open(&mut peer);
 
         drop(handed_off);
-        assert_eq!(census_of(&resources).owned_fds, start.owned_fds);
+        let released = census_of(&resources);
+        emit_native_resource_proof(
+            "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
+            "released",
+            released,
+        );
+        assert_eq!(released.owned_fds, start.owned_fds);
         assert_peer_closed(&mut peer);
     }));
 }
@@ -470,6 +542,11 @@ fn a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped()
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
         let start = baseline();
+        emit_native_resource_proof(
+            "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
+            "baseline",
+            start,
+        );
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
         let mut resources = IoResources::default();
         let resource = resources
@@ -504,6 +581,11 @@ fn a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped()
         assert!(matches!(outcome, ReadAttemptOutcome::Enqueued));
 
         let queued = pool(&receiver);
+        emit_native_resource_proof(
+            "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
+            "retained",
+            queued,
+        );
         assert_eq!(queued.msg_queued, 1);
         assert_eq!(queued.msg_available, queued.msg_capacity - 1);
         assert_eq!(queued.msg_reserved, 0);
@@ -529,6 +611,11 @@ fn a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped()
 
         drop(fact);
         let released = pool(&receiver);
+        emit_native_resource_proof(
+            "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
+            "released",
+            released,
+        );
         assert_eq!(released.byte_held, 0);
         assert_eq!(released.byte_available, released.byte_capacity);
         assert_eq!(released.payload_bytes, start.payload_bytes);

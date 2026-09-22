@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 
-pub use crate::config::options::options_entry;
+use crate::config::options::{options_get_number, options_set_number};
 
 use crate::app::driver::{RoleDriver, run_role};
 use crate::app::endpoint::endpoint_dispatch;
@@ -59,15 +59,6 @@ unsafe extern "C" {
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
     unsafe fn hooks_build_events();
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
     unsafe fn tty_create_log();
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
@@ -574,7 +565,6 @@ async unsafe fn server_role_main(
     crate::app::driver::record_shutdown_completed();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stop!(|| ());
-    crate::runtime::backend::shutdown();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stopped!(|| ());
 }

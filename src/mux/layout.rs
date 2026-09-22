@@ -12,6 +12,8 @@ use crate::mux::window::window_pane_get_pane_lines;
 pub use crate::mux::window::{window, window_pane};
 pub use crate::terminal::style::style;
 
+use crate::events::events_fire_window;
+
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -20,7 +22,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn redraw_invalidate_scene(_: *mut window);
     unsafe fn window_active_pane_is_over_zoom(_: *mut window) -> ::core::ffi::c_int;

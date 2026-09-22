@@ -228,12 +228,9 @@ unsafe extern "C" fn cmd_run_shell_exec(
                     b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                     i,
                 );
-                format_add(
-                    ft,
-                    &raw mut key as *mut ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    args_string(args, i),
-                );
+                format_add(ft, &raw mut key as *mut ::core::ffi::c_char, |value| {
+                    value.c_str(args_string(args, i))
+                });
                 i = i.wrapping_add(1);
             }
             (*cdata).cmd = format_expand(ft, cmd);

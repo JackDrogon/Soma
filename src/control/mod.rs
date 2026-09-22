@@ -12,9 +12,8 @@ use crate::command::cmd_queue::{cmdq_append, cmdq_free_state, cmdq_get_client, c
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::{__errno_location, ENOMEM, free, memcpy, poll};
 use crate::platform::opaque::OpaqueBox;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::CStr;
-use std::ops::Bound;
 
 pub use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -44,7 +43,6 @@ use crate::runtime::io::ModelLink;
 use crate::runtime::witness::Descriptor;
 
 unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn get_timer() -> uint64_t;
     unsafe fn cmdq_guard(_: *mut cmdq_item, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
@@ -66,8 +64,8 @@ pub use crate::platform::libc_bindings::{nfds_t, pollfd, size_t, u_char, u_int, 
 pub use crate::runtime::evbuffer_eol_style;
 #[repr(C)]
 pub struct control_state {
-    pub panes: control_panes,
-    pub windows: control_windows,
+    panes: OpaqueBox<ControlPanes>,
+    windows: OpaqueBox<ControlWindows>,
     pub pending_list: C2Rust_Unnamed_40,
     pub pending_count: u_int,
     pub all_blocks: C2Rust_Unnamed_37,
@@ -151,15 +149,6 @@ pub struct control_pane {
     pub pending_flag: ::core::ffi::c_int,
     pub pending_entry: C2Rust_Unnamed_43,
     pub blocks: C2Rust_Unnamed_42,
-    pub entry: C2Rust_Unnamed_41,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_41 {
-    pub rbe_left: *mut control_pane,
-    pub rbe_right: *mut control_pane,
-    pub rbe_parent: *mut control_pane,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -175,37 +164,15 @@ pub struct C2Rust_Unnamed_43 {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct control_windows {
-    pub rbh_root: *mut control_window,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct control_window {
     pub window: u_int,
     pub sx: u_int,
     pub sy: u_int,
-    pub entry: C2Rust_Unnamed_44,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_44 {
-    pub rbe_left: *mut control_window,
-    pub rbe_right: *mut control_window,
-    pub rbe_parent: *mut control_window,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct control_panes {
-    pub rbh_root: *mut control_pane,
 }
 pub use crate::platform::libc_bindings::{EAGAIN, EINTR, INFTIM, POLLIN, SIZE_MAX};
 pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMDQ_STATE_CONTROL: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
@@ -229,161 +196,118 @@ pub const CONTROL_MAXIMUM_REPLY_BUFFER: ::core::ffi::c_int =
 pub const CONTROL_IGNORE_FLAGS: ::core::ffi::c_int =
     CLIENT_CONTROL_NOOUTPUT | CLIENT_UNATTACHEDFLAGS;
 
-static mut CONTROL_PANE_TREES: BTreeMap<usize, BTreeMap<u_int, *mut control_pane>> =
-    BTreeMap::new();
-static mut CONTROL_PANE_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
-static mut CONTROL_WINDOW_TREES: BTreeMap<usize, BTreeMap<u_int, *mut control_window>> =
-    BTreeMap::new();
-static mut CONTROL_WINDOW_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+/// The id a control object is registered under.
+///
+/// The id stays in the object, as it was upstream, so a registry never holds a
+/// second copy of it that could disagree.
+trait ControlId {
+    fn control_id(&self) -> u_int;
+}
 
-unsafe extern "C" fn control_panes_RB_MINMAX(
-    mut head: *mut control_panes,
-    mut val: ::core::ffi::c_int,
-) -> *mut control_pane {
-    let Some(tree) = (*(&raw mut CONTROL_PANE_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn control_panes_RB_REMOVE(
-    mut head: *mut control_panes,
-    mut elm: *mut control_pane,
-) -> *mut control_pane {
-    (*(&raw mut CONTROL_PANE_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut CONTROL_PANE_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&(*elm).pane);
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+impl ControlId for Box<control_pane> {
+    fn control_id(&self) -> u_int {
+        self.pane
     }
-    return elm;
 }
-unsafe extern "C" fn control_panes_RB_FIND(
-    mut head: *mut control_panes,
-    mut elm: *mut control_pane,
-) -> *mut control_pane {
-    return (*(&raw mut CONTROL_PANE_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&(*elm).pane))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
+
+impl ControlId for control_window {
+    fn control_id(&self) -> u_int {
+        self.window
+    }
 }
-unsafe extern "C" fn control_panes_RB_INSERT(
-    mut head: *mut control_panes,
-    mut elm: *mut control_pane,
-) -> *mut control_pane {
-    let tree = (*(&raw mut CONTROL_PANE_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry((*elm).pane) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+
+/// The control objects one client owns, in id order.
+///
+/// Upstream embedded an RB node in each object, so a pane belonged to the
+/// client's tree and to its intrusive lists at the same time and was released
+/// by hand. Here the registry is the only owner: everything else holds a
+/// borrow that lasts the turn it was taken in.
+///
+/// Id order is what the discard and teardown walks used to get from the tree,
+/// and nothing beyond those walks depends on it. Entries are therefore kept
+/// sorted, which also keeps lookups logarithmic. Growth goes through
+/// `try_reserve` so a refused registry is reported by
+/// [`control_out_of_memory`] rather than aborting inside the allocator.
+struct ControlRegistry<T> {
+    entries: Vec<T>,
+}
+
+impl<T: ControlId> ControlRegistry<T> {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
     }
-    (*(&raw mut CONTROL_PANE_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<control_pane>();
-}
-unsafe extern "C" fn control_panes_RB_NEXT(mut elm: *mut control_pane) -> *mut control_pane {
-    let Some(head) = (*(&raw mut CONTROL_PANE_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut CONTROL_PANE_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded((*elm).pane), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn control_windows_RB_FIND(
-    mut head: *mut control_windows,
-    mut elm: *mut control_window,
-) -> *mut control_window {
-    return (*(&raw mut CONTROL_WINDOW_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&(*elm).window))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn control_windows_RB_MINMAX(
-    mut head: *mut control_windows,
-    mut val: ::core::ffi::c_int,
-) -> *mut control_window {
-    let Some(tree) = (*(&raw mut CONTROL_WINDOW_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn control_windows_RB_REMOVE(
-    mut head: *mut control_windows,
-    mut elm: *mut control_window,
-) -> *mut control_window {
-    (*(&raw mut CONTROL_WINDOW_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut CONTROL_WINDOW_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&(*elm).window);
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+
+    fn slot(&self, id: u_int) -> Result<usize, usize> {
+        self.entries.binary_search_by_key(&id, T::control_id)
     }
-    return elm;
-}
-unsafe extern "C" fn control_windows_RB_NEXT(mut elm: *mut control_window) -> *mut control_window {
-    let Some(head) = (*(&raw mut CONTROL_WINDOW_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut CONTROL_WINDOW_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded((*elm).window), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn control_windows_RB_INSERT(
-    mut head: *mut control_windows,
-    mut elm: *mut control_window,
-) -> *mut control_window {
-    let tree = (*(&raw mut CONTROL_WINDOW_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry((*elm).window) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+
+    fn get(&mut self, id: u_int) -> Option<&mut T> {
+        let slot = self.slot(id).ok()?;
+        self.entries.get_mut(slot)
+    }
+
+    fn nth(&mut self, index: usize) -> Option<&mut T> {
+        self.entries.get_mut(index)
+    }
+
+    /// Takes ownership of `value` under its own id.
+    ///
+    /// An id that is already registered keeps the entry it has, which is the
+    /// one returned: replacing it would orphan the object the client's
+    /// intrusive lists still point at.
+    fn register(&mut self, value: T) -> &mut T {
+        let slot = match self.slot(value.control_id()) {
+            Ok(slot) => slot,
+            Err(slot) => {
+                if self.entries.try_reserve(1).is_err() {
+                    // SAFETY: reporting the refusal only reaches the log and
+                    // exits; it never returns to this borrow.
+                    unsafe { control_out_of_memory(size_of::<T>()) };
+                }
+                self.entries.insert(slot, value);
+                slot
+            }
+        };
+        &mut self.entries[slot]
+    }
+
+    /// Releases the entry held under `id`, if there is one.
+    fn forget(&mut self, id: u_int) {
+        if let Ok(slot) = self.slot(id) {
+            drop(self.entries.remove(slot));
         }
     }
-    (*(&raw mut CONTROL_WINDOW_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<control_window>();
+
+    /// Hands every entry to the caller and leaves the registry empty, so the
+    /// objects can be taken apart in a definite order before they are released.
+    fn take_all(&mut self) -> Vec<T> {
+        ::core::mem::take(&mut self.entries)
+    }
 }
+
+/// The two registries a `control_state` owns. Both are native values with no C
+/// layout, held behind [`OpaqueBox`] for the same reason [`DeferredLines`] is.
+type ControlPanes = ControlRegistry<Box<control_pane>>;
+type ControlWindows = ControlRegistry<control_window>;
+
+/// The pane `pane` is registered under, or null when the client has recorded
+/// none. The pointer borrows from the registry, which owns the pane until the
+/// client releases it.
+unsafe fn control_find_pane(cs: *mut control_state, pane: u_int) -> *mut control_pane {
+    match (*cs).panes.get(pane) {
+        Some(cp) => &raw mut **cp,
+        None => ::core::ptr::null_mut(),
+    }
+}
+
+/// The pane in `index` position of the client's registry, in id order. Walking
+/// by position keeps no borrow of the registry across the body of the walk.
+unsafe fn control_pane_at(cs: *mut control_state, index: usize) -> Option<*mut control_pane> {
+    (*cs).panes.nth(index).map(|cp| &raw mut **cp)
+}
+
 unsafe extern "C" fn control_free_block(mut cs: *mut control_state, mut cb: *mut control_block) {
     let line = control_take_block_line(cb);
     // A block still holding an unwritten reply gives its charge back; a
@@ -409,29 +333,7 @@ unsafe extern "C" fn control_get_pane(
     mut c: *mut client,
     mut wp: *mut window_pane,
 ) -> *mut control_pane {
-    let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: control_pane = control_pane {
-        pane: (*wp).id.get(),
-        offset: window_pane_offset { used: 0 },
-        queued: window_pane_offset { used: 0 },
-        flags: 0,
-        pending_flag: 0,
-        pending_entry: C2Rust_Unnamed_43 {
-            tqe_next: ::core::ptr::null_mut::<control_pane>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut control_pane>(),
-        },
-        blocks: C2Rust_Unnamed_42 {
-            tqh_first: ::core::ptr::null_mut::<control_block>(),
-            tqh_last: ::core::ptr::null_mut::<*mut control_block>(),
-        },
-        entry: C2Rust_Unnamed_41 {
-            rbe_left: ::core::ptr::null_mut::<control_pane>(),
-            rbe_right: ::core::ptr::null_mut::<control_pane>(),
-            rbe_parent: ::core::ptr::null_mut::<control_pane>(),
-            rbe_color: 0,
-        },
-    };
-    return control_panes_RB_FIND(&raw mut (*cs).panes, &raw mut cp);
+    return control_find_pane((*c).control_state, (*wp).id.get());
 }
 unsafe extern "C" fn control_add_pane(
     mut c: *mut client,
@@ -443,43 +345,40 @@ unsafe extern "C" fn control_add_pane(
     if !cp.is_null() {
         return cp;
     }
-    cp = xcalloc(1 as size_t, ::core::mem::size_of::<control_pane>()) as *mut control_pane;
-    (*cp).pane = (*wp).id.get();
-    control_panes_RB_INSERT(&raw mut (*cs).panes, cp);
-    memcpy(
-        &raw mut (*cp).offset as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
-    );
-    memcpy(
-        &raw mut (*cp).queued as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
-    );
-    (*cp).blocks.tqh_first = ::core::ptr::null_mut::<control_block>();
-    (*cp).blocks.tqh_last = &raw mut (*cp).blocks.tqh_first;
-    return cp;
+    // Both offsets start where the pane has already been read to, so the
+    // client is only told about output produced from here on.
+    let mut pane = control_alloc(control_pane {
+        pane: (*wp).id.get(),
+        offset: (*wp).offset,
+        queued: (*wp).offset,
+        flags: 0,
+        pending_flag: 0,
+        pending_entry: C2Rust_Unnamed_43 {
+            tqe_next: ::core::ptr::null_mut::<control_pane>(),
+            tqe_prev: ::core::ptr::null_mut::<*mut control_pane>(),
+        },
+        blocks: C2Rust_Unnamed_42 {
+            tqh_first: ::core::ptr::null_mut::<control_block>(),
+            tqh_last: ::core::ptr::null_mut::<*mut control_block>(),
+        },
+    });
+    // The block list is headed inside the pane, so it can only be linked once
+    // the pane sits at the address it will keep for the rest of its life.
+    pane.blocks.tqh_last = &raw mut pane.blocks.tqh_first;
+    return &raw mut **(*cs).panes.register(pane);
 }
 unsafe extern "C" fn control_get_window(
     mut c: *mut client,
     mut window: u_int,
 ) -> *mut control_window {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cw: control_window = control_window {
-        window: window,
-        sx: 0,
-        sy: 0,
-        entry: C2Rust_Unnamed_44 {
-            rbe_left: ::core::ptr::null_mut::<control_window>(),
-            rbe_right: ::core::ptr::null_mut::<control_window>(),
-            rbe_parent: ::core::ptr::null_mut::<control_window>(),
-            rbe_color: 0,
-        },
-    };
     if cs.is_null() {
         return ::core::ptr::null_mut::<control_window>();
     }
-    return control_windows_RB_FIND(&raw mut (*cs).windows, &raw mut cw);
+    return match (*cs).windows.get(window) {
+        Some(cw) => &raw mut *cw,
+        None => ::core::ptr::null_mut::<control_window>(),
+    };
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_set_window_size(
@@ -495,9 +394,11 @@ pub unsafe extern "C" fn control_set_window_size(
     }
     cw = control_get_window(c, window);
     if cw.is_null() {
-        cw = xcalloc(1 as size_t, ::core::mem::size_of::<control_window>()) as *mut control_window;
-        (*cw).window = window;
-        control_windows_RB_INSERT(&raw mut (*cs).windows, cw);
+        cw = &raw mut *(*cs).windows.register(control_window {
+            window,
+            sx: 0,
+            sy: 0,
+        });
     }
     (*cw).sx = sx;
     (*cw).sy = sy;
@@ -521,15 +422,10 @@ pub unsafe extern "C" fn control_get_window_size(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut window: u_int) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
     if cs.is_null() {
         return;
     }
-    cw = control_get_window(c, window);
-    if !cw.is_null() {
-        control_windows_RB_REMOVE(&raw mut (*cs).windows, cw);
-        free(cw as *mut ::core::ffi::c_void);
-    }
+    (*cs).windows.forget(window);
 }
 unsafe extern "C" fn control_discard_pane(mut c: *mut client, mut cp: *mut control_pane) {
     let mut cs: *mut control_state = (*c).control_state;
@@ -567,17 +463,11 @@ unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u_int) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_reset_offsets(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut cp1: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    cp = control_panes_RB_MINMAX(&raw mut (*cs).panes, RB_NEGINF);
-    while !cp.is_null() && {
-        cp1 = control_panes_RB_NEXT(cp);
-        1 as ::core::ffi::c_int != 0
-    } {
-        control_discard_pane(c, cp);
-        control_panes_RB_REMOVE(&raw mut (*cs).panes, cp);
-        free(cp as *mut ::core::ffi::c_void);
-        cp = cp1;
+    // A pane's blocks are linked into the client's all-blocks list as well, and
+    // they are headed inside the pane, so each pane's blocks are unlinked and
+    // charged back before that pane is released.
+    for mut pane in (*cs).panes.take_all() {
+        control_discard_pane(c, &raw mut *pane);
     }
     (*cs).pending_list.tqh_first = ::core::ptr::null_mut::<control_pane>();
     (*cs).pending_list.tqh_last = &raw mut (*cs).pending_list.tqh_first;
@@ -1883,18 +1773,19 @@ unsafe extern "C" fn control_sub_change(
 /// released by [`control_finalize`].
 ///
 /// The two TAILQ heads point back into the allocation, so they can only be
-/// linked once the state has its final address; everything else starts at the
-/// value upstream's `xcalloc` left behind.
+/// linked once the state has its final address. The pane and window registries
+/// start empty and own what they are given; everything else starts at the value
+/// upstream's `xcalloc` left behind.
 unsafe fn control_state_new() -> *mut control_state {
     let deferred = OpaqueBox::try_new(DeferredLines::new())
         .unwrap_or_else(|_| control_out_of_memory(size_of::<DeferredLines>()));
+    let panes = OpaqueBox::try_new(ControlPanes::new())
+        .unwrap_or_else(|_| control_out_of_memory(size_of::<ControlPanes>()));
+    let windows = OpaqueBox::try_new(ControlWindows::new())
+        .unwrap_or_else(|_| control_out_of_memory(size_of::<ControlWindows>()));
     let cs = Box::into_raw(control_alloc(control_state {
-        panes: control_panes {
-            rbh_root: ::core::ptr::null_mut::<control_pane>(),
-        },
-        windows: control_windows {
-            rbh_root: ::core::ptr::null_mut::<control_window>(),
-        },
+        panes,
+        windows,
         pending_list: C2Rust_Unnamed_40 {
             tqh_first: ::core::ptr::null_mut::<control_pane>(),
             tqh_last: ::core::ptr::null_mut::<*mut control_pane>(),
@@ -1982,11 +1873,11 @@ pub unsafe extern "C" fn control_ready(mut c: *mut client) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_discard(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    cp = control_panes_RB_MINMAX(&raw mut (*cs).panes, RB_NEGINF);
-    while !cp.is_null() {
+    // The panes stay registered; only the output they have queued goes.
+    let mut index: usize = 0;
+    while let Some(cp) = control_pane_at(cs, index) {
         control_discard_pane(c, cp);
-        cp = control_panes_RB_NEXT(cp);
+        index += 1;
     }
     let read = (*cs).read_endpoint.get();
     if !read.is_null() {
@@ -2040,8 +1931,6 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
     let cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
     let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
-    let mut cw1: *mut control_window = ::core::ptr::null_mut::<control_window>();
     if cs.is_null() {
         return;
     }
@@ -2052,15 +1941,7 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
     (*cs).read_endpoint = EndpointHandle::NULL;
     (*cs).write_endpoint = EndpointHandle::NULL;
     control_reset_offsets(c);
-    cw = control_windows_RB_MINMAX(&raw mut (*cs).windows, RB_NEGINF);
-    while !cw.is_null() && {
-        cw1 = control_windows_RB_NEXT(cw);
-        1 as ::core::ffi::c_int != 0
-    } {
-        control_windows_RB_REMOVE(&raw mut (*cs).windows, cw);
-        free(cw as *mut ::core::ffi::c_void);
-        cw = cw1;
-    }
+    drop((*cs).windows.take_all());
     cb = (*cs).all_blocks.tqh_first;
     while !cb.is_null() && {
         cb1 = (*cb).all_entry.tqe_next;

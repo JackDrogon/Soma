@@ -1,6 +1,6 @@
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
-pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, winlink, winlinks};
 use crate::mux::window::{windows, windows_RB_MINMAX, windows_RB_NEXT};
@@ -11,12 +11,9 @@ use crate::ui::status::status_message_set;
 use std::time::Duration;
 use tokio::time::Instant;
 
+use crate::events::events_fire_winlink;
+
 unsafe extern "C" {
-    unsafe fn events_fire_winlink(_: *const ::core::ffi::c_char, _: *mut winlink);
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn server_status_session(_: *mut session);
     unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
     unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;

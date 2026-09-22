@@ -1,8 +1,6 @@
 pub use crate::config::options::options;
 use crate::environment::{self as environment, EnvironmentValue, environ as Environment};
 
-pub use crate::config::options::options_entry;
-
 unsafe extern "C" {
     unsafe fn getptmfd() -> ::core::ffi::c_int;
     unsafe fn xreallocarray(
@@ -26,21 +24,6 @@ unsafe extern "C" {
     static mut cfg_files: *mut *mut ::core::ffi::c_char;
     static mut cfg_nfiles: u_int;
     static mut cfg_quiet: ::core::ffi::c_int;
-    unsafe fn options_create(_: *mut options) -> *mut options;
-    unsafe fn options_default(_: *mut options, _: *const options_table_entry)
-    -> *mut options_entry;
-    unsafe fn options_set_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> *mut options_entry;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
     unsafe fn tty_parse_features(
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -75,7 +58,9 @@ use crate::platform::libc_bindings::{
     strcmp, strcspn, strerror, strncmp, strrchr, strsep, strstr, tzset,
 };
 
-use crate::config::options::options_table_entry;
+use crate::config::options::{
+    options_create, options_default, options_set_number, options_set_string, options_table_entry,
+};
 use crate::config::options_table::options_table;
 pub use crate::platform::libc_bindings::{_PATH_BSHELL, X_OK};
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
@@ -666,7 +651,7 @@ unsafe fn main_0(
             global_environ,
             b"PWD\0".as_ptr() as *const ::core::ffi::c_char,
             cwd,
-            false,
+            0 as ::core::ffi::c_int,
         );
     }
     expand_paths(
@@ -897,11 +882,6 @@ unsafe fn main_0(
     socket_path = path;
     free(label as *mut ::core::ffi::c_void);
     let retval = client_main(argc, argv, flags, feat);
-    #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::probes::runtime__stop!(|| ());
-    crate::runtime::backend::shutdown();
-    #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::probes::runtime__stopped!(|| ());
     exit(retval);
 }
 pub const TMUX_VERSION: [::core::ffi::c_char; 9] =

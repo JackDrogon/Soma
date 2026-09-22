@@ -27,7 +27,6 @@ use crate::process::job_driver::{
     JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel,
 };
 use crate::runtime::RoleSignalReceivers;
-use crate::runtime::backend::{self, LegacyTail};
 use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
     DataEntryReceiver, DataEntrySender, IoTaskExit, ResourceEpoch, TryDataEntry, data_entry,
@@ -41,7 +40,6 @@ use crate::terminal::tty_driver::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
 };
 
-pub(crate) const LEGACY_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const SIGNAL_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const DATA_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const DEADLINE_DISPATCH_QUANTUM: usize = 64;
@@ -70,26 +68,20 @@ fn build_role_runtime(builder: impl FnOnce() -> io::Result<Runtime>) -> io::Resu
 
 pub(crate) struct RoleDriver {
     io: IoState,
-    legacy: LegacyTail,
     signals: RoleSignalReceivers,
 }
 
 impl RoleDriver {
+    /// Called once after the last non-exec fork, with role signals still blocked.
     pub(crate) fn start() -> io::Result<Self> {
-        let (legacy, signals) = backend::start()?;
         Ok(Self {
             io: IoState::default(),
-            legacy,
-            signals,
+            signals: RoleSignalReceivers::install()?,
         })
     }
 
     pub(crate) async fn wait_for_progress(&mut self) -> io::Result<()> {
-        let Self {
-            io,
-            legacy,
-            signals,
-        } = self;
+        let Self { io, signals } = self;
         if io.core_turn_requested
             || io.core.deferred_free_turn_cutoff(1) != 0
             || io.core.has_file_done()
@@ -98,17 +90,9 @@ impl RoleDriver {
             io.core_turn_requested = false;
             return Ok(());
         }
-        let has_legacy_sources = legacy.has_pending_sources();
         let has_tasks = !io.tasks.is_empty();
-        let legacy_wait = legacy.wait_for_progress();
-        let mut legacy_wait = std::pin::pin!(legacy_wait);
         poll_fn(|context| {
             let signal = signals.poll_progress(context);
-            let legacy = if has_legacy_sources {
-                legacy_wait.as_mut().poll(context)
-            } else {
-                Poll::Pending
-            };
             let deadline = io.core.deadlines_mut().poll_ready(context);
             let pending_work = io.core.poll_pending_work(context);
             let task = if has_tasks {
@@ -125,7 +109,6 @@ impl RoleDriver {
             let any_ready = deadline.is_ready()
                 || pending_work.is_ready()
                 || signal.is_ready()
-                || legacy.is_ready()
                 || task.is_ready()
                 || data.is_ready()
                 || peer.is_ready()
@@ -134,7 +117,7 @@ impl RoleDriver {
                 || file.is_ready()
                 || endpoint.is_ready();
 
-            for result in [signal, legacy, task, data, peer, tty, job, file, endpoint] {
+            for result in [signal, task, data, peer, tty, job, file, endpoint] {
                 if let Poll::Ready(Err(error)) = result {
                     return Poll::Ready(Err(error));
                 }
@@ -145,22 +128,14 @@ impl RoleDriver {
                 Poll::Pending
             }
         })
-        .await?;
-
-        // A ready signal can cancel the first legacy wait at its cooperative
-        // yield. Finish one nonblocking collection so a signal backlog cannot
-        // keep legacy readiness from entering its bounded dispatch queue.
-        if has_legacy_sources {
-            legacy.collect_progress().await?;
-        }
-        Ok(())
+        .await
     }
 
     pub(crate) fn dispatch_signal_turn(
         &mut self,
         mut dispatch: impl FnMut(&mut IoContext<'_>, core::ffi::c_int),
     ) -> io::Result<usize> {
-        let Self { io, signals, .. } = self;
+        let Self { io, signals } = self;
         Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| {
             dispatch(&mut io.context(), signum)
         }))
@@ -169,10 +144,6 @@ impl RoleDriver {
     #[cfg(test)]
     pub(crate) fn has_pending_signals(&self) -> bool {
         self.signals.has_pending()
-    }
-
-    pub(crate) fn dispatch_legacy_turn(&mut self) -> io::Result<bool> {
-        self.legacy.dispatch_bounded(LEGACY_DISPATCH_QUANTUM)
     }
 
     pub(crate) fn dispatch_io_turn(&mut self) -> io::Result<(usize, usize)> {
@@ -334,10 +305,6 @@ impl RoleDriver {
 
     pub(crate) fn has_pending_format_start(&self) -> bool {
         self.io.core.has_format_start()
-    }
-
-    pub(crate) fn has_pending_legacy_sources(&self) -> bool {
-        self.legacy.has_pending_sources()
     }
 
     #[cfg(test)]
@@ -2324,7 +2291,6 @@ mod tests {
                 runtime_present.get(),
                 "task leases were dropped after the role runtime"
             );
-            crate::runtime::backend::shutdown();
             Ok(())
         })?
     }

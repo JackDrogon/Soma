@@ -8,7 +8,11 @@ pub use crate::mux::session::session;
 
 pub use crate::config::options::options_entry;
 
-pub use crate::config::options::{options_array_item, options_value};
+pub use crate::config::options::options_array_item;
+use crate::config::options::{
+    options_array_first, options_array_item_string, options_array_next, options_get,
+    options_get_string,
+};
 
 unsafe extern "C" {
     /// Opaque environment handle. Storage lives in `EnvironInner`.
@@ -18,14 +22,6 @@ unsafe extern "C" {
     static mut global_environ: *mut environ;
     static mut socket_path: *const ::core::ffi::c_char;
     unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::platform::libc_bindings::size_t;
@@ -185,9 +181,8 @@ pub(crate) unsafe fn set_value(
     env: *mut environ,
     name: *const ::core::ffi::c_char,
     value: *const ::core::ffi::c_char,
-    hidden: bool,
+    flags: ::core::ffi::c_int,
 ) {
-    let flags = if hidden { ENVIRON_HIDDEN } else { 0 };
     environ_set(env, name, flags, |formatted| {
         // Cleared entries reach here as NULL. Fixed C used `%s` on that pointer;
         // Linux libc prints "(null)", which is the reachable value, not empty or cleared.
@@ -252,7 +247,6 @@ pub(crate) unsafe fn snapshot(env: *mut environ) -> Vec<EnvironmentEntryView> {
 pub unsafe extern "C" fn environ_update(oo: *mut options, src: *mut environ, dst: *mut environ) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut found: ::core::ffi::c_int = 0;
     o = options_get(
         oo,
@@ -264,20 +258,20 @@ pub unsafe extern "C" fn environ_update(oo: *mut options, src: *mut environ, dst
     let source = &environ_inner(src).entries;
     a = options_array_first(o);
     while !a.is_null() {
-        ov = options_array_item_value(a);
+        let pattern = options_array_item_string(a);
         found = 0 as ::core::ffi::c_int;
         for (name, entry) in source {
-            if fnmatch((*ov).string, name.as_ptr(), 0 as ::core::ffi::c_int) == 0 {
+            if fnmatch(pattern, name.as_ptr(), 0 as ::core::ffi::c_int) == 0 {
                 let value = entry
                     .value
                     .as_ref()
                     .map_or(::core::ptr::null(), |value| value.as_ptr());
-                set_value(dst, name.as_ptr(), value, false);
+                set_value(dst, name.as_ptr(), value, 0 as ::core::ffi::c_int);
                 found = 1 as ::core::ffi::c_int;
             }
         }
         if found == 0 {
-            environ_clear(dst, (*ov).string);
+            environ_clear(dst, pattern);
         }
         a = options_array_next(a);
     }
@@ -523,7 +517,12 @@ mod rust_api_tests {
     fn a_cleared_source_value_formats_as_linux_null() {
         unsafe {
             let env = environ_create();
-            set_value(env, c"PATH".as_ptr(), ::core::ptr::null(), false);
+            set_value(
+                env,
+                c"PATH".as_ptr(),
+                ::core::ptr::null(),
+                0 as ::core::ffi::c_int,
+            );
 
             let entry = find_entry(env, c"PATH".as_ptr()).unwrap();
             assert_eq!(entry.flags(), 0);
@@ -532,6 +531,19 @@ mod rust_api_tests {
                 panic!("NULL %s was stored as cleared");
             };
             assert_eq!(CStr::from_ptr(value).to_bytes(), b"(null)");
+            environ_free(env);
+        }
+    }
+
+    #[test]
+    fn set_value_passes_flags_through_unchanged() {
+        unsafe {
+            let env = environ_create();
+            set_value(env, c"WIDE".as_ptr(), c"value".as_ptr(), 0x1234);
+            set_value(env, c"NEGATIVE".as_ptr(), c"value".as_ptr(), -7);
+
+            assert_eq!(find_entry(env, c"WIDE".as_ptr()).unwrap().flags(), 0x1234);
+            assert_eq!(find_entry(env, c"NEGATIVE".as_ptr()).unwrap().flags(), -7);
             environ_free(env);
         }
     }

@@ -6,6 +6,7 @@ use crate::command::cmd_queue::cmdq_append;
 use crate::command::cmd_queue::cmdq_get_callback1;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
+use crate::config::options::options_get_string;
 use crate::format::draw::{format_draw, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{
@@ -58,10 +59,6 @@ unsafe extern "C" {
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
     unsafe fn format_trim_left(_: *const ::core::ffi::c_char, _: u_int)
     -> *mut ::core::ffi::c_char;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_count(_: *mut args) -> u_int;
@@ -1707,8 +1704,7 @@ unsafe extern "C" fn window_tree_get_key(
     format_add(
         ft,
         b"line\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        line,
+        |message| write!(message, "{line}"),
     );
     expanded = format_expand(ft, (*data).key_format);
     key = key_string_lookup_string(expanded);

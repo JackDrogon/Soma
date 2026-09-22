@@ -1,6 +1,6 @@
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
+use crate::config::options::options_get_string;
 use crate::format::draw::format_draw;
 pub use crate::format::format_tree;
 use crate::format::{
@@ -27,10 +27,6 @@ use crate::ui::screen_redraw::{redraw_get_status_border_cell_type, redraw_span};
 pub use crate::terminal::screen_write::screen_write_citem;
 
 unsafe extern "C" {
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
     static grid_default_cell: grid_cell;
     unsafe fn grid_compare(_: *mut grid, _: *mut grid) -> ::core::ffi::c_int;
     unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
@@ -165,14 +161,12 @@ unsafe extern "C" fn window_set_fill_cell(
     format_add(
         ft,
         b"is_inside\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        inside,
+        |message| write!(message, "{inside}"),
     );
     format_add(
         ft,
         b"is_outside\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (inside == 0) as ::core::ffi::c_int,
+        |message| write!(message, "{}", (inside == 0) as ::core::ffi::c_int),
     );
     value = options_get_string(
         (*w).options,

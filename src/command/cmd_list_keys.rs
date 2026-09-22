@@ -205,61 +205,29 @@ unsafe extern "C" fn cmd_list_keys_format_add_key_binding(
 ) {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*bd).flags & KEY_BINDING_REPEAT != 0 {
-        format_add(
-            ft,
-            b"key_repeat\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        format_add(ft, c"key_repeat".as_ptr(), |value| value.bytes(b"1"));
     } else {
-        format_add(
-            ft,
-            b"key_repeat\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        format_add(ft, c"key_repeat".as_ptr(), |value| value.bytes(b"0"));
     }
     if !(*bd).note.is_null() {
-        format_add(
-            ft,
-            b"key_note\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*bd).note,
-        );
+        format_add(ft, c"key_note".as_ptr(), |value| value.c_str((*bd).note));
     } else {
-        format_add(
-            ft,
-            b"key_note\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        format_add(ft, c"key_note".as_ptr(), |value| {
+            value.c_str(b"\0".as_ptr() as *const ::core::ffi::c_char)
+        });
     }
-    format_add(
-        ft,
-        b"key_prefix\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        prefix,
-    );
-    format_add(
-        ft,
-        b"key_table\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*bd).tablename,
-    );
-    format_add(
-        ft,
-        b"key_string\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int),
-    );
+    format_add(ft, c"key_prefix".as_ptr(), |value| value.c_str(prefix));
+    format_add(ft, c"key_table".as_ptr(), |value| {
+        value.c_str((*bd).tablename)
+    });
+    format_add(ft, c"key_string".as_ptr(), |value| {
+        value.c_str(key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int))
+    });
     s = cmd_list_print(
         (*bd).cmdlist,
         CMD_LIST_PRINT_ESCAPED | CMD_LIST_PRINT_NO_GROUPS,
     );
-    format_add(
-        ft,
-        b"key_command\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
-    );
+    format_add(ft, c"key_command".as_ptr(), |value| value.c_str(s));
     free(s as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn cmd_list_keys_exec(
@@ -363,30 +331,18 @@ unsafe extern "C" fn cmd_list_keys_exec(
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    format_add(
-        ft,
-        b"notes_only\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        notes_only,
-    );
-    format_add(
-        ft,
-        b"key_has_repeat\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        key_bindings_has_repeat(l, n),
-    );
-    format_add(
-        ft,
-        b"key_string_width\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        cmd_list_keys_get_width(l, n),
-    );
-    format_add(
-        ft,
-        b"key_table_width\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        cmd_list_keys_get_table_width(l, n),
-    );
+    format_add(ft, c"notes_only".as_ptr(), |value| {
+        write!(value, "{notes_only}")
+    });
+    format_add(ft, c"key_has_repeat".as_ptr(), |value| {
+        write!(value, "{}", key_bindings_has_repeat(l, n))
+    });
+    format_add(ft, c"key_string_width".as_ptr(), |value| {
+        write!(value, "{}", cmd_list_keys_get_width(l, n))
+    });
+    format_add(ft, c"key_table_width".as_ptr(), |value| {
+        write!(value, "{}", cmd_list_keys_get_table_width(l, n))
+    });
     i = 0 as u_int;
     while i < n {
         cmd_list_keys_format_add_key_binding(ft, *l.offset(i as isize), prefix);

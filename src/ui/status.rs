@@ -48,8 +48,10 @@ pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::config::options::options_entry;
 
-use crate::config::options::options_array_get_index;
-pub use crate::config::options::options_value;
+use crate::config::options::{
+    options_array_get_index, options_array_item_string, options_get, options_get_number,
+    options_get_string,
+};
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -57,15 +59,6 @@ unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     static mut global_s_options: *mut options;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
     unsafe fn screen_write_stop(_: *mut screen_write_ctx);
     unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
@@ -396,7 +389,6 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
     let mut fg: ::core::ffi::c_int = 0;
     let mut bg: ::core::ffi::c_int = 0;
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     log_debug(
@@ -481,8 +473,8 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
                 i as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            ov = options_array_get_index(o, i);
-            if ov.is_null() {
+            let item = options_array_get_index(o, i);
+            if item.is_null() {
                 n = 0 as u_int;
                 while n < width {
                     screen_write_putc(&raw mut ctx, &raw mut gc, ' ' as u_char);
@@ -490,7 +482,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
                 }
             } else {
                 sle = (&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize);
-                expanded = format_expand_time(ft, (*ov).string);
+                expanded = format_expand_time(ft, options_array_item_string(item));
                 if force == 0
                     && !(*sle).expanded.is_null()
                     && strcmp(expanded, (*sle).expanded) == 0 as ::core::ffi::c_int
@@ -815,23 +807,20 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
         format_add(
             ft,
             b"message\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            msg,
+            |formatted| formatted.c_str(msg),
         );
         free(msg as *mut ::core::ffi::c_void);
     } else {
         format_add(
             ft,
             b"message\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            message.as_ptr(),
+            |formatted| formatted.c_str(message.as_ptr()),
         );
     }
     format_add(
         ft,
         b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
+        |formatted| write!(formatted, "{}", 0 as ::core::ffi::c_int),
     );
     msgfmt = options_get_string(
         (*s).options,

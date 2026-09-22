@@ -15,6 +15,7 @@ use crate::command::cmd_queue::{
     cmdq_get_target,
 };
 pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single};
@@ -55,14 +56,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_make_commands(
         _: *mut args_command_state,

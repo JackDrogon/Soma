@@ -556,8 +556,7 @@ unsafe extern "C" fn window_buffer_get_key(
     format_add(
         ft,
         b"line\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        line,
+        |message| write!(message, "{line}"),
     );
     expanded = format_expand(ft, (*data).key_format);
     key = key_string_lookup_string(expanded);

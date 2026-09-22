@@ -1,6 +1,6 @@
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 pub use crate::format::format_tree;
 use crate::format::{
     format_create, format_defaults_pane, format_defaults_window, format_expand, format_free,
@@ -16,14 +16,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_stringify_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,

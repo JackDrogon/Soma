@@ -9,7 +9,7 @@
 //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use crate::app::log::{log_add_level, log_open};
 use crate::app::tmux::global_options;
@@ -25,6 +25,22 @@ use super::*;
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
+/// Exclusive use of the process-global options maps exercised by this fixture.
+/// Other in-process tests that create options must use this same guard.
+pub(crate) fn global_options_guard() -> MutexGuard<'static, ()> {
+    LOG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn try_global_options_guard() -> Option<MutexGuard<'static, ()>> {
+    match LOG_LOCK.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Exclusive use of the message log: empty, counting from a chosen number, and
 /// with `message-limit` set. A poisoned lock would only hide the failure that
 /// poisoned it, so the guard is taken either way.
@@ -38,9 +54,7 @@ pub(crate) struct MessageLog {
 
 impl MessageLog {
     pub(crate) unsafe fn new(limit: ::core::ffi::c_longlong, first_number: u_int) -> Self {
-        let guard = LOG_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = global_options_guard();
 
         assert!(
             global_options.is_null(),

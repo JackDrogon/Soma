@@ -1,6 +1,6 @@
 pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::environment::{self as environment, ENVIRON_HIDDEN, EnvironmentValue, environ};
+use crate::environment::{self as environment, EnvironmentValue, environ};
 use crate::platform::bytes::ByteWriter;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{screen_write_nputs, screen_write_text};
@@ -41,12 +41,15 @@ use crate::config::key_bindings::{
 pub use crate::config::options::options_entry;
 
 use crate::config::options::{
-    options_array_get, options_array_get_index, options_array_set, options_default,
-    options_default_to_string, options_from_string, options_remove_or_default,
+    options_array_first, options_array_get, options_array_get_index, options_array_item_key,
+    options_array_next, options_array_set, options_create, options_default,
+    options_default_to_string, options_first, options_free, options_from_string, options_get,
+    options_get_fire_count, options_get_fire_time, options_get_monitor_data, options_get_number,
+    options_get_only, options_get_parent, options_match, options_name, options_next, options_owner,
+    options_push_changes, options_remove_or_default, options_set_number, options_set_string,
+    options_to_string,
 };
-pub use crate::config::options::{
-    options_array_item, options_table_entry, options_table_type, options_value,
-};
+pub use crate::config::options::{options_array_item, options_table_entry, options_table_type};
 use crate::config::options_table::options_table;
 
 pub use crate::terminal::screen_write::screen_write_citem;
@@ -90,51 +93,6 @@ unsafe extern "C" {
     unsafe fn hooks_monitor_to_string(_: *mut options_entry) -> *mut ::core::ffi::c_char;
     unsafe fn hooks_monitor_get_fire_count(_: *mut options_entry) -> u_int;
     unsafe fn hooks_monitor_get_fire_time(_: *mut options_entry) -> time_t;
-    unsafe fn options_create(_: *mut options) -> *mut options;
-    unsafe fn options_free(_: *mut options);
-    unsafe fn options_get_parent(_: *mut options) -> *mut options;
-    unsafe fn options_first(_: *mut options) -> *mut options_entry;
-    unsafe fn options_next(_: *mut options_entry) -> *mut options_entry;
-    unsafe fn options_name(_: *mut options_entry) -> *const ::core::ffi::c_char;
-    unsafe fn options_owner(_: *mut options_entry) -> *mut options;
-    unsafe fn options_get_monitor_data(_: *mut options_entry) -> *mut ::core::ffi::c_void;
-    unsafe fn options_get_fire_count(_: *mut options_entry) -> u_int;
-    unsafe fn options_get_fire_time(_: *mut options_entry) -> time_t;
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_key(_: *mut options_array_item) -> *const ::core::ffi::c_char;
-    unsafe fn options_to_string(
-        _: *mut options_entry,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_match(
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn options_set_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> *mut options_entry;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
-    unsafe fn options_push_changes(_: *const ::core::ffi::c_char);
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
@@ -994,10 +952,12 @@ unsafe extern "C" fn window_customize_set_environment_value(
     mut item: *mut window_customize_itemdata,
     mut s: *const ::core::ffi::c_char,
 ) {
-    let hidden = environment::find_entry((*item).environ, (*item).name)
-        .map(|entry| entry.is_hidden())
-        .unwrap_or((*item).environ_flags & ENVIRON_HIDDEN != 0);
-    environment::set_value((*item).environ, (*item).name, s, hidden);
+    // The live entry, when it still exists, owns the flags; the item only carries the
+    // snapshot taken when the tree was built.
+    let flags = environment::find_entry((*item).environ, (*item).name)
+        .map(|entry| entry.flags())
+        .unwrap_or((*item).environ_flags);
+    environment::set_value((*item).environ, (*item).name, s, flags);
 }
 unsafe extern "C" fn window_customize_option_is_changed(
     mut o: *mut options_entry,
@@ -1006,8 +966,8 @@ unsafe extern "C" fn window_customize_option_is_changed(
     let mut oe: *const options_table_entry = options_table_entry(o);
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
     let mut defaults: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
-    let mut default_ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
+    let mut item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
+    let mut default_item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut default_value: *mut ::core::ffi::c_char =
         ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1024,10 +984,10 @@ unsafe extern "C" fn window_customize_option_is_changed(
         oo = options_create(::core::ptr::null_mut::<options>());
         defaults = options_default(oo, oe);
         if !array_key.is_null() {
-            ov = options_array_get(o, array_key);
-            default_ov = options_array_get(defaults, array_key);
-            if ov.is_null() || default_ov.is_null() {
-                changed = (ov != default_ov) as ::core::ffi::c_int;
+            item = options_array_get(o, array_key);
+            default_item = options_array_get(defaults, array_key);
+            if item.is_null() || default_item.is_null() {
+                changed = (item != default_item) as ::core::ffi::c_int;
                 options_free(oo);
                 return changed;
             }
@@ -1114,15 +1074,13 @@ unsafe extern "C" fn window_customize_build_array(
             format_add(
                 ft,
                 b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                name,
+                |message| message.c_str(name),
             );
             value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
             format_add(
                 ft,
                 b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                value,
+                |message| message.c_str(value),
             );
             item = window_customize_add_item(data);
             (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
@@ -1221,54 +1179,46 @@ unsafe extern "C" fn window_customize_build_option(
     format_add(
         ft,
         b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| message.c_str(name),
     );
     format_add(
         ft,
         b"option_is_global\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        global,
+        |message| write!(message, "{global}"),
     );
     format_add(
         ft,
         b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        array,
+        |message| write!(message, "{array}"),
     );
     format_add(
         ft,
         b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_hook,
+        |message| write!(message, "{is_hook}"),
     );
     format_add(
         ft,
         b"option_is_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_monitor,
+        |message| write!(message, "{is_monitor}"),
     );
     text = window_customize_scope_text(scope, fs);
     format_add(
         ft,
         b"option_scope\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        text,
+        |message| message.c_str(text),
     );
     free(text as *mut ::core::ffi::c_void);
     if !oe.is_null() && !(*oe).unit.is_null() {
         format_add(
             ft,
             b"option_unit\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*oe).unit,
+            |message| message.c_str((*oe).unit),
         );
     } else {
         format_add(
             ft,
             b"option_unit\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b""),
         );
     }
     if is_monitor != 0 {
@@ -1277,24 +1227,21 @@ unsafe extern "C" fn window_customize_build_option(
             format_add(
                 ft,
                 b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                value,
+                |message| message.c_str(value),
             );
             free(value as *mut ::core::ffi::c_void);
         } else {
             format_add(
                 ft,
                 b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b""),
             );
         }
     } else {
         format_add(
             ft,
             b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b""),
         );
     }
     if array == 0 {
@@ -1306,8 +1253,7 @@ unsafe extern "C" fn window_customize_build_option(
         format_add(
             ft,
             b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            value,
+            |message| message.c_str(value),
         );
         free(value as *mut ::core::ffi::c_void);
     }
@@ -1532,17 +1478,17 @@ unsafe extern "C" fn window_customize_build_keys(
     format_add(
         ft,
         b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     format_add(
         ft,
         b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"1\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"1"),
     );
     format_add(
         ft,
         b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     bd = key_bindings_first(kt);
     while !bd.is_null() {
@@ -1552,15 +1498,13 @@ unsafe extern "C" fn window_customize_build_keys(
             format_add(
                 ft,
                 b"key\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int),
+                |message| message.c_str(key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int)),
             );
             if !(*bd).note.is_null() {
                 format_add(
                     ft,
                     b"key_note\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*bd).note,
+                    |message| message.c_str((*bd).note),
                 );
             }
             if !filter.is_null() {
@@ -1698,50 +1642,51 @@ unsafe extern "C" fn window_customize_build_environment(
     format_add(
         ft,
         b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     format_add(
         ft,
         b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     format_add(
         ft,
         b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        b"1\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"1"),
     );
     format_add(
         ft,
         b"environment_is_global\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        global,
+        |message| write!(message, "{global}"),
     );
     text = window_customize_scope_text(scope, fs);
     format_add(
         ft,
         b"environment_scope\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        text,
+        |message| message.c_str(text),
     );
     free(text as *mut ::core::ffi::c_void);
     for envent in environment::snapshot(env) {
         format_add(
             ft,
             b"environment_name\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            envent.name(),
+            |message| message.c_str(envent.name()),
         );
         format_add(
             ft,
             b"environment_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            envent.is_hidden() as ::core::ffi::c_int,
+            |message| write!(message, "{}", envent.is_hidden() as ::core::ffi::c_int),
         );
         format_add(
             ft,
             b"environment_removed\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int
+                )
+            },
         );
         value = match envent.value() {
             EnvironmentValue::Cleared => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
@@ -1750,8 +1695,7 @@ unsafe extern "C" fn window_customize_build_environment(
         format_add(
             ft,
             b"environment_value\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            value,
+            |message| message.c_str(value),
         );
         if !filter.is_null() {
             expanded = format_expand(ft, filter);
@@ -1767,11 +1711,7 @@ unsafe extern "C" fn window_customize_build_environment(
         (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT;
         (*item).scope = scope;
         (*item).environ = env;
-        (*item).environ_flags = if envent.is_hidden() {
-            ENVIRON_HIDDEN
-        } else {
-            0
-        };
+        (*item).environ_flags = envent.flags();
         (*item).name = xstrdup(envent.name());
         if matches!(envent.value(), EnvironmentValue::Cleared) {
             xasprintf(
@@ -1844,17 +1784,17 @@ unsafe extern "C" fn window_customize_build(
     format_add(
         ft,
         b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        b"1\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"1"),
     );
     format_add(
         ft,
         b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     format_add(
         ft,
         b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     window_customize_build_options(
         data,
@@ -1979,7 +1919,7 @@ unsafe extern "C" fn window_customize_build(
     format_add(
         ft,
         b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"0"),
     );
     kt = key_bindings_first_table();
     while !kt.is_null() {
@@ -3131,10 +3071,7 @@ unsafe extern "C" fn window_customize_set_environment_callback(
     {
         return prompt_result::PROMPT_CLOSE;
     }
-    let hidden = environment::find_entry((*item).environ, (*item).name)
-        .map(|entry| entry.is_hidden())
-        .unwrap_or((*item).environ_flags & ENVIRON_HIDDEN != 0);
-    environment::set_value((*item).environ, (*item).name, s, hidden);
+    window_customize_set_environment_value(item, s);
     mode_tree_build((*data).data);
     mode_tree_draw((*data).data);
     (*(*data).wp).flags |= PANE_REDRAW;
@@ -3197,11 +3134,7 @@ unsafe extern "C" fn window_customize_set_environment(
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT;
     (*new_item).scope = scope;
     (*new_item).environ = env;
-    (*new_item).environ_flags = if envent.is_hidden() {
-        ENVIRON_HIDDEN
-    } else {
-        0
-    };
+    (*new_item).environ_flags = envent.flags();
     (*new_item).name = xstrdup((*item).name);
     (*data).references += 1;
     mode_tree_set_prompt(
@@ -3446,7 +3379,7 @@ unsafe extern "C" fn window_customize_add_environment_callback(
             (*item).environ,
             name,
             value.offset(1 as ::core::ffi::c_int as isize),
-            false,
+            0 as ::core::ffi::c_int,
         );
         free(name as *mut ::core::ffi::c_void);
     }
@@ -4983,3 +4916,7 @@ unsafe extern "C" fn window_customize_key(
         (*wp).flags |= PANE_REDRAW;
     };
 }
+
+#[cfg(test)]
+#[path = "window_customize_tests.rs"]
+mod tests;

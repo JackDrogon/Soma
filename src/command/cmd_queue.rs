@@ -15,7 +15,9 @@ use crate::events::payload::{
 use std::ffi::CStr;
 
 use crate::app::log::fatal;
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes, try_build_c_string};
+use crate::platform::bytes::{
+    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes, try_build_c_string,
+};
 use crate::platform::libc_bindings::{free, getpwuid, getuid, memcpy, time, toupper};
 
 pub use crate::command::arguments::args;
@@ -24,7 +26,9 @@ pub use crate::command::cmd::{cmd, cmd_list, cmd_retval};
 use crate::command::cmd::{cmd_list_first, cmd_list_free};
 use crate::command::cmd_find::cmd_find_target;
 pub use crate::format::format_tree;
-use crate::format::{format_add, format_create_no_jobs, format_free, format_merge};
+use crate::format::{
+    format_add, format_add_owned, format_create_no_jobs, format_free, format_merge,
+};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::process::proc::tmuxpeer;
@@ -43,11 +47,6 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
         ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
@@ -297,17 +296,19 @@ pub unsafe extern "C" fn cmdq_free_state(mut state: *mut cmdq_state) {
     }
     free(state as *mut ::core::ffi::c_void);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmdq_add_format(
-    mut state: *mut cmdq_state,
-    mut key: *const ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+/// Adds one format value to the command queue state.
+///
+/// The value is assembled in full before the state's tree is created, the way
+/// `xvasprintf` produced it before `format_create`. A refused allocation is
+/// fatal under that same diagnostic, and the abandoned value never reaches the
+/// tree. Ownership of the finished string is transferred into the tree, so
+/// there is no second copy and no C `free`.
+pub(crate) unsafe fn cmdq_add_format(
+    state: *mut cmdq_state,
+    key: *const ::core::ffi::c_char,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut ap: ::core::ffi::VaList;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut value, fmt, ap.clone());
+    let value = build_c_string_or_fatal(build);
     if (*state).formats.is_null() {
         (*state).formats = format_create_no_jobs(
             ::core::ptr::null_mut::<client>(),
@@ -316,13 +317,7 @@ pub unsafe extern "C" fn cmdq_add_format(
             0 as ::core::ffi::c_int,
         );
     }
-    format_add(
-        (*state).formats,
-        key,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        value,
-    );
-    free(value as *mut ::core::ffi::c_void);
+    format_add_owned((*state).formats, key, value);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmdq_add_formats(mut state: *mut cmdq_state, mut ft: *mut format_tree) {
@@ -341,12 +336,7 @@ pub unsafe extern "C" fn cmdq_merge_formats(mut item: *mut cmdq_item, mut ft: *m
     let mut entry: *const cmd_entry = ::core::ptr::null::<cmd_entry>();
     if !(*item).cmd.is_null() {
         entry = cmd_get_entry((*item).cmd);
-        format_add(
-            ft,
-            b"command\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*entry).name,
-        );
+        format_add(ft, c"command".as_ptr(), |value| value.c_str((*entry).name));
     }
     if !(*(*item).state).formats.is_null() {
         format_merge(ft, (*(*item).state).formats);
@@ -424,21 +414,24 @@ pub unsafe extern "C" fn cmdq_insert_after(
     }
     return after;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmdq_insert_hook(
+/// Fires a command hook under a built event name.
+///
+/// A queue marked [`CMDQ_STATE_NOHOOKS`] returns before the name is built, the
+/// way the C function returned before `xvasprintf`. The name is assembled in
+/// full first; a refused allocation is fatal under that same diagnostic. The
+/// owned C string is borrowed for the synchronous [`events_fire`] and dropped
+/// afterwards, so there is no C `free` and no second copy.
+pub(crate) unsafe fn cmdq_insert_hook(
     _s: *mut session,
-    mut item: *mut cmdq_item,
-    mut current: *mut cmd_find_state,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+    item: *mut cmdq_item,
+    current: *mut cmd_find_state,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
     let mut cmd: *mut cmd = (*item).cmd;
     let mut args: *mut args = cmd_get_args(cmd);
     let mut ae: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
     let mut av: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut ap: ::core::ffi::VaList;
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tmp: [::core::ffi::c_char; 32] = [0; 32];
     let mut flag: ::core::ffi::c_char = 0;
     let mut arguments: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -447,8 +440,7 @@ pub unsafe extern "C" fn cmdq_insert_hook(
     if (*(*item).state).flags & CMDQ_STATE_NOHOOKS != 0 {
         return;
     }
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut name, fmt, ap.clone());
+    let name = build_c_string_or_fatal(build);
     ep = event_payload_create();
     if !current.is_null() {
         event_payload_set_target(ep, current);
@@ -460,12 +452,7 @@ pub unsafe extern "C" fn cmdq_insert_hook(
         None,
     );
     arguments = args_print(args);
-    event_payload_set_string(
-        ep,
-        b"arguments\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        arguments,
-    );
+    event_payload_set_string(ep, c"arguments".as_ptr(), |value| value.c_str(arguments));
     free(arguments as *mut ::core::ffi::c_void);
     i = 0 as u_int;
     while i < args_count(args) {
@@ -475,12 +462,9 @@ pub unsafe extern "C" fn cmdq_insert_hook(
             b"argument_%u\0".as_ptr() as *const ::core::ffi::c_char,
             i,
         );
-        event_payload_set_string(
-            ep,
-            &raw mut tmp as *mut ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            args_string(args, i),
-        );
+        event_payload_set_string(ep, &raw const tmp as *const ::core::ffi::c_char, |value| {
+            value.c_str(args_string(args, i))
+        });
         i = i.wrapping_add(1);
     }
     flag = args_first(args, &raw mut ae) as ::core::ffi::c_char;
@@ -492,20 +476,14 @@ pub unsafe extern "C" fn cmdq_insert_hook(
             b"flag_%c\0".as_ptr() as *const ::core::ffi::c_char,
             flag as ::core::ffi::c_int,
         );
-        if value.is_null() {
-            event_payload_set_string(
-                ep,
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        } else {
-            event_payload_set_string(
-                ep,
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                value,
-            );
-        }
+        // A flag without a value is reported as present, not as empty.
+        event_payload_set_string(ep, &raw const tmp as *const ::core::ffi::c_char, |text| {
+            if value.is_null() {
+                text.bytes(b"1");
+            } else {
+                text.c_str(value);
+            }
+        });
         i = 0 as u_int;
         av = args_first_value(args, flag as u_char);
         while !av.is_null() {
@@ -516,19 +494,15 @@ pub unsafe extern "C" fn cmdq_insert_hook(
                 flag as ::core::ffi::c_int,
                 i,
             );
-            event_payload_set_string(
-                ep,
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*av).c2rust_unnamed.string,
-            );
+            event_payload_set_string(ep, &raw const tmp as *const ::core::ffi::c_char, |text| {
+                text.c_str((*av).c2rust_unnamed.string)
+            });
             i = i.wrapping_add(1);
             av = args_next_value(av);
         }
         flag = args_next(&raw mut ae) as ::core::ffi::c_char;
     }
-    events_fire(name, ep);
-    free(name as *mut ::core::ffi::c_void);
+    events_fire(name.as_ptr(), ep);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmdq_continue(mut item: *mut cmdq_item) {
@@ -786,7 +760,7 @@ unsafe fn cmdq_finish_command(
             },
             item,
             fsp,
-            b"command-error\0".as_ptr() as *const ::core::ffi::c_char,
+            |name| name.bytes(b"command-error"),
         );
         cmdq_guard(
             item,
@@ -810,13 +784,10 @@ unsafe fn cmdq_finish_command(
             fsp = &raw mut fs;
         }
         if !fsp.is_null() {
-            cmdq_insert_hook(
-                (*fsp).s,
-                item,
-                fsp,
-                b"after-%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*entry).name,
-            );
+            cmdq_insert_hook((*fsp).s, item, fsp, |name| {
+                name.bytes(b"after-");
+                name.c_str((*entry).name);
+            });
         }
         (*item).client = saved;
     }
@@ -1558,8 +1529,340 @@ mod completion_behavior_tests {
                 .shutdown()
                 .await
                 .expect("cmdq test driver shutdown failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create cmdq test runtime");
+    }
+}
+
+#[cfg(test)]
+mod add_format_tests {
+    use std::sync::Once;
+
+    use super::*;
+    use crate::format::format_each;
+
+    /// One `(key, value)` pair as `format_each` reported it.
+    type Reported = (Vec<u8>, Option<Vec<u8>>);
+
+    /// Makes the builtin table safe to walk on a bare tree. `socket_path` is
+    /// the only global a tree with no client, session or window still reaches.
+    fn arm_builtin_table() {
+        static ARMED: Once = Once::new();
+        ARMED.call_once(|| unsafe {
+            crate::app::tmux::socket_path = c"/nonexistent/soma-cmdq-add-format-tests".as_ptr();
+        });
+    }
+
+    fn stored_value(ft: *mut format_tree, key: &[u8]) -> Option<Vec<u8>> {
+        let mut collected: Vec<Reported> = Vec::new();
+        unsafe {
+            format_each(ft, |key, value| {
+                collected.push((
+                    key.to_bytes().to_vec(),
+                    value.map(|value| value.to_bytes().to_vec()),
+                ));
+            });
+        }
+        collected
+            .into_iter()
+            .find_map(|(k, v)| if k.as_slice() == key { v } else { None })
+    }
+
+    #[test]
+    fn cmdq_add_format_builds_the_value_before_creating_the_tree() {
+        arm_builtin_table();
+        unsafe {
+            let state = cmdq_new_state(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0 as ::core::ffi::c_int,
+            );
+            assert!((*state).formats.is_null());
+            cmdq_add_format(state, c"cmdq_add_format_test_key".as_ptr(), |value| {
+                assert!(
+                    (*state).formats.is_null(),
+                    "the tree must not exist until the value is built",
+                );
+                value.bytes(b"payload");
+            });
+            let ft = (*state).formats;
+            assert!(!ft.is_null());
+            assert_eq!(
+                stored_value(ft, b"cmdq_add_format_test_key"),
+                Some(b"payload".to_vec()),
+            );
+            cmdq_free_state(state);
+        }
+    }
+
+    #[test]
+    fn cmdq_add_format_keeps_raw_bytes_and_stops_at_the_first_nul() {
+        arm_builtin_table();
+        unsafe {
+            let state = cmdq_new_state(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0 as ::core::ffi::c_int,
+            );
+            cmdq_add_format(state, c"cmdq_add_format_raw".as_ptr(), |value| {
+                value.bytes(b"raw \xff\xfe")
+            });
+            cmdq_add_format(state, c"cmdq_add_format_nul".as_ptr(), |value| {
+                value.bytes(b"visible\0hidden")
+            });
+            let ft = (*state).formats;
+            assert_eq!(
+                stored_value(ft, b"cmdq_add_format_raw"),
+                Some(b"raw \xff\xfe".to_vec()),
+            );
+            assert_eq!(
+                stored_value(ft, b"cmdq_add_format_nul"),
+                Some(b"visible".to_vec()),
+            );
+            cmdq_free_state(state);
+        }
+    }
+
+    #[test]
+    fn cmdq_add_format_reuses_the_tree_for_later_keys() {
+        arm_builtin_table();
+        unsafe {
+            let state = cmdq_new_state(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0 as ::core::ffi::c_int,
+            );
+            cmdq_add_format(state, c"cmdq_add_format_first".as_ptr(), |value| {
+                value.bytes(b"one")
+            });
+            let first = (*state).formats;
+            cmdq_add_format(state, c"cmdq_add_format_second".as_ptr(), |value| {
+                value.bytes(b"two")
+            });
+            assert_eq!((*state).formats, first);
+            assert_eq!(
+                stored_value(first, b"cmdq_add_format_first"),
+                Some(b"one".to_vec()),
+            );
+            assert_eq!(
+                stored_value(first, b"cmdq_add_format_second"),
+                Some(b"two".to_vec()),
+            );
+            cmdq_free_state(state);
+        }
+    }
+}
+
+#[cfg(test)]
+mod insert_hook_tests {
+    use std::cell::Cell;
+    use std::ffi::{CStr, c_char, c_void};
+
+    use super::*;
+    use crate::app::log::{log_add_level, log_open};
+    use crate::command::arguments::{args_create, args_free};
+    use crate::events::{events_add_sink, events_remove_sink};
+    use crate::platform::alloc_failure_harness::{
+        arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+        run_child,
+    };
+
+    /// Bytes the child's hook name carries. Odd and unused by other allocation
+    /// cases so the interposer cannot match an unrelated reservation.
+    const MESSAGE_SIZE: usize = 6193;
+
+    const CHILD_ENV: &str = "SOMA_CMDQ_INSERT_HOOK_ALLOC_FAILURE_CHILD";
+    const CHILD_TEST: &str = "command::cmd_queue::insert_hook_tests::allocation_failure_child";
+    const LOG_PREFIX: &str = "tmux-cmdq-insert-hook-allocation-";
+    const PROCEEDED: &str = "proceeded";
+
+    unsafe fn hook_item(flags: ::core::ffi::c_int) -> (*mut cmdq_item, *mut cmd, *mut args) {
+        let args = args_create();
+        let command = Box::into_raw(Box::new(cmd {
+            entry: core::ptr::null(),
+            args,
+            group: 0,
+            file: core::ptr::null_mut(),
+            line: 0,
+            parse_flags: 0,
+            qentry: crate::command::cmd::C2Rust_Unnamed_33 {
+                tqe_next: core::ptr::null_mut(),
+                tqe_prev: core::ptr::null_mut(),
+            },
+        }));
+        let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
+        (*item).state = cmdq_new_state(core::ptr::null_mut(), core::ptr::null_mut(), flags);
+        (*item).cmd = command;
+        (item, command, args)
+    }
+
+    unsafe fn free_hook_item(item: *mut cmdq_item, command: *mut cmd, args: *mut args) {
+        cmdq_free_state((*item).state);
+        args_free(args);
+        drop(Box::from_raw(command));
+        free(item as *mut ::core::ffi::c_void);
+    }
+
+    unsafe fn capture_name(name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+        let captured = unsafe { &mut *(data as *mut Vec<Vec<u8>>) };
+        captured.push(unsafe { CStr::from_ptr(name) }.to_bytes().to_vec());
+    }
+
+    #[test]
+    fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
+        let built = Cell::new(false);
+        unsafe {
+            let (item, command, args) = hook_item(CMDQ_STATE_NOHOOKS);
+            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                built.set(true);
+                name.bytes(b"command-error");
+            });
+            free_hook_item(item, command, args);
+        }
+        assert!(
+            !built.get(),
+            "CMDQ_STATE_NOHOOKS must return before the name is built",
+        );
+    }
+
+    #[test]
+    fn cmdq_insert_hook_fires_raw_and_dynamic_names() {
+        let _registry = crate::events::tests::registry_turn();
+        let mut captured: Vec<Vec<u8>> = Vec::new();
+        unsafe {
+            let (item, command, args) = hook_item(0);
+            let raw = events_add_sink(
+                b"cmdq-hook-\xff\0".as_ptr().cast(),
+                Some(capture_name),
+                (&raw mut captured) as *mut c_void,
+            );
+            let dynamic = events_add_sink(
+                c"after-new-session".as_ptr(),
+                Some(capture_name),
+                (&raw mut captured) as *mut c_void,
+            );
+            let truncated = events_add_sink(
+                c"visible".as_ptr(),
+                Some(capture_name),
+                (&raw mut captured) as *mut c_void,
+            );
+
+            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                name.bytes(b"cmdq-hook-\xff")
+            });
+            let entry_name = b"new-session\0";
+            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                name.bytes(b"after-");
+                name.c_str(entry_name.as_ptr().cast());
+            });
+            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                name.bytes(b"visible\0hidden")
+            });
+
+            events_remove_sink(raw);
+            events_remove_sink(dynamic);
+            events_remove_sink(truncated);
+            free_hook_item(item, command, args);
+        }
+        assert_eq!(
+            captured,
+            vec![
+                b"cmdq-hook-\xff".to_vec(),
+                b"after-new-session".to_vec(),
+                b"visible".to_vec(),
+            ],
+        );
+    }
+
+    #[test]
+    fn name_allocation_failure_exits_like_fatal() {
+        prove_fatal(
+            "cmdq-insert-hook-name",
+            MESSAGE_SIZE,
+            "fatal: Cannot allocate memory: xvasprintf",
+        );
+    }
+
+    #[test]
+    fn insert_hook_proceeds_without_the_injected_failure() {
+        let run_root = new_run_root("cmdq-insert-hook-control");
+
+        let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
+        let log = child_log(&run_root, LOG_PREFIX);
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            !log.contains("fatal:"),
+            "control child reported a fatal without an injected failure:\n{log}",
+        );
+        assert!(
+            run_root.join(PROCEEDED).is_file(),
+            "control child never finished the hook",
+        );
+
+        std::fs::remove_dir_all(&run_root)
+            .expect("failed to clean the insert-hook allocation directory");
+    }
+
+    fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
+        let run_root = new_run_root(case);
+        let preload = compile_interposer(&run_root);
+
+        let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
+        let log = child_log(&run_root, LOG_PREFIX);
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let child_stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !child_stderr.contains("memory allocation of"),
+            "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
+        );
+        assert_timestamped_fatal(&log, expected_fatal);
+        assert!(
+            !run_root.join(PROCEEDED).exists(),
+            "{case} finished the hook after a refused allocation",
+        );
+
+        std::fs::remove_dir_all(&run_root)
+            .expect("failed to clean the insert-hook allocation directory");
+    }
+
+    #[test]
+    fn allocation_failure_child() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        unsafe {
+            log_add_level();
+            log_open(c"cmdq-insert-hook-allocation".as_ptr());
+        }
+
+        let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
+        text.resize(MESSAGE_SIZE, b'x');
+
+        unsafe {
+            let (item, command, args) = hook_item(0);
+            arm_interposer();
+            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                name.bytes(&text)
+            });
+            std::fs::write(PROCEEDED, b"1")
+                .expect("failed to record insert-hook allocation progress");
+            free_hook_item(item, command, args);
+        }
     }
 }

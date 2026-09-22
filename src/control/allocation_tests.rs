@@ -2,7 +2,8 @@
 //!
 //! Control objects used to come from `xcalloc`, which logged the size it could
 //! not get and left with status 1. The native holders now take the fallible
-//! `Box`/`VecDeque` form and end in [`super::control_out_of_memory`] instead of
+//! `Box`/`VecDeque`/`Vec` form -- including the registries that own the panes
+//! and windows -- and end in [`super::control_out_of_memory`] instead of
 //! aborting. That is a process-level fact, so every case re-runs this test
 //! binary as a child under a `malloc` interposer that refuses exactly the one
 //! reservation under test, after setup has already succeeded.
@@ -18,11 +19,13 @@ use std::process::{Command, Output};
 
 use crate::app::log::{log_add_level, log_open};
 use crate::app::server_client::client;
+use crate::mux::PaneId;
 use crate::platform::libc_bindings::setenv;
 
 use super::{
-    DeferredLines, control_append_block, control_block, control_notify_fmt, control_state,
-    control_state_new, size_t,
+    DeferredLines, control_add_pane, control_append_block, control_block, control_get_window_size,
+    control_notify_fmt, control_pane, control_set_window_size, control_state, control_state_new,
+    control_window, size_t, u_int, window_pane, window_pane_offset,
 };
 
 const CHILD_ENV: &str = "SOMA_CONTROL_ALLOC_FAILURE_CHILD";
@@ -39,7 +42,22 @@ enum Site {
     LineHolder,
     Block,
     Reserve,
+    Pane,
+    PaneRegistry,
+    WindowRegistry,
 }
+
+/// Every case, in the order the negative control exercises them.
+const SITES: [Site; 8] = [
+    Site::DeferredHolder,
+    Site::State,
+    Site::LineHolder,
+    Site::Block,
+    Site::Reserve,
+    Site::Pane,
+    Site::PaneRegistry,
+    Site::WindowRegistry,
+];
 
 impl Site {
     fn name(self) -> &'static str {
@@ -49,22 +67,18 @@ impl Site {
             Self::LineHolder => "line-holder",
             Self::Block => "block",
             Self::Reserve => "reserve",
+            Self::Pane => "pane",
+            Self::PaneRegistry => "pane-registry",
+            Self::WindowRegistry => "window-registry",
         }
     }
 
     fn parse(name: &str) -> Option<Self> {
-        match name {
-            "deferred-holder" => Some(Self::DeferredHolder),
-            "state" => Some(Self::State),
-            "line-holder" => Some(Self::LineHolder),
-            "block" => Some(Self::Block),
-            "reserve" => Some(Self::Reserve),
-            _ => None,
-        }
+        SITES.into_iter().find(|site| site.name() == name)
     }
 
     /// Byte count the interposer refuses. This is the real reservation, not the
-    /// diagnostic size [`super::control_out_of_memory`] reports for a queue grow.
+    /// diagnostic size [`super::control_out_of_memory`] reports for a grow.
     fn fail_size(self) -> usize {
         match self {
             Self::DeferredHolder => size_of::<DeferredLines>(),
@@ -72,17 +86,24 @@ impl Site {
             Self::LineHolder => size_of::<Vec<u8>>(),
             Self::Block => size_of::<control_block>(),
             Self::Reserve => deferred_reserve_malloc_size(),
+            Self::Pane => size_of::<control_pane>(),
+            Self::PaneRegistry => registry_reserve_malloc_size::<Box<control_pane>>(),
+            Self::WindowRegistry => registry_reserve_malloc_size::<control_window>(),
         }
     }
 
-    /// Size the fatal text quotes. Queue growth reports the element, matching
-    /// the production call, not the buffer the allocator actually saw.
+    /// Size the fatal text quotes. A queue or registry grow reports the
+    /// element, matching the production call, not the buffer the allocator
+    /// actually saw.
     fn diagnostic_bytes(self) -> usize {
         match self {
             Self::DeferredHolder => size_of::<DeferredLines>(),
             Self::State => size_of::<control_state>(),
             Self::LineHolder | Self::Reserve => size_of::<Vec<u8>>(),
             Self::Block => size_of::<control_block>(),
+            Self::Pane => size_of::<control_pane>(),
+            Self::PaneRegistry => size_of::<Box<control_pane>>(),
+            Self::WindowRegistry => size_of::<control_window>(),
         }
     }
 }
@@ -127,19 +148,28 @@ fn deferred_queue_reserve_failure_exits_like_fatal() {
     prove_fatal(Site::Reserve);
 }
 
+#[test]
+fn pane_allocation_failure_exits_like_fatal() {
+    prove_fatal(Site::Pane);
+}
+
+#[test]
+fn pane_registry_growth_failure_exits_like_fatal() {
+    prove_fatal(Site::PaneRegistry);
+}
+
+#[test]
+fn window_registry_growth_failure_exits_like_fatal() {
+    prove_fatal(Site::WindowRegistry);
+}
+
 /// Negative control: the same children and the same payloads with only the
 /// interposer removed. Each path then finishes and writes `proceeded`, so the
 /// fatal exits above are attributable to the injected failure rather than to
 /// the payload or the child harness.
 #[test]
 fn control_allocation_paths_proceed_without_the_injected_failure() {
-    for site in [
-        Site::DeferredHolder,
-        Site::State,
-        Site::LineHolder,
-        Site::Block,
-        Site::Reserve,
-    ] {
+    for site in SITES {
         let run_root = new_run_root(&format!("control-{}", site.name()));
         let output = run_child(&run_root, site, None);
         let log = child_log(&run_root);
@@ -373,14 +403,28 @@ fn deferred_reserve_malloc_size() -> usize {
         .expect("deferred reserve size overflow")
 }
 
+/// Bytes the allocator sees when an empty registry takes its first entry. The
+/// registries grow a vector, so the reservation is a whole capacity, not the
+/// element the production call reports.
+fn registry_reserve_malloc_size<T>() -> usize {
+    let mut probe = Vec::<T>::new();
+    probe
+        .try_reserve(1)
+        .expect("probe reserve for an empty registry");
+    probe
+        .capacity()
+        .checked_mul(size_of::<T>())
+        .expect("registry reserve size overflow")
+}
+
 fn mark_proceeded() {
     std::fs::write(PROCEEDED, b"1").expect("failed to record control allocation progress");
 }
 
-/// A `client` the notify path can read without constructing the rest of one.
-/// Only `name` and `control_state` are written; the box is leaked so Drop never
-/// runs on the uninitialised remainder.
-fn notify_client(cs: *mut control_state) -> *mut client {
+/// A `client` the paths under test can read without constructing the rest of
+/// one. Only `name` and `control_state` are written; the box is leaked so Drop
+/// never runs on the uninitialised remainder.
+fn control_client(cs: *mut control_state) -> *mut client {
     let mut storage = Box::new(MaybeUninit::<client>::uninit());
     let c = storage.as_mut_ptr().cast::<client>();
     unsafe {
@@ -389,10 +433,31 @@ fn notify_client(cs: *mut control_state) -> *mut client {
             b"control-alloc\0".as_ptr().cast::<core::ffi::c_char>(),
         );
         std::ptr::write(&raw mut (*c).control_state, cs);
-        (*cs).guard_depth = 1;
     }
     let _ = ManuallyDrop::new(storage);
     c
+}
+
+/// The same client with a guard block open, which is what makes the notify
+/// path defer its line instead of writing it.
+fn notify_client(cs: *mut control_state) -> *mut client {
+    let c = control_client(cs);
+    unsafe { (*cs).guard_depth = 1 };
+    c
+}
+
+/// A `window_pane` the pane registration path can read without constructing the
+/// rest of one. Only `id` and `offset` are written; the box is leaked for the
+/// same reason [`control_client`]'s is.
+fn registration_pane(id: u_int) -> *mut window_pane {
+    let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
+    let wp = storage.as_mut_ptr().cast::<window_pane>();
+    unsafe {
+        std::ptr::write(&raw mut (*wp).id, PaneId::new(id));
+        std::ptr::write(&raw mut (*wp).offset, window_pane_offset { used: 0 });
+    }
+    let _ = ManuallyDrop::new(storage);
+    wp
 }
 
 #[test]
@@ -446,6 +511,34 @@ fn allocation_failure_child() {
                 1,
                 "deferred notify did not queue the line"
             );
+            mark_proceeded();
+        }
+        // The pane itself and the registry that takes it are refused by size,
+        // so one child arm covers both: 64 bytes is the pane, the capacity is
+        // the registry.
+        Site::Pane | Site::PaneRegistry => {
+            let cs = unsafe { control_state_new() };
+            let c = control_client(cs);
+            let wp = registration_pane(7);
+            arm_interposer();
+            let cp = unsafe { control_add_pane(c, wp) };
+            assert!(!cp.is_null(), "pane was not registered");
+            assert_eq!(unsafe { (*cp).pane }, 7, "wrong pane was registered");
+            mark_proceeded();
+        }
+        Site::WindowRegistry => {
+            let cs = unsafe { control_state_new() };
+            let c = control_client(cs);
+            arm_interposer();
+            unsafe { control_set_window_size(c, 3, 80, 24) };
+            let mut sx: u_int = 0;
+            let mut sy: u_int = 0;
+            assert_eq!(
+                unsafe { control_get_window_size(c, 3, &raw mut sx, &raw mut sy) },
+                1,
+                "window size was not registered"
+            );
+            assert_eq!((sx, sy), (80, 24), "wrong window size was registered");
             mark_proceeded();
         }
     }

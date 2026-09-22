@@ -2,7 +2,9 @@ use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
 pub use crate::command::cmd::{cmd, cmd_entry, cmd_list};
-use crate::command::cmd::{cmd_list_copy, cmd_list_first, cmd_list_free, cmd_list_print};
+use crate::command::cmd::{
+    cmd_list_copy, cmd_list_first, cmd_list_free, cmd_list_print, cmd_log_argv,
+};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::{
     cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
@@ -33,12 +35,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
-    unsafe fn cmd_log_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
     unsafe fn cmd_append_argv(
         _: *mut ::core::ffi::c_int,
         _: *mut *mut *mut ::core::ffi::c_char,
@@ -658,12 +654,7 @@ pub unsafe extern "C" fn args_copy(
     let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut new_value: *mut args_value = ::core::ptr::null_mut::<args_value>();
     let mut i: u_int = 0;
-    cmd_log_argv(
-        argc,
-        argv,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_copy\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmd_log_argv(argc, argv, c"args_copy");
     new_args = args_create() as *mut args;
     entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
     while !entry.is_null() {
@@ -1227,11 +1218,7 @@ pub unsafe extern "C" fn args_make_commands(
         b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
         cmd,
     );
-    cmd_log_argv(
-        argc,
-        argv,
-        b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmd_log_argv(argc, argv, c"args_make_commands");
     i = 0 as ::core::ffi::c_int;
     while i < argc {
         new_cmd = cmd_template_replace(cmd, *argv.offset(i as isize), i + 1 as ::core::ffi::c_int);

@@ -4,7 +4,9 @@ pub use crate::app::paste::paste_buffer;
 use crate::app::paste::{paste_buffer_data, paste_get_top};
 pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{
+    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
+};
 use crate::platform::libc_bindings::strtonum;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen_write::screen_write_ctx;
@@ -26,6 +28,7 @@ use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_callback1};
 pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
 pub use crate::format::format_tree;
@@ -58,13 +61,9 @@ pub use crate::terminal::screen_write::screen_write_citem;
 
 use crate::process::job::{job_run, job_write};
 
+use crate::events::events_fire_pane;
+
 unsafe extern "C" {
-    #[link_name = "soma_bufferevent_write"]
-    unsafe fn bufferevent_write(
-        bufev: *mut bufferevent,
-        data: *const ::core::ffi::c_void,
-        size: size_t,
-    ) -> ::core::ffi::c_int;
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
@@ -85,15 +84,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn events_fire_pane(_: *const ::core::ffi::c_char, _: *mut window_pane);
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_mouse_at(
         _: *mut window_pane,
         _: *mut mouse_event,
@@ -200,7 +190,6 @@ use crate::platform::libc_bindings::{
 pub use crate::platform::libc_bindings::{
     re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, u_short, uint64_t,
 };
-pub use crate::runtime::bufferevent;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_copy_mode_data {
@@ -1330,43 +1319,49 @@ pub unsafe extern "C" fn window_copy_get_hyperlink(
     let mut gd: *mut grid = (*data).screen.grid;
     return format_grid_hyperlink(gd, x, (*gd).hsize.wrapping_add(y), (*wp).screen);
 }
-unsafe extern "C" fn window_copy_cursor_hyperlink_cb(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+/// Adopts a value one of the copy-mode producers below allocated.
+///
+/// They are still C allocations, so the bytes are copied into the value the
+/// format tree keeps and the C block released here; nothing takes ownership of
+/// the foreign pointer.
+unsafe fn adopted_copy_value(produced: *mut ::core::ffi::c_char) -> Option<CString> {
+    if produced.is_null() {
+        return None;
+    }
+    let copied = build_c_string_or_fatal(|message| message.c_str(produced));
+    free(produced as *mut ::core::ffi::c_void);
+    Some(copied)
+}
+
+unsafe fn window_copy_cursor_hyperlink_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*data).screen.grid;
-    return format_grid_hyperlink(
+    return adopted_copy_value(format_grid_hyperlink(
         gd,
         (*data).cx,
         (*gd).hsize.wrapping_add((*data).cy),
         &raw mut (*data).screen,
-    ) as *mut ::core::ffi::c_void;
+    ));
 }
-unsafe extern "C" fn window_copy_cursor_word_cb(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn window_copy_cursor_word_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    return window_copy_get_word(wp, (*data).cx, (*data).cy) as *mut ::core::ffi::c_void;
+    return adopted_copy_value(window_copy_get_word(wp, (*data).cx, (*data).cy));
 }
-unsafe extern "C" fn window_copy_cursor_line_cb(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn window_copy_cursor_line_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    return window_copy_get_line(wp, (*data).cy) as *mut ::core::ffi::c_void;
+    return adopted_copy_value(window_copy_get_line(wp, (*data).cy));
 }
-unsafe extern "C" fn window_copy_search_match_cb(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn window_copy_search_match_cb(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = format_get_pane(ft);
     let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
-    return window_copy_match_at_cursor(data) as *mut ::core::ffi::c_void;
+    return adopted_copy_value(window_copy_match_at_cursor(data));
 }
 unsafe extern "C" fn window_copy_formats(
     mut wme: *mut window_mode_entry,
@@ -1383,14 +1378,12 @@ unsafe extern "C" fn window_copy_formats(
     format_add(
         ft,
         b"top_line_time\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%llu\0".as_ptr() as *const ::core::ffi::c_char,
-        t as ::core::ffi::c_ulonglong,
+        |message| write!(message, "{}", t as ::core::ffi::c_ulonglong),
     );
     format_add(
         ft,
         b"scroll_position\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).oy,
+        |message| write!(message, "{}", (*data).oy as ::core::ffi::c_int),
     );
     if window_copy_line_number_is_absolute(wme) != 0 {
         position = hsize.wrapping_sub((*data).oy).wrapping_add(1 as u_int);
@@ -1402,106 +1395,95 @@ unsafe extern "C" fn window_copy_formats(
     format_add(
         ft,
         b"copy_position\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        position,
+        |message| write!(message, "{position}"),
     );
     format_add(
         ft,
         b"copy_position_limit\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        limit,
+        |message| write!(message, "{limit}"),
     );
     format_add(
         ft,
         b"copy_line_numbers\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        window_copy_line_numbers_active(wme),
+        |message| write!(message, "{}", window_copy_line_numbers_active(wme)),
     );
     format_add(
         ft,
         b"refresh_active\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).refresh_active,
+        |message| write!(message, "{}", (*data).refresh_active),
     );
     format_add(
         ft,
         b"rectangle_toggle\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).rectflag,
+        |message| write!(message, "{}", (*data).rectflag),
     );
     format_add(
         ft,
         b"copy_cursor_x\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).cx,
+        |message| write!(message, "{}", (*data).cx as ::core::ffi::c_int),
     );
     format_add(
         ft,
         b"copy_cursor_y\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).cy,
+        |message| write!(message, "{}", (*data).cy as ::core::ffi::c_int),
     );
     if !(*data).screen.sel.is_null() {
         format_add(
             ft,
             b"selection_start_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).selx,
+            |message| write!(message, "{}", (*data).selx as ::core::ffi::c_int),
         );
         format_add(
             ft,
             b"selection_start_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).sely,
+            |message| write!(message, "{}", (*data).sely as ::core::ffi::c_int),
         );
         format_add(
             ft,
             b"selection_end_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).endselx,
+            |message| write!(message, "{}", (*data).endselx as ::core::ffi::c_int),
         );
         format_add(
             ft,
             b"selection_end_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).endsely,
+            |message| write!(message, "{}", (*data).endsely as ::core::ffi::c_int),
         );
         if (*data).cursordrag.0 != C2Rust_Unnamed_45::CURSORDRAG_NONE.0 {
             format_add(
                 ft,
                 b"selection_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 ft,
                 b"selection_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
         if (*data).endselx != (*data).selx || (*data).endsely != (*data).sely {
             format_add(
                 ft,
                 b"selection_present\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 ft,
                 b"selection_present\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
     } else {
         format_add(
             ft,
             b"selection_active\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
         format_add(
             ft,
             b"selection_present\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     match (*data).selflag {
@@ -1509,21 +1491,21 @@ unsafe extern "C" fn window_copy_formats(
             format_add(
                 ft,
                 b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char,
-                b"char\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"char"),
             );
         }
         C2Rust_Unnamed_43::SEL_WORD => {
             format_add(
                 ft,
                 b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char,
-                b"word\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"word"),
             );
         }
         C2Rust_Unnamed_43::SEL_LINE => {
             format_add(
                 ft,
                 b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char,
-                b"line\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"line"),
             );
         }
         _ => {}
@@ -1531,60 +1513,38 @@ unsafe extern "C" fn window_copy_formats(
     format_add(
         ft,
         b"search_present\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        !(*data).searchmark.is_null() as ::core::ffi::c_int,
+        |message| {
+            write!(
+                message,
+                "{}",
+                !(*data).searchmark.is_null() as ::core::ffi::c_int
+            )
+        },
     );
     format_add(
         ft,
         b"search_timed_out\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*data).timeout,
+        |message| write!(message, "{}", (*data).timeout),
     );
     if (*data).searchcount != -1 as ::core::ffi::c_int {
         format_add(
             ft,
             b"search_count\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).searchcount,
+            |message| write!(message, "{}", (*data).searchcount),
         );
         format_add(
             ft,
             b"search_count_partial\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*data).searchmore,
+            |message| write!(message, "{}", (*data).searchmore),
         );
     }
+    format_add_cb(ft, c"search_match".as_ptr(), window_copy_search_match_cb);
+    format_add_cb(ft, c"copy_cursor_word".as_ptr(), window_copy_cursor_word_cb);
+    format_add_cb(ft, c"copy_cursor_line".as_ptr(), window_copy_cursor_line_cb);
     format_add_cb(
         ft,
-        b"search_match\0".as_ptr() as *const ::core::ffi::c_char,
-        Some(
-            window_copy_search_match_cb
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    );
-    format_add_cb(
-        ft,
-        b"copy_cursor_word\0".as_ptr() as *const ::core::ffi::c_char,
-        Some(
-            window_copy_cursor_word_cb
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    );
-    format_add_cb(
-        ft,
-        b"copy_cursor_line\0".as_ptr() as *const ::core::ffi::c_char,
-        Some(
-            window_copy_cursor_line_cb
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    );
-    format_add_cb(
-        ft,
-        b"copy_cursor_hyperlink\0".as_ptr() as *const ::core::ffi::c_char,
-        Some(
-            window_copy_cursor_hyperlink_cb
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
+        c"copy_cursor_hyperlink".as_ptr(),
+        window_copy_cursor_hyperlink_cb,
     );
 }
 unsafe extern "C" fn window_copy_get_screen(mut wme: *mut window_mode_entry) -> *mut screen {

@@ -562,12 +562,9 @@ unsafe extern "C" fn cmd_new_session_exec(
                     cmd_find_from_session(current, s, 0 as ::core::ffi::c_int);
                 }
                 cmd_find_from_session(&raw mut fs, s, 0 as ::core::ffi::c_int);
-                cmdq_insert_hook(
-                    s,
-                    item,
-                    &raw mut fs,
-                    b"after-new-session\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                cmdq_insert_hook(s, item, &raw mut fs, |name| {
+                    name.bytes(b"after-new-session")
+                });
                 if cfg_finished != 0 {
                     cfg_show_causes(s);
                 }

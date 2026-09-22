@@ -7,6 +7,7 @@ use crate::app::server_fn::server_redraw_client;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_get_client};
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
@@ -48,10 +49,6 @@ unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut global_w_options: *mut options;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn input_key_get_mouse(
         _: *mut screen,
         _: *mut mouse_event,

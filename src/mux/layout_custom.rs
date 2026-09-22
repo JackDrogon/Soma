@@ -10,6 +10,8 @@ pub use crate::mux::window::layout_cells;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::{window, window_pane};
 
+use crate::events::events_fire_window;
+
 unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -25,7 +27,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn events_fire_window(_: *const ::core::ffi::c_char, _: *mut window);
     unsafe fn recalculate_sizes();
     unsafe fn window_set_active_pane(
         _: *mut window,

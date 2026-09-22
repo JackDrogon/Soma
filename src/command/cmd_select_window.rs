@@ -193,12 +193,7 @@ unsafe extern "C" fn cmd_select_window_exec(
         }
         cmd_find_from_session(current, s, 0 as ::core::ffi::c_int);
         server_redraw_session(s);
-        cmdq_insert_hook(
-            s,
-            item,
-            current,
-            b"after-select-window\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-window"));
     } else {
         if args_has(args, 'T' as u_char) != 0 && wl == (*s).curw {
             if session_last(s) != 0 as ::core::ffi::c_int {
@@ -213,12 +208,7 @@ unsafe extern "C" fn cmd_select_window_exec(
             cmd_find_from_session(current, s, 0 as ::core::ffi::c_int);
             server_redraw_session(s);
         }
-        cmdq_insert_hook(
-            s,
-            item,
-            current,
-            b"after-select-window\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-window"));
     }
     if !c.is_null() && !(*c).session.is_null() {
         (*(*(*s).curw).window).latest = c as *mut ::core::ffi::c_void;

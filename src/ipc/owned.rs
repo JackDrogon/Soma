@@ -196,8 +196,23 @@ impl PeerMessage {
         &self.payload
     }
 
+    /// The payload as the dispatch consumers see it: still the role's own
+    /// bytes, writable in place, so a consumer that has to terminate a string
+    /// or reinterpret the frame works on the message instead of casting a
+    /// shared borrow back to a mutable pointer.
+    pub(crate) fn payload_mut(&mut self) -> &mut [u8] {
+        &mut self.payload
+    }
+
     pub(crate) fn descriptor(&self) -> Option<&OwnedFd> {
         self.descriptor.as_deref()
+    }
+
+    /// Hand the carried descriptor, witness intact, to a consumer that keeps
+    /// it. What stays behind is closed when the message is dropped, so exactly
+    /// one owner ever closes it.
+    pub(crate) fn take_descriptor(&mut self) -> Option<Descriptor<OwnedFd>> {
+        self.descriptor.take()
     }
 
     pub(crate) fn into_parts(self) -> (PeerMessageHeader, Vec<u8>, Option<Descriptor<OwnedFd>>) {

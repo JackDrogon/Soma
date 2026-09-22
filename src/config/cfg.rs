@@ -219,12 +219,9 @@ pub unsafe extern "C" fn load_cfg(
             0 as ::core::ffi::c_int,
         );
     }
-    cmdq_add_format(
-        state,
-        b"current_file\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        pi.file,
-    );
+    cmdq_add_format(state, c"current_file".as_ptr(), |value| {
+        value.c_str(pi.file)
+    });
     new_item0 = cmdq_get_command((*pr).cmdlist, state);
     if !item.is_null() {
         new_item0 = cmdq_insert_after(item, new_item0);
@@ -301,12 +298,9 @@ pub unsafe extern "C" fn load_cfg_from_buffer(
             0 as ::core::ffi::c_int,
         );
     }
-    cmdq_add_format(
-        state,
-        b"current_file\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        pi.file,
-    );
+    cmdq_add_format(state, c"current_file".as_ptr(), |value| {
+        value.c_str(pi.file)
+    });
     new_item0 = cmdq_get_command((*pr).cmdlist, state);
     if !item.is_null() {
         new_item0 = cmdq_insert_after(item, new_item0);

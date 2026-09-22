@@ -1,3 +1,4 @@
+use crate::config::options::options_get_number;
 pub use crate::mux::session::options;
 pub use crate::terminal::grid::{
     grid, grid_adjust_lines, grid_cell, grid_cell_entry, grid_check_is_clear, grid_clear_lines,
@@ -21,10 +22,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn grid_view_clear(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
     unsafe fn grid_view_delete_lines(_: *mut grid, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_write_make_list(_: *mut screen);

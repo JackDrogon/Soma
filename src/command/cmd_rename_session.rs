@@ -106,18 +106,8 @@ unsafe extern "C" fn cmd_rename_session_exec(
     cmd_find_from_session(&raw mut fs, s, 0 as ::core::ffi::c_int);
     event_payload_set_target(ep, &raw mut fs);
     event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
-    event_payload_set_string(
-        ep,
-        b"old_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*s).name,
-    );
-    event_payload_set_string(
-        ep,
-        b"new_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        newname,
-    );
+    event_payload_set_string(ep, c"old_name".as_ptr(), |value| value.c_str((*s).name));
+    event_payload_set_string(ep, c"new_name".as_ptr(), |value| value.c_str(newname));
     sessions_RB_REMOVE(&raw mut sessions, s);
     free((*s).name as *mut ::core::ffi::c_void);
     (*s).name = newname;

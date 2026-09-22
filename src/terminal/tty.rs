@@ -19,6 +19,7 @@ use crate::app::server_client::{
     server_client_ensure_ranges, server_client_ranges_is_empty, server_client_update_theme_colours,
 };
 use crate::app::server_fn::server_redraw_client;
+use crate::config::options::{options_get_number, options_get_string};
 use crate::format::{format_create_no_jobs, format_defaults, format_free};
 pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{
@@ -65,14 +66,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn colour_find_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
     unsafe fn colour_split_rgb(
         _: ::core::ffi::c_int,

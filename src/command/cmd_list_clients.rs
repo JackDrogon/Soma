@@ -116,12 +116,7 @@ unsafe extern "C" fn cmd_list_clients_exec(
                 FORMAT_NONE,
                 0 as ::core::ffi::c_int,
             );
-            format_add(
-                ft,
-                b"line\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-            );
+            format_add(ft, c"line".as_ptr(), |value| write!(value, "{i}"));
             format_defaults(
                 ft,
                 *l.offset(i as isize),

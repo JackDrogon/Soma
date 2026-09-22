@@ -10,21 +10,14 @@ pub use crate::mux::window::{window, window_pane, winlink};
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_notify_fmt;
-use crate::events::events_add_sink;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_get_client, event_payload_get_pane, event_payload_get_session,
     event_payload_get_string, event_payload_get_window, event_payload_print,
 };
+use crate::events::{events_add_sink, events_cb};
 
 pub use crate::platform::libc_bindings::{u_int, uint64_t};
-pub type events_cb = Option<
-    unsafe extern "C" fn(
-        *const ::core::ffi::c_char,
-        *mut event_payload,
-        *mut ::core::ffi::c_void,
-    ) -> (),
->;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed_35 {
@@ -35,14 +28,13 @@ pub use crate::platform::libc_bindings::NULL;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-unsafe extern "C" fn control_pane_mode_changed_cb(
+unsafe fn control_pane_mode_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
 ) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     wp = event_payload_get_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char);
     if !wp.is_null() {
         c = server_clients.tqh_first;
@@ -60,10 +52,12 @@ unsafe extern "C" fn control_pane_mode_changed_cb(
         }
         return;
     }
-    value = event_payload_print(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char);
-    if value.is_null() {
+    // Without a pane item there is nothing to report; an item that prints as
+    // nothing is still reported, as an empty pane.
+    let Some(value) = event_payload_print(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char)
+    else {
         return;
-    }
+    };
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
@@ -73,14 +67,13 @@ unsafe extern "C" fn control_pane_mode_changed_cb(
         {
             control_notify_fmt(c, |line| {
                 line.bytes(b"%pane-mode-changed ");
-                line.c_str(value);
+                line.bytes(value.as_bytes());
             });
         }
         c = (*c).entry.tqe_next;
     }
-    free(value as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn control_window_layout_changed_cb(
+unsafe fn control_window_layout_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -130,7 +123,7 @@ unsafe extern "C" fn control_window_layout_changed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_window_pane_changed_cb(
+unsafe fn control_window_pane_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -160,7 +153,7 @@ unsafe extern "C" fn control_window_pane_changed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_window_unlinked_cb(
+unsafe fn control_window_unlinked_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -192,7 +185,7 @@ unsafe extern "C" fn control_window_unlinked_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_window_linked_cb(
+unsafe fn control_window_linked_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -224,7 +217,7 @@ unsafe extern "C" fn control_window_linked_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_window_renamed_cb(
+unsafe fn control_window_renamed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -260,7 +253,7 @@ unsafe extern "C" fn control_window_renamed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_client_session_changed_cb(
+unsafe fn control_client_session_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -298,7 +291,7 @@ unsafe extern "C" fn control_client_session_changed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_client_detached_cb(
+unsafe fn control_client_detached_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -324,7 +317,7 @@ unsafe extern "C" fn control_client_detached_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_session_renamed_cb(
+unsafe fn control_session_renamed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -350,7 +343,7 @@ unsafe extern "C" fn control_session_renamed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_session_created_cb(
+unsafe fn control_session_created_cb(
     _name: *const ::core::ffi::c_char,
     _ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -368,7 +361,7 @@ unsafe extern "C" fn control_session_created_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_session_closed_cb(
+unsafe fn control_session_closed_cb(
     _name: *const ::core::ffi::c_char,
     _ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -386,7 +379,7 @@ unsafe extern "C" fn control_session_closed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_session_window_changed_cb(
+unsafe fn control_session_window_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -416,7 +409,7 @@ unsafe extern "C" fn control_session_window_changed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_paste_buffer_changed_cb(
+unsafe fn control_paste_buffer_changed_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -442,7 +435,7 @@ unsafe extern "C" fn control_paste_buffer_changed_cb(
         c = (*c).entry.tqe_next;
     }
 }
-unsafe extern "C" fn control_paste_buffer_deleted_cb(
+unsafe fn control_paste_buffer_deleted_cb(
     _name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -473,157 +466,59 @@ pub unsafe extern "C" fn control_build_events() {
     static mut events: [C2Rust_Unnamed_35; 14] = [
         C2Rust_Unnamed_35 {
             name: b"pane-mode-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_pane_mode_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_pane_mode_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_window_layout_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_window_layout_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"window-pane-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_window_pane_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_window_pane_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_window_unlinked_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_window_unlinked_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"window-linked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_window_linked_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_window_linked_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_window_renamed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_window_renamed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"client-session-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_client_session_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_client_session_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"client-detached\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_client_detached_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_client_detached_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"session-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_session_renamed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_session_renamed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"session-created\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_session_created_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_session_created_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"session-closed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_session_closed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_session_closed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"session-window-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_session_window_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_session_window_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_paste_buffer_changed_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_paste_buffer_changed_cb),
         },
         C2Rust_Unnamed_35 {
             name: b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(
-                control_paste_buffer_deleted_cb
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *mut event_payload,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
+            cb: Some(control_paste_buffer_deleted_cb),
         },
     ];
     let mut i: u_int = 0;

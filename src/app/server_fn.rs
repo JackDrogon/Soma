@@ -2,7 +2,7 @@ pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
 use crate::format::format_single;
 pub use crate::mux::session::session;
@@ -38,14 +38,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn sig2name(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_find_from_pane(
         _: *mut cmd_find_state,
         _: *mut window_pane,
@@ -85,7 +77,7 @@ unsafe extern "C" {
     unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn layout_close_pane(_: *mut window_pane);
 }
-pub use crate::ipc::imsg::{IMSG_HEADER_SIZE, MAX_IMSGSIZE};
+use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 pub use crate::platform::libc_bindings::NULL;
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strlen};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
@@ -160,12 +152,7 @@ unsafe extern "C" fn server_fire_pane_exit(
         >> 1 as ::core::ffi::c_int
         > 0 as ::core::ffi::c_int
     {
-        event_payload_set_string(
-            ep,
-            b"exit_signal\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            signame,
-        );
+        event_payload_set_string(ep, c"exit_signal".as_ptr(), |value| value.c_str(signame));
     }
     event_payload_set_int(
         ep,
@@ -322,7 +309,7 @@ pub unsafe extern "C" fn server_lock_client(mut c: *mut client) {
     );
     if *cmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
         || strlen(cmd).wrapping_add(1 as size_t)
-            > (MAX_IMSGSIZE as usize).wrapping_sub(IMSG_HEADER_SIZE)
+            > (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN)
     {
         return;
     }

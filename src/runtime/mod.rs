@@ -1,10 +1,9 @@
 use std::io as std_io;
 
-use core::ffi::{c_int, c_short, c_uint, c_void};
+use core::ffi::c_uint;
 
 use tokio::runtime::{Builder, Runtime};
 
-pub(crate) mod backend;
 pub(crate) mod bootstrap;
 pub(crate) mod buffer;
 /// Native resource accounting. Ordinary builds compile it out; test builds keep
@@ -20,7 +19,6 @@ pub(crate) mod identity;
 pub(crate) mod io;
 #[cfg(soma_internal_resource_probe)]
 pub(crate) mod probe;
-pub(crate) mod reactor;
 mod signal;
 pub(crate) mod slots;
 #[cfg(feature = "usdt-probes")]
@@ -29,59 +27,10 @@ pub(crate) mod witness;
 
 pub(crate) use signal::RoleSignalReceivers;
 
-pub(super) type EventCallback = Option<unsafe extern "C" fn(c_int, c_short, *mut c_void)>;
-
-/// Backend-neutral identity stored in C-allocated application objects.
+/// Line terminator selection for [`buffer::Buffer::take_line_bytes`].
 ///
-/// A copied token is not an owner. Slot zero is permanently invalid so that
-/// zeroed C memory is a valid uninitialized value. `generation` identifies a
-/// sidecar lifetime; a backend keeps rearm revisions separately.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-#[repr(C)]
-pub struct EventToken {
-    pub slot: u32,
-    pub generation: u32,
-}
-
-impl EventToken {
-    pub const INVALID: Self = Self {
-        slot: 0,
-        generation: 0,
-    };
-
-    pub(crate) const fn is_valid(self) -> bool {
-        self.slot != 0 && self.generation != 0
-    }
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-#[repr(C)]
-pub struct event {
-    pub token: EventToken,
-}
-
-impl event {
-    pub const ZERO: Self = Self {
-        token: EventToken::INVALID,
-    };
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-#[repr(C)]
-pub struct evbuffer {
-    pub token: EventToken,
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-#[repr(C)]
-pub struct bufferevent {
-    pub token: EventToken,
-}
-
-pub type bufferevent_data_cb = Option<unsafe extern "C" fn(*mut bufferevent, *mut c_void)>;
-pub type bufferevent_event_cb =
-    Option<unsafe extern "C" fn(*mut bufferevent, c_short, *mut c_void)>;
-
+/// These are wire-protocol styles, not backend handles: control mode and the
+/// peer protocols still need the exact upstream end-of-line semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 pub struct evbuffer_eol_style(pub c_uint);

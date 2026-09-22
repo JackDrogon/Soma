@@ -10,8 +10,9 @@ use crate::command::cmd_parse::{
     cmd_parse_from_arguments, cmd_parse_input, cmd_parse_result, cmd_parse_status,
 };
 pub use crate::config::options::options;
+use crate::config::options::options_free;
 use crate::environment::{environ, environ_free};
-pub use crate::ipc::imsg::imsg;
+use crate::ipc::owned::PeerMessage;
 use crate::mux::model::FileScope;
 use crate::platform::libc_bindings::{
     __errno_location, cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, close,
@@ -54,7 +55,6 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn find_cwd() -> *const ::core::ffi::c_char;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn options_free(_: *mut options);
     unsafe fn tty_term_read_list(
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
@@ -100,7 +100,7 @@ impl C2Rust_Unnamed_50 {
     pub const CLIENT_EXIT_SERVER_EXITED: Self = Self(7);
     pub const CLIENT_EXIT_MESSAGE_PROVIDED: Self = Self(8);
 }
-pub use crate::ipc::imsg::{IMSG_HEADER_SIZE, MAX_IMSGSIZE};
+use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{
     AF_UNIX, CREAD, CS8, EAGAIN, ECHILD, ECONNREFUSED, EINTR, EINVAL, ENAMETOOLONG, ENOENT, HUPCL,
@@ -685,6 +685,8 @@ async unsafe fn client_role_main(
         Ok(saved_tio)
     }
     .await;
+    #[cfg(feature = "usdt-probes")]
+    crate::runtime::trace::probes::runtime__stop!(|| ());
     if let Err(error) = driver.close_pending_owners().await {
         *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
         fatal(b"closing client file owners failed\0".as_ptr().cast());
@@ -706,7 +708,8 @@ async unsafe fn client_role_main(
             crate::process::proc::proc_free(client_proc);
             client_proc = core::ptr::null_mut();
             crate::app::driver::record_shutdown_completed();
-            crate::runtime::backend::shutdown();
+            #[cfg(feature = "usdt-probes")]
+            crate::runtime::trace::probes::runtime__stopped!(|| ());
             Err(exitval)
         }
         Ok(saved_tio) if client_exittype.0 == msgtype::MSG_EXEC.0 => {
@@ -717,7 +720,8 @@ async unsafe fn client_role_main(
             crate::process::proc::proc_free(client_proc);
             client_proc = core::ptr::null_mut();
             crate::app::driver::record_shutdown_completed();
-            crate::runtime::backend::shutdown();
+            #[cfg(feature = "usdt-probes")]
+            crate::runtime::trace::probes::runtime__stopped!(|| ());
             Ok(ClientRoleExit::Finished(exitval))
         }
     }
@@ -823,7 +827,7 @@ unsafe extern "C" fn client_send_identify(
     ss = environ;
     while !(*ss).is_null() {
         sslen = strlen(*ss).wrapping_add(1 as size_t);
-        if sslen <= (MAX_IMSGSIZE as usize).wrapping_sub(IMSG_HEADER_SIZE) {
+        if sslen <= (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN) {
             proc_send(
                 client_peer,
                 msgtype::MSG_IDENTIFY_ENVIRON,
@@ -994,22 +998,22 @@ unsafe fn client_file_check_cb(
     0
 }
 unsafe fn client_dispatch(
-    mut imsg: *mut imsg,
+    message: Option<&mut PeerMessage>,
     _arg: *mut ::core::ffi::c_void,
     _driver: &mut RoleDriver,
 ) {
-    if imsg.is_null() {
+    let Some(message) = message else {
         if client_exitflag == 0 {
             client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_LOST_SERVER;
             client_exitval = 1 as ::core::ffi::c_int;
         }
         proc_exit(client_proc);
         return;
-    }
+    };
     if client_attached != 0 {
-        client_dispatch_attached(imsg);
+        client_dispatch_attached(message);
     } else {
-        client_dispatch_wait(imsg, _driver);
+        client_dispatch_wait(message, _driver);
     };
 }
 unsafe extern "C" fn client_dispatch_exit_message(
@@ -1044,7 +1048,7 @@ unsafe extern "C" fn client_dispatch_exit_message(
         client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_MESSAGE_PROVIDED;
     }
 }
-unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
+unsafe fn client_dispatch_wait(message: &mut PeerMessage, driver: &mut RoleDriver) {
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut datalen: ssize_t = 0;
     static mut pledge_applied: ::core::ffi::c_int = 0;
@@ -1055,9 +1059,13 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
         }
         pledge_applied = 1 as ::core::ffi::c_int;
     }
-    data = (*imsg).data as *mut ::core::ffi::c_char;
-    datalen = ((*imsg).hdr.len as usize).wrapping_sub(IMSG_HEADER_SIZE) as ssize_t;
-    match (*imsg).hdr.r#type {
+    let header = message.header();
+    datalen = message.payload().len() as ssize_t;
+    data = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<::core::ffi::c_char>();
+    match header.message_type {
         203 | 210 => {
             client_dispatch_exit_message(data, datalen as size_t);
             client_exitflag = 1 as ::core::ffi::c_int;
@@ -1085,7 +1093,7 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
                 b"protocol version mismatch (client %d, server %u)\n\0".as_ptr()
                     as *const ::core::ffi::c_char,
                 PROTOCOL_VERSION,
-                (*imsg).hdr.peerid & 0xff as uint32_t,
+                header.peer_id & 0xff as uint32_t,
             );
             client_exitval = 1 as ::core::ffi::c_int;
             proc_exit(client_proc);
@@ -1130,7 +1138,7 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
                 core,
                 &mut driver.io_context(),
                 client_peer,
-                imsg,
+                message,
                 1 as ::core::ffi::c_int,
                 (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
                 Some(client_file_check_cb),
@@ -1138,14 +1146,14 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
             );
         }
         307 => {
-            file_read_cancel(core, &mut driver.io_context(), imsg);
+            file_read_cancel(core, &mut driver.io_context(), message);
         }
         303 => {
             file_write_open(
                 core,
                 &mut driver.io_context(),
                 client_peer,
-                imsg,
+                message,
                 1 as ::core::ffi::c_int,
                 (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
                 Some(client_file_check_cb),
@@ -1153,10 +1161,10 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
             );
         }
         304 => {
-            file_write_data(core, &mut driver.io_context(), imsg);
+            file_write_data(core, &mut driver.io_context(), message);
         }
         306 => {
-            file_write_close(core, &mut driver.io_context(), imsg);
+            file_write_close(core, &mut driver.io_context(), message);
         }
         211 | 212 | 213 => {
             fprintf(
@@ -1168,12 +1176,12 @@ unsafe fn client_dispatch_wait(mut imsg: *mut imsg, driver: &mut RoleDriver) {
         _ => {
             log_debug(
                 b"unknown message type %u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*imsg).hdr.r#type,
+                header.message_type,
             );
         }
     };
 }
-unsafe extern "C" fn client_dispatch_attached(mut imsg: *mut imsg) {
+unsafe fn client_dispatch_attached(message: &mut PeerMessage) {
     let mut sigact: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_10 { sa_handler: None },
         sa_mask: __sigset_t { __val: [0; 16] },
@@ -1182,9 +1190,13 @@ unsafe extern "C" fn client_dispatch_attached(mut imsg: *mut imsg) {
     };
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut datalen: ssize_t = 0;
-    data = (*imsg).data as *mut ::core::ffi::c_char;
-    datalen = ((*imsg).hdr.len as usize).wrapping_sub(IMSG_HEADER_SIZE) as ssize_t;
-    match (*imsg).hdr.r#type {
+    let header = message.header();
+    datalen = message.payload().len() as ssize_t;
+    data = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<::core::ffi::c_char>();
+    match header.message_type {
         218 => {
             if datalen as usize != ::core::mem::size_of::<uint64_t>() {
                 fatalx(b"bad MSG_FLAGS string\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1207,8 +1219,8 @@ unsafe extern "C" fn client_dispatch_attached(mut imsg: *mut imsg) {
                 fatalx(b"bad MSG_DETACH string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             client_exitsession = xstrdup(data);
-            client_exittype = msgtype((*imsg).hdr.r#type as ::core::ffi::c_uint);
-            if (*imsg).hdr.r#type == msgtype::MSG_DETACHKILL.0 as ::core::ffi::c_int as uint32_t {
+            client_exittype = msgtype(header.message_type as ::core::ffi::c_uint);
+            if header.message_type == msgtype::MSG_DETACHKILL.0 as ::core::ffi::c_int as uint32_t {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_DETACHED_HUP;
             } else {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_DETACHED;
@@ -1234,7 +1246,7 @@ unsafe extern "C" fn client_dispatch_attached(mut imsg: *mut imsg) {
                 data.offset(strlen(data) as isize)
                     .offset(1 as ::core::ffi::c_int as isize),
             );
-            client_exittype = msgtype((*imsg).hdr.r#type as ::core::ffi::c_uint);
+            client_exittype = msgtype(header.message_type as ::core::ffi::c_uint);
             proc_send(
                 client_peer,
                 msgtype::MSG_EXITING,
@@ -1318,7 +1330,7 @@ unsafe extern "C" fn client_dispatch_attached(mut imsg: *mut imsg) {
         _ => {
             log_debug(
                 b"unknown message type %u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*imsg).hdr.r#type,
+                header.message_type,
             );
         }
     };

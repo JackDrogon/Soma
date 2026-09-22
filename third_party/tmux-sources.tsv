@@ -77,8 +77,6 @@ src/platform/compat/getopt_long.rs	compat/getopt_long.c	OPENSSH-GETOPT-LONG	Copy
 src/platform/compat/getpeereid.rs	compat/getpeereid.c	ISC-TMUX-A	Copyright (c) 2022 Nicholas Marriott <nicholas.marriott@gmail.com>
 src/platform/compat/getprogname.rs	compat/getprogname.c	ISC-TMUX-A	Copyright (c) 2016 Nicholas Marriott <nicholas.marriott@gmail.com>
 src/platform/compat/htonll.rs	compat/htonll.c	ISC-TMUX-A	Copyright (c) 2024 Nicholas Marriott <nicholas.marriott@gmail.com>
-src/ipc/imsg_buffer.rs	compat/imsg-buffer.c	ISC-TMUX-B	Copyright (c) 2023 Claudio Jeker <claudio@openbsd.org>;Copyright (c) 2003, 2004 Henning Brauer <henning@openbsd.org>
-src/ipc/imsg.rs	compat/imsg.c	ISC-TMUX-B	Copyright (c) 2023 Claudio Jeker <claudio@openbsd.org>;Copyright (c) 2003, 2004 Henning Brauer <henning@openbsd.org>
 src/platform/compat/ntohll.rs	compat/ntohll.c	ISC-TMUX-A	Copyright (c) 2024 Nicholas Marriott <nicholas.marriott@gmail.com>
 src/platform/compat/recallocarray.rs	compat/recallocarray.c	ISC-TMUX-B	Copyright (c) 2008, 2017 Otto Moerbeek <otto@drijf.net>
 src/platform/compat/setproctitle.rs	compat/setproctitle.c	ISC-TMUX-A	Copyright (c) 2016 Nicholas Marriott <nicholas.marriott@gmail.com>

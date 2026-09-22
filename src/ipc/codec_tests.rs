@@ -4,10 +4,9 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use super::codec::{
-    CodecConfigurationError, DecodeErrorKind, EncodeErrorKind, PeerMessageCodec,
-    ReceivedDescriptors, WIRE_HEADER_LEN,
+    CodecConfigurationError, DecodeErrorKind, EncodeErrorKind, IMSG_FD_MARK, MAX_IMSGSIZE,
+    PeerMessageCodec, ReceivedDescriptors, WIRE_HEADER_LEN,
 };
-use super::imsg::{IMSG_FD_MARK, MAX_IMSGSIZE};
 use super::owned::{PeerMessage, PeerMessageHeader};
 use crate::runtime::witness::{Descriptor, live_counts};
 

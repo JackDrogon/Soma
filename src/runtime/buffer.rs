@@ -31,17 +31,9 @@
 //! Token/handle allocation and translation into C facade results belong to a
 //! later integration slice.
 
-use std::alloc::AllocError;
 use std::collections::TryReserveError;
-use std::ptr::NonNull;
-
-use core::ffi::{VaList, c_char, c_int, c_void};
-
-use crate::platform::libc_bindings::{free, malloc, vsnprintf};
 
 use super::evbuffer_eol_style;
-
-const MINIMUM_FORMAT_SPACE: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct Buffer {
@@ -100,41 +92,6 @@ impl Buffer {
         self.append(source.as_bytes())?;
         source.drain(usize::MAX);
         Ok(())
-    }
-
-    /// `format` and every value in `arguments` must satisfy the C `vsnprintf`
-    /// contract. The list is consumed synchronously and never retained. A
-    /// negative formatter result is returned as `Ok(-1)` with libc's errno
-    /// untouched; `Err` is reserved for storage growth failure.
-    pub(super) unsafe fn append_vprintf(
-        &mut self,
-        format: *const c_char,
-        arguments: VaList,
-    ) -> Result<c_int, TryReserveError> {
-        self.try_reserve_append(MINIMUM_FORMAT_SPACE)?;
-
-        loop {
-            let old_length = self.storage.len();
-            let space = self.storage.capacity() - old_length;
-            let output = unsafe {
-                vsnprintf(
-                    self.storage.as_mut_ptr().add(old_length).cast(),
-                    space,
-                    format,
-                    arguments.clone(),
-                )
-            };
-            if output < 0 {
-                return Ok(-1);
-            }
-
-            let output_length = output as usize;
-            if output_length < space {
-                unsafe { self.storage.set_len(old_length + output_length) };
-                return Ok(output);
-            }
-            self.try_reserve_append(output_length + 1)?;
-        }
     }
 
     #[inline(always)]
@@ -199,36 +156,6 @@ impl Buffer {
         self.front += length;
     }
 
-    pub(super) fn read_line(
-        &mut self,
-        style: evbuffer_eol_style,
-    ) -> Result<Option<OwnedLine>, AllocError> {
-        let Some(bounds) = find_line_bounds(self.as_bytes(), style) else {
-            return Ok(None);
-        };
-
-        if self.line_allocation_failure_requested() {
-            return Err(AllocError);
-        }
-        let allocation_length = bounds.line_length.checked_add(1).ok_or(AllocError)?;
-        let pointer = NonNull::new(unsafe { malloc(allocation_length) }.cast::<c_char>())
-            .ok_or(AllocError)?;
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                self.as_bytes().as_ptr(),
-                pointer.cast::<u8>().as_ptr(),
-                bounds.line_length,
-            );
-            pointer.add(bounds.line_length).write(0);
-        }
-
-        self.drain(bounds.consumed_length);
-        Ok(Some(OwnedLine {
-            pointer,
-            length: bounds.line_length,
-        }))
-    }
-
     /// Returns the next complete line as Rust-owned bytes. Allocation failure
     /// leaves both the line and its terminator in the buffer.
     pub(crate) fn take_line_bytes(
@@ -280,38 +207,6 @@ impl Buffer {
     #[cfg(test)]
     fn fail_next_line_allocation_for_test(&mut self) {
         self.fail_next_line_allocation = true;
-    }
-}
-
-pub(super) struct OwnedLine {
-    pointer: NonNull<c_char>,
-    length: usize,
-}
-
-impl OwnedLine {
-    pub(super) fn len(&self) -> usize {
-        self.length
-    }
-
-    pub(super) fn as_bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.pointer.cast::<u8>().as_ptr(), self.length) }
-    }
-
-    pub(super) fn as_ptr(&self) -> *const c_char {
-        self.pointer.as_ptr()
-    }
-
-    /// Transfers ownership to a C caller, which must release the pointer with
-    /// the canonical `libc_bindings::free`.
-    pub(super) fn into_raw(self) -> (*mut c_char, usize) {
-        let line = std::mem::ManuallyDrop::new(self);
-        (line.pointer.as_ptr(), line.length)
-    }
-}
-
-impl Drop for OwnedLine {
-    fn drop(&mut self) {
-        unsafe { free(self.pointer.as_ptr().cast::<c_void>()) };
     }
 }
 

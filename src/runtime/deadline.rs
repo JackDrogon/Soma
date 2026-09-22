@@ -174,8 +174,8 @@ struct DeadlineRecord {
     owner: DeadlineOwner,
     revision: DeadlineRevision,
     kind: DeadlineKind,
-    // The domain owner retains the old EventToken slot rank and supplies it on
-    // every arm, so disarm/rearm does not invent a new equal-deadline order.
+    // The domain owner retains its own stable rank and supplies it on every
+    // arm, so disarm/rearm does not invent a new equal-deadline order.
     dispatch_order: DeadlineDispatchOrder,
 }
 

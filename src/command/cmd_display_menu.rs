@@ -183,27 +183,23 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         format_add(
             ft,
             b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*event).m.x,
+            |message| write!(message, "{}", (*event).m.x),
         );
         format_add(
             ft,
             b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*event).m.y,
+            |message| write!(message, "{}", (*event).m.y),
         );
     }
     format_add(
         ft,
         b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*(*target).w).menu_last_px,
+        |message| write!(message, "{}", (*(*target).w).menu_last_px),
     );
     format_add(
         ft,
         b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*(*target).w).menu_last_py.wrapping_add(h),
+        |message| write!(message, "{}", (*(*target).w).menu_last_py.wrapping_add(h)),
     );
     top = status_at_line(tc);
     if top != -1 as ::core::ffi::c_int {
@@ -238,22 +234,25 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*sr).start,
+                |message| write!(message, "{}", (*sr).start),
             );
             if position == 0 as u_int {
                 format_add(
                     ft,
                     b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    line.wrapping_add(1 as u_int).wrapping_add(h),
+                    |message| write!(message, "{}", line.wrapping_add(1 as u_int).wrapping_add(h)),
                 );
             } else {
                 format_add(
                     ft,
                     b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*tty).sy.wrapping_sub(lines).wrapping_add(line),
+                    |message| {
+                        write!(
+                            message,
+                            "{}",
+                            (*tty).sy.wrapping_sub(lines).wrapping_add(line)
+                        )
+                    },
                 );
             }
         }
@@ -261,15 +260,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                lines.wrapping_add(h),
+                |message| write!(message, "{}", lines.wrapping_add(h)),
             );
         } else {
             format_add(
                 ft,
                 b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*tty).sy.wrapping_sub(lines),
+                |message| write!(message, "{}", (*tty).sy.wrapping_sub(lines)),
             );
         }
     } else {
@@ -278,14 +275,12 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     format_add(
         ft,
         b"popup_width\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        w,
+        |message| write!(message, "{w}"),
     );
     format_add(
         ft,
         b"popup_height\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        h,
+        |message| write!(message, "{h}"),
     );
     n = (*tty).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_long / 2 as ::core::ffi::c_long
         - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
@@ -293,15 +288,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         format_add(
             ft,
             b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
+            |message| write!(message, "{}", 0 as u_int),
         );
     } else {
         format_add(
             ft,
             b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     n = (*tty)
@@ -313,15 +306,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         format_add(
             ft,
             b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*tty).sy.wrapping_sub(h),
+            |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
         );
     } else {
         format_add(
             ft,
             b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     if (*event).m.valid != 0 {
@@ -330,15 +321,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_int,
+                |message| write!(message, "{}", 0 as u_int),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = (*event).m.y.wrapping_sub(h.wrapping_div(2 as u_int)) as ::core::ffi::c_long;
@@ -346,15 +335,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*tty).sy.wrapping_sub(h),
+                |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = (*event).m.y as ::core::ffi::c_long + h as ::core::ffi::c_long;
@@ -362,15 +349,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*tty).sy.wrapping_sub(1 as u_int),
+                |message| write!(message, "{}", (*tty).sy.wrapping_sub(1 as u_int)),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = (*event).m.y.wrapping_sub(h) as ::core::ffi::c_long;
@@ -378,15 +363,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             format_add(
                 ft,
                 b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_int,
+                |message| write!(message, "{}", 0 as u_int),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
     }
@@ -404,30 +387,32 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         format_add(
             ft,
             b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*tty).sy.wrapping_sub(h),
+            |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
         );
     } else {
         format_add(
             ft,
             b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     format_add(
         ft,
         b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        ((top + (*wp).yoff) as u_int)
-            .wrapping_add((*wp).sy)
-            .wrapping_sub(oy),
+        |message| {
+            write!(
+                message,
+                "{}",
+                ((top + (*wp).yoff) as u_int)
+                    .wrapping_add((*wp).sy)
+                    .wrapping_sub(oy)
+            )
+        },
     );
     format_add(
         ft,
         b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*wp).xoff as u_int).wrapping_sub(ox),
+        |message| write!(message, "{}", ((*wp).xoff as u_int).wrapping_sub(ox)),
     );
     n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long
         - ox as ::core::ffi::c_long
@@ -436,15 +421,13 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         format_add(
             ft,
             b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
+            |message| write!(message, "{}", 0 as u_int),
         );
     } else {
         format_add(
             ft,
             b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     xp = args_get(args, 'x' as u_char);
@@ -603,27 +586,23 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         format_add(
             ft,
             b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            mouse_x,
+            |message| write!(message, "{mouse_x}"),
         );
         format_add(
             ft,
             b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            mouse_y,
+            |message| write!(message, "{mouse_y}"),
         );
     }
     format_add(
         ft,
         b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*window).menu_last_px,
+        |message| write!(message, "{}", (*window).menu_last_px),
     );
     format_add(
         ft,
         b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*window).menu_last_py.wrapping_add(h),
+        |message| write!(message, "{}", (*window).menu_last_py.wrapping_add(h)),
     );
     lines = status_line_size(tc);
     position = options_get_number(
@@ -652,22 +631,19 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*sr).start.wrapping_add(ox),
+                |message| write!(message, "{}", (*sr).start.wrapping_add(ox)),
             );
             if position == 0 as u_int {
                 format_add(
                     ft,
                     b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    h,
+                    |message| write!(message, "{h}"),
                 );
             } else {
                 format_add(
                     ft,
                     b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*window).sy,
+                    |message| write!(message, "{}", (*window).sy),
                 );
             }
         }
@@ -675,29 +651,25 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                h,
+                |message| write!(message, "{h}"),
             );
         } else {
             format_add(
                 ft,
                 b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*window).sy,
+                |message| write!(message, "{}", (*window).sy),
             );
         }
     }
     format_add(
         ft,
         b"popup_width\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        w,
+        |message| write!(message, "{w}"),
     );
     format_add(
         ft,
         b"popup_height\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        h,
+        |message| write!(message, "{h}"),
     );
     n = ((*window).sx as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
         - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
@@ -705,15 +677,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         format_add(
             ft,
             b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
+            |message| write!(message, "{}", 0 as u_int),
         );
     } else {
         format_add(
             ft,
             b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     n = ((*window).sy as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
@@ -722,15 +692,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         format_add(
             ft,
             b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            max_y,
+            |message| write!(message, "{max_y}"),
         );
     } else {
         format_add(
             ft,
             b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     if (*event).m.valid != 0 {
@@ -739,15 +707,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_int,
+                |message| write!(message, "{}", 0 as u_int),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = mouse_y - h.wrapping_div(2 as u_int) as ::core::ffi::c_long;
@@ -755,15 +721,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                max_y,
+                |message| write!(message, "{max_y}"),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = mouse_y + h as ::core::ffi::c_long;
@@ -771,15 +735,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*window).sy.wrapping_sub(1 as u_int),
+                |message| write!(message, "{}", (*window).sy.wrapping_sub(1 as u_int)),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
         n = mouse_y - h as ::core::ffi::c_long;
@@ -787,15 +749,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             format_add(
                 ft,
                 b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_int,
+                |message| write!(message, "{}", 0 as u_int),
             );
         } else {
             format_add(
                 ft,
                 b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                n,
+                |message| write!(message, "{n}"),
             );
         }
     }
@@ -804,28 +764,24 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         format_add(
             ft,
             b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            max_y,
+            |message| write!(message, "{max_y}"),
         );
     } else {
         format_add(
             ft,
             b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     format_add(
         ft,
         b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*wp).yoff as u_int).wrapping_add((*wp).sy),
+        |message| write!(message, "{}", ((*wp).yoff as u_int).wrapping_add((*wp).sy)),
     );
     format_add(
         ft,
         b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).xoff,
+        |message| write!(message, "{}", (*wp).xoff as u_int),
     );
     n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long
         - w as ::core::ffi::c_long;
@@ -833,15 +789,13 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         format_add(
             ft,
             b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
+            |message| write!(message, "{}", 0 as u_int),
         );
     } else {
         format_add(
             ft,
             b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            n,
+            |message| write!(message, "{n}"),
         );
     }
     xp = args_get(args, 'x' as u_char);

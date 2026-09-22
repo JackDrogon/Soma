@@ -8,6 +8,7 @@ use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::command::cmd_queue::{cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_new_state};
 pub use crate::command::cmd_queue::{cmdq_item, cmdq_state};
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
 pub use crate::format::format_tree;
@@ -53,10 +54,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     static mut global_s_options: *mut options;
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn cmd_mouse_at(
@@ -1244,57 +1241,51 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 format_add(
                     ft,
                     b"mode_tree_key\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*mti).keystr,
+                    |message| message.c_str((*mti).keystr),
                 );
             } else {
                 format_add(
                     ft,
                     b"mode_tree_key\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b""),
                 );
             }
             format_add(
                 ft,
                 b"mode_tree_key_width\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                keylen,
+                |message| write!(message, "{keylen}"),
             );
             format_add(
                 ft,
                 b"mode_tree_selected\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                (i == (*mtd).current) as ::core::ffi::c_int,
+                |message| write!(message, "{}", (i == (*mtd).current) as ::core::ffi::c_int),
             );
             if (*line).depth == 0 as u_int {
                 format_add(
                     ft,
                     b"mode_tree_repeat\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    0 as ::core::ffi::c_int,
+                    |message| write!(message, "{}", 0 as u_int),
                 );
                 format_add(
                     ft,
                     b"mode_tree_branch\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"0"),
                 );
                 format_add(
                     ft,
                     b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"0"),
                 );
             } else {
                 format_add(
                     ft,
                     b"mode_tree_repeat\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*line).depth.wrapping_sub(1 as u_int),
+                    |message| write!(message, "{}", (*line).depth.wrapping_sub(1 as u_int)),
                 );
                 format_add(
                     ft,
                     b"mode_tree_branch\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"1"),
                 );
                 if !(*mti).parent.is_null()
                     && (*(*mtd).line_list.offset((*(*mti).parent).line as isize)).last != 0
@@ -1302,13 +1293,13 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                     format_add(
                         ft,
                         b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                        |message| message.bytes(b"1"),
                     );
                 } else {
                     format_add(
                         ft,
                         b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                        |message| message.bytes(b"0"),
                     );
                 }
             }
@@ -1316,32 +1307,29 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 format_add(
                     ft,
                     b"mode_tree_has_children\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"0"),
                 );
             } else {
                 format_add(
                     ft,
                     b"mode_tree_has_children\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b"1"),
                 );
             }
             format_add(
                 ft,
                 b"mode_tree_last\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                (*line).last,
+                |message| write!(message, "{}", (*line).last),
             );
             format_add(
                 ft,
                 b"mode_tree_expanded\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                (*mti).expanded,
+                |message| write!(message, "{}", (*mti).expanded),
             );
             format_add(
                 ft,
                 b"mode_tree_flat\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                (*line).flat,
+                |message| write!(message, "{}", (*line).flat),
             );
             prefix = format_expand(ft, MODE_TREE_PREFIX_FORMAT.as_ptr());
             prefix_width = format_width(prefix);

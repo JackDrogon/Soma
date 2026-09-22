@@ -9,7 +9,7 @@ pub use crate::config::options::options;
 pub use crate::events::monitor::monitor_type;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_add_tv, format_create_from_target, format_expand, format_free,
+    format_add, format_add_time, format_create_from_target, format_expand, format_free,
     format_single_from_target,
 };
 
@@ -35,7 +35,7 @@ use crate::events::hooks::{
     hooks_is_event, hooks_monitor_get, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time,
     hooks_monitor_to_string,
 };
-pub use crate::platform::libc_bindings::{__time_t, time_t, timeval, u_char, u_int};
+pub use crate::platform::libc_bindings::{time_t, u_char, u_int};
 use crate::platform::xmalloc::{xasprintf, xstrdup};
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -284,10 +284,6 @@ unsafe extern "C" fn cmd_show_options_print(
     let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut tv: timeval = timeval {
-        tv_sec: 0 as __time_t,
-        tv_usec: 0,
-    };
     let mut fire_count: u_int = 0;
     let mut fire_time: time_t = 0;
     let mut is_hook: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -327,102 +323,57 @@ unsafe extern "C" fn cmd_show_options_print(
         is_user = 1 as ::core::ffi::c_int;
     }
     ft = format_create_from_target(core, item);
-    format_add(
-        ft,
-        b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
-    );
-    format_add(
-        ft,
-        b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        value,
-    );
-    format_add(
-        ft,
-        b"option_value_only\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        args_has(args, 'v' as u_char),
-    );
-    format_add(
-        ft,
-        b"option_is_parent\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        parent,
-    );
-    format_add(
-        ft,
-        b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        options_is_array(o),
-    );
-    format_add(
-        ft,
-        b"option_is_string\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        options_is_string(o),
-    );
-    format_add(
-        ft,
-        b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_hook,
-    );
-    format_add(
-        ft,
-        b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_user,
-    );
-    format_add(
-        ft,
-        b"option_has_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        has_value,
-    );
+    format_add(ft, c"option_name".as_ptr(), |message| message.c_str(name));
+    format_add(ft, c"option_value".as_ptr(), |message| message.c_str(value));
+    format_add(ft, c"option_value_only".as_ptr(), |message| {
+        write!(message, "{}", args_has(args, 'v' as u_char))
+    });
+    format_add(ft, c"option_is_parent".as_ptr(), |message| {
+        write!(message, "{parent}")
+    });
+    format_add(ft, c"option_is_array".as_ptr(), |message| {
+        write!(message, "{}", options_is_array(o))
+    });
+    format_add(ft, c"option_is_string".as_ptr(), |message| {
+        write!(message, "{}", options_is_string(o))
+    });
+    format_add(ft, c"option_is_hook".as_ptr(), |message| {
+        write!(message, "{is_hook}")
+    });
+    format_add(ft, c"option_is_user".as_ptr(), |message| {
+        write!(message, "{is_user}")
+    });
+    format_add(ft, c"option_has_value".as_ptr(), |message| {
+        write!(message, "{has_value}")
+    });
     if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry {
         fire_count = options_get_fire_count(o);
-        format_add(
-            ft,
-            b"hook_fire_count\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            fire_count,
-        );
+        format_add(ft, c"hook_fire_count".as_ptr(), |message| {
+            write!(message, "{fire_count}")
+        });
         fire_time = options_get_fire_time(o);
         if fire_time != 0 as time_t {
-            tv.tv_sec = fire_time as __time_t;
-            format_add_tv(
+            format_add_time(
                 ft,
                 b"hook_fire_time\0".as_ptr() as *const ::core::ffi::c_char,
-                &raw mut tv,
+                fire_time,
             );
         }
     }
     if !array_key.is_null() {
-        format_add(
-            ft,
-            b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            array_key,
-        );
-        format_add(
-            ft,
-            b"option_has_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        format_add(ft, c"option_array_key".as_ptr(), |message| {
+            message.c_str(array_key)
+        });
+        format_add(ft, c"option_has_array_key".as_ptr(), |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            ft,
-            b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        format_add(
-            ft,
-            b"option_has_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        format_add(ft, c"option_array_key".as_ptr(), |message| {
+            message.c_str(b"\0".as_ptr() as *const ::core::ffi::c_char)
+        });
+        format_add(ft, c"option_has_array_key".as_ptr(), |message| {
+            message.bytes(b"0")
+        });
     }
     line = format_expand(ft, template);
     format_free(ft);
@@ -444,10 +395,6 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut target: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut tv: timeval = timeval {
-        tv_sec: 0 as __time_t,
-        tv_usec: 0,
-    };
     let mut fire_count: u_int = 0;
     let mut fire_time: time_t = 0;
     let mut id: ::core::ffi::c_int = 0;
@@ -489,97 +436,53 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
         _ => {}
     }
     ft = format_create_from_target(core, item);
-    format_add(
-        ft,
-        b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        options_name(o),
-    );
-    format_add(
-        ft,
-        b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        value,
-    );
-    format_add(
-        ft,
-        b"option_value_only\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_is_parent\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_is_string\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        1 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        1 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        1 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_has_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        1 as ::core::ffi::c_int,
-    );
-    format_add(
-        ft,
-        b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    format_add(
-        ft,
-        b"option_has_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"0\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    format_add(
-        ft,
-        b"hook_monitor_target\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        target,
-    );
-    format_add(
-        ft,
-        b"hook_monitor_format\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        format,
-    );
+    format_add(ft, c"option_name".as_ptr(), |message| {
+        message.c_str(options_name(o))
+    });
+    format_add(ft, c"option_value".as_ptr(), |message| message.c_str(value));
+    format_add(ft, c"option_value_only".as_ptr(), |message| {
+        write!(message, "{}", 0 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_is_parent".as_ptr(), |message| {
+        write!(message, "{}", 0 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_is_array".as_ptr(), |message| {
+        write!(message, "{}", 0 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_is_string".as_ptr(), |message| {
+        write!(message, "{}", 1 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_is_hook".as_ptr(), |message| {
+        write!(message, "{}", 1 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_is_user".as_ptr(), |message| {
+        write!(message, "{}", 1 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_has_value".as_ptr(), |message| {
+        write!(message, "{}", 1 as ::core::ffi::c_int)
+    });
+    format_add(ft, c"option_array_key".as_ptr(), |message| {
+        message.c_str(b"\0".as_ptr() as *const ::core::ffi::c_char)
+    });
+    format_add(ft, c"option_has_array_key".as_ptr(), |message| {
+        message.bytes(b"0")
+    });
+    format_add(ft, c"hook_monitor_target".as_ptr(), |message| {
+        message.c_str(target)
+    });
+    format_add(ft, c"hook_monitor_format".as_ptr(), |message| {
+        message.c_str(format)
+    });
     fire_count = hooks_monitor_get_fire_count(o);
-    format_add(
-        ft,
-        b"hook_fire_count\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        fire_count,
-    );
+    format_add(ft, c"hook_fire_count".as_ptr(), |message| {
+        write!(message, "{fire_count}")
+    });
     fire_time = hooks_monitor_get_fire_time(o);
     if fire_time != 0 as time_t {
-        tv.tv_sec = fire_time as __time_t;
-        format_add_tv(
+        format_add_time(
             ft,
             b"hook_fire_time\0".as_ptr() as *const ::core::ffi::c_char,
-            &raw mut tv,
+            fire_time,
         );
     }
     line = format_expand(ft, template);

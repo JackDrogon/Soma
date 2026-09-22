@@ -4,7 +4,13 @@ pub mod json;
 pub mod regsub;
 
 #[cfg(test)]
+mod allocation_tests;
+#[cfg(test)]
+mod entry_tests;
+#[cfg(test)]
 mod job_tests;
+#[cfg(test)]
+mod log_tests;
 
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
 use crate::app::paste::{
@@ -30,10 +36,9 @@ use crate::mux::session::{
     session_groups_RB_NEXT, sessions, sessions_RB_MINMAX, sessions_RB_NEXT,
 };
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __xpg_basename, bsearch, ctime_r, dirname, fabs, fmod, fnmatch, free,
-    gethostname, getpid, getpwuid, getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec,
-    regfree, strcasecmp, strchr, strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod,
-    strtonum, time,
+    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fabs, fmod, fnmatch, free, gethostname,
+    getpid, getpwuid, getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree,
+    strcasecmp, strchr, strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
 };
 use crate::terminal::colour::colour_toescape;
 use crate::terminal::tty::tty_window_offset;
@@ -44,10 +49,7 @@ use crate::ui::status::status_get_range;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
 use crate::ui::window_tree::window_tree_mode;
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::ffi::CStr;
-use std::ops::Bound;
+use std::ffi::{CStr, CString};
 
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
@@ -71,8 +73,14 @@ pub use crate::config::options::options_entry;
 pub use crate::config::options::options_table_entry;
 
 pub use crate::config::options::options_array_item;
+use crate::config::options::{
+    options_array_first, options_array_item_key, options_array_next, options_first,
+    options_get_number, options_get_string, options_is_array, options_name, options_next,
+    options_parse_get, options_to_string,
+};
 
 use crate::mux::model::{FormatJobKey, FormatJobScope};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
 pub use crate::process::job::job;
 use crate::process::job::{
     JobHandle, job_free, job_get_data, job_run, job_take_lines, job_take_output,
@@ -97,11 +105,6 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
         ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
     unsafe fn xsnprintf(
         _: *mut ::core::ffi::c_char,
@@ -139,32 +142,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: u_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_first(_: *mut options) -> *mut options_entry;
-    unsafe fn options_next(_: *mut options_entry) -> *mut options_entry;
-    unsafe fn options_name(_: *mut options_entry) -> *const ::core::ffi::c_char;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_key(_: *mut options_array_item) -> *const ::core::ffi::c_char;
-    unsafe fn options_is_array(_: *mut options_entry) -> ::core::ffi::c_int;
-    unsafe fn options_to_string(
-        _: *mut options_entry,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_parse_get(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut options_entry;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
@@ -278,8 +255,8 @@ unsafe extern "C" {
 }
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{
-    __suseconds_t, __time_t, CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t,
-    size_t, time_t, timeval, tm, u_char, u_int, uid_t, uint64_t,
+    CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t, size_t, time_t, timeval,
+    tm, u_char, u_int, uid_t, uint64_t,
 };
 
 pub struct format_tree {
@@ -296,31 +273,39 @@ pub struct format_tree {
     pub flags: ::core::ffi::c_int,
     pub tag: u_int,
     pub m: mouse_event,
-    pub tree: format_entry_tree,
+    /// Entries added to this tree, ordered by raw key bytes and owned by it.
+    /// Private, so every read and write goes through the helpers that keep the
+    /// order.
+    entries: Vec<FormatEntry>,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct format_entry_tree {
-    pub rbh_root: *mut format_entry,
+
+/// One entry a caller added to a tree.
+///
+/// The three producers stay apart the way C kept them: a non-zero `time` is a
+/// timestamp, a `cb` is a value computed on the first read, and anything else is
+/// already a string. `value` doubles as that lazy read's cache, so a callback
+/// runs at most once per tree, and `None` is not the same as an empty string.
+struct FormatEntry {
+    key: CString,
+    value: Option<CString>,
+    time: time_t,
+    cb: Option<StringCallback>,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct format_entry {
-    pub key: *mut ::core::ffi::c_char,
-    pub value: *mut ::core::ffi::c_char,
-    pub time: time_t,
-    pub cb: format_cb,
-    pub entry: C2Rust_Unnamed_30,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub rbe_left: *mut format_entry,
-    pub rbe_right: *mut format_entry,
-    pub rbe_parent: *mut format_entry,
-    pub rbe_color: ::core::ffi::c_int,
-}
-pub type format_cb = Option<unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void>;
+
+/// Produces one format value, or `None` where C returned NULL.
+///
+/// The tree arrives as a raw pointer, not a reference: a callback reads the tree
+/// while the tree is resolving one of its own entries, and an exclusive Rust
+/// borrow would be a lie across that reentry. Nothing outside this crate
+/// installs one, so this is a plain Rust function type with no C ABI to keep.
+pub type StringCallback = unsafe fn(*mut format_tree) -> Option<CString>;
+
+/// Produces one format timestamp, or `None` where C returned NULL.
+///
+/// Only the builtin table has these. The seconds come back by value, so the
+/// per-callback `static timeval` C needed in order to hand out a pointer is
+/// gone.
+type TimeCallback = unsafe fn(*mut format_tree) -> Option<time_t>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct format_type(pub ::core::ffi::c_uint);
@@ -441,20 +426,6 @@ pub struct format_expand_state {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct format_table_entry {
-    pub key: *const ::core::ffi::c_char,
-    pub r#type: format_table_type,
-    pub cb: format_cb,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct format_table_type(pub ::core::ffi::c_uint);
-impl format_table_type {
-    pub const FORMAT_TABLE_STRING: Self = Self(0);
-    pub const FORMAT_TABLE_TIME: Self = Self(1);
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct C2Rust_Unnamed_43 {
     pub mode: ::core::ffi::c_int,
     pub number: ::core::ffi::c_int,
@@ -478,28 +449,6 @@ impl C2Rust_Unnamed_44 {
 pub use crate::platform::libc_bindings::{
     FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB,
 };
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-static mut FORMAT_ENTRY_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut format_entry>> =
-    BTreeMap::new();
-static mut FORMAT_ENTRY_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 pub const FORMAT_MAX_WIDTH: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const FORMAT_MAX_REPEAT: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const FORMAT_MAX_PRECISION: ::core::ffi::c_int = 100 as ::core::ffi::c_int;
@@ -549,79 +498,62 @@ static mut sort_crit: sort_criteria = sort_criteria {
     reversed: 0,
     order_seq: ::core::ptr::null_mut::<sort_order>(),
 };
-unsafe extern "C" fn format_entry_tree_RB_REMOVE(
-    mut head: *mut format_entry_tree,
-    mut elm: *mut format_entry,
-) -> *mut format_entry {
-    (*(&raw mut FORMAT_ENTRY_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut FORMAT_ENTRY_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&CStrKey((*elm).key));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
-    }
-    return elm;
+/// Where `key` sits among `entries`, or where it would be inserted.
+///
+/// The order is the raw byte order `strcmp` gave the C tree, so keys are
+/// compared without any encoding assumption.
+fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, usize> {
+    entries.binary_search_by(|entry| entry.key.as_bytes().cmp(key))
 }
-unsafe extern "C" fn format_entry_tree_RB_NEXT(mut elm: *mut format_entry) -> *mut format_entry {
-    let Some(head) = (*(&raw mut FORMAT_ENTRY_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
+
+/// Installs `key` with a value, a timestamp or a lazy callback, dropping
+/// whatever an earlier add left under that key.
+///
+/// The key copy and the slot both happen before anything is replaced, so a
+/// refused allocation ends the process with the tree intact — the guarantee the
+/// C order of `xstrdup` then `RB_INSERT` gave.
+unsafe fn format_set_entry(
+    ft: *mut format_tree,
+    key: *const ::core::ffi::c_char,
+    value: Option<CString>,
+    time: time_t,
+    cb: Option<StringCallback>,
+) {
+    let entry = FormatEntry {
+        key: build_c_string_or_fatal(|message| message.c_str(key)),
+        value,
+        time,
+        cb,
     };
-    let Some(tree) = (*(&raw mut FORMAT_ENTRY_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded(CStrKey((*elm).key)), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn format_entry_tree_RB_MINMAX(
-    mut head: *mut format_entry_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut format_entry {
-    let Some(tree) = (*(&raw mut FORMAT_ENTRY_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn format_entry_tree_RB_INSERT(
-    mut head: *mut format_entry_tree,
-    mut elm: *mut format_entry,
-) -> *mut format_entry {
-    let tree = (*(&raw mut FORMAT_ENTRY_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(CStrKey((*elm).key)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+    let entries = &mut (*ft).entries;
+    match format_entry_position(entries, entry.key.as_bytes()) {
+        Ok(at) => entries[at] = entry,
+        Err(at) => {
+            if entries.try_reserve(1).is_err() {
+                fatalx(b"format entry allocation failed\0".as_ptr().cast());
+            }
+            entries.insert(at, entry);
         }
     }
-    (*(&raw mut FORMAT_ENTRY_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<format_entry>();
 }
-unsafe extern "C" fn format_entry_tree_RB_FIND(
-    mut head: *mut format_entry_tree,
-    mut elm: *mut format_entry,
-) -> *mut format_entry {
-    return (*(&raw mut FORMAT_ENTRY_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&CStrKey((*elm).key)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
+
+/// Computes a lazy entry's value once and caches it, so the callback runs at
+/// most once per tree.
+///
+/// The callback is copied out before it runs, so no borrow of the entry is held
+/// while the callback reads the tree. It returns its own value, and a `None`
+/// caches as the empty string, which is what makes the run single.
+unsafe fn format_entry_resolve(ft: *mut format_tree, at: usize) {
+    let entry = &(&(*ft).entries)[at];
+    if entry.value.is_some() {
+        return;
+    }
+    let Some(cb) = entry.cb else {
+        return;
+    };
+
+    let value = cb(ft).unwrap_or_else(|| literal_value(b""));
+    (&mut (*ft).entries)[at].value = Some(value);
 }
 static mut format_upper: [*const ::core::ffi::c_char; 26] = [
     ::core::ptr::null::<::core::ffi::c_char>(),
@@ -684,23 +616,23 @@ unsafe extern "C" fn format_logging(mut ft: *mut format_tree) -> ::core::ffi::c_
     return (log_get_level() != 0 as ::core::ffi::c_int || (*ft).flags & FORMAT_VERBOSE != 0)
         as ::core::ffi::c_int;
 }
-unsafe extern "C" fn format_log1(
-    mut es: *mut format_expand_state,
-    mut from: *const ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+unsafe fn format_log(
+    es: *mut format_expand_state,
+    from: *const ::core::ffi::c_char,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut ft: *mut format_tree = (*es).ft;
-    let mut ap: ::core::ffi::VaList;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let ft: *mut format_tree = (*es).ft;
     static mut spaces: [::core::ffi::c_char; 11] =
         unsafe { ::core::mem::transmute::<[u8; 11], [::core::ffi::c_char; 11]>(*b"          \0") };
     if format_logging(ft) == 0 {
         return;
     }
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut s, fmt, ap.clone());
-    log_debug(b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char, from, s);
+    let s = build_c_string_or_fatal(build);
+    log_debug(
+        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
+        from,
+        s.as_ptr(),
+    );
     if !(*ft).item.is_null() && (*ft).flags & FORMAT_VERBOSE != 0 {
         cmdq_print_fmt((*ft).item, |message| {
             message.bytes(b"#");
@@ -710,10 +642,33 @@ unsafe extern "C" fn format_log1(
                 &raw const spaces as *const ::core::ffi::c_char,
                 (*es).r#loop as ::core::ffi::c_int,
             );
-            message.c_str(s);
+            message.c_str(s.as_ptr());
         });
     }
-    free(s as *mut ::core::ffi::c_void);
+}
+
+/// Appends one C `%.*f` value under the application's C numeric locale and
+/// default round-to-nearest mode.
+fn append_fixed_float(message: &mut ByteWriter, prec: u_int, value: ::core::ffi::c_double) {
+    if value.is_nan() {
+        if value.is_sign_negative() {
+            message.bytes(b"-");
+        }
+        message.bytes(b"nan");
+        return;
+    }
+    if value == ::core::f64::INFINITY {
+        message.bytes(b"inf");
+        return;
+    }
+    if value == ::core::f64::NEG_INFINITY {
+        message.bytes(b"-inf");
+        return;
+    }
+
+    let precision = prec as ::core::ffi::c_int;
+    let precision = if precision < 0 { 6 } else { precision as usize };
+    write!(message, "{value:.precision$}");
 }
 unsafe extern "C" fn format_copy_state(
     mut to: *mut format_expand_state,
@@ -1192,36 +1147,97 @@ unsafe fn format_bytes(buffer: &[u8]) -> *mut ::core::ffi::c_char {
     xmemdup(buffer.as_ptr().cast(), buffer.len())
 }
 
-unsafe fn format_nonempty_bytes(buffer: &[u8]) -> *mut ::core::ffi::c_char {
+/// One value a callback assembled itself, the old `format_printf`.
+///
+/// `xvasprintf` ended the process when it could not allocate, and
+/// [`build_c_string_or_fatal`] keeps that: a callback has no partial value worth
+/// returning.
+fn composed_value(build: impl FnOnce(&mut ByteWriter)) -> CString {
+    // Safe on its own: only a caller that appends through a pointer method has
+    // anything to uphold, and those call sites are already `unsafe`.
+    unsafe { build_c_string_or_fatal(build) }
+}
+
+/// One value a callback already knows in full, such as a flag's `0` or `1`.
+fn literal_value(bytes: &[u8]) -> CString {
+    composed_value(|message| message.bytes(bytes))
+}
+
+/// One plain number, the old `format_printf` with a single integer conversion.
+///
+/// The `Some` belongs here: a callback only reaches this once it has decided the
+/// key has a value, and repeating the wrapper at every arithmetic call site
+/// would bury that decision. The caller picks the Rust type, so the width
+/// C spelled in the conversion is no longer a second place to keep in step.
+fn number_value(value: impl ::core::fmt::Display) -> Option<CString> {
+    Some(composed_value(|message| write!(message, "{value}")))
+}
+
+/// One object id, the `%`, `$` or `@` prefix C put in front of the number.
+fn id_value(prefix: char, id: u_int) -> Option<CString> {
+    Some(composed_value(|message| write!(message, "{prefix}{id}")))
+}
+
+/// A timestamp spelled the way both readers of a time spell it: C's `%lld` of
+/// the seconds, with the microseconds dropped.
+fn seconds_value(seconds: time_t) -> CString {
+    composed_value(|message| write!(message, "{}", seconds as ::core::ffi::c_longlong))
+}
+
+/// Copies a NUL-terminated string the callback only borrowed, the old
+/// `xstrdup`.
+///
+/// # Safety
+/// `value` must point at a NUL-terminated string valid for this call.
+unsafe fn copied_value(value: *const ::core::ffi::c_char) -> CString {
+    build_c_string_or_fatal(|message| message.c_str(value))
+}
+
+/// One value read out of a bounded byte field that is not NUL-terminated.
+///
+/// The grid cell and the paste buffer both hand out a fixed region plus a
+/// length, so the length is the only safe bound. C read them with `%.*s` and
+/// `xstrndup`, which still stopped at an embedded NUL, and that is kept.
+fn bounded_value(data: &[u8], size: usize) -> CString {
+    literal_value(c_string_bytes(&data[..size]))
+}
+
+/// A list a callback joined itself: empty means the key is absent, which is how
+/// C distinguished an empty list from an empty string.
+fn nonempty_value(buffer: &[u8]) -> Option<CString> {
     if buffer.is_empty() {
-        ::core::ptr::null_mut()
+        None
     } else {
-        format_bytes(buffer)
+        Some(literal_value(buffer))
     }
 }
 
-unsafe extern "C" fn format_printf(
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> *mut ::core::ffi::c_char {
-    let mut ap: ::core::ffi::VaList;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut s, fmt, ap.clone());
-    return s;
+/// Adopts a value a C function allocated: the bytes are copied into the returned
+/// value and the C block released here.
+///
+/// This is the remaining allocator boundary. The producers named at each call
+/// site still hand out `malloc` memory, so nothing is adopted by a Rust owner
+/// and the pointer is never given to `CString::from_raw`.
+unsafe fn adopted_c_value(produced: *mut ::core::ffi::c_char) -> Option<CString> {
+    if produced.is_null() {
+        return None;
+    }
+    let copied = copied_value(produced);
+    free(produced as *mut ::core::ffi::c_void);
+    Some(copied)
 }
-unsafe extern "C" fn format_cb_host(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_host(_ft: *mut format_tree) -> Option<CString> {
     let mut host: [::core::ffi::c_char; 65] = [0; 65];
     if gethostname(
         &raw mut host as *mut ::core::ffi::c_char,
         ::core::mem::size_of::<[::core::ffi::c_char; 65]>(),
     ) != 0 as ::core::ffi::c_int
     {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
-    return xstrdup(&raw mut host as *mut ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(copied_value(&raw const host as *const ::core::ffi::c_char));
 }
-unsafe extern "C" fn format_cb_host_short(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_host_short(_ft: *mut format_tree) -> Option<CString> {
     let mut host: [::core::ffi::c_char; 65] = [0; 65];
     let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if gethostname(
@@ -1229,7 +1245,7 @@ unsafe extern "C" fn format_cb_host_short(_ft: *mut format_tree) -> *mut ::core:
         ::core::mem::size_of::<[::core::ffi::c_char; 65]>(),
     ) != 0 as ::core::ffi::c_int
     {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
     cp = strchr(
         &raw mut host as *mut ::core::ffi::c_char,
@@ -1238,25 +1254,17 @@ unsafe extern "C" fn format_cb_host_short(_ft: *mut format_tree) -> *mut ::core:
     if !cp.is_null() {
         *cp = '\0' as ::core::ffi::c_char;
     }
-    return xstrdup(&raw mut host as *mut ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(copied_value(&raw const host as *const ::core::ffi::c_char));
 }
-unsafe extern "C" fn format_cb_pid(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    xasprintf(
-        &raw mut value,
-        b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-        getpid() as ::core::ffi::c_long,
-    );
-    return value as *mut ::core::ffi::c_void;
+unsafe fn format_cb_pid(_ft: *mut format_tree) -> Option<CString> {
+    return number_value(getpid() as ::core::ffi::c_long);
 }
-unsafe extern "C" fn format_cb_session_attached_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_attached_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut buffer = Vec::new();
     if s.is_null() {
-        return NULL;
+        return None;
     }
     r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
@@ -1268,15 +1276,15 @@ unsafe extern "C" fn format_cb_session_attached_list(
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_session_alert(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut alerts: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut alerted: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if s.is_null() {
-        return NULL;
+        return None;
     }
     *(&raw mut alerts as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
     wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
@@ -1309,17 +1317,17 @@ unsafe extern "C" fn format_cb_session_alert(mut ft: *mut format_tree) -> *mut :
         }
         wl = winlinks_RB_NEXT(wl);
     }
-    return xstrdup(&raw mut alerts as *mut ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(copied_value(
+        &raw const alerts as *const ::core::ffi::c_char,
+    ));
 }
-unsafe extern "C" fn format_cb_session_alerts(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut alerts: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut tmp: [::core::ffi::c_char; 16] = [0; 16];
     if s.is_null() {
-        return NULL;
+        return None;
     }
     *(&raw mut alerts as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
     wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
@@ -1369,15 +1377,17 @@ unsafe extern "C" fn format_cb_session_alerts(
         }
         wl = winlinks_RB_NEXT(wl);
     }
-    return xstrdup(&raw mut alerts as *mut ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(copied_value(
+        &raw const alerts as *const ::core::ffi::c_char,
+    ));
 }
-unsafe extern "C" fn format_cb_session_stack(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut result: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut tmp: [::core::ffi::c_char; 16] = [0; 16];
     if s.is_null() {
-        return NULL;
+        return None;
     }
     xsnprintf(
         &raw mut result as *mut ::core::ffi::c_char,
@@ -1409,17 +1419,16 @@ unsafe extern "C" fn format_cb_session_stack(mut ft: *mut format_tree) -> *mut :
         );
         wl = (*wl).sentry.tqe_next;
     }
-    return xstrdup(&raw mut result as *mut ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(copied_value(
+        &raw const result as *const ::core::ffi::c_char,
+    ));
 }
-unsafe extern "C" fn format_cb_window_stack_index(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_stack_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut idx: u_int = 0;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     s = (*(*ft).wl).session as *mut session;
     idx = 0 as u_int;
@@ -1432,23 +1441,16 @@ unsafe extern "C" fn format_cb_window_stack_index(
         wl = (*wl).sentry.tqe_next;
     }
     if wl.is_null() {
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    xasprintf(
-        &raw mut value,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        idx,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(idx);
 }
-unsafe extern "C" fn format_cb_window_linked_sessions_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_linked_sessions_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut buffer = Vec::new();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     wl = (*w).winlinks.tqh_first as *mut winlink;
@@ -1459,17 +1461,14 @@ unsafe extern "C" fn format_cb_window_linked_sessions_list(
         append_c_string_bytes(&mut buffer, (*(*wl).session).name);
         wl = (*wl).wentry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_window_active_sessions(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_active_sessions(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut n: u_int = 0 as u_int;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     wl = (*w).winlinks.tqh_first as *mut winlink;
@@ -1479,21 +1478,14 @@ unsafe extern "C" fn format_cb_window_active_sessions(
         }
         wl = (*wl).wentry.tqe_next;
     }
-    xasprintf(
-        &raw mut value,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(n);
 }
-unsafe extern "C" fn format_cb_window_active_sessions_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_active_sessions_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut buffer = Vec::new();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     wl = (*w).winlinks.tqh_first as *mut winlink;
@@ -1506,18 +1498,15 @@ unsafe extern "C" fn format_cb_window_active_sessions_list(
         }
         wl = (*wl).wentry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_window_active_clients(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_active_clients(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut client_session: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     r#loop = server_clients.tqh_first;
@@ -1530,22 +1519,15 @@ unsafe extern "C" fn format_cb_window_active_clients(
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
-    xasprintf(
-        &raw mut value,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(n);
 }
-unsafe extern "C" fn format_cb_window_active_clients_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_active_clients_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut client_session: *mut session = ::core::ptr::null_mut::<session>();
     let mut buffer = Vec::new();
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     r#loop = server_clients.tqh_first;
@@ -1561,15 +1543,15 @@ unsafe extern "C" fn format_cb_window_active_clients_list(
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_window_layout(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_layout(mut ft: *mut format_tree) -> Option<CString> {
     let mut c: *mut client = (*ft).client;
     let mut w: *mut window = (*ft).w;
     let mut lcroot: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if w.is_null() {
-        return NULL;
+        return None;
     }
     if !(*w).saved_layout_root.is_null() {
         lcroot = (*w).saved_layout_root as *mut layout_cell;
@@ -1582,16 +1564,14 @@ unsafe extern "C" fn format_cb_window_layout(mut ft: *mut format_tree) -> *mut :
     {
         flags |= LAYOUT_CUSTOM_OLD_FORMAT;
     }
-    return layout_dump(w, lcroot, flags) as *mut ::core::ffi::c_void;
+    return adopted_c_value(layout_dump(w, lcroot, flags));
 }
-unsafe extern "C" fn format_cb_window_visible_layout(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_visible_layout(mut ft: *mut format_tree) -> Option<CString> {
     let mut c: *mut client = (*ft).client;
     let mut w: *mut window = (*ft).w;
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if w.is_null() {
-        return NULL;
+        return None;
     }
     if !c.is_null()
         && (*c).flags & CLIENT_CONTROL as uint64_t != 0
@@ -1599,28 +1579,26 @@ unsafe extern "C" fn format_cb_window_visible_layout(
     {
         flags |= LAYOUT_CUSTOM_OLD_FORMAT;
     }
-    return layout_dump(w, (*w).layout_root, flags) as *mut ::core::ffi::c_void;
+    return adopted_c_value(layout_dump(w, (*w).layout_root, flags));
 }
-unsafe extern "C" fn format_cb_start_command(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_start_command(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
-    return cmd_stringify_argv((*wp).argc, (*wp).argv) as *mut ::core::ffi::c_void;
+    return adopted_c_value(cmd_stringify_argv((*wp).argc, (*wp).argv));
 }
-unsafe extern "C" fn format_cb_start_command_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_start_command_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0 as size_t;
     let mut i: ::core::ffi::c_int = 0;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     if (*wp).argc == 0 as ::core::ffi::c_int {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
     i = 0 as ::core::ffi::c_int;
     while i < (*wp).argc {
@@ -1636,26 +1614,24 @@ unsafe extern "C" fn format_cb_start_command_list(
         free(s as *mut ::core::ffi::c_void);
         i += 1;
     }
-    return buf as *mut ::core::ffi::c_void;
+    return adopted_c_value(buf);
 }
-unsafe extern "C" fn format_cb_start_path(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_start_path(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     if (*wp).cwd.is_null() {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
-    return xstrdup((*wp).cwd) as *mut ::core::ffi::c_void;
+    return Some(copied_value((*wp).cwd));
 }
-unsafe extern "C" fn format_cb_current_command(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_current_command(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() || (*wp).shell.is_null() {
-        return NULL;
+        return None;
     }
     cmd = osdep_get_name((*wp).fd, &raw mut (*wp).tty as *mut ::core::ffi::c_char);
     if cmd.is_null() || *cmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
@@ -1668,29 +1644,30 @@ unsafe extern "C" fn format_cb_current_command(
     }
     value = parse_window_name(cmd);
     free(cmd as *mut ::core::ffi::c_void);
-    return value as *mut ::core::ffi::c_void;
+    return adopted_c_value(value);
 }
-unsafe extern "C" fn format_cb_current_path(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_current_path(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     cwd = osdep_get_cwd((*wp).fd);
     if cwd.is_null() {
-        return NULL;
+        return None;
     }
-    return xstrdup(cwd) as *mut ::core::ffi::c_void;
+    // `osdep_get_cwd` hands back a borrowed static buffer, so there is nothing
+    // to free here.
+    return Some(copied_value(cwd));
 }
-unsafe extern "C" fn format_cb_history_bytes(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_bytes(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut size: size_t = 0 as size_t;
     let mut i: u_int = 0;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     gd = (*wp).base.grid;
     i = 0 as u_int;
@@ -1710,16 +1687,9 @@ unsafe extern "C" fn format_cb_history_bytes(mut ft: *mut format_tree) -> *mut :
         ((*gd).hsize.wrapping_add((*gd).sy) as usize)
             .wrapping_mul(::core::mem::size_of::<grid_line>()) as ::core::ffi::c_ulong,
     ) as size_t;
-    xasprintf(
-        &raw mut value,
-        b"%zu\0".as_ptr() as *const ::core::ffi::c_char,
-        size,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(size);
 }
-unsafe extern "C" fn format_cb_history_all_bytes(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
@@ -1727,9 +1697,8 @@ unsafe extern "C" fn format_cb_history_all_bytes(
     let mut lines: u_int = 0;
     let mut cells: u_int = 0 as u_int;
     let mut extended_cells: u_int = 0 as u_int;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     gd = (*wp).base.grid;
     lines = (*gd).hsize.wrapping_add((*gd).sy);
@@ -1740,24 +1709,25 @@ unsafe extern "C" fn format_cb_history_all_bytes(
         extended_cells = extended_cells.wrapping_add((*gl).extdsize);
         i = i.wrapping_add(1);
     }
-    xasprintf(
-        &raw mut value,
-        b"%u,%zu,%u,%zu,%u,%zu\0".as_ptr() as *const ::core::ffi::c_char,
-        lines,
-        (lines as usize).wrapping_mul(::core::mem::size_of::<grid_line>()),
-        cells,
-        (cells as usize).wrapping_mul(::core::mem::size_of::<grid_cell_entry>()),
-        extended_cells,
-        (extended_cells as usize).wrapping_mul(::core::mem::size_of::<grid_extd_entry>()),
-    );
-    return value as *mut ::core::ffi::c_void;
+    return Some(composed_value(|value| {
+        write!(
+            value,
+            "{},{},{},{},{},{}",
+            lines,
+            (lines as usize).wrapping_mul(::core::mem::size_of::<grid_line>()),
+            cells,
+            (cells as usize).wrapping_mul(::core::mem::size_of::<grid_cell_entry>()),
+            extended_cells,
+            (extended_cells as usize).wrapping_mul(::core::mem::size_of::<grid_extd_entry>()),
+        )
+    }));
 }
-unsafe extern "C" fn format_cb_pane_tabs(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_tabs(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut buffer = Vec::new();
     let mut i: u_int = 0;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     i = 0 as u_int;
     while i < (*(*wp).base.grid).sx {
@@ -1775,9 +1745,9 @@ unsafe extern "C" fn format_cb_pane_tabs(mut ft: *mut format_tree) -> *mut ::cor
         }
         i = i.wrapping_add(1);
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_pane_fg(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_fg(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut gc: grid_cell = grid_cell {
         data: utf8_data {
@@ -1794,44 +1764,38 @@ unsafe extern "C" fn format_cb_pane_fg(mut ft: *mut format_tree) -> *mut ::core:
         link: 0,
     };
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return xstrdup(colour_tostring(gc.fg)) as *mut ::core::ffi::c_void;
+    return Some(copied_value(colour_tostring(gc.fg)));
 }
-unsafe extern "C" fn format_cb_pane_flags(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return xstrdup(window_pane_printable_flags((*ft).wp)) as *mut ::core::ffi::c_void;
+        return Some(copied_value(window_pane_printable_flags((*ft).wp)));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_floating_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_floating_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if window_pane_is_floating(wp) != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_modal_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_modal_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if wp == (*(*wp).window).modal {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_bg(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_bg(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut gc: grid_cell = grid_cell {
         data: utf8_data {
@@ -1848,24 +1812,22 @@ unsafe extern "C" fn format_cb_pane_bg(mut ft: *mut format_tree) -> *mut ::core:
         link: 0,
     };
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return xstrdup(colour_tostring(gc.bg)) as *mut ::core::ffi::c_void;
+    return Some(copied_value(colour_tostring(gc.bg)));
 }
-unsafe extern "C" fn format_cb_session_group_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut r#loop: *mut session = ::core::ptr::null_mut::<session>();
     let mut buffer = Vec::new();
     if s.is_null() {
-        return NULL;
+        return None;
     }
     sg = session_group_contains(s);
     if sg.is_null() {
-        return NULL;
+        return None;
     }
     r#loop = (*sg).sessions.tqh_first as *mut session;
     while !r#loop.is_null() {
@@ -1875,11 +1837,9 @@ unsafe extern "C" fn format_cb_session_group_list(
         append_c_string_bytes(&mut buffer, (*r#loop).name);
         r#loop = (*r#loop).gentry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_session_group_attached_list(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group_attached_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
     let mut client_session: *mut session = ::core::ptr::null_mut::<session>();
     let mut session_loop: *mut session = ::core::ptr::null_mut::<session>();
@@ -1887,11 +1847,11 @@ unsafe extern "C" fn format_cb_session_group_attached_list(
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut buffer = Vec::new();
     if s.is_null() {
-        return NULL;
+        return None;
     }
     sg = session_group_contains(s);
     if sg.is_null() {
-        return NULL;
+        return None;
     }
     r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
@@ -1910,35 +1870,28 @@ unsafe extern "C" fn format_cb_session_group_attached_list(
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
-    return format_nonempty_bytes(&buffer) as *mut ::core::ffi::c_void;
+    return nonempty_value(&buffer);
 }
-unsafe extern "C" fn format_cb_pane_in_mode(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_in_mode(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut n: u_int = 0 as u_int;
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     wme = (*wp).modes.tqh_first;
     while !wme.is_null() {
         n = n.wrapping_add(1);
         wme = (*wme).entry.tqe_next;
     }
-    xasprintf(
-        &raw mut value,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(n);
 }
-unsafe extern "C" fn format_cb_pane_at_top(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_at_top(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut status: ::core::ffi::c_int = 0;
     let mut flag: ::core::ffi::c_int = 0;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     status = window_pane_get_pane_status(wp);
     if status == PANE_STATUS_TOP {
@@ -1946,23 +1899,15 @@ unsafe extern "C" fn format_cb_pane_at_top(mut ft: *mut format_tree) -> *mut ::c
     } else {
         flag = ((*wp).yoff == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
     }
-    xasprintf(
-        &raw mut value,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        flag,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(flag);
 }
-unsafe extern "C" fn format_cb_pane_at_bottom(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_at_bottom(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut status: ::core::ffi::c_int = 0;
     let mut flag: ::core::ffi::c_int = 0;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     w = (*wp).window as *mut window;
     status = window_pane_get_pane_status(wp);
@@ -1974,16 +1919,9 @@ unsafe extern "C" fn format_cb_pane_at_bottom(
         flag = ((*wp).yoff + (*wp).sy as ::core::ffi::c_int == (*w).sy as ::core::ffi::c_int)
             as ::core::ffi::c_int;
     }
-    xasprintf(
-        &raw mut value,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        flag,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(flag);
 }
-unsafe extern "C" fn format_cb_cursor_character(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_character(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut gc: grid_cell = grid_cell {
         data: utf8_data {
@@ -1999,38 +1937,34 @@ unsafe extern "C" fn format_cb_cursor_character(
         us: 0,
         link: 0,
     };
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     grid_view_get_cell((*wp).base.grid, (*wp).base.cx, (*wp).base.cy, &raw mut gc);
-    if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
-        xasprintf(
-            &raw mut value,
-            b"%.*s\0".as_ptr() as *const ::core::ffi::c_char,
-            gc.data.size as ::core::ffi::c_int,
-            &raw mut gc.data.data as *mut u_char,
-        );
+    if (gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        return None;
     }
-    return value as *mut ::core::ffi::c_void;
+    return Some(bounded_value(&gc.data.data, gc.data.size as usize));
 }
-unsafe extern "C" fn format_cb_cursor_colour(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_colour(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if wp.is_null() || (*wp).screen.is_null() {
-        return NULL;
+        return None;
     }
     if (*(*wp).screen).ccolour != -1 as ::core::ffi::c_int {
-        return xstrdup(colour_tostring((*(*wp).screen).ccolour)) as *mut ::core::ffi::c_void;
+        return Some(copied_value(colour_tostring((*(*wp).screen).ccolour)));
     }
-    return xstrdup(colour_tostring((*(*wp).screen).default_ccolour)) as *mut ::core::ffi::c_void;
+    return Some(copied_value(colour_tostring(
+        (*(*wp).screen).default_ccolour,
+    )));
 }
-unsafe extern "C" fn format_cb_mouse_word(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_word(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     wp = cmd_mouse_pane(
         &raw mut (*ft).m,
@@ -2038,7 +1972,7 @@ unsafe extern "C" fn format_cb_mouse_word(mut ft: *mut format_tree) -> *mut ::co
         ::core::ptr::null_mut::<*mut winlink>(),
     );
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     if cmd_mouse_at(
         wp,
@@ -2048,26 +1982,24 @@ unsafe extern "C" fn format_cb_mouse_word(mut ft: *mut format_tree) -> *mut ::co
         0 as ::core::ffi::c_int,
     ) != 0 as ::core::ffi::c_int
     {
-        return NULL;
+        return None;
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return window_copy_get_word(wp, x, y) as *mut ::core::ffi::c_void;
+            return adopted_c_value(window_copy_get_word(wp, x, y));
         }
-        return NULL;
+        return None;
     }
     gd = (*wp).base.grid;
-    return format_grid_word(gd, x, (*gd).hsize.wrapping_add(y)) as *mut ::core::ffi::c_void;
+    return adopted_c_value(format_grid_word(gd, x, (*gd).hsize.wrapping_add(y)));
 }
-unsafe extern "C" fn format_cb_mouse_hyperlink(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     wp = cmd_mouse_pane(
         &raw mut (*ft).m,
@@ -2075,7 +2007,7 @@ unsafe extern "C" fn format_cb_mouse_hyperlink(
         ::core::ptr::null_mut::<*mut winlink>(),
     );
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     if cmd_mouse_at(
         wp,
@@ -2085,25 +2017,29 @@ unsafe extern "C" fn format_cb_mouse_hyperlink(
         0 as ::core::ffi::c_int,
     ) != 0 as ::core::ffi::c_int
     {
-        return NULL;
+        return None;
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return window_copy_get_hyperlink(wp, x, y) as *mut ::core::ffi::c_void;
+            return adopted_c_value(window_copy_get_hyperlink(wp, x, y));
         }
-        return NULL;
+        return None;
     }
     gd = (*wp).base.grid;
-    return format_grid_hyperlink(gd, x, (*gd).hsize.wrapping_add(y), (*wp).screen)
-        as *mut ::core::ffi::c_void;
+    return adopted_c_value(format_grid_hyperlink(
+        gd,
+        x,
+        (*gd).hsize.wrapping_add(y),
+        (*wp).screen,
+    ));
 }
-unsafe extern "C" fn format_cb_mouse_line(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     wp = cmd_mouse_pane(
         &raw mut (*ft).m,
@@ -2111,7 +2047,7 @@ unsafe extern "C" fn format_cb_mouse_line(mut ft: *mut format_tree) -> *mut ::co
         ::core::ptr::null_mut::<*mut winlink>(),
     );
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     if cmd_mouse_at(
         wp,
@@ -2121,53 +2057,43 @@ unsafe extern "C" fn format_cb_mouse_line(mut ft: *mut format_tree) -> *mut ::co
         0 as ::core::ffi::c_int,
     ) != 0 as ::core::ffi::c_int
     {
-        return NULL;
+        return None;
     }
     if !(*wp).modes.tqh_first.is_null() {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
-            return window_copy_get_line(wp, y) as *mut ::core::ffi::c_void;
+            return adopted_c_value(window_copy_get_line(wp, y));
         }
-        return NULL;
+        return None;
     }
     gd = (*wp).base.grid;
-    return format_grid_line(gd, (*gd).hsize.wrapping_add(y)) as *mut ::core::ffi::c_void;
+    return adopted_c_value(format_grid_line(gd, (*gd).hsize.wrapping_add(y)));
 }
-unsafe extern "C" fn format_cb_mouse_status_line(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+unsafe fn format_cb_mouse_status_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return NULL;
+        return None;
     }
     if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
         y = (*ft).m.y;
     } else if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
         y = (*ft).m.y.wrapping_sub((*ft).m.statusat as u_int);
     } else {
-        return NULL;
+        return None;
     }
-    xasprintf(
-        &raw mut value,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        y,
-    );
-    return value as *mut ::core::ffi::c_void;
+    return number_value(y);
 }
-unsafe extern "C" fn format_cb_mouse_status_range(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CString> {
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return NULL;
+        return None;
     }
     if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
         x = (*ft).m.x;
@@ -2176,152 +2102,123 @@ unsafe extern "C" fn format_cb_mouse_status_range(
         x = (*ft).m.x;
         y = (*ft).m.y.wrapping_sub((*ft).m.statusat as u_int);
     } else {
-        return NULL;
+        return None;
     }
     sr = status_get_range((*ft).c, x, y);
     if sr.is_null() {
-        return NULL;
+        return None;
     }
     match (*sr).r#type {
-        style_range_type::STYLE_RANGE_NONE => return NULL,
+        style_range_type::STYLE_RANGE_NONE => return None,
         style_range_type::STYLE_RANGE_LEFT => {
-            return xstrdup(b"left\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"left"));
         }
         style_range_type::STYLE_RANGE_RIGHT => {
-            return xstrdup(b"right\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"right"));
         }
         style_range_type::STYLE_RANGE_PANE => {
-            return xstrdup(b"pane\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"pane"));
         }
         style_range_type::STYLE_RANGE_WINDOW => {
-            return xstrdup(b"window\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"window"));
         }
         style_range_type::STYLE_RANGE_SESSION => {
-            return xstrdup(b"session\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"session"));
         }
         style_range_type::STYLE_RANGE_USER => {
-            return xstrdup(&raw mut (*sr).string as *mut ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(copied_value(
+                &raw const (*sr).string as *const ::core::ffi::c_char,
+            ));
         }
         style_range_type::STYLE_RANGE_CONTROL => {
-            return xstrdup(b"control\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"control"));
         }
         _ => {}
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_alternate_on(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if !(*(*ft).wp).base.saved_grid.is_null() {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_alternate_saved_x(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_alternate_saved_x(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.saved_cx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.saved_cx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_alternate_saved_y(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_alternate_saved_y(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.saved_cy,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.saved_cy);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_bracket_paste_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_bracket_paste_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
         if (*(*(*ft).wp).screen).mode & MODE_BRACKETPASTE != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_name(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_buffer_name(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).pb.is_null() {
-        return xstrdup(paste_buffer_name((*ft).pb)) as *mut ::core::ffi::c_void;
+        return Some(copied_value(paste_buffer_name((*ft).pb)));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_sample(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_buffer_sample(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).pb.is_null() {
-        return paste_make_sample((*ft).pb) as *mut ::core::ffi::c_void;
+        return Some(paste_make_sample((*ft).pb));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_full(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_buffer_full(mut ft: *mut format_tree) -> Option<CString> {
     let mut size: size_t = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if !(*ft).pb.is_null() {
         s = paste_buffer_data((*ft).pb, &raw mut size);
         if !s.is_null() {
-            return xstrndup(s, size) as *mut ::core::ffi::c_void;
+            return Some(bounded_value(
+                ::core::slice::from_raw_parts(s.cast::<u8>(), size),
+                size,
+            ));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_size(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_buffer_size(mut ft: *mut format_tree) -> Option<CString> {
     let mut size: size_t = 0;
     if !(*ft).pb.is_null() {
         paste_buffer_data((*ft).pb, &raw mut size);
-        return format_printf(b"%zu\0".as_ptr() as *const ::core::ffi::c_char, size)
-            as *mut ::core::ffi::c_void;
+        return number_value(size);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_cell_height(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_cell_height(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).tty.ypixel,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).tty.ypixel);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_cell_width(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_cell_width(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).tty.xpixel,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).tty.xpixel);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_colours(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_colours(mut ft: *mut format_tree) -> Option<CString> {
     let mut term: *mut crate::terminal::tty::tty_term =
         ::core::ptr::null_mut::<crate::terminal::tty::tty_term>();
     let mut colours: u_int = 0;
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return NULL;
+        return None;
     }
     term = (*(*ft).c).tty.term;
     if (*term).flags & TERM_RGBCOLOURS != 0 {
@@ -2338,226 +2235,182 @@ unsafe extern "C" fn format_cb_client_colours(
             colours = 16 as u_int;
         }
     }
-    return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, colours)
-        as *mut ::core::ffi::c_void;
+    return number_value(colours);
 }
-unsafe extern "C" fn format_cb_client_control_mode(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_control_mode(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
         if (*(*ft).c).flags & CLIENT_CONTROL as uint64_t != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_discarded(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_discarded(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return format_printf(
-            b"%zu\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).discarded,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).discarded);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_flags(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup(server_client_get_flags((*ft).c)) as *mut ::core::ffi::c_void;
+        return Some(copied_value(server_client_get_flags((*ft).c)));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_height(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_height(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).tty.sy,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).tty.sy);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_key_table(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_key_table(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup((*(*(*ft).c).keytable).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*(*ft).c).keytable).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_last_session(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_last_session(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null()
         && !(*(*ft).c).last_session.is_null()
         && session_alive((*(*ft).c).last_session) != 0
     {
-        return xstrdup((*(*(*ft).c).last_session).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*(*ft).c).last_session).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_name(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_name(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup((*(*ft).c).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).c).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_pid(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_pid(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return format_printf(
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).pid as ::core::ffi::c_long,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).pid as ::core::ffi::c_long);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_prefix(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_prefix(mut ft: *mut format_tree) -> Option<CString> {
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if !(*ft).c.is_null() {
         name = server_client_get_key_table((*ft).c);
         if strcmp((*(*(*ft).c).keytable).name, name) == 0 as ::core::ffi::c_int {
-            return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"0"));
         }
-        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"1"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_readonly(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_readonly(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
         if (*(*ft).c).flags & CLIENT_READONLY as uint64_t != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_session(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_session(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() && !(*(*ft).c).session.is_null() {
-        return xstrdup((*(*(*ft).c).session).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*(*ft).c).session).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_termfeatures(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_termfeatures(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup(tty_get_features((*(*ft).c).term_features)) as *mut ::core::ffi::c_void;
+        return Some(copied_value(tty_get_features((*(*ft).c).term_features)));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_termname(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_termname(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup((*(*ft).c).term_name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).c).term_name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_termtype(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_termtype(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
         if (*(*ft).c).term_type.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b""));
         }
-        return xstrdup((*(*ft).c).term_type) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).c).term_type));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_tty(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_tty(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return xstrdup((*(*ft).c).ttyname) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).c).ttyname));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_uid(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_uid(mut ft: *mut format_tree) -> Option<CString> {
     let mut uid: uid_t = 0;
     if !(*ft).c.is_null() {
         uid = proc_get_peer_uid((*(*ft).c).peer);
         if uid != -1 as ::core::ffi::c_int as uid_t {
-            return format_printf(
-                b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-                uid as ::core::ffi::c_long,
-            ) as *mut ::core::ffi::c_void;
+            return number_value(uid as ::core::ffi::c_long);
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_user(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_user(mut ft: *mut format_tree) -> Option<CString> {
     let mut uid: uid_t = 0;
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
     if !(*ft).c.is_null() {
         if !(*(*ft).c).user.is_null() {
-            return xstrdup((*(*ft).c).user) as *mut ::core::ffi::c_void;
+            return Some(copied_value((*(*ft).c).user));
         }
         uid = proc_get_peer_uid((*(*ft).c).peer);
         if uid != -1 as ::core::ffi::c_int as uid_t && {
             pw = getpwuid(uid);
             !pw.is_null()
         } {
+            // The client keeps owning its own cached name; only a copy of it
+            // leaves here.
             (*(*ft).c).user = xstrdup((*pw).pw_name);
-            return xstrdup((*(*ft).c).user) as *mut ::core::ffi::c_void;
+            return Some(copied_value((*(*ft).c).user));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_utf8(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_utf8(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
         if (*(*ft).c).flags & CLIENT_UTF8 as uint64_t != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_width(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_width(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).tty.sx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).tty.sx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_written(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_written(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
-        return format_printf(
-            b"%zu\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).c).written,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).c).written);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_theme(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_theme(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).c.is_null() {
         match (*(*ft).c).theme {
             crate::app::server_client::client_theme::THEME_DARK => {
-                return xstrdup(b"dark\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"dark"));
             }
             crate::app::server_client::client_theme::THEME_LIGHT => {
-                return xstrdup(b"light\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"light"));
             }
-            crate::app::server_client::client_theme::THEME_UNKNOWN => return NULL,
+            crate::app::server_client::client_theme::THEME_UNKNOWN => return None,
             _ => {}
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_config_files(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_config_files(_ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut slen: size_t = 0 as size_t;
     let mut i: u_int = 0;
@@ -2578,206 +2431,156 @@ unsafe extern "C" fn format_cb_config_files(_ft: *mut format_tree) -> *mut ::cor
         i = i.wrapping_add(1);
     }
     if s.is_null() {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
     *s.offset(slen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
-    return s as *mut ::core::ffi::c_void;
+    return adopted_c_value(s);
 }
-unsafe extern "C" fn format_cb_cursor_flag(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_CURSOR != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_cursor_shape(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_shape(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
         match (*(*(*ft).wp).screen).cstyle {
             screen_cursor_style::SCREEN_CURSOR_BLOCK => {
-                return xstrdup(b"block\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"block"));
             }
             screen_cursor_style::SCREEN_CURSOR_UNDERLINE => {
-                return xstrdup(b"underline\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"underline"));
             }
             screen_cursor_style::SCREEN_CURSOR_BAR => {
-                return xstrdup(b"bar\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"bar"));
             }
             _ => {
-                return xstrdup(b"default\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"default"));
             }
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_cursor_very_visible(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_very_visible(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
         if (*(*(*ft).wp).screen).mode & MODE_CURSOR_VERY_VISIBLE != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_cursor_x(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_x(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.cx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.cx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_cursor_y(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_y(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.cy,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.cy);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_cursor_blinking(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_cursor_blinking(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
         if (*(*(*ft).wp).screen).mode & MODE_CURSOR_BLINKING != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_history_added(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_added(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).wp).base.grid).scroll_added,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*(*ft).wp).base.grid).scroll_added);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_history_collected(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_collected(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*wp).base.grid).scroll_collected,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*wp).base.grid).scroll_collected);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_history_generation(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_generation(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*wp).base.grid).scroll_generation,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*wp).base.grid).scroll_generation);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_history_limit(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_limit(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).wp).base.grid).hlimit,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*(*ft).wp).base.grid).hlimit);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_history_size(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_history_size(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).wp).base.grid).hsize,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*(*ft).wp).base.grid).hsize);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_insert_flag(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_insert_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_INSERT != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_keypad_cursor_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_keypad_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_KCURSOR != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_keypad_flag(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_keypad_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_KKEYPAD != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_all_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_all_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_MOUSE_ALL != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_any_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_any_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & ALL_MOUSE_MODES != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_button_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_button_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_MOUSE_BUTTON != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_pane(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_pane(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     if (*ft).m.valid != 0 {
         wp = cmd_mouse_pane(
@@ -2786,57 +2589,45 @@ unsafe extern "C" fn format_cb_mouse_pane(mut ft: *mut format_tree) -> *mut ::co
             ::core::ptr::null_mut::<*mut winlink>(),
         );
         if !wp.is_null() {
-            return format_printf(
-                b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).id.get(),
-            ) as *mut ::core::ffi::c_void;
+            return id_value('%', (*wp).id.get());
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_sgr_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_sgr_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_MOUSE_SGR != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_standard_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_standard_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_MOUSE_STANDARD != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_utf8_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_utf8_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_MOUSE_UTF8 != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_x(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_x(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     wp = cmd_mouse_pane(
         &raw mut (*ft).m,
@@ -2852,27 +2643,24 @@ unsafe extern "C" fn format_cb_mouse_x(mut ft: *mut format_tree) -> *mut ::core:
             0 as ::core::ffi::c_int,
         ) == 0 as ::core::ffi::c_int
     {
-        return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, x)
-            as *mut ::core::ffi::c_void;
+        return number_value(x);
     }
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
         if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
-            return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, (*ft).m.x)
-                as *mut ::core::ffi::c_void;
+            return number_value((*ft).m.x);
         }
         if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
-            return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, (*ft).m.x)
-                as *mut ::core::ffi::c_void;
+            return number_value((*ft).m.x);
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_mouse_y(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_mouse_y(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if (*ft).m.valid == 0 {
-        return NULL;
+        return None;
     }
     wp = cmd_mouse_pane(
         &raw mut (*ft).m,
@@ -2888,55 +2676,41 @@ unsafe extern "C" fn format_cb_mouse_y(mut ft: *mut format_tree) -> *mut ::core:
             0 as ::core::ffi::c_int,
         ) == 0 as ::core::ffi::c_int
     {
-        return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, y)
-            as *mut ::core::ffi::c_void;
+        return number_value(y);
     }
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
         if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
-            return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, (*ft).m.y)
-                as *mut ::core::ffi::c_void;
+            return number_value((*ft).m.y);
         }
         if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
-            return format_printf(
-                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*ft).m.y.wrapping_sub((*ft).m.statusat as u_int),
-            ) as *mut ::core::ffi::c_void;
+            return number_value((*ft).m.y.wrapping_sub((*ft).m.statusat as u_int));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_next_session_id(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return format_printf(
-        b"$%u\0".as_ptr() as *const ::core::ffi::c_char,
-        next_session_id,
-    ) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_next_session_id(_ft: *mut format_tree) -> Option<CString> {
+    return id_value('$', next_session_id);
 }
-unsafe extern "C" fn format_cb_origin_flag(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_origin_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_ORIGIN != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_synchronized_output_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_synchronized_output_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_SYNC != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_private_modes(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    static mut table: [C2Rust_Unnamed_43; 14] = [
+unsafe fn format_cb_pane_private_modes(mut ft: *mut format_tree) -> Option<CString> {
+    static TABLE: [C2Rust_Unnamed_43; 14] = [
         C2Rust_Unnamed_43 {
             mode: MODE_KCURSOR,
             number: 1 as ::core::ffi::c_int,
@@ -2994,104 +2768,76 @@ unsafe extern "C" fn format_cb_pane_private_modes(
             number: 2031 as ::core::ffi::c_int,
         },
     ];
-    let mut mode: ::core::ffi::c_int = 0;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: u_int = 0;
     if (*ft).wp.is_null() {
-        return NULL;
+        return None;
     }
-    mode = (*(*ft).wp).base.mode;
-    i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[C2Rust_Unnamed_43; 14]>()
-            .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_43>())
-    {
-        if !mode & table[i as usize].mode == 0 {
-            if !(table[i as usize].mode == MODE_CURSOR_BLINKING
-                && !mode & MODE_CURSOR_BLINKING_SET != 0)
-            {
-                if value.is_null() {
-                    xasprintf(
-                        &raw mut value,
-                        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-                        table[i as usize].number,
-                    );
-                } else {
-                    xasprintf(
-                        &raw mut tmp,
-                        b"%s,%d\0".as_ptr() as *const ::core::ffi::c_char,
-                        value,
-                        table[i as usize].number,
-                    );
-                    free(value as *mut ::core::ffi::c_void);
-                    value = tmp;
-                }
-            }
+    let mode = (*(*ft).wp).base.mode;
+
+    let mut enabled = Vec::new();
+    for entry in TABLE {
+        if !mode & entry.mode != 0 {
+            continue;
         }
-        i = i.wrapping_add(1);
+        // Blinking is only reported once the pane has actually been told which
+        // way round it is; C skipped it otherwise.
+        if entry.mode == MODE_CURSOR_BLINKING && !mode & MODE_CURSOR_BLINKING_SET != 0 {
+            continue;
+        }
+        if !enabled.is_empty() {
+            enabled.push(b',');
+        }
+        append_decimal(&mut enabled, entry.number as u_int);
     }
-    if value.is_null() {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
-    }
-    return value as *mut ::core::ffi::c_void;
+    // No mode set is still a value: C returned the empty string, not NULL.
+    return Some(literal_value(&enabled));
 }
-unsafe extern "C" fn format_cb_pane_active(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_active(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*ft).wp == (*(*(*ft).wp).window).active {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_at_left(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_at_left(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).xoff == 0 as ::core::ffi::c_int {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_at_right(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_at_right(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).xoff + (*(*ft).wp).sx as ::core::ffi::c_int
             == (*(*(*ft).wp).window).sx as ::core::ffi::c_int
         {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_bottom(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_bottom(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).yoff + (*wp).sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*wp).yoff + (*wp).sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_dead(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_dead(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if (*wp).fd == -1 as ::core::ffi::c_int && (*wp).flags & PANE_STATUSREADY != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_dead_signal(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_dead_signal(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if !wp.is_null() {
@@ -3102,132 +2848,84 @@ unsafe extern "C" fn format_cb_pane_dead_signal(
                 > 0 as ::core::ffi::c_int
         {
             name = sig2name((*wp).status & 0x7f as ::core::ffi::c_int);
-            return format_printf(b"%s\0".as_ptr() as *const ::core::ffi::c_char, name)
-                as *mut ::core::ffi::c_void;
+            return Some(copied_value(name));
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_dead_status(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_dead_status(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if (*wp).flags & PANE_STATUSREADY != 0
             && (*wp).status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
         {
-            return format_printf(
-                b"%d\0".as_ptr() as *const ::core::ffi::c_char,
+            return number_value(
                 ((*wp).status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int,
-            ) as *mut ::core::ffi::c_void;
+            );
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_dead_time(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_dead_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if (*wp).flags & PANE_STATUSDRAWN != 0 {
-            return &raw mut (*wp).dead_time as *mut ::core::ffi::c_void;
+            return Some((*wp).dead_time.tv_sec as time_t);
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_last_output_time(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_last_output_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
-    static mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     if !wp.is_null() && (*wp).last_output_time != 0 as time_t {
-        tv.tv_sec = (*wp).last_output_time as __time_t;
-        tv.tv_usec = 0 as __suseconds_t;
-        return &raw mut tv as *mut ::core::ffi::c_void;
+        return Some((*wp).last_output_time);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_output_generation(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_output_generation(mut ft: *mut format_tree) -> Option<CString> {
     let mut value: ::core::ffi::c_ulonglong = 0;
     if !(*ft).wp.is_null() {
         value = (*(*ft).wp).output_generation as ::core::ffi::c_ulonglong;
-        return format_printf(b"%llu\0".as_ptr() as *const ::core::ffi::c_char, value)
-            as *mut ::core::ffi::c_void;
+        return number_value(value);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_last_prompt_time(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_last_prompt_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
-    static mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     if !wp.is_null() && (*wp).last_prompt_time != 0 as time_t {
-        tv.tv_sec = (*wp).last_prompt_time as __time_t;
-        tv.tv_usec = 0 as __suseconds_t;
-        return &raw mut tv as *mut ::core::ffi::c_void;
+        return Some((*wp).last_prompt_time);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_command_start_time(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_command_start_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
-    static mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     if !wp.is_null() && (*wp).cmd_start_time != 0 as time_t {
-        tv.tv_sec = (*wp).cmd_start_time as __time_t;
-        tv.tv_usec = 0 as __suseconds_t;
-        return &raw mut tv as *mut ::core::ffi::c_void;
+        return Some((*wp).cmd_start_time);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_command_end_time(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_command_end_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
-    static mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
     if !wp.is_null() && (*wp).cmd_end_time != 0 as time_t {
-        tv.tv_sec = (*wp).cmd_end_time as __time_t;
-        tv.tv_usec = 0 as __suseconds_t;
-        return &raw mut tv as *mut ::core::ffi::c_void;
+        return Some((*wp).cmd_end_time);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_command_running(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_command_running(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            ((*wp).flags & PANE_CMDRUNNING != 0) as ::core::ffi::c_int,
-        ) as *mut ::core::ffi::c_void;
+        return number_value(((*wp).flags & PANE_CMDRUNNING != 0) as ::core::ffi::c_int);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_command_duration(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_command_duration(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut end: time_t = 0;
     if wp.is_null() || (*wp).cmd_start_time == 0 as time_t {
-        return NULL;
+        return None;
     }
     if (*wp).flags & PANE_CMDRUNNING != 0 {
         end = time(::core::ptr::null_mut::<time_t>());
@@ -3237,294 +2935,227 @@ unsafe extern "C" fn format_cb_pane_command_duration(
     if end < (*wp).cmd_start_time {
         end = (*wp).cmd_start_time;
     }
-    return format_printf(
-        b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-        (end - (*wp).cmd_start_time) as ::core::ffi::c_longlong,
-    ) as *mut ::core::ffi::c_void;
+    return number_value((end - (*wp).cmd_start_time) as ::core::ffi::c_longlong);
 }
-unsafe extern "C" fn format_cb_pane_command_status(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_command_status(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() && (*wp).cmd_status != -1 as ::core::ffi::c_int {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).cmd_status,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*wp).cmd_status);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_format(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_format(mut ft: *mut format_tree) -> Option<CString> {
     if (*ft).r#type.0 == format_type::FORMAT_TYPE_PANE.0 {
-        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"1"));
     }
-    return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(literal_value(b"0"));
 }
-unsafe extern "C" fn format_cb_pane_height(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_height(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).sy,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).sy);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_id(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_id(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).id.get(),
-        ) as *mut ::core::ffi::c_void;
+        return id_value('%', (*(*ft).wp).id.get());
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_index(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u_int = 0;
     if !(*ft).wp.is_null() && window_pane_index((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int {
-        return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, idx)
-            as *mut ::core::ffi::c_void;
+        return number_value(idx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_input_off(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_input_off(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).flags & PANE_INPUTOFF != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_unseen_changes(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_unseen_changes(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).flags & PANE_UNSEENCHANGES != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
         match (*(*(*ft).wp).screen).mode & EXTENDED_KEY_MODES {
             MODE_KEYS_EXTENDED => {
-                return xstrdup(b"Ext 1\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"Ext 1"));
             }
             MODE_KEYS_EXTENDED_2 => {
-                return xstrdup(b"Ext 2\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"Ext 2"));
             }
             _ => {
-                return xstrdup(b"VT10x\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"VT10x"));
             }
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_last(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_last(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*ft).wp == (*(*(*ft).wp).window).last_panes.tqh_first {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_left(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_left(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).xoff,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).xoff);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_marked(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_marked(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if server_check_marked() != 0 && marked_pane.wp == (*ft).wp {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_marked_set(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_marked_set(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if server_check_marked() != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_mode(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_mode(mut ft: *mut format_tree) -> Option<CString> {
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     if !(*ft).wp.is_null() {
         wme = (*(*ft).wp).modes.tqh_first;
         if !wme.is_null() {
-            return xstrdup((*(*wme).mode).name) as *mut ::core::ffi::c_void;
+            return Some(copied_value((*(*wme).mode).name));
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_path(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_path(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.path.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b""));
         }
-        return xstrdup((*(*ft).wp).base.path) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).wp).base.path));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_pid(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_pid(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && (*(*ft).wp).fd != -1 as ::core::ffi::c_int {
-        return format_printf(
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).pid as ::core::ffi::c_long,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).pid as ::core::ffi::c_long);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_pipe(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_pipe(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).pipe_fd != -1 as ::core::ffi::c_int {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_pipe_pid(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+unsafe fn format_cb_pane_pipe_pid(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() && (*(*ft).wp).pipe_fd != -1 as ::core::ffi::c_int {
-        xasprintf(
-            &raw mut value,
-            b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).pipe_pid as ::core::ffi::c_long,
-        );
+        return number_value((*(*ft).wp).pipe_pid as ::core::ffi::c_long);
     }
-    return value as *mut ::core::ffi::c_void;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_pb_progress(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+unsafe fn format_cb_pane_pb_progress(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        xasprintf(
-            &raw mut value,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.progress_bar.progress,
-        );
+        return number_value((*(*ft).wp).base.progress_bar.progress);
     }
-    return value as *mut ::core::ffi::c_void;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_pb_state(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_pb_state(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         match (*(*ft).wp).base.progress_bar.state {
             progress_bar_state::PROGRESS_BAR_HIDDEN => {
-                return xstrdup(b"hidden\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"hidden"));
             }
             progress_bar_state::PROGRESS_BAR_NORMAL => {
-                return xstrdup(b"normal\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"normal"));
             }
             progress_bar_state::PROGRESS_BAR_ERROR => {
-                return xstrdup(b"error\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"error"));
             }
             progress_bar_state::PROGRESS_BAR_INDETERMINATE => {
-                return xstrdup(b"indeterminate\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"indeterminate"));
             }
             progress_bar_state::PROGRESS_BAR_PAUSED => {
-                return xstrdup(b"paused\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"paused"));
             }
             _ => {}
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_right(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_right(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).xoff + (*wp).sx as ::core::ffi::c_int - 1 as ::core::ffi::c_int,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*wp).xoff + (*wp).sx as ::core::ffi::c_int - 1 as ::core::ffi::c_int);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_search_string(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_search_string(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).searchstr.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b""));
         }
-        return xstrdup((*(*ft).wp).searchstr) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).wp).searchstr));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_synchronized(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_synchronized(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if options_get_number(
             (*(*ft).wp).options,
             b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char,
         ) != 0
         {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_title(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_title(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return xstrdup((*(*ft).wp).base.title) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).wp).base.title));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_top(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_top(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).yoff,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).yoff);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_tty(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_tty(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return xstrdup(&raw mut (*(*ft).wp).tty as *mut ::core::ffi::c_char)
-            as *mut ::core::ffi::c_void;
+        return Some(copied_value(
+            &raw const (*(*ft).wp).tty as *const ::core::ffi::c_char,
+        ));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_unzoomed_height(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_unzoomed_height(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -3533,7 +3164,7 @@ unsafe extern "C" fn format_cb_pane_unzoomed_height(
     let mut floating: ::core::ffi::c_int = 0;
     let mut sy: u_int = 0;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     w = (*wp).window as *mut window;
     lc = (*wp).saved_layout_cell as *mut layout_cell;
@@ -3541,7 +3172,7 @@ unsafe extern "C" fn format_cb_pane_unzoomed_height(
         lc = (*wp).layout_cell as *mut layout_cell;
     }
     if lc.is_null() {
-        return NULL;
+        return None;
     }
     sy = (*lc).g.sy;
     floating = (*lc).flags & LAYOUT_CELL_FLOATING;
@@ -3561,12 +3192,9 @@ unsafe extern "C" fn format_cb_pane_unzoomed_height(
     {
         sy = sy.wrapping_sub(1);
     }
-    return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, sy)
-        as *mut ::core::ffi::c_void;
+    return number_value(sy);
 }
-unsafe extern "C" fn format_cb_pane_unzoomed_width(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut saved: ::core::ffi::c_int = 0;
@@ -3574,7 +3202,7 @@ unsafe extern "C" fn format_cb_pane_unzoomed_width(
     let mut sb_pad: ::core::ffi::c_int = 0;
     let mut sx: u_int = 0;
     if wp.is_null() {
-        return NULL;
+        return None;
     }
     lc = (*wp).saved_layout_cell as *mut layout_cell;
     saved = !lc.is_null() as ::core::ffi::c_int;
@@ -3582,7 +3210,7 @@ unsafe extern "C" fn format_cb_pane_unzoomed_width(
         lc = (*wp).layout_cell as *mut layout_cell;
     }
     if lc.is_null() {
-        return NULL;
+        return None;
     }
     sx = (*lc).g.sx;
     if saved != 0 && (*wp).base.saved_grid.is_null() && (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS
@@ -3602,81 +3230,57 @@ unsafe extern "C" fn format_cb_pane_unzoomed_width(
             sx = sx.wrapping_sub((sb_w + sb_pad) as u_int);
         }
     }
-    return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, sx)
-        as *mut ::core::ffi::c_void;
+    return number_value(sx);
 }
-unsafe extern "C" fn format_cb_pane_width(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_width(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).sx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).sx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_x(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_x(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).xoff,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).xoff);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_y(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_y(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).yoff,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).yoff);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_z(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_z(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u_int = 0;
     if !(*ft).wp.is_null() && window_pane_zindex((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int
     {
-        return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, idx)
-            as *mut ::core::ffi::c_void;
+        return number_value(idx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_pane_zoomed_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_pane_zoomed_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if (*wp).flags & PANE_ZOOMED != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_scroll_region_lower(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_scroll_region_lower(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.rlower,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.rlower);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_scroll_region_upper(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_scroll_region_upper(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wp).base.rupper,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wp).base.rupper);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_server_sessions(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_server_sessions(_ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
     s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
@@ -3684,280 +3288,213 @@ unsafe extern "C" fn format_cb_server_sessions(_ft: *mut format_tree) -> *mut ::
         n = n.wrapping_add(1);
         s = sessions_RB_NEXT(s);
     }
-    return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, n)
-        as *mut ::core::ffi::c_void;
+    return number_value(n);
 }
-unsafe extern "C" fn format_cb_session_active(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> {
     if (*ft).s.is_null() || (*ft).c.is_null() {
-        return NULL;
+        return None;
     }
     if (*(*ft).c).session == (*ft).s {
-        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"1"));
     }
-    return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(literal_value(b"0"));
 }
-unsafe extern "C" fn format_cb_session_activity_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_ACTIVITY != 0 {
-                return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"1"));
             }
-            return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"0"));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_bell_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
         if !wl.is_null() {
             if (*wl).flags & WINLINK_BELL != 0 {
-                return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"1"));
             }
-            return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"0"));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_silence_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_SILENCE != 0 {
-                return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                    as *mut ::core::ffi::c_void;
+                return Some(literal_value(b"1"));
             }
-            return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"0"));
         }
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_attached(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_attached(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).s).attached,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).s).attached);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_format(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_format(mut ft: *mut format_tree) -> Option<CString> {
     if (*ft).r#type.0 == format_type::FORMAT_TYPE_SESSION.0 {
-        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"1"));
     }
-    return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(literal_value(b"0"));
 }
-unsafe extern "C" fn format_cb_session_group(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     if !(*ft).s.is_null() && {
         sg = session_group_contains((*ft).s);
         !sg.is_null()
     } {
-        return xstrdup((*sg).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*sg).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_group_attached(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     if !(*ft).s.is_null() && {
         sg = session_group_contains((*ft).s);
         !sg.is_null()
     } {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            session_group_attached_count(sg),
-        ) as *mut ::core::ffi::c_void;
+        return number_value(session_group_attached_count(sg));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_group_many_attached(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group_many_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     if !(*ft).s.is_null() && {
         sg = session_group_contains((*ft).s);
         !sg.is_null()
     } {
         if session_group_attached_count(sg) > 1 as u_int {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_group_size(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_group_size(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     if !(*ft).s.is_null() && {
         sg = session_group_contains((*ft).s);
         !sg.is_null()
     } {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            session_group_count(sg),
-        ) as *mut ::core::ffi::c_void;
+        return number_value(session_group_count(sg));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_grouped(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_grouped(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
         if !session_group_contains((*ft).s).is_null() {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_id(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_id(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return format_printf(
-            b"$%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).s).id.get(),
-        ) as *mut ::core::ffi::c_void;
+        return id_value('$', (*(*ft).s).id.get());
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_many_attached(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_many_attached(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
         if (*(*ft).s).attached > 1 as u_int {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_marked(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_marked(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
         if server_check_marked() != 0 && marked_pane.s == (*ft).s {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_name(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_name(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return xstrdup((*(*ft).s).name) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).s).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_path(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_path(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return xstrdup((*(*ft).s).cwd) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).s).cwd));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_windows(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_windows(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            winlink_count(&raw mut (*(*ft).s).windows),
-        ) as *mut ::core::ffi::c_void;
+        return number_value(winlink_count(&raw mut (*(*ft).s).windows));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_socket_path(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return xstrdup(socket_path) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_socket_path(_ft: *mut format_tree) -> Option<CString> {
+    return Some(copied_value(socket_path));
 }
-unsafe extern "C" fn format_cb_version(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return xstrdup(getversion()) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_version(_ft: *mut format_tree) -> Option<CString> {
+    return Some(copied_value(getversion()));
 }
-unsafe extern "C" fn format_cb_sixel_support(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_sixel_support(_ft: *mut format_tree) -> Option<CString> {
+    return Some(literal_value(b"0"));
 }
-unsafe extern "C" fn format_cb_active_window_index(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_active_window_index(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).s.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).s).curw).idx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*(*ft).s).curw).idx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_last_window_index(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_last_window_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
         wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_INF);
-        return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, (*wl).idx)
-            as *mut ::core::ffi::c_void;
+        return number_value((*wl).idx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_active(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_active(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*ft).wl == (*(*(*ft).wl).session).curw {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_activity_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*(*ft).wl).flags & WINLINK_ACTIVITY != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_bell_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*(*ft).wl).flags & WINLINK_BELL != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_bigger(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_bigger(mut ft: *mut format_tree) -> Option<CString> {
     let mut ox: u_int = 0;
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
@@ -3971,119 +3508,90 @@ unsafe extern "C" fn format_cb_window_bigger(mut ft: *mut format_tree) -> *mut :
             &raw mut sy,
         ) != 0
         {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_cell_height(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_cell_height(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).ypixel,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).w).ypixel);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_cell_width(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_cell_width(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).xpixel,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).w).xpixel);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_end_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*ft).wl == winlinks_RB_MINMAX(&raw mut (*(*(*ft).wl).session).windows, RB_INF) {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_flags(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
-        return xstrdup(window_printable_flags((*ft).wl, 1 as ::core::ffi::c_int))
-            as *mut ::core::ffi::c_void;
+        return Some(copied_value(window_printable_flags(
+            (*ft).wl,
+            1 as ::core::ffi::c_int,
+        )));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_format(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_format(mut ft: *mut format_tree) -> Option<CString> {
     if (*ft).r#type.0 == format_type::FORMAT_TYPE_WINDOW.0 {
-        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"1"));
     }
-    return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+    return Some(literal_value(b"0"));
 }
-unsafe extern "C" fn format_cb_window_height(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_height(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).sy,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).w).sy);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_manual_height(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_manual_height(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = (*ft).w;
     if w.is_null() {
-        return NULL;
+        return None;
     }
     if options_get_number(
         (*w).options,
         b"window-size\0".as_ptr() as *const ::core::ffi::c_char,
     ) != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
     {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
-    return format_printf(
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).manual_sy,
-    ) as *mut ::core::ffi::c_void;
+    return Some(composed_value(|value| write!(value, "{}", (*w).manual_sy)));
 }
-unsafe extern "C" fn format_cb_window_id(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_id(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"@%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).id.get(),
-        ) as *mut ::core::ffi::c_void;
+        return id_value('@', (*(*ft).w).id.get());
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_index(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_index(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
-        return format_printf(
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).wl).idx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).wl).idx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_last_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_last_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*ft).wl == (*(*(*ft).wl).session).lastw.tqh_first {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_linked(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_linked(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut found: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -4094,8 +3602,7 @@ unsafe extern "C" fn format_cb_window_linked(mut ft: *mut format_tree) -> *mut :
             while !wl.is_null() {
                 if (*wl).window == (*(*ft).wl).window {
                     if found != 0 {
-                        return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                            as *mut ::core::ffi::c_void;
+                        return Some(literal_value(b"1"));
                     }
                     found = 1 as ::core::ffi::c_int;
                 }
@@ -4103,19 +3610,17 @@ unsafe extern "C" fn format_cb_window_linked(mut ft: *mut format_tree) -> *mut :
             }
             s = sessions_RB_NEXT(s);
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_linked_sessions(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
     if (*ft).wl.is_null() {
-        return NULL;
+        return None;
     }
     w = (*(*ft).wl).window;
     sg = session_groups_RB_MINMAX(&raw mut session_groups, RB_NEGINF);
@@ -4135,44 +3640,30 @@ unsafe extern "C" fn format_cb_window_linked_sessions(
         }
         s = sessions_RB_NEXT(s);
     }
-    return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, n)
-        as *mut ::core::ffi::c_void;
+    return number_value(n);
 }
-unsafe extern "C" fn format_cb_window_marked_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_marked_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if server_check_marked() != 0 && marked_pane.wl == (*ft).wl {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_modal_pane(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_modal_pane(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() && !(*(*ft).w).modal.is_null() {
-        return format_printf(
-            b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ft).w).modal).id.get(),
-        ) as *mut ::core::ffi::c_void;
+        return id_value('%', (*(*(*ft).w).modal).id.get());
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_name(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_name(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).name,
-        ) as *mut ::core::ffi::c_void;
+        return Some(copied_value((*(*ft).w).name));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_offset_x(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_offset_x(mut ft: *mut format_tree) -> Option<CString> {
     let mut ox: u_int = 0;
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
@@ -4186,16 +3677,13 @@ unsafe extern "C" fn format_cb_window_offset_x(
             &raw mut sy,
         ) != 0
         {
-            return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, ox)
-                as *mut ::core::ffi::c_void;
+            return number_value(ox);
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_offset_y(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_offset_y(mut ft: *mut format_tree) -> Option<CString> {
     let mut ox: u_int = 0;
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
@@ -4209,191 +3697,141 @@ unsafe extern "C" fn format_cb_window_offset_y(
             &raw mut sy,
         ) != 0
         {
-            return format_printf(b"%u\0".as_ptr() as *const ::core::ffi::c_char, oy)
-                as *mut ::core::ffi::c_void;
+            return number_value(oy);
         }
-        return NULL;
+        return None;
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_panes(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_panes(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            window_count_panes((*ft).w, 1 as ::core::ffi::c_int),
-        ) as *mut ::core::ffi::c_void;
+        return number_value(window_count_panes((*ft).w, 1 as ::core::ffi::c_int));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_raw_flags(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_raw_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
-        return xstrdup(window_printable_flags((*ft).wl, 0 as ::core::ffi::c_int))
-            as *mut ::core::ffi::c_void;
+        return Some(copied_value(window_printable_flags(
+            (*ft).wl,
+            0 as ::core::ffi::c_int,
+        )));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_silence_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*(*ft).wl).flags & WINLINK_SILENCE != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_start_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
         if (*ft).wl == winlinks_RB_MINMAX(&raw mut (*(*(*ft).wl).session).windows, RB_NEGINF) {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_width(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_width(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
-        return format_printf(
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*ft).w).sx,
-        ) as *mut ::core::ffi::c_void;
+        return number_value((*(*ft).w).sx);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_window_manual_width(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_manual_width(mut ft: *mut format_tree) -> Option<CString> {
     let mut w: *mut window = (*ft).w;
     if w.is_null() {
-        return NULL;
+        return None;
     }
     if options_get_number(
         (*w).options,
         b"window-size\0".as_ptr() as *const ::core::ffi::c_char,
     ) != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
     {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b""));
     }
-    return format_printf(
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).manual_sx,
-    ) as *mut ::core::ffi::c_void;
+    return Some(composed_value(|value| write!(value, "{}", (*w).manual_sx)));
 }
-unsafe extern "C" fn format_cb_window_zoomed_flag(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_zoomed_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).w.is_null() {
         if (*(*ft).w).flags & WINDOW_ZOOMED != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_wrap_flag(mut ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_wrap_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
         if (*(*ft).wp).base.mode & MODE_WRAP != 0 {
-            return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char)
-                as *mut ::core::ffi::c_void;
+            return Some(literal_value(b"1"));
         }
-        return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char) as *mut ::core::ffi::c_void;
+        return Some(literal_value(b"0"));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_created(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    static mut tv: timeval = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
+unsafe fn format_cb_buffer_created(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).pb.is_null() {
-        tv.tv_usec = 0 as __suseconds_t;
-        tv.tv_sec = tv.tv_usec as __time_t;
-        tv.tv_sec = paste_buffer_created((*ft).pb) as __time_t;
-        return &raw mut tv as *mut ::core::ffi::c_void;
+        return Some(paste_buffer_created((*ft).pb));
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_activity(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_activity(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).c.is_null() {
-        return &raw mut (*(*ft).c).activity_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).c).activity_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_client_created(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_client_created(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).c.is_null() {
-        return &raw mut (*(*ft).c).creation_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).c).creation_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_activity(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_activity(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).s.is_null() {
-        return &raw mut (*(*ft).s).activity_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).s).activity_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_created(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_created(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).s.is_null() {
-        return &raw mut (*(*ft).s).creation_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).s).creation_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_session_last_attached(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_session_last_attached(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).s.is_null() {
-        return &raw mut (*(*ft).s).last_attached_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).s).last_attached_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_start_time(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return &raw mut start_time as *mut ::core::ffi::c_void;
+unsafe fn format_cb_start_time(_ft: *mut format_tree) -> Option<time_t> {
+    return Some(start_time.tv_sec as time_t);
 }
-unsafe extern "C" fn format_cb_window_activity(
-    mut ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_window_activity(mut ft: *mut format_tree) -> Option<time_t> {
     if !(*ft).w.is_null() {
-        return &raw mut (*(*ft).w).activity_time as *mut ::core::ffi::c_void;
+        return Some((*(*ft).w).activity_time.tv_sec as time_t);
     }
-    return NULL;
+    return None;
 }
-unsafe extern "C" fn format_cb_buffer_mode_format(
-    _ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    return xstrdup(window_buffer_mode.default_format) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_buffer_mode_format(_ft: *mut format_tree) -> Option<CString> {
+    return Some(copied_value(window_buffer_mode.default_format));
 }
-unsafe extern "C" fn format_cb_client_mode_format(
-    _ft: *mut format_tree,
-) -> *mut ::core::ffi::c_void {
-    return xstrdup(window_client_mode.default_format) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_client_mode_format(_ft: *mut format_tree) -> Option<CString> {
+    return Some(copied_value(window_client_mode.default_format));
 }
-unsafe extern "C" fn format_cb_tree_mode_format(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return xstrdup(window_tree_mode.default_format) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_tree_mode_format(_ft: *mut format_tree) -> Option<CString> {
+    return Some(copied_value(window_tree_mode.default_format));
 }
-unsafe extern "C" fn format_cb_uid(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
-    return format_printf(
-        b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-        getuid() as ::core::ffi::c_long,
-    ) as *mut ::core::ffi::c_void;
+unsafe fn format_cb_uid(_ft: *mut format_tree) -> Option<CString> {
+    return number_value(getuid() as ::core::ffi::c_long);
 }
-unsafe extern "C" fn format_cb_user(_ft: *mut format_tree) -> *mut ::core::ffi::c_void {
+unsafe fn format_cb_user(_ft: *mut format_tree) -> Option<CString> {
     static mut cached: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
     if cached.is_null() && {
@@ -4403,1751 +3841,788 @@ unsafe extern "C" fn format_cb_user(_ft: *mut format_tree) -> *mut ::core::ffi::
         cached = xstrdup((*pw).pw_name);
     }
     if !cached.is_null() {
-        return xstrdup(cached) as *mut ::core::ffi::c_void;
+        return Some(copied_value(cached));
     }
-    return NULL;
+    return None;
 }
-static mut format_table: [format_table_entry; 214] = [
-    format_table_entry {
-        key: b"active_window_index\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_active_window_index
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"alternate_on\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_alternate_on
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"alternate_saved_x\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_alternate_saved_x
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"alternate_saved_y\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_alternate_saved_y
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"bracket_paste_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_bracket_paste_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_created\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_buffer_created
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_full\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_buffer_full
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_mode_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_buffer_mode_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_name\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_buffer_name
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_sample\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_buffer_sample
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"buffer_size\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_buffer_size
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_activity\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_client_activity
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_cell_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_cell_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_cell_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_cell_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_colours\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_colours
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_control_mode\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_control_mode
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_created\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_client_created
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_discarded\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_discarded
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_flags
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_key_table\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_key_table
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_last_session\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_last_session
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_mode_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_mode_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_name\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_name
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_pid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_pid
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_prefix\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_prefix
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_readonly\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_readonly
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_session\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_session
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_termfeatures\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_termfeatures
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_termname\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_termname
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_termtype\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_termtype
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_theme\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_theme
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_tty\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_tty
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_uid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_uid
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_user\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_user
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_utf8\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_utf8
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"client_written\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_client_written
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"config_files\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_config_files
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_blinking\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_blinking
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_character\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_character
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_colour\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_colour
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_shape\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_shape
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_very_visible\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_very_visible
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_x\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_x
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"cursor_y\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_cursor_y
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_added\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_added
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_all_bytes\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_all_bytes
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_bytes\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_bytes
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_collected\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_collected
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_generation\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_generation
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_limit\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_limit
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"history_size\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_history_size
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"host\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_host as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"host_short\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_host_short
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"insert_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_insert_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"keypad_cursor_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_keypad_cursor_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"keypad_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_keypad_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"last_window_index\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_last_window_index
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_all_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_all_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_any_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_any_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_button_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_button_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_hyperlink\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_hyperlink
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_line\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_line
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_pane\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_pane
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_sgr_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_sgr_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_standard_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_standard_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_status_line\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_status_line
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_status_range\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_status_range
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_utf8_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_utf8_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_word\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_word
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_x as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"mouse_y\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_mouse_y as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"next_session_id\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_next_session_id
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"origin_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_origin_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_active\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_active
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_at_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_at_bottom
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_at_left\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_at_left
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_at_right\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_at_right
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_at_top\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_at_top
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_bg\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_bg as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_bottom
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_command_duration\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_command_duration
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_command_end_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_pane_command_end_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_command_running\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_command_running
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_command_start_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_pane_command_start_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_command_status\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_command_status
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_current_command\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_current_command
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_current_path\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_current_path
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_dead\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_dead
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_dead_signal\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_dead_signal
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_dead_status\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_dead_status
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_dead_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_pane_dead_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_fg\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_fg as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_flags
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_floating_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_floating_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_id\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_id as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_in_mode\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_in_mode
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_index\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_index
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_input_off\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_input_off
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_key_mode\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_key_mode
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_last\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_last
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_last_output_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_pane_last_output_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_last_prompt_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_pane_last_prompt_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_left\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_left
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_marked\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_marked
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_marked_set\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_marked_set
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_modal_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_modal_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_mode\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_mode
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_output_generation\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_output_generation
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_path\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_path
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_pb_progress\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_pb_progress
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_pb_state\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_pb_state
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_pid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_pid
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_pipe\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_pipe
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_pipe_pid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_pipe_pid
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_private_modes\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_private_modes
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_right
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_search_string\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_search_string
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_start_command\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_start_command
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_start_command_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_start_command_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_start_path\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_start_path
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_synchronized\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_synchronized
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_tabs\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_tabs
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_title\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_title
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_top
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_tty\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_tty
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_unseen_changes\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_unseen_changes
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_unzoomed_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_unzoomed_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_unzoomed_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_unzoomed_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_x\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_x as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_y\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_y as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_z\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_z as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pane_zoomed_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pane_zoomed_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"pid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_pid as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"scroll_region_lower\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_scroll_region_lower
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"scroll_region_upper\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_scroll_region_upper
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"server_sessions\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_server_sessions
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_active\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_active
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_activity\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_session_activity
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_activity_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_activity_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_alert\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_alert
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_alerts\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_alerts
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_attached\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_attached
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_attached_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_attached_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_bell_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_bell_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_created\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_session_created
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group_attached\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group_attached
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group_attached_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group_attached_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group_many_attached\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group_many_attached
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_group_size\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_group_size
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_grouped\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_grouped
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_id\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_id
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_last_attached\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_session_last_attached
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_many_attached\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_many_attached
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_marked\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_marked
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_name\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_name
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_path\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_path
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_silence_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_silence_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_stack\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_stack
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"session_windows\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_session_windows
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"sixel_support\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_sixel_support
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"socket_path\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_socket_path
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"start_time\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_start_time
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"synchronized_output_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_synchronized_output_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"tree_mode_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_tree_mode_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"uid\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_uid as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"user\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_user as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"version\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_version as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_active\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_active
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_active_clients\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_active_clients
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_active_clients_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_active_clients_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_active_sessions\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_active_sessions
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_active_sessions_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_active_sessions_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_activity\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_TIME,
-        cb: Some(
-            format_cb_window_activity
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_activity_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_activity_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_bell_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_bell_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_bigger\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_bigger
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_cell_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_cell_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_cell_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_cell_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_end_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_end_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_flags
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_format\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_format
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_id\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_id
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_index\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_index
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_last_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_layout\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_layout
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_linked\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_linked
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_linked_sessions\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_linked_sessions
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_linked_sessions_list\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_linked_sessions_list
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_manual_height\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_manual_height
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_manual_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_manual_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_marked_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_marked_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_modal_pane\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_modal_pane
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_name\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_name
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_offset_x\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_offset_x
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_offset_y\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_offset_y
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_panes\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_panes
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_raw_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_raw_flags
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_silence_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_silence_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_stack_index\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_stack_index
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_start_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_start_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_visible_layout\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_visible_layout
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_width\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_width
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"window_zoomed_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_window_zoomed_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
-    format_table_entry {
-        key: b"wrap_flag\0".as_ptr() as *const ::core::ffi::c_char,
-        r#type: format_table_type::FORMAT_TABLE_STRING,
-        cb: Some(
-            format_cb_wrap_flag
-                as unsafe extern "C" fn(*mut format_tree) -> *mut ::core::ffi::c_void,
-        ),
-    },
+/// One builtin key and the callback that answers it.
+struct BuiltinEntry {
+    key: &'static CStr,
+    callback: BuiltinCallback,
+}
+
+/// What a builtin key produces. The two kinds are read differently — a
+/// timestamp can be reformatted by the time modifiers, a string cannot — so the
+/// distinction the C `type` column carried is in the callback itself.
+#[derive(Clone, Copy)]
+enum BuiltinCallback {
+    String(StringCallback),
+    Time(TimeCallback),
+}
+
+/// Keeps [`FORMAT_TABLE`] to one readable row per key.
+const fn builtin(key: &'static CStr, callback: BuiltinCallback) -> BuiltinEntry {
+    BuiltinEntry { key, callback }
+}
+
+/// Every key tmux answers without the caller adding it.
+///
+/// Sorted by raw key bytes, the order `strcmp` and `bsearch` gave C, and read
+/// only through [`format_table_get`] and `format_each`.
+static FORMAT_TABLE: [BuiltinEntry; 214] = [
+    builtin(
+        c"active_window_index",
+        BuiltinCallback::String(format_cb_active_window_index),
+    ),
+    builtin(
+        c"alternate_on",
+        BuiltinCallback::String(format_cb_alternate_on),
+    ),
+    builtin(
+        c"alternate_saved_x",
+        BuiltinCallback::String(format_cb_alternate_saved_x),
+    ),
+    builtin(
+        c"alternate_saved_y",
+        BuiltinCallback::String(format_cb_alternate_saved_y),
+    ),
+    builtin(
+        c"bracket_paste_flag",
+        BuiltinCallback::String(format_cb_bracket_paste_flag),
+    ),
+    builtin(
+        c"buffer_created",
+        BuiltinCallback::Time(format_cb_buffer_created),
+    ),
+    builtin(
+        c"buffer_full",
+        BuiltinCallback::String(format_cb_buffer_full),
+    ),
+    builtin(
+        c"buffer_mode_format",
+        BuiltinCallback::String(format_cb_buffer_mode_format),
+    ),
+    builtin(
+        c"buffer_name",
+        BuiltinCallback::String(format_cb_buffer_name),
+    ),
+    builtin(
+        c"buffer_sample",
+        BuiltinCallback::String(format_cb_buffer_sample),
+    ),
+    builtin(
+        c"buffer_size",
+        BuiltinCallback::String(format_cb_buffer_size),
+    ),
+    builtin(
+        c"client_activity",
+        BuiltinCallback::Time(format_cb_client_activity),
+    ),
+    builtin(
+        c"client_cell_height",
+        BuiltinCallback::String(format_cb_client_cell_height),
+    ),
+    builtin(
+        c"client_cell_width",
+        BuiltinCallback::String(format_cb_client_cell_width),
+    ),
+    builtin(
+        c"client_colours",
+        BuiltinCallback::String(format_cb_client_colours),
+    ),
+    builtin(
+        c"client_control_mode",
+        BuiltinCallback::String(format_cb_client_control_mode),
+    ),
+    builtin(
+        c"client_created",
+        BuiltinCallback::Time(format_cb_client_created),
+    ),
+    builtin(
+        c"client_discarded",
+        BuiltinCallback::String(format_cb_client_discarded),
+    ),
+    builtin(
+        c"client_flags",
+        BuiltinCallback::String(format_cb_client_flags),
+    ),
+    builtin(
+        c"client_height",
+        BuiltinCallback::String(format_cb_client_height),
+    ),
+    builtin(
+        c"client_key_table",
+        BuiltinCallback::String(format_cb_client_key_table),
+    ),
+    builtin(
+        c"client_last_session",
+        BuiltinCallback::String(format_cb_client_last_session),
+    ),
+    builtin(
+        c"client_mode_format",
+        BuiltinCallback::String(format_cb_client_mode_format),
+    ),
+    builtin(
+        c"client_name",
+        BuiltinCallback::String(format_cb_client_name),
+    ),
+    builtin(c"client_pid", BuiltinCallback::String(format_cb_client_pid)),
+    builtin(
+        c"client_prefix",
+        BuiltinCallback::String(format_cb_client_prefix),
+    ),
+    builtin(
+        c"client_readonly",
+        BuiltinCallback::String(format_cb_client_readonly),
+    ),
+    builtin(
+        c"client_session",
+        BuiltinCallback::String(format_cb_client_session),
+    ),
+    builtin(
+        c"client_termfeatures",
+        BuiltinCallback::String(format_cb_client_termfeatures),
+    ),
+    builtin(
+        c"client_termname",
+        BuiltinCallback::String(format_cb_client_termname),
+    ),
+    builtin(
+        c"client_termtype",
+        BuiltinCallback::String(format_cb_client_termtype),
+    ),
+    builtin(
+        c"client_theme",
+        BuiltinCallback::String(format_cb_client_theme),
+    ),
+    builtin(c"client_tty", BuiltinCallback::String(format_cb_client_tty)),
+    builtin(c"client_uid", BuiltinCallback::String(format_cb_client_uid)),
+    builtin(
+        c"client_user",
+        BuiltinCallback::String(format_cb_client_user),
+    ),
+    builtin(
+        c"client_utf8",
+        BuiltinCallback::String(format_cb_client_utf8),
+    ),
+    builtin(
+        c"client_width",
+        BuiltinCallback::String(format_cb_client_width),
+    ),
+    builtin(
+        c"client_written",
+        BuiltinCallback::String(format_cb_client_written),
+    ),
+    builtin(
+        c"config_files",
+        BuiltinCallback::String(format_cb_config_files),
+    ),
+    builtin(
+        c"cursor_blinking",
+        BuiltinCallback::String(format_cb_cursor_blinking),
+    ),
+    builtin(
+        c"cursor_character",
+        BuiltinCallback::String(format_cb_cursor_character),
+    ),
+    builtin(
+        c"cursor_colour",
+        BuiltinCallback::String(format_cb_cursor_colour),
+    ),
+    builtin(
+        c"cursor_flag",
+        BuiltinCallback::String(format_cb_cursor_flag),
+    ),
+    builtin(
+        c"cursor_shape",
+        BuiltinCallback::String(format_cb_cursor_shape),
+    ),
+    builtin(
+        c"cursor_very_visible",
+        BuiltinCallback::String(format_cb_cursor_very_visible),
+    ),
+    builtin(c"cursor_x", BuiltinCallback::String(format_cb_cursor_x)),
+    builtin(c"cursor_y", BuiltinCallback::String(format_cb_cursor_y)),
+    builtin(
+        c"history_added",
+        BuiltinCallback::String(format_cb_history_added),
+    ),
+    builtin(
+        c"history_all_bytes",
+        BuiltinCallback::String(format_cb_history_all_bytes),
+    ),
+    builtin(
+        c"history_bytes",
+        BuiltinCallback::String(format_cb_history_bytes),
+    ),
+    builtin(
+        c"history_collected",
+        BuiltinCallback::String(format_cb_history_collected),
+    ),
+    builtin(
+        c"history_generation",
+        BuiltinCallback::String(format_cb_history_generation),
+    ),
+    builtin(
+        c"history_limit",
+        BuiltinCallback::String(format_cb_history_limit),
+    ),
+    builtin(
+        c"history_size",
+        BuiltinCallback::String(format_cb_history_size),
+    ),
+    builtin(c"host", BuiltinCallback::String(format_cb_host)),
+    builtin(c"host_short", BuiltinCallback::String(format_cb_host_short)),
+    builtin(
+        c"insert_flag",
+        BuiltinCallback::String(format_cb_insert_flag),
+    ),
+    builtin(
+        c"keypad_cursor_flag",
+        BuiltinCallback::String(format_cb_keypad_cursor_flag),
+    ),
+    builtin(
+        c"keypad_flag",
+        BuiltinCallback::String(format_cb_keypad_flag),
+    ),
+    builtin(
+        c"last_window_index",
+        BuiltinCallback::String(format_cb_last_window_index),
+    ),
+    builtin(
+        c"mouse_all_flag",
+        BuiltinCallback::String(format_cb_mouse_all_flag),
+    ),
+    builtin(
+        c"mouse_any_flag",
+        BuiltinCallback::String(format_cb_mouse_any_flag),
+    ),
+    builtin(
+        c"mouse_button_flag",
+        BuiltinCallback::String(format_cb_mouse_button_flag),
+    ),
+    builtin(
+        c"mouse_hyperlink",
+        BuiltinCallback::String(format_cb_mouse_hyperlink),
+    ),
+    builtin(c"mouse_line", BuiltinCallback::String(format_cb_mouse_line)),
+    builtin(c"mouse_pane", BuiltinCallback::String(format_cb_mouse_pane)),
+    builtin(
+        c"mouse_sgr_flag",
+        BuiltinCallback::String(format_cb_mouse_sgr_flag),
+    ),
+    builtin(
+        c"mouse_standard_flag",
+        BuiltinCallback::String(format_cb_mouse_standard_flag),
+    ),
+    builtin(
+        c"mouse_status_line",
+        BuiltinCallback::String(format_cb_mouse_status_line),
+    ),
+    builtin(
+        c"mouse_status_range",
+        BuiltinCallback::String(format_cb_mouse_status_range),
+    ),
+    builtin(
+        c"mouse_utf8_flag",
+        BuiltinCallback::String(format_cb_mouse_utf8_flag),
+    ),
+    builtin(c"mouse_word", BuiltinCallback::String(format_cb_mouse_word)),
+    builtin(c"mouse_x", BuiltinCallback::String(format_cb_mouse_x)),
+    builtin(c"mouse_y", BuiltinCallback::String(format_cb_mouse_y)),
+    builtin(
+        c"next_session_id",
+        BuiltinCallback::String(format_cb_next_session_id),
+    ),
+    builtin(
+        c"origin_flag",
+        BuiltinCallback::String(format_cb_origin_flag),
+    ),
+    builtin(
+        c"pane_active",
+        BuiltinCallback::String(format_cb_pane_active),
+    ),
+    builtin(
+        c"pane_at_bottom",
+        BuiltinCallback::String(format_cb_pane_at_bottom),
+    ),
+    builtin(
+        c"pane_at_left",
+        BuiltinCallback::String(format_cb_pane_at_left),
+    ),
+    builtin(
+        c"pane_at_right",
+        BuiltinCallback::String(format_cb_pane_at_right),
+    ),
+    builtin(
+        c"pane_at_top",
+        BuiltinCallback::String(format_cb_pane_at_top),
+    ),
+    builtin(c"pane_bg", BuiltinCallback::String(format_cb_pane_bg)),
+    builtin(
+        c"pane_bottom",
+        BuiltinCallback::String(format_cb_pane_bottom),
+    ),
+    builtin(
+        c"pane_command_duration",
+        BuiltinCallback::String(format_cb_pane_command_duration),
+    ),
+    builtin(
+        c"pane_command_end_time",
+        BuiltinCallback::Time(format_cb_pane_command_end_time),
+    ),
+    builtin(
+        c"pane_command_running",
+        BuiltinCallback::String(format_cb_pane_command_running),
+    ),
+    builtin(
+        c"pane_command_start_time",
+        BuiltinCallback::Time(format_cb_pane_command_start_time),
+    ),
+    builtin(
+        c"pane_command_status",
+        BuiltinCallback::String(format_cb_pane_command_status),
+    ),
+    builtin(
+        c"pane_current_command",
+        BuiltinCallback::String(format_cb_current_command),
+    ),
+    builtin(
+        c"pane_current_path",
+        BuiltinCallback::String(format_cb_current_path),
+    ),
+    builtin(c"pane_dead", BuiltinCallback::String(format_cb_pane_dead)),
+    builtin(
+        c"pane_dead_signal",
+        BuiltinCallback::String(format_cb_pane_dead_signal),
+    ),
+    builtin(
+        c"pane_dead_status",
+        BuiltinCallback::String(format_cb_pane_dead_status),
+    ),
+    builtin(
+        c"pane_dead_time",
+        BuiltinCallback::Time(format_cb_pane_dead_time),
+    ),
+    builtin(c"pane_fg", BuiltinCallback::String(format_cb_pane_fg)),
+    builtin(c"pane_flags", BuiltinCallback::String(format_cb_pane_flags)),
+    builtin(
+        c"pane_floating_flag",
+        BuiltinCallback::String(format_cb_pane_floating_flag),
+    ),
+    builtin(
+        c"pane_format",
+        BuiltinCallback::String(format_cb_pane_format),
+    ),
+    builtin(
+        c"pane_height",
+        BuiltinCallback::String(format_cb_pane_height),
+    ),
+    builtin(c"pane_id", BuiltinCallback::String(format_cb_pane_id)),
+    builtin(
+        c"pane_in_mode",
+        BuiltinCallback::String(format_cb_pane_in_mode),
+    ),
+    builtin(c"pane_index", BuiltinCallback::String(format_cb_pane_index)),
+    builtin(
+        c"pane_input_off",
+        BuiltinCallback::String(format_cb_pane_input_off),
+    ),
+    builtin(
+        c"pane_key_mode",
+        BuiltinCallback::String(format_cb_pane_key_mode),
+    ),
+    builtin(c"pane_last", BuiltinCallback::String(format_cb_pane_last)),
+    builtin(
+        c"pane_last_output_time",
+        BuiltinCallback::Time(format_cb_pane_last_output_time),
+    ),
+    builtin(
+        c"pane_last_prompt_time",
+        BuiltinCallback::Time(format_cb_pane_last_prompt_time),
+    ),
+    builtin(c"pane_left", BuiltinCallback::String(format_cb_pane_left)),
+    builtin(
+        c"pane_marked",
+        BuiltinCallback::String(format_cb_pane_marked),
+    ),
+    builtin(
+        c"pane_marked_set",
+        BuiltinCallback::String(format_cb_pane_marked_set),
+    ),
+    builtin(
+        c"pane_modal_flag",
+        BuiltinCallback::String(format_cb_pane_modal_flag),
+    ),
+    builtin(c"pane_mode", BuiltinCallback::String(format_cb_pane_mode)),
+    builtin(
+        c"pane_output_generation",
+        BuiltinCallback::String(format_cb_pane_output_generation),
+    ),
+    builtin(c"pane_path", BuiltinCallback::String(format_cb_pane_path)),
+    builtin(
+        c"pane_pb_progress",
+        BuiltinCallback::String(format_cb_pane_pb_progress),
+    ),
+    builtin(
+        c"pane_pb_state",
+        BuiltinCallback::String(format_cb_pane_pb_state),
+    ),
+    builtin(c"pane_pid", BuiltinCallback::String(format_cb_pane_pid)),
+    builtin(c"pane_pipe", BuiltinCallback::String(format_cb_pane_pipe)),
+    builtin(
+        c"pane_pipe_pid",
+        BuiltinCallback::String(format_cb_pane_pipe_pid),
+    ),
+    builtin(
+        c"pane_private_modes",
+        BuiltinCallback::String(format_cb_pane_private_modes),
+    ),
+    builtin(c"pane_right", BuiltinCallback::String(format_cb_pane_right)),
+    builtin(
+        c"pane_search_string",
+        BuiltinCallback::String(format_cb_pane_search_string),
+    ),
+    builtin(
+        c"pane_start_command",
+        BuiltinCallback::String(format_cb_start_command),
+    ),
+    builtin(
+        c"pane_start_command_list",
+        BuiltinCallback::String(format_cb_start_command_list),
+    ),
+    builtin(
+        c"pane_start_path",
+        BuiltinCallback::String(format_cb_start_path),
+    ),
+    builtin(
+        c"pane_synchronized",
+        BuiltinCallback::String(format_cb_pane_synchronized),
+    ),
+    builtin(c"pane_tabs", BuiltinCallback::String(format_cb_pane_tabs)),
+    builtin(c"pane_title", BuiltinCallback::String(format_cb_pane_title)),
+    builtin(c"pane_top", BuiltinCallback::String(format_cb_pane_top)),
+    builtin(c"pane_tty", BuiltinCallback::String(format_cb_pane_tty)),
+    builtin(
+        c"pane_unseen_changes",
+        BuiltinCallback::String(format_cb_pane_unseen_changes),
+    ),
+    builtin(
+        c"pane_unzoomed_height",
+        BuiltinCallback::String(format_cb_pane_unzoomed_height),
+    ),
+    builtin(
+        c"pane_unzoomed_width",
+        BuiltinCallback::String(format_cb_pane_unzoomed_width),
+    ),
+    builtin(c"pane_width", BuiltinCallback::String(format_cb_pane_width)),
+    builtin(c"pane_x", BuiltinCallback::String(format_cb_pane_x)),
+    builtin(c"pane_y", BuiltinCallback::String(format_cb_pane_y)),
+    builtin(c"pane_z", BuiltinCallback::String(format_cb_pane_z)),
+    builtin(
+        c"pane_zoomed_flag",
+        BuiltinCallback::String(format_cb_pane_zoomed_flag),
+    ),
+    builtin(c"pid", BuiltinCallback::String(format_cb_pid)),
+    builtin(
+        c"scroll_region_lower",
+        BuiltinCallback::String(format_cb_scroll_region_lower),
+    ),
+    builtin(
+        c"scroll_region_upper",
+        BuiltinCallback::String(format_cb_scroll_region_upper),
+    ),
+    builtin(
+        c"server_sessions",
+        BuiltinCallback::String(format_cb_server_sessions),
+    ),
+    builtin(
+        c"session_active",
+        BuiltinCallback::String(format_cb_session_active),
+    ),
+    builtin(
+        c"session_activity",
+        BuiltinCallback::Time(format_cb_session_activity),
+    ),
+    builtin(
+        c"session_activity_flag",
+        BuiltinCallback::String(format_cb_session_activity_flag),
+    ),
+    builtin(
+        c"session_alert",
+        BuiltinCallback::String(format_cb_session_alert),
+    ),
+    builtin(
+        c"session_alerts",
+        BuiltinCallback::String(format_cb_session_alerts),
+    ),
+    builtin(
+        c"session_attached",
+        BuiltinCallback::String(format_cb_session_attached),
+    ),
+    builtin(
+        c"session_attached_list",
+        BuiltinCallback::String(format_cb_session_attached_list),
+    ),
+    builtin(
+        c"session_bell_flag",
+        BuiltinCallback::String(format_cb_session_bell_flag),
+    ),
+    builtin(
+        c"session_created",
+        BuiltinCallback::Time(format_cb_session_created),
+    ),
+    builtin(
+        c"session_format",
+        BuiltinCallback::String(format_cb_session_format),
+    ),
+    builtin(
+        c"session_group",
+        BuiltinCallback::String(format_cb_session_group),
+    ),
+    builtin(
+        c"session_group_attached",
+        BuiltinCallback::String(format_cb_session_group_attached),
+    ),
+    builtin(
+        c"session_group_attached_list",
+        BuiltinCallback::String(format_cb_session_group_attached_list),
+    ),
+    builtin(
+        c"session_group_list",
+        BuiltinCallback::String(format_cb_session_group_list),
+    ),
+    builtin(
+        c"session_group_many_attached",
+        BuiltinCallback::String(format_cb_session_group_many_attached),
+    ),
+    builtin(
+        c"session_group_size",
+        BuiltinCallback::String(format_cb_session_group_size),
+    ),
+    builtin(
+        c"session_grouped",
+        BuiltinCallback::String(format_cb_session_grouped),
+    ),
+    builtin(c"session_id", BuiltinCallback::String(format_cb_session_id)),
+    builtin(
+        c"session_last_attached",
+        BuiltinCallback::Time(format_cb_session_last_attached),
+    ),
+    builtin(
+        c"session_many_attached",
+        BuiltinCallback::String(format_cb_session_many_attached),
+    ),
+    builtin(
+        c"session_marked",
+        BuiltinCallback::String(format_cb_session_marked),
+    ),
+    builtin(
+        c"session_name",
+        BuiltinCallback::String(format_cb_session_name),
+    ),
+    builtin(
+        c"session_path",
+        BuiltinCallback::String(format_cb_session_path),
+    ),
+    builtin(
+        c"session_silence_flag",
+        BuiltinCallback::String(format_cb_session_silence_flag),
+    ),
+    builtin(
+        c"session_stack",
+        BuiltinCallback::String(format_cb_session_stack),
+    ),
+    builtin(
+        c"session_windows",
+        BuiltinCallback::String(format_cb_session_windows),
+    ),
+    builtin(
+        c"sixel_support",
+        BuiltinCallback::String(format_cb_sixel_support),
+    ),
+    builtin(
+        c"socket_path",
+        BuiltinCallback::String(format_cb_socket_path),
+    ),
+    builtin(c"start_time", BuiltinCallback::Time(format_cb_start_time)),
+    builtin(
+        c"synchronized_output_flag",
+        BuiltinCallback::String(format_cb_synchronized_output_flag),
+    ),
+    builtin(
+        c"tree_mode_format",
+        BuiltinCallback::String(format_cb_tree_mode_format),
+    ),
+    builtin(c"uid", BuiltinCallback::String(format_cb_uid)),
+    builtin(c"user", BuiltinCallback::String(format_cb_user)),
+    builtin(c"version", BuiltinCallback::String(format_cb_version)),
+    builtin(
+        c"window_active",
+        BuiltinCallback::String(format_cb_window_active),
+    ),
+    builtin(
+        c"window_active_clients",
+        BuiltinCallback::String(format_cb_window_active_clients),
+    ),
+    builtin(
+        c"window_active_clients_list",
+        BuiltinCallback::String(format_cb_window_active_clients_list),
+    ),
+    builtin(
+        c"window_active_sessions",
+        BuiltinCallback::String(format_cb_window_active_sessions),
+    ),
+    builtin(
+        c"window_active_sessions_list",
+        BuiltinCallback::String(format_cb_window_active_sessions_list),
+    ),
+    builtin(
+        c"window_activity",
+        BuiltinCallback::Time(format_cb_window_activity),
+    ),
+    builtin(
+        c"window_activity_flag",
+        BuiltinCallback::String(format_cb_window_activity_flag),
+    ),
+    builtin(
+        c"window_bell_flag",
+        BuiltinCallback::String(format_cb_window_bell_flag),
+    ),
+    builtin(
+        c"window_bigger",
+        BuiltinCallback::String(format_cb_window_bigger),
+    ),
+    builtin(
+        c"window_cell_height",
+        BuiltinCallback::String(format_cb_window_cell_height),
+    ),
+    builtin(
+        c"window_cell_width",
+        BuiltinCallback::String(format_cb_window_cell_width),
+    ),
+    builtin(
+        c"window_end_flag",
+        BuiltinCallback::String(format_cb_window_end_flag),
+    ),
+    builtin(
+        c"window_flags",
+        BuiltinCallback::String(format_cb_window_flags),
+    ),
+    builtin(
+        c"window_format",
+        BuiltinCallback::String(format_cb_window_format),
+    ),
+    builtin(
+        c"window_height",
+        BuiltinCallback::String(format_cb_window_height),
+    ),
+    builtin(c"window_id", BuiltinCallback::String(format_cb_window_id)),
+    builtin(
+        c"window_index",
+        BuiltinCallback::String(format_cb_window_index),
+    ),
+    builtin(
+        c"window_last_flag",
+        BuiltinCallback::String(format_cb_window_last_flag),
+    ),
+    builtin(
+        c"window_layout",
+        BuiltinCallback::String(format_cb_window_layout),
+    ),
+    builtin(
+        c"window_linked",
+        BuiltinCallback::String(format_cb_window_linked),
+    ),
+    builtin(
+        c"window_linked_sessions",
+        BuiltinCallback::String(format_cb_window_linked_sessions),
+    ),
+    builtin(
+        c"window_linked_sessions_list",
+        BuiltinCallback::String(format_cb_window_linked_sessions_list),
+    ),
+    builtin(
+        c"window_manual_height",
+        BuiltinCallback::String(format_cb_window_manual_height),
+    ),
+    builtin(
+        c"window_manual_width",
+        BuiltinCallback::String(format_cb_window_manual_width),
+    ),
+    builtin(
+        c"window_marked_flag",
+        BuiltinCallback::String(format_cb_window_marked_flag),
+    ),
+    builtin(
+        c"window_modal_pane",
+        BuiltinCallback::String(format_cb_window_modal_pane),
+    ),
+    builtin(
+        c"window_name",
+        BuiltinCallback::String(format_cb_window_name),
+    ),
+    builtin(
+        c"window_offset_x",
+        BuiltinCallback::String(format_cb_window_offset_x),
+    ),
+    builtin(
+        c"window_offset_y",
+        BuiltinCallback::String(format_cb_window_offset_y),
+    ),
+    builtin(
+        c"window_panes",
+        BuiltinCallback::String(format_cb_window_panes),
+    ),
+    builtin(
+        c"window_raw_flags",
+        BuiltinCallback::String(format_cb_window_raw_flags),
+    ),
+    builtin(
+        c"window_silence_flag",
+        BuiltinCallback::String(format_cb_window_silence_flag),
+    ),
+    builtin(
+        c"window_stack_index",
+        BuiltinCallback::String(format_cb_window_stack_index),
+    ),
+    builtin(
+        c"window_start_flag",
+        BuiltinCallback::String(format_cb_window_start_flag),
+    ),
+    builtin(
+        c"window_visible_layout",
+        BuiltinCallback::String(format_cb_window_visible_layout),
+    ),
+    builtin(
+        c"window_width",
+        BuiltinCallback::String(format_cb_window_width),
+    ),
+    builtin(
+        c"window_zoomed_flag",
+        BuiltinCallback::String(format_cb_window_zoomed_flag),
+    ),
+    builtin(c"wrap_flag", BuiltinCallback::String(format_cb_wrap_flag)),
 ];
-unsafe extern "C" fn format_table_compare(
-    mut key0: *const ::core::ffi::c_void,
-    mut entry0: *const ::core::ffi::c_void,
-) -> ::core::ffi::c_int {
-    let mut key: *const ::core::ffi::c_char = key0 as *const ::core::ffi::c_char;
-    let mut entry: *const format_table_entry = entry0 as *const format_table_entry;
-    return strcmp(key, (*entry).key);
-}
-unsafe extern "C" fn format_table_get(
-    mut key: *const ::core::ffi::c_char,
-) -> *const format_table_entry {
-    return bsearch(
-        key as *const ::core::ffi::c_void,
-        &raw const format_table as *const format_table_entry as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<[format_table_entry; 214]>()
-            .wrapping_div(::core::mem::size_of::<format_table_entry>()),
-        ::core::mem::size_of::<format_table_entry>(),
-        Some(
-            format_table_compare
-                as unsafe extern "C" fn(
-                    *const ::core::ffi::c_void,
-                    *const ::core::ffi::c_void,
-                ) -> ::core::ffi::c_int,
-        ),
-    ) as *const ::core::ffi::c_void as *const format_table_entry;
+/// The builtin row for `key`, compared by raw bytes the way `strcmp` and
+/// `bsearch` compared them.
+fn format_table_get(key: &[u8]) -> Option<&'static BuiltinEntry> {
+    FORMAT_TABLE
+        .binary_search_by(|entry| entry.key.to_bytes().cmp(key))
+        .ok()
+        .map(|at| &FORMAT_TABLE[at])
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn format_merge(mut ft: *mut format_tree, mut from: *mut format_tree) {
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    fe = format_entry_tree_RB_MINMAX(&raw mut (*from).tree, RB_NEGINF);
-    while !fe.is_null() {
-        if !(*fe).value.is_null() {
-            format_add(
-                ft,
-                (*fe).key,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*fe).value,
-            );
+    let mut at: usize = 0;
+    while at < (&(*from).entries).len() {
+        // Only values already resolved to a string carry over: an unresolved
+        // callback, a timestamp and the builtin table all stay behind.
+        let entry = &(&(*from).entries)[at];
+        if let Some(value) = entry.value.as_ref() {
+            format_add_owned(ft, entry.key.as_ptr(), value.clone());
         }
-        fe = format_entry_tree_RB_NEXT(fe);
+        at = at.wrapping_add(1);
     }
 }
 #[unsafe(no_mangle)]
@@ -6190,9 +4665,7 @@ unsafe fn format_create_with_context(
         flags,
         tag: tag as u_int,
         m: ::core::mem::zeroed(),
-        tree: format_entry_tree {
-            rbh_root: ::core::ptr::null_mut(),
-        },
+        entries: Vec::new(),
     });
     let ft = (&mut *owner) as *mut format_tree;
     if !c.is_null() {
@@ -6235,36 +4708,13 @@ unsafe fn format_create_child(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn format_free(mut ft: *mut format_tree) {
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut fe1: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    fe = format_entry_tree_RB_MINMAX(&raw mut (*ft).tree, RB_NEGINF);
-    while !fe.is_null() && {
-        fe1 = format_entry_tree_RB_NEXT(fe);
-        1 as ::core::ffi::c_int != 0
-    } {
-        format_entry_tree_RB_REMOVE(&raw mut (*ft).tree, fe);
-        free((*fe).value as *mut ::core::ffi::c_void);
-        free((*fe).key as *mut ::core::ffi::c_void);
-        free(fe as *mut ::core::ffi::c_void);
-        fe = fe1;
-    }
+    // The entries own their key and value storage and go first, the order in
+    // which C released them before dropping the client reference.
+    (*ft).entries.clear();
     if !(*ft).client.is_null() {
         server_client_unref((*ft).client);
     }
     drop(Box::from_raw(ft));
-}
-unsafe extern "C" fn format_log_debug_cb(
-    mut key: *const ::core::ffi::c_char,
-    mut value: *const ::core::ffi::c_char,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut prefix: *const ::core::ffi::c_char = arg as *const ::core::ffi::c_char;
-    log_debug(
-        b"%s: %s=%s\0".as_ptr() as *const ::core::ffi::c_char,
-        prefix,
-        key,
-        value,
-    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn format_log_debug(
@@ -6274,161 +4724,107 @@ pub unsafe extern "C" fn format_log_debug(
     if log_get_level() == 0 as ::core::ffi::c_int {
         return;
     }
-    format_each(
-        ft,
-        Some(
-            format_log_debug_cb
-                as unsafe extern "C" fn(
-                    *const ::core::ffi::c_char,
-                    *const ::core::ffi::c_char,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        prefix as *mut ::core::ffi::c_void,
-    );
+    format_each(ft, |key, value| {
+        // `log_debug` is still a C sink, so a key with no value goes on
+        // reaching its `%s` as NULL and prints whatever the platform renders.
+        log_debug(
+            b"%s: %s=%s\0".as_ptr() as *const ::core::ffi::c_char,
+            prefix,
+            key.as_ptr(),
+            value.map_or(::core::ptr::null(), CStr::as_ptr),
+        );
+    });
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_each(
-    mut ft: *mut format_tree,
-    mut cb: Option<
-        unsafe extern "C" fn(
-            *const ::core::ffi::c_char,
-            *const ::core::ffi::c_char,
-            *mut ::core::ffi::c_void,
-        ) -> (),
-    >,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut fte: *const format_table_entry = ::core::ptr::null::<format_table_entry>();
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut i: u_int = 0;
-    let mut s: [::core::ffi::c_char; 64] = [0; 64];
-    let mut value: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    let mut tv: *mut timeval = ::core::ptr::null_mut::<timeval>();
-    i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[format_table_entry; 214]>()
-            .wrapping_div(::core::mem::size_of::<format_table_entry>())
-    {
-        fte = (&raw const format_table as *const format_table_entry).offset(i as isize);
-        value = (*fte).cb.expect("non-null function pointer")(ft);
-        if !value.is_null() {
-            if (*fte).r#type.0 == format_table_type::FORMAT_TABLE_TIME.0 {
-                tv = value as *mut timeval;
-                xsnprintf(
-                    &raw mut s as *mut ::core::ffi::c_char,
-                    ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
-                    b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*tv).tv_sec as ::core::ffi::c_longlong,
-                );
-                cb.expect("non-null function pointer")(
-                    (*fte).key,
-                    &raw mut s as *mut ::core::ffi::c_char,
-                    arg,
-                );
-            } else {
-                cb.expect("non-null function pointer")(
-                    (*fte).key,
-                    value as *const ::core::ffi::c_char,
-                    arg,
-                );
-                free(value);
-            }
+
+/// Reports every key the tree can answer to `visit`.
+///
+/// A value of `None` means the key has no value at all, which is what C passed
+/// as a NULL string. Only the tree's own entries can be in that state; a
+/// builtin that answers nothing is skipped instead.
+///
+/// `visit` runs synchronously and borrows each pair only for its own call. It
+/// must not add to or free the tree.
+pub unsafe fn format_each(ft: *mut format_tree, mut visit: impl FnMut(&CStr, Option<&CStr>)) {
+    // The builtin table first.
+    for entry in &FORMAT_TABLE {
+        let produced = match entry.callback {
+            BuiltinCallback::String(callback) => callback(ft),
+            BuiltinCallback::Time(callback) => callback(ft).map(seconds_value),
+        };
+        if let Some(value) = produced {
+            visit(entry.key, Some(&value));
         }
-        i = i.wrapping_add(1);
     }
-    fe = format_entry_tree_RB_MINMAX(&raw mut (*ft).tree, RB_NEGINF);
-    while !fe.is_null() {
-        if (*fe).time != 0 as time_t {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
-                b"%lld\0".as_ptr() as *const ::core::ffi::c_char,
-                (*fe).time as ::core::ffi::c_longlong,
-            );
-            cb.expect("non-null function pointer")(
-                (*fe).key,
-                &raw mut s as *mut ::core::ffi::c_char,
-                arg,
-            );
+    // The tree's own entries follow the builtin table, in raw key order. A key
+    // that both segments carry is therefore reported twice, as it was before.
+    let mut at: usize = 0;
+    while at < (&(*ft).entries).len() {
+        let time = (&(*ft).entries)[at].time;
+        if time != 0 as time_t {
+            let value = seconds_value(time);
+            // Read out as pointers, so no borrow of the entry list is alive
+            // while the visitor runs.
+            let key = CStr::from_ptr((&(*ft).entries)[at].key.as_ptr());
+            visit(key, Some(&value));
         } else {
-            if (*fe).value.is_null() && (*fe).cb.is_some() {
-                (*fe).value =
-                    (*fe).cb.expect("non-null function pointer")(ft) as *mut ::core::ffi::c_char;
-                if (*fe).value.is_null() {
-                    (*fe).value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                }
-            }
-            cb.expect("non-null function pointer")((*fe).key, (*fe).value, arg);
+            // Resolving may run a lazy producer that reads the tree, so it
+            // happens before anything of the entry is taken out.
+            format_entry_resolve(ft, at);
+            let entry = &(&(*ft).entries)[at];
+            let key = entry.key.as_ptr();
+            let value = entry
+                .value
+                .as_ref()
+                .map_or(::core::ptr::null(), |value| value.as_ptr());
+            // A timestamp added with a zero second count still has no value at
+            // all, and reaches the visitor as `None` exactly as it did in C.
+            visit(
+                CStr::from_ptr(key),
+                (!value.is_null()).then(|| CStr::from_ptr(value)),
+            );
         }
-        fe = format_entry_tree_RB_NEXT(fe);
+        at = at.wrapping_add(1);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_add(
-    mut ft: *mut format_tree,
-    mut key: *const ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+/// Installs a key with a value assembled by `build`.
+///
+/// The whole value exists before the entry is touched, so a refused allocation
+/// leaves the tree as it was — including a value this key already held.
+pub(crate) unsafe fn format_add(
+    ft: *mut format_tree,
+    key: *const ::core::ffi::c_char,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut fe_now: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut ap: ::core::ffi::VaList;
-    fe = xmalloc(::core::mem::size_of::<format_entry>()) as *mut format_entry;
-    (*fe).key = xstrdup(key);
-    fe_now = format_entry_tree_RB_INSERT(&raw mut (*ft).tree, fe);
-    if !fe_now.is_null() {
-        free((*fe).key as *mut ::core::ffi::c_void);
-        free(fe as *mut ::core::ffi::c_void);
-        free((*fe_now).value as *mut ::core::ffi::c_void);
-        fe = fe_now;
-    }
-    (*fe).cb = None;
-    (*fe).time = 0 as time_t;
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut (*fe).value, fmt, ap.clone());
+    let value = build_c_string_or_fatal(build);
+    format_add_owned(ft, key, value);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_add_tv(
-    mut ft: *mut format_tree,
-    mut key: *const ::core::ffi::c_char,
-    mut tv: *mut timeval,
+
+/// Installs a key with a value the caller already owns.
+pub(crate) unsafe fn format_add_owned(
+    ft: *mut format_tree,
+    key: *const ::core::ffi::c_char,
+    value: CString,
 ) {
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut fe_now: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    fe = xmalloc(::core::mem::size_of::<format_entry>()) as *mut format_entry;
-    (*fe).key = xstrdup(key);
-    fe_now = format_entry_tree_RB_INSERT(&raw mut (*ft).tree, fe);
-    if !fe_now.is_null() {
-        free((*fe).key as *mut ::core::ffi::c_void);
-        free(fe as *mut ::core::ffi::c_void);
-        free((*fe_now).value as *mut ::core::ffi::c_void);
-        fe = fe_now;
-    }
-    (*fe).cb = None;
-    (*fe).time = (*tv).tv_sec as time_t;
-    (*fe).value = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    format_set_entry(ft, key, Some(value), 0 as time_t, None);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_add_cb(
-    mut ft: *mut format_tree,
-    mut key: *const ::core::ffi::c_char,
-    mut cb: format_cb,
+/// Installs a key holding a timestamp, formatted only when something reads it.
+pub(crate) unsafe fn format_add_time(
+    ft: *mut format_tree,
+    key: *const ::core::ffi::c_char,
+    seconds: time_t,
 ) {
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut fe_now: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    fe = xmalloc(::core::mem::size_of::<format_entry>()) as *mut format_entry;
-    (*fe).key = xstrdup(key);
-    fe_now = format_entry_tree_RB_INSERT(&raw mut (*ft).tree, fe);
-    if !fe_now.is_null() {
-        free((*fe).key as *mut ::core::ffi::c_void);
-        free(fe as *mut ::core::ffi::c_void);
-        free((*fe_now).value as *mut ::core::ffi::c_void);
-        fe = fe_now;
-    }
-    (*fe).cb = cb;
-    (*fe).time = 0 as time_t;
-    (*fe).value = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    // A zero second count is kept as it arrives; C never read it as "no
+    // timestamp" at this point either, and normalising it here would change
+    // which branch every later read takes.
+    format_set_entry(ft, key, None, seconds, None);
+}
+/// Installs a key whose value is only computed if something reads it.
+pub unsafe fn format_add_cb(
+    ft: *mut format_tree,
+    key: *const ::core::ffi::c_char,
+    cb: StringCallback,
+) {
+    format_set_entry(ft, key, None, 0 as time_t, Some(cb));
 }
 unsafe extern "C" fn format_quote_shell(
     mut s: *const ::core::ffi::c_char,
@@ -6720,21 +5116,6 @@ unsafe extern "C" fn format_find(
     mut modifiers: uint64_t,
     mut time_format: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut fte: *const format_table_entry = ::core::ptr::null::<format_table_entry>();
-    let mut value: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    let mut fe: *mut format_entry = ::core::ptr::null_mut::<format_entry>();
-    let mut fe_find: format_entry = format_entry {
-        key: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        value: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        time: 0,
-        cb: None,
-        entry: C2Rust_Unnamed_30 {
-            rbe_left: ::core::ptr::null_mut::<format_entry>(),
-            rbe_right: ::core::ptr::null_mut::<format_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<format_entry>(),
-            rbe_color: 0,
-        },
-    };
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut found: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut saved: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -6806,29 +5187,39 @@ unsafe extern "C" fn format_find(
             found = options_to_string(o, array_key, 1 as ::core::ffi::c_int);
             free(array_key as *mut ::core::ffi::c_void);
         } else {
-            fte = format_table_get(key);
-            if !fte.is_null() {
-                value = (*fte).cb.expect("non-null function pointer")(ft);
-                if (*fte).r#type.0 == format_table_type::FORMAT_TABLE_TIME.0 && !value.is_null() {
-                    t = (*(value as *mut timeval)).tv_sec as time_t;
-                } else {
-                    found = value as *mut ::core::ffi::c_char;
+            let builtin = format_table_get(CStr::from_ptr(key).to_bytes());
+            if let Some(entry) = builtin {
+                // A builtin that answers nothing stops the search here: the
+                // environment is not consulted for a key the table owns.
+                match entry.callback {
+                    BuiltinCallback::Time(callback) => {
+                        if let Some(seconds) = callback(ft) {
+                            t = seconds;
+                        }
+                    }
+                    BuiltinCallback::String(callback) => {
+                        // The rest of this function hands `found` to `free`, so
+                        // the value is copied back into a C allocation here.
+                        found = callback(ft)
+                            .map_or(::core::ptr::null_mut(), |value| xstrdup(value.as_ptr()));
+                    }
                 }
             } else {
-                fe_find.key = key as *mut ::core::ffi::c_char;
-                fe = format_entry_tree_RB_FIND(&raw mut (*ft).tree, &raw mut fe_find);
-                if !fe.is_null() {
-                    if (*fe).time != 0 as time_t {
-                        t = (*fe).time;
+                let at = format_entry_position(&(*ft).entries, CStr::from_ptr(key).to_bytes());
+                if let Ok(at) = at {
+                    let time = (&(*ft).entries)[at].time;
+                    if time != 0 as time_t {
+                        t = time;
                     } else {
-                        if (*fe).value.is_null() && (*fe).cb.is_some() {
-                            (*fe).value = (*fe).cb.expect("non-null function pointer")(ft)
-                                as *mut ::core::ffi::c_char;
-                            if (*fe).value.is_null() {
-                                (*fe).value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                            }
-                        }
-                        found = xstrdup((*fe).value);
+                        format_entry_resolve(ft, at);
+                        // An entry with no value at all still reaches `xstrdup`
+                        // as NULL, the way a zero-second `format_add_time` did.
+                        found = xstrdup(
+                            (&(*ft).entries)[at]
+                                .value
+                                .as_ref()
+                                .map_or(::core::ptr::null(), |value| value.as_ptr()),
+                        );
                     }
                 } else {
                     if !modifiers & FORMAT_TIMESTRING as uint64_t != 0 {
@@ -6950,11 +5341,10 @@ unsafe extern "C" fn format_check_time(
         return 1 as ::core::ffi::c_int;
     }
     t = t.wrapping_sub((*es).start_time);
-    format_log1(
+    format_log(
         es,
         b"format_check_time\0".as_ptr() as *const ::core::ffi::c_char,
-        b"reached time limit (%llu)\0".as_ptr() as *const ::core::ffi::c_char,
-        t as ::core::ffi::c_ulonglong,
+        |message| write!(message, "reached time limit ({t})"),
     );
     return 0 as ::core::ffi::c_int;
 }
@@ -7560,16 +5950,19 @@ unsafe extern "C" fn format_bool_op_n(
         }
         expanded = format_expand1(es, raw);
         free(raw as *mut ::core::ffi::c_void);
-        format_log1(
+        format_log(
             es,
             b"format_bool_op_n\0".as_ptr() as *const ::core::ffi::c_char,
-            b"operator %s has operand: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            if and != 0 {
-                b"&&\0".as_ptr() as *const ::core::ffi::c_char
-            } else {
-                b"||\0".as_ptr() as *const ::core::ffi::c_char
+            |message| {
+                message.bytes(b"operator ");
+                message.c_str(if and != 0 {
+                    b"&&\0".as_ptr() as *const ::core::ffi::c_char
+                } else {
+                    b"||\0".as_ptr() as *const ::core::ffi::c_char
+                });
+                message.bytes(b" has operand: ");
+                message.c_str(expanded);
             },
-            expanded,
         );
         if and != 0 {
             result = (result != 0 && format_true(expanded) != 0) as ::core::ffi::c_int;
@@ -7659,11 +6052,10 @@ unsafe extern "C" fn format_loop_sessions(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         s = *l.offset(i as isize);
-        format_log1(
+        format_log(
             es,
             b"format_loop_sessions\0".as_ptr() as *const ::core::ffi::c_char,
-            b"session loop: $%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).id.get(),
+            |message| write!(message, "session loop: ${}", (*s).id.get()),
         );
         if !active.is_null()
             && !(*ft).c.is_null()
@@ -7678,14 +6070,18 @@ unsafe extern "C" fn format_loop_sessions(
         format_add(
             nft,
             b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
+            |message| write!(message, "{i}"),
         );
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
+                )
+            },
         );
         format_defaults(
             nft,
@@ -7714,10 +6110,10 @@ unsafe extern "C" fn format_window_name(
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if (*ft).s.is_null() {
-        format_log1(
+        format_log(
             es,
             b"format_window_name\0".as_ptr() as *const ::core::ffi::c_char,
-            b"window name but no session\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"window name but no session"),
         );
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -7749,24 +6145,16 @@ unsafe extern "C" fn format_add_window_neighbour(
         b"%s_window_index\0".as_ptr() as *const ::core::ffi::c_char,
         prefix,
     );
-    format_add(
-        nft,
-        key,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wl).idx,
-    );
+    format_add(nft, key, |message| write!(message, "{}", (*wl).idx as u32));
     free(key as *mut ::core::ffi::c_void);
     xasprintf(
         &raw mut key,
         b"%s_window_active\0".as_ptr() as *const ::core::ffi::c_char,
         prefix,
     );
-    format_add(
-        nft,
-        key,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        (wl == (*s).curw) as ::core::ffi::c_int,
-    );
+    format_add(nft, key, |message| {
+        write!(message, "{}", (wl == (*s).curw) as ::core::ffi::c_int)
+    });
     free(key as *mut ::core::ffi::c_void);
     o = options_first((*(*wl).window).options);
     while !o.is_null() {
@@ -7783,12 +6171,7 @@ unsafe extern "C" fn format_add_window_neighbour(
                 ::core::ptr::null::<::core::ffi::c_char>(),
                 1 as ::core::ffi::c_int,
             );
-            format_add(
-                nft,
-                prefixed,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                oval,
-            );
+            format_add(nft, prefixed, |message| message.c_str(oval));
             free(oval as *mut ::core::ffi::c_void);
             free(prefixed as *mut ::core::ffi::c_void);
         }
@@ -7836,10 +6219,10 @@ unsafe extern "C" fn format_loop_windows(
     let mut i: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
     if s.is_null() {
-        format_log1(
+        format_log(
             es,
             b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char,
-            b"window loop but no session\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"window loop but no session"),
         );
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -7859,12 +6242,18 @@ unsafe extern "C" fn format_loop_windows(
     while i < n {
         wl = *l.offset(i as isize);
         w = (*wl).window;
-        format_log1(
+        format_log(
             es,
             b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char,
-            b"window loop: %u @%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wl).idx,
-            (*w).id.get(),
+            |message| {
+                // `%u` reinterprets the signed window index.
+                write!(
+                    message,
+                    "window loop: {} @{}",
+                    (*wl).idx as u32,
+                    (*w).id.get()
+                );
+            },
         );
         if !active.is_null() && wl == (*s).curw {
             r#use = active;
@@ -7881,14 +6270,18 @@ unsafe extern "C" fn format_loop_windows(
         format_add(
             nft,
             b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
+            |message| write!(message, "{i}"),
         );
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
+                )
+            },
         );
         if i > 0 as ::core::ffi::c_int
             && *l.offset((i - 1 as ::core::ffi::c_int) as isize) == (*s).curw
@@ -7896,13 +6289,13 @@ unsafe extern "C" fn format_loop_windows(
             format_add(
                 nft,
                 b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 nft,
                 b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
         if (i + 1 as ::core::ffi::c_int) < n
@@ -7911,13 +6304,13 @@ unsafe extern "C" fn format_loop_windows(
             format_add(
                 nft,
                 b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 nft,
                 b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
         if (i + 1 as ::core::ffi::c_int) < n {
@@ -7988,10 +6381,10 @@ unsafe extern "C" fn format_loop_panes(
     let mut i: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
     if (*ft).w.is_null() {
-        format_log1(
+        format_log(
             es,
             b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char,
-            b"pane loop but no window\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"pane loop but no window"),
         );
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
@@ -8010,11 +6403,10 @@ unsafe extern "C" fn format_loop_panes(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         wp = *l.offset(i as isize);
-        format_log1(
+        format_log(
             es,
             b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char,
-            b"pane loop: %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
+            |message| write!(message, "pane loop: %{}", (*wp).id.get()),
         );
         if !active.is_null() && wp == (*(*ft).w).active {
             r#use = active;
@@ -8031,14 +6423,18 @@ unsafe extern "C" fn format_loop_panes(
         format_add(
             nft,
             b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
+            |message| write!(message, "{i}"),
         );
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
+                )
+            },
         );
         format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
@@ -8088,18 +6484,19 @@ unsafe extern "C" fn format_loop_add_option(
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut is_array: ::core::ffi::c_int = options_is_array(o);
-    format_log1(
+    format_log(
         es,
         b"format_loop_add_option\0".as_ptr() as *const ::core::ffi::c_char,
-        b"option loop: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| {
+            message.bytes(b"option loop: ");
+            message.c_str(name);
+        },
     );
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
     format_add(
         nft,
         b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| message.c_str(name),
     );
     s = options_to_string(
         o,
@@ -8109,83 +6506,74 @@ unsafe extern "C" fn format_loop_add_option(
     format_add(
         nft,
         b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
+        |message| message.c_str(s),
     );
     free(s as *mut ::core::ffi::c_void);
     format_add(
         nft,
         b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_array,
+        |message| write!(message, "{is_array}"),
     );
     format_add(
         nft,
         b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b""),
     );
     format_add(
         nft,
         b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b""),
     );
     format_add(
         nft,
         b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_array,
+        |message| write!(message, "{is_array}"),
     );
     format_add(
         nft,
         b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        is_array,
+        |message| write!(message, "{is_array}"),
     );
     format_add(
         nft,
         b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
+        |message| write!(message, "{n}"),
     );
     if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
         format_add(
             nft,
             b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     format_add(
         nft,
         b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        oe.is_null() as ::core::ffi::c_int,
+        |message| write!(message, "{}", oe.is_null() as ::core::ffi::c_int),
     );
     if options_next(o).is_null() {
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     format_add(
         nft,
         b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        i,
+        |message| write!(message, "{i}"),
     );
     format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
     format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
@@ -8232,114 +6620,111 @@ unsafe extern "C" fn format_loop_add_array_item(
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     array_key = options_array_item_key(a);
-    format_log1(
+    format_log(
         es,
         b"format_loop_add_array_item\0".as_ptr() as *const ::core::ffi::c_char,
-        b"option loop: %s[%s]\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
-        array_key,
+        |message| {
+            message.bytes(b"option loop: ");
+            message.c_str(name);
+            message.bytes(b"[");
+            message.c_str(array_key);
+            message.bytes(b"]");
+        },
     );
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
     format_add(
         nft,
         b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| message.c_str(name),
     );
     s = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
     format_add(
         nft,
         b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
+        |message| message.c_str(s),
     );
     free(s as *mut ::core::ffi::c_void);
     format_add(
         nft,
         b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        b"1\0".as_ptr() as *const ::core::ffi::c_char,
+        |message| message.bytes(b"1"),
     );
     format_add(
         nft,
         b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        array_key,
+        |message| message.c_str(array_key),
     );
     format_add(
         nft,
         b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        array_key,
+        |message| message.c_str(array_key),
     );
     if std::ptr::addr_eq(a, options_array_first(o)) {
         format_add(
             nft,
             b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     if options_array_next(a).is_null() {
         format_add(
             nft,
             b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     format_add(
         nft,
         b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
+        |message| write!(message, "{}", n as u32),
     );
     if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
         format_add(
             nft,
             b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     format_add(
         nft,
         b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        oe.is_null() as ::core::ffi::c_int,
+        |message| write!(message, "{}", oe.is_null() as ::core::ffi::c_int),
     );
     if options_array_next(a).is_null() && options_next(o).is_null() {
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     format_add(
         nft,
         b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        i,
+        |message| write!(message, "{i}"),
     );
     format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
     format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
@@ -8483,34 +6868,33 @@ unsafe extern "C" fn format_loop_environ(
     let entries = environment::snapshot(env);
     let entry_count = entries.len();
     for envent in entries.iter().copied() {
-        format_log1(
+        format_log(
             es,
             b"format_loop_environ\0".as_ptr() as *const ::core::ffi::c_char,
-            b"environment loop: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            envent.name(),
+            |message| {
+                message.bytes(b"environment loop: ");
+                message.c_str(envent.name());
+            },
         );
         nft = format_create_child(ft, c, item, FORMAT_NONE, (*ft).flags);
         format_add(
             nft,
             b"environ_name\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            envent.name(),
+            |message| message.c_str(envent.name()),
         );
         match envent.value() {
             EnvironmentValue::Cleared => {
                 format_add(
                     nft,
                     b"environ_value\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"\0".as_ptr() as *const ::core::ffi::c_char,
+                    |message| message.bytes(b""),
                 );
             }
             EnvironmentValue::Value(value) => {
                 format_add(
                     nft,
                     b"environ_value\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    value,
+                    |message| message.c_str(value),
                 );
             }
         }
@@ -8518,39 +6902,43 @@ unsafe extern "C" fn format_loop_environ(
             format_add(
                 nft,
                 b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 nft,
                 b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
         format_add(
             nft,
             b"environ_removed\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int
+                )
+            },
         );
         if i as usize + 1 == entry_count {
             format_add(
                 nft,
                 b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-                b"1\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"1"),
             );
         } else {
             format_add(
                 nft,
                 b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-                b"0\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"0"),
             );
         }
         format_add(
             nft,
             b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
+            |message| write!(message, "{i}"),
         );
         format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
@@ -8601,24 +6989,30 @@ unsafe extern "C" fn format_loop_clients(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         c = *l.offset(i as isize);
-        format_log1(
+        format_log(
             es,
             b"format_loop_clients\0".as_ptr() as *const ::core::ffi::c_char,
-            b"client loop: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*c).name,
+            |message| {
+                message.bytes(b"client loop: ");
+                message.c_str((*c).name);
+            },
         );
         nft = format_create_child(ft, c, item, 0 as ::core::ffi::c_int, (*ft).flags);
         format_add(
             nft,
             b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            i,
+            |message| write!(message, "{i}"),
         );
         format_add(
             nft,
             b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-            (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int,
+            |message| {
+                write!(
+                    message,
+                    "{}",
+                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
+                )
+            },
         );
         format_defaults(nft, c, (*ft).s, (*ft).wl, (*ft).wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
@@ -8720,11 +7114,14 @@ unsafe extern "C" fn format_replace_expression(
         {
             operator = C2Rust_Unnamed_44::LESS_THAN_EQUAL;
         } else {
-            format_log1(
+            format_log(
                 es,
                 b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                b"expression has no valid operator: '%s'\0".as_ptr() as *const ::core::ffi::c_char,
-                *(*mexp).argv.offset(0isize),
+                |message| {
+                    message.bytes(b"expression has no valid operator: '");
+                    message.c_str(*(*mexp).argv.offset(0isize));
+                    message.bytes(b"'");
+                },
             );
             break '_fail;
         }
@@ -8742,12 +7139,15 @@ unsafe extern "C" fn format_replace_expression(
                 &raw mut errstr,
             ) as u_int;
             if !errstr.is_null() {
-                format_log1(
+                format_log(
                     es,
                     b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"expression precision %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    errstr,
-                    *(*mexp).argv.offset(2isize),
+                    |message| {
+                        message.bytes(b"expression precision ");
+                        message.c_str(errstr);
+                        message.bytes(b": ");
+                        message.c_str(*(*mexp).argv.offset(2isize));
+                    },
                 );
                 break '_fail;
             }
@@ -8760,48 +7160,53 @@ unsafe extern "C" fn format_replace_expression(
             1 as ::core::ffi::c_int,
         ) != 0 as ::core::ffi::c_int
         {
-            format_log1(
+            format_log(
                 es,
                 b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                b"expression syntax error\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"expression syntax error"),
             );
         } else {
             mleft = strtod(left, &raw mut endch);
             if *endch as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-                format_log1(
+                format_log(
                     es,
                     b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"expression left side is invalid: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    left,
+                    |message| {
+                        message.bytes(b"expression left side is invalid: ");
+                        message.c_str(left);
+                    },
                 );
             } else {
                 mright = strtod(right, &raw mut endch);
                 if *endch as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-                    format_log1(
+                    format_log(
                         es,
                         b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"expression right side is invalid: %s\0".as_ptr()
-                            as *const ::core::ffi::c_char,
-                        right,
+                        |message| {
+                            message.bytes(b"expression right side is invalid: ");
+                            message.c_str(right);
+                        },
                     );
                 } else {
                     if use_fp == 0 {
                         mleft = mleft as ::core::ffi::c_longlong as ::core::ffi::c_double;
                         mright = mright as ::core::ffi::c_longlong as ::core::ffi::c_double;
                     }
-                    format_log1(
+                    format_log(
                         es,
                         b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"expression left side is: %.*f\0".as_ptr() as *const ::core::ffi::c_char,
-                        prec,
-                        mleft,
+                        |message| {
+                            message.bytes(b"expression left side is: ");
+                            append_fixed_float(message, prec, mleft);
+                        },
                     );
-                    format_log1(
+                    format_log(
                         es,
                         b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"expression right side is: %.*f\0".as_ptr() as *const ::core::ffi::c_char,
-                        prec,
-                        mright,
+                        |message| {
+                            message.bytes(b"expression right side is: ");
+                            append_fixed_float(message, prec, mright);
+                        },
                     );
                     match operator {
                         C2Rust_Unnamed_44::ADD => {
@@ -8860,11 +7265,13 @@ unsafe extern "C" fn format_replace_expression(
                             result as ::core::ffi::c_longlong as ::core::ffi::c_double,
                         );
                     }
-                    format_log1(
+                    format_log(
                         es,
                         b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"expression result is %s\0".as_ptr() as *const ::core::ffi::c_char,
-                        value,
+                        |message| {
+                            message.bytes(b"expression result is ");
+                            message.c_str(value);
+                        },
                     );
                     free(right as *mut ::core::ffi::c_void);
                     free(left as *mut ::core::ffi::c_void);
@@ -9033,22 +7440,23 @@ unsafe extern "C" fn format_replace(
     while i < count {
         fm = list.offset(i as isize);
         if format_logging(ft) != 0 {
-            format_log1(
+            format_log(
                 es,
                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                b"modifier %u is %s\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-                &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
+                |message| {
+                    write!(message, "modifier {i} is ");
+                    message.c_str(&raw mut (*fm).modifier as *mut ::core::ffi::c_char);
+                },
             );
             j = 0 as ::core::ffi::c_int;
             while j < (*fm).argc {
-                format_log1(
+                format_log(
                     es,
                     b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"modifier %u argument %d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    i,
-                    j,
-                    *(*fm).argv.offset(j as isize),
+                    |message| {
+                        write!(message, "modifier {i} argument {j}: ");
+                        message.c_str(*(*fm).argv.offset(j as isize));
+                    },
                 );
                 j += 1;
             }
@@ -9438,19 +7846,25 @@ unsafe extern "C" fn format_replace(
             }
         } else if modifiers as ::core::ffi::c_ulonglong & FORMAT_CYCLE != 0 {
             value = format_cycle(es, copy, cycle_count);
-            format_log1(
+            format_log(
                 es,
                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                b"cycle '%s' is: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                copy,
-                value,
+                |message| {
+                    message.bytes(b"cycle '");
+                    message.c_str(copy);
+                    message.bytes(b"' is: ");
+                    message.c_str(value);
+                },
             );
         } else if modifiers & FORMAT_LITERAL as uint64_t != 0 {
-            format_log1(
+            format_log(
                 es,
                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                b"literal string is '%s'\0".as_ptr() as *const ::core::ffi::c_char,
-                copy,
+                |message| {
+                    message.bytes(b"literal string is '");
+                    message.c_str(copy);
+                    message.bytes(b"'");
+                },
             );
             value = format_unescape(es, copy, strlen(copy));
         } else if modifiers & FORMAT_CHARACTER as uint64_t != 0 {
@@ -9556,20 +7970,25 @@ unsafe extern "C" fn format_replace(
                 } else if !search.is_null() {
                     new = format_expand1(es, copy);
                     if wp.is_null() {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"search '%s' but no pane\0".as_ptr() as *const ::core::ffi::c_char,
-                            new,
+                            |message| {
+                                message.bytes(b"search '");
+                                message.c_str(new);
+                                message.bytes(b"' but no pane");
+                            },
                         );
                         value = xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
                     } else {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"search '%s' pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                            new,
-                            (*wp).id.get(),
+                            |message| {
+                                message.bytes(b"search '");
+                                message.c_str(new);
+                                write!(message, "' pane %{}", (*wp).id.get());
+                            },
                         );
                         value = format_search(search, wp, new);
                     }
@@ -9584,11 +8003,13 @@ unsafe extern "C" fn format_replace(
                         1 as ::core::ffi::c_int,
                     ) != 0 as ::core::ffi::c_int
                     {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"repeat syntax error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            copy,
+                            |message| {
+                                message.bytes(b"repeat syntax error: ");
+                                message.c_str(copy);
+                            },
                         );
                     } else {
                         nrep = strtonum(
@@ -9660,27 +8081,36 @@ unsafe extern "C" fn format_replace(
                         1 as ::core::ffi::c_int,
                     ) != 0 as ::core::ffi::c_int
                     {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"compare %s syntax error: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            &raw mut (*cmp).modifier as *mut ::core::ffi::c_char,
-                            copy,
+                            |message| {
+                                message.bytes(b"compare ");
+                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                                message.bytes(b" syntax error: ");
+                                message.c_str(copy);
+                            },
                         );
                     } else {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"compare %s left is: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            &raw mut (*cmp).modifier as *mut ::core::ffi::c_char,
-                            left,
+                            |message| {
+                                message.bytes(b"compare ");
+                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                                message.bytes(b" left is: ");
+                                message.c_str(left);
+                            },
                         );
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"compare %s right is: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            &raw mut (*cmp).modifier as *mut ::core::ffi::c_char,
-                            right,
+                            |message| {
+                                message.bytes(b"compare ");
+                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                                message.bytes(b" right is: ");
+                                message.c_str(right);
+                            },
                         );
                         if strcmp(
                             &raw mut (*cmp).modifier as *mut ::core::ffi::c_char,
@@ -9760,22 +8190,27 @@ unsafe extern "C" fn format_replace(
                             cp2 =
                                 format_skip1(es, cp, b",\0".as_ptr() as *const ::core::ffi::c_char);
                             if cp2.is_null() {
-                                format_log1(
+                                format_log(
                                     es,
                                     b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                    b"no condition matched in '%s'; using last arg\0".as_ptr()
-                                        as *const ::core::ffi::c_char,
-                                    copy.offset(1 as ::core::ffi::c_int as isize),
+                                    |message| {
+                                        message.bytes(b"no condition matched in '");
+                                        message
+                                            .c_str(copy.offset(1 as ::core::ffi::c_int as isize));
+                                        message.bytes(b"'; using last arg");
+                                    },
                                 );
                                 value = format_expand1(es, cp);
                                 break;
                             } else {
                                 condition = xstrndup(cp, cp2.offset_from(cp) as size_t);
-                                format_log1(
+                                format_log(
                                     es,
                                     b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                    b"condition is: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                                    condition,
+                                    |message| {
+                                        message.bytes(b"condition is: ");
+                                        message.c_str(condition);
+                                    },
                                 );
                                 found = format_find(ft, condition, modifiers, time_format);
                                 if found.is_null() {
@@ -9784,23 +8219,27 @@ unsafe extern "C" fn format_replace(
                                         free(found as *mut ::core::ffi::c_void);
                                         found =
                                             xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                                        format_log1(
+                                        format_log(
                                             es,
                                             b"format_replace\0".as_ptr()
                                                 as *const ::core::ffi::c_char,
-                                            b"condition '%s' not found; assuming false\0".as_ptr()
-                                                as *const ::core::ffi::c_char,
-                                            condition,
+                                            |message| {
+                                                message.bytes(b"condition '");
+                                                message.c_str(condition);
+                                                message.bytes(b"' not found; assuming false");
+                                            },
                                         );
                                     }
                                 } else {
-                                    format_log1(
+                                    format_log(
                                         es,
                                         b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                        b"condition '%s' found: %s\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                        condition,
-                                        found,
+                                        |message| {
+                                            message.bytes(b"condition '");
+                                            message.c_str(condition);
+                                            message.bytes(b"' found: ");
+                                            message.c_str(found);
+                                        },
                                     );
                                 }
                                 cp = cp2.offset(1 as ::core::ffi::c_int as isize);
@@ -9810,12 +8249,14 @@ unsafe extern "C" fn format_replace(
                                     b",\0".as_ptr() as *const ::core::ffi::c_char,
                                 );
                                 if format_true(found) != 0 {
-                                    format_log1(
+                                    format_log(
                                         es,
                                         b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                        b"condition '%s' is true\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                        condition,
+                                        |message| {
+                                            message.bytes(b"condition '");
+                                            message.c_str(condition);
+                                            message.bytes(b"' is true");
+                                        },
                                     );
                                     if cp2.is_null() {
                                         value = format_expand1(es, cp);
@@ -9828,24 +8269,29 @@ unsafe extern "C" fn format_replace(
                                     free(found as *mut ::core::ffi::c_void);
                                     break;
                                 } else {
-                                    format_log1(
+                                    format_log(
                                         es,
                                         b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                        b"condition '%s' is false\0".as_ptr()
-                                            as *const ::core::ffi::c_char,
-                                        condition,
+                                        |message| {
+                                            message.bytes(b"condition '");
+                                            message.c_str(condition);
+                                            message.bytes(b"' is false");
+                                        },
                                     );
                                     free(condition as *mut ::core::ffi::c_void);
                                     free(found as *mut ::core::ffi::c_void);
                                     if cp2.is_null() {
-                                        format_log1(
+                                        format_log(
                                             es,
                                             b"format_replace\0".as_ptr()
                                                 as *const ::core::ffi::c_char,
-                                            b"no condition matched in '%s'; using empty string\0"
-                                                .as_ptr()
-                                                as *const ::core::ffi::c_char,
-                                            copy.offset(1 as ::core::ffi::c_int as isize),
+                                            |message| {
+                                                message.bytes(b"no condition matched in '");
+                                                message.c_str(
+                                                    copy.offset(1 as ::core::ffi::c_int as isize),
+                                                );
+                                                message.bytes(b"'; using empty string");
+                                            },
                                         );
                                         value =
                                             xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
@@ -9865,41 +8311,52 @@ unsafe extern "C" fn format_replace(
                         as *const ::core::ffi::c_char)
                         .is_null()
                     {
-                        format_log1(
+                        format_log(
                             es,
                             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"expanding inner format '%s'\0".as_ptr() as *const ::core::ffi::c_char,
-                            copy,
+                            |message| {
+                                message.bytes(b"expanding inner format '");
+                                message.c_str(copy);
+                                message.bytes(b"'");
+                            },
                         );
                         value = format_expand1(es, copy);
                     } else {
                         value = format_find(ft, copy, modifiers, time_format);
                         if value.is_null() {
-                            format_log1(
+                            format_log(
                                 es,
                                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                b"format '%s' not found\0".as_ptr() as *const ::core::ffi::c_char,
-                                copy,
+                                |message| {
+                                    message.bytes(b"format '");
+                                    message.c_str(copy);
+                                    message.bytes(b"' not found");
+                                },
                             );
                             value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
                         } else {
-                            format_log1(
+                            format_log(
                                 es,
                                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                                b"format '%s' found: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                                copy,
-                                value,
+                                |message| {
+                                    message.bytes(b"format '");
+                                    message.c_str(copy);
+                                    message.bytes(b"' found: ");
+                                    message.c_str(value);
+                                },
                             );
                         }
                     }
                     break '_done;
                 }
             }
-            format_log1(
+            format_log(
                 es,
                 b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                b"failed %s\0".as_ptr() as *const ::core::ffi::c_char,
-                copy0,
+                |message| {
+                    message.bytes(b"failed ");
+                    message.c_str(copy0);
+                },
             );
             free(sub as *mut ::core::ffi::c_void);
             format_free_modifiers(list, count);
@@ -9923,13 +8380,17 @@ unsafe extern "C" fn format_replace(
         left = format_expand1(es, *(**sub.offset(i as isize)).argv.offset(0isize));
         right = format_expand1(es, *(**sub.offset(i as isize)).argv.offset(1isize));
         new = format_sub(*sub.offset(i as isize), value, left, right);
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"substitute '%s' to '%s': %s\0".as_ptr() as *const ::core::ffi::c_char,
-            left,
-            right,
-            new,
+            |message| {
+                message.bytes(b"substitute '");
+                message.c_str(left);
+                message.bytes(b"' to '");
+                message.c_str(right);
+                message.bytes(b"': ");
+                message.c_str(new);
+            },
         );
         free(value as *mut ::core::ffi::c_void);
         value = new;
@@ -9952,12 +8413,13 @@ unsafe extern "C" fn format_replace(
             free(value as *mut ::core::ffi::c_void);
             value = new;
         }
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"applied length limit %d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            limit,
-            value,
+            |message| {
+                write!(message, "applied length limit {limit}: ");
+                message.c_str(value);
+            },
         );
     } else if limit < 0 as ::core::ffi::c_int {
         new = format_trim_right(value, -limit as u_int);
@@ -9974,35 +8436,38 @@ unsafe extern "C" fn format_replace(
             free(value as *mut ::core::ffi::c_void);
             value = new;
         }
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"applied length limit %d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            limit,
-            value,
+            |message| {
+                write!(message, "applied length limit {limit}: ");
+                message.c_str(value);
+            },
         );
     }
     if width > 0 as ::core::ffi::c_int {
         new = utf8_padcstr(value, width as u_int);
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"applied padding width %d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            width,
-            value,
+            |message| {
+                write!(message, "applied padding width {width}: ");
+                message.c_str(value);
+            },
         );
     } else if width < 0 as ::core::ffi::c_int {
         new = utf8_rpadcstr(value, -width as u_int);
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"applied padding width %d: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            width,
-            value,
+            |message| {
+                write!(message, "applied padding width {width}: ");
+                message.c_str(value);
+            },
         );
     }
     if modifiers & FORMAT_LENGTH as uint64_t != 0 {
@@ -10013,11 +8478,13 @@ unsafe extern "C" fn format_replace(
         );
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"replacing with length: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            new,
+            |message| {
+                message.bytes(b"replacing with length: ");
+                message.c_str(new);
+            },
         );
     }
     if modifiers & FORMAT_WIDTH as uint64_t != 0 {
@@ -10028,11 +8495,13 @@ unsafe extern "C" fn format_replace(
         );
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log1(
+        format_log(
             es,
             b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            b"replacing with width: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            new,
+            |message| {
+                message.bytes(b"replacing with width: ");
+                message.c_str(new);
+            },
         );
     }
     valuelen = strlen(value);
@@ -10047,12 +8516,16 @@ unsafe extern "C" fn format_replace(
         valuelen,
     );
     *off = (*off).wrapping_add(valuelen);
-    format_log1(
+    format_log(
         es,
         b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-        b"replaced '%s' with '%s'\0".as_ptr() as *const ::core::ffi::c_char,
-        copy0,
-        value,
+        |message| {
+            message.bytes(b"replaced '");
+            message.c_str(copy0);
+            message.bytes(b"' with '");
+            message.c_str(value);
+            message.bytes(b"'");
+        },
     );
     free(value as *mut ::core::ffi::c_void);
     free(sub as *mut ::core::ffi::c_void);
@@ -10086,20 +8559,24 @@ unsafe extern "C" fn format_expand1(
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if (*es).r#loop == FORMAT_LOOP_LIMIT as u_int {
-        format_log1(
+        format_log(
             es,
             b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-            b"reached loop limit (%u)\0".as_ptr() as *const ::core::ffi::c_char,
-            100 as ::core::ffi::c_int,
+            |message| {
+                // `%u` reinterprets the signed loop-limit constant.
+                write!(message, "reached loop limit ({})", FORMAT_LOOP_LIMIT as u32);
+            },
         );
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
     (*es).r#loop = (*es).r#loop.wrapping_add(1);
-    format_log1(
+    format_log(
         es,
         b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-        b"expanding format: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        fmt,
+        |message| {
+            message.bytes(b"expanding format: ");
+            message.c_str(fmt);
+        },
     );
     if (*es).flags & FORMAT_EXPAND_TIME != 0
         && !(strchr(fmt, '%' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null()
@@ -10115,21 +8592,23 @@ unsafe extern "C" fn format_expand1(
             &raw mut (*es).tm,
         ) == 0 as size_t
         {
-            format_log1(
+            format_log(
                 es,
                 b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                b"format is too long\0".as_ptr() as *const ::core::ffi::c_char,
+                |message| message.bytes(b"format is too long"),
             );
             return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
         if format_logging(ft) != 0
             && strcmp(&raw mut expanded as *mut ::core::ffi::c_char, fmt) != 0 as ::core::ffi::c_int
         {
-            format_log1(
+            format_log(
                 es,
                 b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                b"after time expanded: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                &raw mut expanded as *mut ::core::ffi::c_char,
+                |message| {
+                    message.bytes(b"after time expanded: ");
+                    message.c_str(&raw mut expanded as *mut ::core::ffi::c_char);
+                },
             );
         }
         fmt = &raw mut expanded as *mut ::core::ffi::c_char;
@@ -10180,26 +8659,30 @@ unsafe extern "C" fn format_expand1(
                     }
                     n = ptr.offset_from(fmt) as size_t;
                     name = xstrndup(fmt, n);
-                    format_log1(
+                    format_log(
                         es,
                         b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"found #(): %s\0".as_ptr() as *const ::core::ffi::c_char,
-                        name,
+                        |message| {
+                            message.bytes(b"found #(): ");
+                            message.c_str(name);
+                        },
                     );
                     if (*ft).flags & FORMAT_NOJOBS != 0 || (*es).flags & FORMAT_EXPAND_NOJOBS != 0 {
                         out = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                        format_log1(
+                        format_log(
                             es,
                             b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"#() is disabled\0".as_ptr() as *const ::core::ffi::c_char,
+                            |message| message.bytes(b"#() is disabled"),
                         );
                     } else {
                         out = format_job_get(es, name);
-                        format_log1(
+                        format_log(
                             es,
                             b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"#() result: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            out,
+                            |message| {
+                                message.bytes(b"#() result: ");
+                                message.c_str(out);
+                            },
                         );
                     }
                     free(name as *mut ::core::ffi::c_void);
@@ -10230,12 +8713,13 @@ unsafe extern "C" fn format_expand1(
                         break;
                     }
                     n = ptr.offset_from(fmt) as size_t;
-                    format_log1(
+                    format_log(
                         es,
                         b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                        b"found #{}: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
-                        n as ::core::ffi::c_int,
-                        fmt,
+                        |message| {
+                            message.bytes(b"found #{}: ");
+                            message.c_str_precision(fmt, n as ::core::ffi::c_int);
+                        },
                     );
                     if format_replace(es, fmt, n, &raw mut buf, &raw mut len, &raw mut off)
                         != 0 as ::core::ffi::c_int
@@ -10262,11 +8746,10 @@ unsafe extern "C" fn format_expand1(
                             fmt.offset(-(2 as ::core::ffi::c_int as isize)),
                             b"]\0".as_ptr() as *const ::core::ffi::c_char,
                         );
-                        format_log1(
+                        format_log(
                             es,
                             b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"found #*%zu[\0".as_ptr() as *const ::core::ffi::c_char,
-                            n,
+                            |message| write!(message, "found #*{n}["),
                         );
                         while len.wrapping_sub(off) < n.wrapping_add(2 as size_t) {
                             buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
@@ -10310,12 +8793,15 @@ unsafe extern "C" fn format_expand1(
                         continue;
                     } else {
                         n = strlen(s);
-                        format_log1(
+                        format_log(
                             es,
                             b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"found #%c: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                            ch,
-                            s,
+                            |message| {
+                                message.bytes(b"found #");
+                                message.narrow_char(ch);
+                                message.bytes(b": ");
+                                message.c_str(s);
+                            },
                         );
                         if format_replace(es, s, n, &raw mut buf, &raw mut len, &raw mut off)
                             != 0 as ::core::ffi::c_int
@@ -10327,11 +8813,13 @@ unsafe extern "C" fn format_expand1(
                     }
                 }
             }
-            format_log1(
+            format_log(
                 es,
                 b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                b"found #%c\0".as_ptr() as *const ::core::ffi::c_char,
-                ch,
+                |message| {
+                    message.bytes(b"found #");
+                    message.narrow_char(ch);
+                },
             );
             while len.wrapping_sub(off) < 2 as size_t {
                 buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
@@ -10344,11 +8832,13 @@ unsafe extern "C" fn format_expand1(
         }
     }
     *buf.offset(off as isize) = '\0' as ::core::ffi::c_char;
-    format_log1(
+    format_log(
         es,
         b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-        b"result is: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        buf,
+        |message| {
+            message.bytes(b"result is: ");
+            message.c_str(buf);
+        },
     );
     (*es).r#loop = (*es).r#loop.wrapping_sub(1);
     return buf;
@@ -10977,7 +9467,6 @@ pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const LAYOUT_CUSTOM_OLD_FORMAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -11015,7 +9504,12 @@ mod tests {
             assert_eq!(CStr::from_ptr(empty).to_bytes_with_nul(), &[0]);
             free(empty.cast());
 
-            assert!(format_nonempty_bytes(&[]).is_null());
+            // The list callbacks report an empty join as no key at all.
+            assert!(nonempty_value(&[]).is_none());
+            assert_eq!(
+                nonempty_value(&[b'a', 0xff]).as_deref(),
+                Some(CStr::from_bytes_with_nul(&[b'a', 0xff, 0]).unwrap())
+            );
         }
     }
 }

@@ -278,7 +278,6 @@ fn active_format_shutdown_fences_job_and_releases_owner_child() {
                 .shutdown()
                 .await
                 .expect("format shutdown driver failed");
-            crate::runtime::backend::shutdown();
         })
         .expect("failed to create format shutdown runtime");
         crate::app::tmux::global_environ = std::ptr::null_mut();

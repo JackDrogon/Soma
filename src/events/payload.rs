@@ -1,32 +1,41 @@
+//! One event's named values, owned by the payload that carries them.
+//!
+//! tmux kept these in a red-black tree of `xcalloc`ed items whose names came
+//! from `xstrdup` and whose string values came from `xvasprintf`, and handed
+//! consumers raw item pointers to walk. The payload now owns its items
+//! outright: a sorted vector of native items, each holding the one value it is
+//! responsible for releasing. `strcmp` ordered names by unsigned byte, which is
+//! what `[u8]` ordering does, so consumers still read the items in the same
+//! order.
+//!
+//! Item storage is private. A consumer either names a value or walks the
+//! payload through [`event_payload_visit_public`]; no item pointer leaves this
+//! module, so an item never outlives the payload that owns it. The payload
+//! itself is a plain Rust type: the handle a consumer holds points at the same
+//! storage the items live in, so nothing casts between a handle and its items.
+//!
+//! Allocation keeps the policy the C it replaces had: there is no half-built
+//! payload worth keeping, so a refused allocation is fatal under the same
+//! diagnostic `xcalloc`, `xstrdup` and `xvasprintf` reported.
+
+use crate::app::log::fatal;
 use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::platform::libc_bindings::{free, strcmp};
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::ffi::CStr;
-use std::io::Write;
-use std::ops::Bound;
+use crate::platform::bytes::{
+    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
+};
+use core::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, CString};
 
-use crate::format::format_add;
+use super::{events_out_of_memory, events_own_c_string};
+
 pub use crate::format::format_tree;
+use crate::format::{format_add, format_add_owned};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
 
 unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
@@ -63,356 +72,160 @@ unsafe extern "C" {
     unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
-pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_payload {
-    pub items: event_payload_tree,
-    pub target: cmd_find_state,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_payload_tree {
-    pub rbh_root: *mut event_payload_item,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct event_payload_item {
-    pub name: *mut ::core::ffi::c_char,
-    pub r#type: event_payload_type,
-    pub c2rust_unnamed: C2Rust_Unnamed_36,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut event_payload_item,
-    pub rbe_right: *mut event_payload_item,
-    pub rbe_parent: *mut event_payload_item,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_36 {
-    pub string: *mut ::core::ffi::c_char,
-    pub time: time_t,
-    pub number: ::core::ffi::c_int,
-    pub unsigned_number: u_int,
-    pub client: *mut client,
-    pub session: *mut session,
-    pub window: *mut window,
-    pub pane: *mut window_pane,
-    pub pointer: C2Rust_Unnamed_37,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_37 {
-    pub ptr: *mut ::core::ffi::c_void,
-    pub free_cb: event_payload_free_cb,
-}
-pub type event_payload_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct event_payload_type(pub ::core::ffi::c_uint);
-impl event_payload_type {
-    pub const EVENT_PAYLOAD_STRING: Self = Self(0);
-    pub const EVENT_PAYLOAD_TIME: Self = Self(1);
-    pub const EVENT_PAYLOAD_INT: Self = Self(2);
-    pub const EVENT_PAYLOAD_UINT: Self = Self(3);
-    pub const EVENT_PAYLOAD_CLIENT: Self = Self(4);
-    pub const EVENT_PAYLOAD_SESSION: Self = Self(5);
-    pub const EVENT_PAYLOAD_WINDOW: Self = Self(6);
-    pub const EVENT_PAYLOAD_PANE: Self = Self(7);
-    pub const EVENT_PAYLOAD_POINTER: Self = Self(8);
-}
 pub use crate::platform::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
+pub use crate::platform::libc_bindings::{time_t, u_int};
 
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
+/// The `from` strings the reference counters log. They name the payload step
+/// that took or released the reference, so a leak is attributable.
+const SET_TARGET: &CStr = c"event_payload_set_target";
+const FREE_TARGET: &CStr = c"event_payload_free_target";
+const SET_SESSION: &CStr = c"event_payload_set_session";
+const SET_WINDOW: &CStr = c"event_payload_set_window";
+const SET_PANE: &CStr = c"event_payload_set_pane";
+const FREE_VALUE: &CStr = c"event_payload_free_value";
+
+/// One event's items and the target the event happened to.
+///
+/// The type is nameable outside this module so a consumer can hold a payload,
+/// but its storage is not: items are reached by name or by a walk, never by
+/// reading this struct.
+pub struct event_payload {
+    /// Items in name order, which is the order every consumer reads them in.
+    items: Vec<PayloadItem>,
+    target: cmd_find_state,
 }
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
+
+struct PayloadItem {
+    name: CString,
+    value: PayloadValue,
 }
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+
+impl PayloadItem {
+    /// Whether a consumer may see this item. A leading `_` marks the items a
+    /// payload carries for the dispatcher itself, such as `_cmdq_item` and
+    /// `_hooks_monitor`.
+    fn is_public(&self) -> bool {
+        self.name.as_bytes().first() != Some(&b'_')
     }
 }
 
-static mut EVENT_PAYLOAD_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut event_payload_item>> =
-    BTreeMap::new();
-static mut EVENT_PAYLOAD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+/// A payload item's value, together with the one reference or allocation that
+/// item is responsible for releasing.
+enum PayloadValue {
+    String(CString),
+    Time(time_t),
+    Int(c_int),
+    Uint(u_int),
+    Client(*mut client),
+    Session(*mut session),
+    Window(*mut window),
+    Pane(*mut window_pane),
+    Pointer {
+        ptr: *mut c_void,
+        free_cb: event_payload_free_cb,
+    },
+}
 
-unsafe extern "C" fn event_payload_tree_RB_NEXT(
-    mut elm: *mut event_payload_item,
-) -> *mut event_payload_item {
-    let Some(head) = (*(&raw mut EVENT_PAYLOAD_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut EVENT_PAYLOAD_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn event_payload_tree_RB_MINMAX(
-    mut head: *mut event_payload_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut event_payload_item {
-    let Some(tree) = (*(&raw mut EVENT_PAYLOAD_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn event_payload_tree_RB_REMOVE(
-    mut head: *mut event_payload_tree,
-    mut elm: *mut event_payload_item,
-) -> *mut event_payload_item {
-    (*(&raw mut EVENT_PAYLOAD_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut EVENT_PAYLOAD_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&CStrKey((*elm).name));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
-    }
-    return elm;
-}
-unsafe extern "C" fn event_payload_tree_RB_INSERT(
-    mut head: *mut event_payload_tree,
-    mut elm: *mut event_payload_item,
-) -> *mut event_payload_item {
-    let tree = (*(&raw mut EVENT_PAYLOAD_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(CStrKey((*elm).name)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+/// Releases a pointer item's value. Every caller is in this crate, so this is
+/// an ordinary Rust function rather than a C callback.
+///
+/// `None` means the pointer is borrowed from its real owner and the payload
+/// releases nothing.
+pub type event_payload_free_cb = Option<fn(*mut c_void)>;
+
+/// Releasing a value is what makes an item's reference count balance, so it
+/// happens exactly once: when the item is replaced, or when the payload is
+/// freed.
+impl Drop for PayloadValue {
+    fn drop(&mut self) {
+        match self {
+            Self::Client(c) => unsafe { server_client_unref(*c) },
+            Self::Session(s) => unsafe { session_remove_ref(*s, FREE_VALUE.as_ptr()) },
+            Self::Window(w) => unsafe { window_remove_ref(*w, FREE_VALUE.as_ptr()) },
+            Self::Pane(wp) => unsafe { window_pane_remove_ref(*wp, FREE_VALUE.as_ptr()) },
+            Self::Pointer { ptr, free_cb } => {
+                if let Some(free) = *free_cb {
+                    free(*ptr);
+                }
+            }
+            Self::String(_) | Self::Time(_) | Self::Int(_) | Self::Uint(_) => {}
         }
     }
-    (*(&raw mut EVENT_PAYLOAD_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
-    return ::core::ptr::null_mut::<event_payload_item>();
 }
-unsafe extern "C" fn event_payload_tree_RB_FIND(
-    mut head: *mut event_payload_tree,
-    mut elm: *mut event_payload_item,
-) -> *mut event_payload_item {
-    return (*(&raw mut EVENT_PAYLOAD_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&CStrKey((*elm).name)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
+
+/// Builds one run of raw payload bytes under `xvasprintf`'s policy: there is no
+/// partial value worth showing, so a refused allocation is fatal.
+fn payload_build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
+    try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) })
 }
-unsafe extern "C" fn event_payload_find(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-) -> *mut event_payload_item {
-    let mut find: event_payload_item = event_payload_item {
-        name: name as *mut ::core::ffi::c_char,
-        r#type: event_payload_type::EVENT_PAYLOAD_STRING,
-        c2rust_unnamed: C2Rust_Unnamed_36 {
-            string: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        },
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<event_payload_item>(),
-            rbe_right: ::core::ptr::null_mut::<event_payload_item>(),
-            rbe_parent: ::core::ptr::null_mut::<event_payload_item>(),
-            rbe_color: 0,
-        },
-    };
-    return event_payload_tree_RB_FIND(&raw mut (*ep).items, &raw mut find);
+
+pub(crate) unsafe fn event_payload_create() -> *mut event_payload {
+    let mut payload = Box::try_new(event_payload {
+        items: Vec::new(),
+        target: ::core::mem::zeroed(),
+    })
+    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<event_payload>()));
+    cmd_find_clear_state(&raw mut payload.target, 0 as ::core::ffi::c_int);
+    Box::into_raw(payload)
 }
-unsafe extern "C" fn event_payload_free_target(mut ep: *mut event_payload) {
-    let mut target: *mut cmd_find_state = &raw mut (*ep).target;
+
+pub(crate) unsafe fn event_payload_free(ep: *mut event_payload) {
+    let mut payload = Box::from_raw(ep);
+    // Items release their references in name order, as the tree walk did,
+    // before the target releases its own.
+    payload.items.clear();
+    payload_free_target(&raw mut payload.target);
+}
+
+unsafe fn payload_free_target(target: *mut cmd_find_state) {
     if !(*target).s.is_null() {
-        session_remove_ref(
-            (*target).s,
-            b"event_payload_free_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_remove_ref((*target).s, FREE_TARGET.as_ptr());
     }
     if !(*target).w.is_null() {
-        window_remove_ref(
-            (*target).w,
-            b"event_payload_free_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_remove_ref((*target).w, FREE_TARGET.as_ptr());
     }
     if !(*target).wp.is_null() {
-        window_pane_remove_ref(
-            (*target).wp,
-            b"event_payload_free_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_pane_remove_ref((*target).wp, FREE_TARGET.as_ptr());
     }
     cmd_find_clear_state(target, 0 as ::core::ffi::c_int);
 }
-unsafe extern "C" fn event_payload_free_value(mut epi: *mut event_payload_item) {
-    match (*epi).r#type {
-        event_payload_type::EVENT_PAYLOAD_STRING => {
-            free((*epi).c2rust_unnamed.string as *mut ::core::ffi::c_void);
-        }
-        event_payload_type::EVENT_PAYLOAD_CLIENT => {
-            server_client_unref((*epi).c2rust_unnamed.client);
-        }
-        event_payload_type::EVENT_PAYLOAD_SESSION => {
-            session_remove_ref(
-                (*epi).c2rust_unnamed.session,
-                b"event_payload_free_value\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        event_payload_type::EVENT_PAYLOAD_WINDOW => {
-            window_remove_ref(
-                (*epi).c2rust_unnamed.window,
-                b"event_payload_free_value\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        event_payload_type::EVENT_PAYLOAD_PANE => {
-            window_pane_remove_ref(
-                (*epi).c2rust_unnamed.pane,
-                b"event_payload_free_value\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        event_payload_type::EVENT_PAYLOAD_POINTER => {
-            if (*epi).c2rust_unnamed.pointer.free_cb.is_some() {
-                (*epi)
-                    .c2rust_unnamed
-                    .pointer
-                    .free_cb
-                    .expect("non-null function pointer")(
-                    (*epi).c2rust_unnamed.pointer.ptr
-                );
-            }
-        }
-        event_payload_type::EVENT_PAYLOAD_INT
-        | event_payload_type::EVENT_PAYLOAD_UINT
-        | event_payload_type::EVENT_PAYLOAD_TIME
-        | _ => {}
-    };
-}
-unsafe extern "C" fn event_payload_set_item(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut new: *mut event_payload_item,
-) {
-    let mut old: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    (*new).name = xstrdup(name);
-    old = event_payload_tree_RB_INSERT(&raw mut (*ep).items, new);
-    if !old.is_null() {
-        event_payload_tree_RB_REMOVE(&raw mut (*ep).items, old);
-        event_payload_free_value(old);
-        free((*old).name as *mut ::core::ffi::c_void);
-        free(old as *mut ::core::ffi::c_void);
-        event_payload_tree_RB_INSERT(&raw mut (*ep).items, new);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_create() -> *mut event_payload {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    ep = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload>()) as *mut event_payload;
-    (*ep).items.rbh_root = ::core::ptr::null_mut::<event_payload_item>();
-    cmd_find_clear_state(&raw mut (*ep).target, 0 as ::core::ffi::c_int);
-    return ep;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_free(mut ep: *mut event_payload) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut epi1: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    if !ep.is_null() {
-        epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-        while !epi.is_null() && {
-            epi1 = event_payload_tree_RB_NEXT(epi);
-            1 as ::core::ffi::c_int != 0
-        } {
-            event_payload_tree_RB_REMOVE(&raw mut (*ep).items, epi);
-            event_payload_free_value(epi);
-            free((*epi).name as *mut ::core::ffi::c_void);
-            free(epi as *mut ::core::ffi::c_void);
-            epi = epi1;
-        }
-        event_payload_free_target(ep);
-        free(ep as *mut ::core::ffi::c_void);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_target(
-    mut ep: *mut event_payload,
-    mut fs: *mut cmd_find_state,
-) {
-    let mut target: *mut cmd_find_state = &raw mut (*ep).target;
-    event_payload_free_target(ep);
+
+pub(crate) unsafe fn event_payload_set_target(ep: *mut event_payload, fs: *mut cmd_find_state) {
+    let target: *mut cmd_find_state = &raw mut (*ep).target;
+    payload_free_target(target);
     if !(*fs).s.is_null() {
-        session_add_ref(
-            (*fs).s,
-            b"event_payload_set_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_add_ref((*fs).s, SET_TARGET.as_ptr());
         (*target).s = (*fs).s;
     }
     if !(*fs).wl.is_null() {
         (*target).idx = (*(*fs).wl).idx;
         if (*target).s.is_null() {
-            session_add_ref(
-                (*(*fs).wl).session,
-                b"event_payload_set_target\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            session_add_ref((*(*fs).wl).session, SET_TARGET.as_ptr());
             (*target).s = (*(*fs).wl).session as *mut session;
         }
     } else {
         (*target).idx = -1 as ::core::ffi::c_int;
     }
     if !(*fs).w.is_null() {
-        window_add_ref(
-            (*fs).w,
-            b"event_payload_set_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_add_ref((*fs).w, SET_TARGET.as_ptr());
         (*target).w = (*fs).w;
     } else if !(*fs).wl.is_null() {
-        window_add_ref(
-            (*(*fs).wl).window,
-            b"event_payload_set_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_add_ref((*(*fs).wl).window, SET_TARGET.as_ptr());
         (*target).w = (*(*fs).wl).window;
     }
     if !(*fs).wp.is_null() {
-        window_pane_add_ref(
-            (*fs).wp,
-            b"event_payload_set_target\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_pane_add_ref((*fs).wp, SET_TARGET.as_ptr());
         (*target).wp = (*fs).wp;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_target(
-    mut ep: *mut event_payload,
-    mut fs: *mut cmd_find_state,
+
+pub(crate) unsafe fn event_payload_get_target(
+    ep: *mut event_payload,
+    fs: *mut cmd_find_state,
 ) -> ::core::ffi::c_int {
-    let mut t: *mut cmd_find_state = &raw mut (*ep).target;
+    let t: *mut cmd_find_state = &raw mut (*ep).target;
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut flags: ::core::ffi::c_int = (*fs).flags;
+    let flags: ::core::ffi::c_int = (*fs).flags;
     if (*t).idx != -1 as ::core::ffi::c_int
         && !(*t).s.is_null()
         && !(*t).w.is_null()
@@ -474,536 +287,370 @@ pub unsafe extern "C" fn event_payload_get_target(
     cmd_find_clear_state(fs, flags);
     return 0 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_string(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut ap: ::core::ffi::VaList;
-    ap = c2rust_args.clone();
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_STRING;
-    xvasprintf(&raw mut (*epi).c2rust_unnamed.string, fmt, ap.clone());
-    event_payload_set_item(ep, name, epi);
+
+/// Stores `value` under `name`, replacing whatever was there.
+unsafe fn payload_set(ep: *mut event_payload, name: *const c_char, value: PayloadValue) {
+    let name = events_own_c_string(CStr::from_ptr(name));
+
+    // Step 1: install the new value and take the replaced one out of the
+    // payload.
+    let replaced = payload_install(&mut *ep, name, value);
+
+    // Step 2: release it only once the payload is no longer borrowed, so a
+    // pointer's free callback cannot reach a payload that is mid-update.
+    drop(replaced);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_time(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut value: time_t,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_TIME;
-    (*epi).c2rust_unnamed.time = value;
-    event_payload_set_item(ep, name, epi);
+
+fn payload_install(
+    payload: &mut event_payload,
+    name: CString,
+    value: PayloadValue,
+) -> Option<PayloadValue> {
+    match payload
+        .items
+        .binary_search_by(|item| item.name.as_bytes().cmp(name.as_bytes()))
+    {
+        Ok(slot) => Some(::core::mem::replace(&mut payload.items[slot].value, value)),
+        Err(slot) => {
+            payload.items.try_reserve(1).unwrap_or_else(|_| unsafe {
+                events_out_of_memory(::core::mem::size_of::<PayloadItem>())
+            });
+            payload.items.insert(slot, PayloadItem { name, value });
+            None
+        }
+    }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_int(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut value: ::core::ffi::c_int,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_INT;
-    (*epi).c2rust_unnamed.number = value;
-    event_payload_set_item(ep, name, epi);
+
+/// The value stored under `name`, borrowed from the payload for as long as the
+/// caller holds it.
+unsafe fn payload_find<'a>(
+    payload: &'a event_payload,
+    name: *const c_char,
+) -> Option<&'a PayloadValue> {
+    let name = CStr::from_ptr(name).to_bytes();
+    payload
+        .items
+        .binary_search_by(|item| item.name.as_bytes().cmp(name))
+        .ok()
+        .map(|slot| &payload.items[slot].value)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_uint(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut value: u_int,
+
+/// Stores the string a caller builds.
+///
+/// The value used to come from `xvasprintf`, so it still ends at its first NUL
+/// and a refused allocation is fatal under the same diagnostic.
+pub(crate) unsafe fn event_payload_set_string(
+    ep: *mut event_payload,
+    name: *const c_char,
+    build: impl FnOnce(&mut ByteWriter),
 ) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_UINT;
-    (*epi).c2rust_unnamed.unsigned_number = value;
-    event_payload_set_item(ep, name, epi);
+    payload_set(
+        ep,
+        name,
+        PayloadValue::String(build_c_string_or_fatal(build)),
+    );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_client(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut c: *mut client,
+
+pub(crate) unsafe fn event_payload_set_time(
+    ep: *mut event_payload,
+    name: *const c_char,
+    value: time_t,
 ) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
+    payload_set(ep, name, PayloadValue::Time(value));
+}
+
+pub(crate) unsafe fn event_payload_set_int(
+    ep: *mut event_payload,
+    name: *const c_char,
+    value: ::core::ffi::c_int,
+) {
+    payload_set(ep, name, PayloadValue::Int(value));
+}
+
+pub(crate) unsafe fn event_payload_set_uint(
+    ep: *mut event_payload,
+    name: *const c_char,
+    value: u_int,
+) {
+    payload_set(ep, name, PayloadValue::Uint(value));
+}
+
+pub(crate) unsafe fn event_payload_set_client(
+    ep: *mut event_payload,
+    name: *const c_char,
+    c: *mut client,
+) {
     (*c).references += 1;
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_CLIENT;
-    (*epi).c2rust_unnamed.client = c;
-    event_payload_set_item(ep, name, epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_session(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut s: *mut session,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    session_add_ref(
-        s,
-        b"event_payload_set_session\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_SESSION;
-    (*epi).c2rust_unnamed.session = s;
-    event_payload_set_item(ep, name, epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_window(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut w: *mut window,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    window_add_ref(
-        w,
-        b"event_payload_set_window\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_WINDOW;
-    (*epi).c2rust_unnamed.window = w;
-    event_payload_set_item(ep, name, epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_set_pane(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut wp: *mut window_pane,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    window_pane_add_ref(
-        wp,
-        b"event_payload_set_pane\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_PANE;
-    (*epi).c2rust_unnamed.pane = wp;
-    event_payload_set_item(ep, name, epi);
-}
-pub unsafe fn event_payload_set_pointer(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut ptr: *mut ::core::ffi::c_void,
-    mut free_cb: event_payload_free_cb,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = xcalloc(1 as size_t, ::core::mem::size_of::<event_payload_item>())
-        as *mut event_payload_item;
-    (*epi).r#type = event_payload_type::EVENT_PAYLOAD_POINTER;
-    (*epi).c2rust_unnamed.pointer.ptr = ptr;
-    (*epi).c2rust_unnamed.pointer.free_cb = free_cb;
-    event_payload_set_item(ep, name, epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_string(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-) -> *const ::core::ffi::c_char {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_STRING.0 {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    return (*epi).c2rust_unnamed.string;
-}
-fn event_payload_append_number(bytes: &mut Vec<u8>, number: impl std::fmt::Display) {
-    write!(bytes, "{number}").expect("writing to Vec cannot fail");
+    payload_set(ep, name, PayloadValue::Client(c));
 }
 
-unsafe fn event_payload_append_c_str(bytes: &mut Vec<u8>, value: *const ::core::ffi::c_char) {
-    bytes.extend_from_slice(unsafe { CStr::from_ptr(value) }.to_bytes());
+pub(crate) unsafe fn event_payload_set_session(
+    ep: *mut event_payload,
+    name: *const c_char,
+    s: *mut session,
+) {
+    session_add_ref(s, SET_SESSION.as_ptr());
+    payload_set(ep, name, PayloadValue::Session(s));
 }
 
-fn event_payload_append_pointer(bytes: &mut Vec<u8>, pointer: *mut ::core::ffi::c_void) {
-    if pointer.is_null() {
-        bytes.extend_from_slice(b"(nil)");
-    } else {
-        write!(bytes, "{pointer:p}").expect("writing to Vec cannot fail");
+pub(crate) unsafe fn event_payload_set_window(
+    ep: *mut event_payload,
+    name: *const c_char,
+    w: *mut window,
+) {
+    window_add_ref(w, SET_WINDOW.as_ptr());
+    payload_set(ep, name, PayloadValue::Window(w));
+}
+
+pub(crate) unsafe fn event_payload_set_pane(
+    ep: *mut event_payload,
+    name: *const c_char,
+    wp: *mut window_pane,
+) {
+    window_pane_add_ref(wp, SET_PANE.as_ptr());
+    payload_set(ep, name, PayloadValue::Pane(wp));
+}
+
+pub(crate) unsafe fn event_payload_set_pointer(
+    ep: *mut event_payload,
+    name: *const c_char,
+    ptr: *mut c_void,
+    free_cb: event_payload_free_cb,
+) {
+    payload_set(ep, name, PayloadValue::Pointer { ptr, free_cb });
+}
+
+/// The stored string, valid for as long as the payload keeps this item.
+pub(crate) unsafe fn event_payload_get_string(
+    ep: *mut event_payload,
+    name: *const c_char,
+) -> *const c_char {
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::String(value)) => value.as_ptr(),
+        _ => ::core::ptr::null::<c_char>(),
     }
 }
 
-unsafe fn event_payload_add_item(mut epi: *mut event_payload_item, bytes: &mut Vec<u8>) {
-    match (*epi).r#type {
-        event_payload_type::EVENT_PAYLOAD_STRING => {
-            event_payload_append_c_str(bytes, (*epi).c2rust_unnamed.string);
-        }
-        event_payload_type::EVENT_PAYLOAD_TIME => {
-            event_payload_append_number(bytes, (*epi).c2rust_unnamed.time);
-        }
-        event_payload_type::EVENT_PAYLOAD_INT => {
-            event_payload_append_number(bytes, (*epi).c2rust_unnamed.number);
-        }
-        event_payload_type::EVENT_PAYLOAD_UINT => {
-            event_payload_append_number(bytes, (*epi).c2rust_unnamed.unsigned_number);
-        }
-        event_payload_type::EVENT_PAYLOAD_CLIENT => {
-            event_payload_append_c_str(bytes, (*(*epi).c2rust_unnamed.client).name);
-        }
-        event_payload_type::EVENT_PAYLOAD_SESSION => {
-            bytes.push(b'$');
-            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.session).id.get());
-        }
-        event_payload_type::EVENT_PAYLOAD_WINDOW => {
-            bytes.push(b'@');
-            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.window).id.get());
-        }
-        event_payload_type::EVENT_PAYLOAD_PANE => {
-            bytes.push(b'%');
-            event_payload_append_number(bytes, (*(*epi).c2rust_unnamed.pane).id.get());
-        }
-        event_payload_type::EVENT_PAYLOAD_POINTER => {
-            event_payload_append_pointer(bytes, (*epi).c2rust_unnamed.pointer.ptr);
-        }
-        _ => {}
-    };
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_item_print(
-    mut epi: *mut event_payload_item,
-) -> *mut ::core::ffi::c_char {
-    let mut bytes = Vec::new();
-    event_payload_add_item(epi, &mut bytes);
-    return xmemdup(bytes.as_ptr().cast(), bytes.len());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_print(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
+pub(crate) unsafe fn event_payload_get_time(ep: *mut event_payload, name: *const c_char) -> time_t {
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Time(value)) => *value,
+        _ => 0 as time_t,
     }
-    return event_payload_item_print(epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_add_formats(
-    mut ep: *mut event_payload,
-    mut ft: *mut format_tree,
-    mut prefix: *const ::core::ffi::c_char,
-) {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if prefix.is_null() {
-        prefix = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-    while !epi.is_null() {
-        key = (*epi).name;
-        if *key as ::core::ffi::c_int != '_' as ::core::ffi::c_int {
-            value = event_payload_item_print(epi);
-            xasprintf(
-                &raw mut name,
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                prefix,
-                key,
-            );
-            format_add(
-                ft,
-                name,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                value,
-            );
-            free(name as *mut ::core::ffi::c_void);
-            free(value as *mut ::core::ffi::c_void);
-            if (*epi).r#type.0 == event_payload_type::EVENT_PAYLOAD_SESSION.0 {
-                xasprintf(
-                    &raw mut name,
-                    b"%s%s_name\0".as_ptr() as *const ::core::ffi::c_char,
-                    prefix,
-                    key,
-                );
-                format_add(
-                    ft,
-                    name,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*(*epi).c2rust_unnamed.session).name,
-                );
-                free(name as *mut ::core::ffi::c_void);
-            } else if (*epi).r#type.0 == event_payload_type::EVENT_PAYLOAD_WINDOW.0 {
-                xasprintf(
-                    &raw mut name,
-                    b"%s%s_name\0".as_ptr() as *const ::core::ffi::c_char,
-                    prefix,
-                    key,
-                );
-                format_add(
-                    ft,
-                    name,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*(*epi).c2rust_unnamed.window).name,
-                );
-                free(name as *mut ::core::ffi::c_void);
-            }
-        }
-        epi = event_payload_tree_RB_NEXT(epi);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_first(
-    mut ep: *mut event_payload,
-) -> *mut event_payload_item {
-    return event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_next(
-    mut epi: *mut event_payload_item,
-) -> *mut event_payload_item {
-    return event_payload_tree_RB_NEXT(epi);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_item_name(
-    mut epi: *mut event_payload_item,
-) -> *const ::core::ffi::c_char {
-    return (*epi).name;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_item_type(
-    mut epi: *mut event_payload_item,
-) -> event_payload_type {
-    return (*epi).r#type;
 }
 
-unsafe fn event_payload_log_bytes(mut ep: *mut event_payload) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if ep.is_null() {
-        return bytes;
-    }
-
-    let mut epi = event_payload_tree_RB_MINMAX(&raw mut (*ep).items, RB_NEGINF);
-    while !epi.is_null() {
-        if !bytes.is_empty() {
-            bytes.extend_from_slice(b", ");
-        }
-        event_payload_append_c_str(&mut bytes, (*epi).name);
-        bytes.push(b'=');
-        event_payload_add_item(epi, &mut bytes);
-        epi = event_payload_tree_RB_NEXT(epi);
-    }
-    bytes
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_log(
-    mut ep: *mut event_payload,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) {
-    let mut ap: ::core::ffi::VaList;
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut prefix, fmt, ap.clone());
-    let bytes = event_payload_log_bytes(ep);
-    log_debug(
-        b"%s%.*s\0".as_ptr() as *const ::core::ffi::c_char,
-        prefix,
-        bytes.len() as ::core::ffi::c_int,
-        bytes.as_ptr() as *const ::core::ffi::c_char,
-    );
-    free(prefix as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_time(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-) -> time_t {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_TIME.0 {
-        return 0 as time_t;
-    }
-    return (*epi).c2rust_unnamed.time;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_int(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut value: *mut ::core::ffi::c_int,
+pub(crate) unsafe fn event_payload_get_int(
+    ep: *mut event_payload,
+    name: *const c_char,
+    value: *mut ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_INT.0 {
-        return -1 as ::core::ffi::c_int;
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Int(number)) => {
+            *value = *number;
+            0 as ::core::ffi::c_int
+        }
+        _ => -1 as ::core::ffi::c_int,
     }
-    *value = (*epi).c2rust_unnamed.number;
-    return 0 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_uint(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-    mut value: *mut u_int,
+
+pub(crate) unsafe fn event_payload_get_uint(
+    ep: *mut event_payload,
+    name: *const c_char,
+    value: *mut u_int,
 ) -> ::core::ffi::c_int {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_UINT.0 {
-        return -1 as ::core::ffi::c_int;
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Uint(number)) => {
+            *value = *number;
+            0 as ::core::ffi::c_int
+        }
+        _ => -1 as ::core::ffi::c_int,
     }
-    *value = (*epi).c2rust_unnamed.unsigned_number;
-    return 0 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_client(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
+
+pub(crate) unsafe fn event_payload_get_client(
+    ep: *mut event_payload,
+    name: *const c_char,
 ) -> *mut client {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_CLIENT.0 {
-        return ::core::ptr::null_mut::<client>();
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Client(c)) => *c,
+        _ => ::core::ptr::null_mut::<client>(),
     }
-    return (*epi).c2rust_unnamed.client;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_session(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
+
+pub(crate) unsafe fn event_payload_get_session(
+    ep: *mut event_payload,
+    name: *const c_char,
 ) -> *mut session {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_SESSION.0 {
-        return ::core::ptr::null_mut::<session>();
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Session(s)) => *s,
+        _ => ::core::ptr::null_mut::<session>(),
     }
-    return (*epi).c2rust_unnamed.session;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_window(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
+
+pub(crate) unsafe fn event_payload_get_window(
+    ep: *mut event_payload,
+    name: *const c_char,
 ) -> *mut window {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_WINDOW.0 {
-        return ::core::ptr::null_mut::<window>();
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Window(w)) => *w,
+        _ => ::core::ptr::null_mut::<window>(),
     }
-    return (*epi).c2rust_unnamed.window;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_pane(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
+
+pub(crate) unsafe fn event_payload_get_pane(
+    ep: *mut event_payload,
+    name: *const c_char,
 ) -> *mut window_pane {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_PANE.0 {
-        return ::core::ptr::null_mut::<window_pane>();
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Pane(wp)) => *wp,
+        _ => ::core::ptr::null_mut::<window_pane>(),
     }
-    return (*epi).c2rust_unnamed.pane;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn event_payload_get_pointer(
-    mut ep: *mut event_payload,
-    mut name: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_void {
-    let mut epi: *mut event_payload_item = ::core::ptr::null_mut::<event_payload_item>();
-    epi = event_payload_find(ep, name);
-    if epi.is_null() || (*epi).r#type.0 != event_payload_type::EVENT_PAYLOAD_POINTER.0 {
-        return NULL;
+
+pub(crate) unsafe fn event_payload_get_pointer(
+    ep: *mut event_payload,
+    name: *const c_char,
+) -> *mut c_void {
+    match payload_find(&*ep, name) {
+        Some(PayloadValue::Pointer { ptr, .. }) => *ptr,
+        _ => NULL,
     }
-    return (*epi).c2rust_unnamed.pointer.ptr;
+}
+
+/// Appends the bytes this value prints as.
+unsafe fn payload_append_value(out: &mut ByteWriter, value: &PayloadValue) {
+    match value {
+        PayloadValue::String(text) => out.bytes(text.as_bytes()),
+        PayloadValue::Time(time) => write!(out, "{time}"),
+        PayloadValue::Int(number) => write!(out, "{number}"),
+        PayloadValue::Uint(number) => write!(out, "{number}"),
+        PayloadValue::Client(c) => out.c_str((**c).name),
+        // The id types already carry the `$`, `@` and `%` sigils a consumer
+        // reads them by.
+        PayloadValue::Session(s) => write!(out, "{}", (**s).id),
+        PayloadValue::Window(w) => write!(out, "{}", (**w).id),
+        PayloadValue::Pane(wp) => write!(out, "{}", (**wp).id),
+        PayloadValue::Pointer { ptr, .. } => payload_append_pointer(out, *ptr),
+    }
+}
+
+fn payload_append_pointer(out: &mut ByteWriter, pointer: *mut c_void) {
+    if pointer.is_null() {
+        out.bytes(b"(nil)");
+    } else {
+        write!(out, "{pointer:p}");
+    }
+}
+
+unsafe fn payload_value_bytes(value: &PayloadValue) -> Vec<u8> {
+    payload_build_bytes(|out| payload_append_value(out, value))
+}
+
+/// The printed value as a string the caller owns, or `None` when the payload
+/// has no item under that name.
+///
+/// A missing item and an item that prints as nothing stay distinguishable, as
+/// they were when this returned `NULL` against `xmemdup("")`. The value ends at
+/// its first NUL, which is where the `char *` this replaces ended.
+pub(crate) unsafe fn event_payload_print(
+    ep: *mut event_payload,
+    name: *const c_char,
+) -> Option<CString> {
+    let value = payload_find(&*ep, name)?;
+    Some(build_c_string_or_fatal(|out| {
+        payload_append_value(out, value)
+    }))
+}
+
+/// Visits every item a consumer may see, in name order.
+///
+/// Each item is reported as its name and the bytes a `%s` of its value
+/// produced, which is what the item pointers this replaces were only ever used
+/// for. The payload is borrowed shared for the walk: `visit` reports an item,
+/// it does not change the payload the item came from.
+pub(crate) unsafe fn event_payload_visit_public(
+    ep: *mut event_payload,
+    mut visit: impl FnMut(&CStr, &[u8]),
+) {
+    for item in &(*ep).items {
+        if !item.is_public() {
+            continue;
+        }
+        let printed = payload_value_bytes(&item.value);
+        visit(item.name.as_c_str(), c_string_bytes(&printed));
+    }
+}
+
+pub(crate) unsafe fn event_payload_add_formats(
+    ep: *mut event_payload,
+    ft: *mut format_tree,
+    prefix: *const c_char,
+) {
+    let prefix = if prefix.is_null() {
+        b"".as_slice()
+    } else {
+        CStr::from_ptr(prefix).to_bytes()
+    };
+    for item in &(*ep).items {
+        if !item.is_public() {
+            continue;
+        }
+        let key = item.name.as_bytes();
+        let name = build_c_string_or_fatal(|out| {
+            out.bytes(prefix);
+            out.bytes(key);
+        });
+        let value = build_c_string_or_fatal(|out| payload_append_value(out, &item.value));
+        format_add_owned(ft, name.as_ptr(), value);
+
+        // A session or window is published by id, which does not carry the
+        // name a user typed, so that goes beside it.
+        let object_name = match &item.value {
+            PayloadValue::Session(s) => (**s).name,
+            PayloadValue::Window(w) => (**w).name,
+            _ => continue,
+        };
+        let name = build_c_string_or_fatal(|out| {
+            out.bytes(prefix);
+            out.bytes(key);
+            out.bytes(b"_name");
+        });
+        format_add(ft, name.as_ptr(), |message| message.c_str(object_name));
+    }
+}
+
+unsafe fn payload_log_bytes(ep: *mut event_payload) -> Vec<u8> {
+    payload_build_bytes(|out| {
+        for (index, item) in (*ep).items.iter().enumerate() {
+            if index != 0 {
+                out.bytes(b", ");
+            }
+            out.bytes(item.name.as_bytes());
+            out.bytes(b"=");
+            payload_append_value(out, &item.value);
+        }
+    })
+}
+
+/// Logs the whole payload behind a caller-built prefix.
+///
+/// The prefix used to come from `xvasprintf`, so it ends at its first NUL. The
+/// items are logged by length instead, because a value may contain a NUL that
+/// `%s` would cut.
+pub(crate) unsafe fn event_payload_log(
+    ep: *mut event_payload,
+    prefix: impl FnOnce(&mut ByteWriter),
+) {
+    let prefix = build_c_string_or_fatal(prefix);
+    let bytes = payload_log_bytes(ep);
+    log_debug(
+        c"%s%.*s".as_ptr(),
+        prefix.as_ptr(),
+        bytes.len() as ::core::ffi::c_int,
+        bytes.as_ptr().cast::<c_char>(),
+    );
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::CStr;
-
-    unsafe fn printed_bytes(ep: *mut event_payload, name: *const ::core::ffi::c_char) -> Vec<u8> {
-        let value = unsafe { event_payload_print(ep, name) };
-        assert!(!value.is_null());
-        let bytes = unsafe { CStr::from_ptr(value) }.to_bytes().to_vec();
-        unsafe { free(value.cast()) };
-        bytes
-    }
-
-    #[test]
-    fn payload_printing_preserves_raw_empty_scalar_and_key_order_bytes() {
-        unsafe {
-            let ep = event_payload_create();
-            let raw = [0xff_u8, b'=', 0];
-
-            event_payload_set_uint(ep, c"z".as_ptr(), u_int::MAX);
-            event_payload_set_string(ep, c"raw".as_ptr(), c"%s".as_ptr(), raw.as_ptr());
-            event_payload_set_time(ep, c"middle".as_ptr(), time_t::MIN);
-            event_payload_set_string(ep, c"empty".as_ptr(), c"%s".as_ptr(), c"".as_ptr());
-            event_payload_set_int(ep, c"a".as_ptr(), ::core::ffi::c_int::MIN);
-            event_payload_set_pointer(
-                ep,
-                c"pointer".as_ptr(),
-                0x1234_usize as *mut ::core::ffi::c_void,
-                None,
-            );
-            event_payload_set_pointer(ep, c"null".as_ptr(), NULL, None);
-
-            assert_eq!(printed_bytes(ep, c"raw".as_ptr()), &raw[..2]);
-            assert_eq!(printed_bytes(ep, c"empty".as_ptr()), b"");
-            assert_eq!(
-                printed_bytes(ep, c"middle".as_ptr()),
-                time_t::MIN.to_string().as_bytes()
-            );
-            assert_eq!(
-                printed_bytes(ep, c"a".as_ptr()),
-                ::core::ffi::c_int::MIN.to_string().as_bytes()
-            );
-            assert_eq!(
-                printed_bytes(ep, c"z".as_ptr()),
-                u_int::MAX.to_string().as_bytes()
-            );
-            assert_eq!(printed_bytes(ep, c"pointer".as_ptr()), b"0x1234");
-            assert_eq!(printed_bytes(ep, c"null".as_ptr()), b"(nil)");
-
-            let mut names = Vec::new();
-            let mut item = event_payload_first(ep);
-            while !item.is_null() {
-                names.push(
-                    CStr::from_ptr(event_payload_item_name(item))
-                        .to_bytes()
-                        .to_vec(),
-                );
-                item = event_payload_next(item);
-            }
-            assert_eq!(
-                names,
-                [
-                    b"a".as_slice(),
-                    b"empty".as_slice(),
-                    b"middle".as_slice(),
-                    b"null".as_slice(),
-                    b"pointer".as_slice(),
-                    b"raw".as_slice(),
-                    b"z".as_slice(),
-                ]
-            );
-
-            let mut expected_log = Vec::new();
-            expected_log.extend_from_slice(b"a=");
-            expected_log.extend_from_slice(::core::ffi::c_int::MIN.to_string().as_bytes());
-            expected_log.extend_from_slice(b", empty=, middle=");
-            expected_log.extend_from_slice(time_t::MIN.to_string().as_bytes());
-            expected_log.extend_from_slice(b", null=(nil), pointer=0x1234, raw=");
-            expected_log.extend_from_slice(&raw[..2]);
-            expected_log.extend_from_slice(b", z=");
-            expected_log.extend_from_slice(u_int::MAX.to_string().as_bytes());
-            assert_eq!(event_payload_log_bytes(ep), expected_log);
-
-            event_payload_free(ep);
-        }
-    }
-}
+mod allocation_tests;
+#[cfg(test)]
+mod tests;

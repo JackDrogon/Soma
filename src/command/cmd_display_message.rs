@@ -1,3 +1,5 @@
+use std::ffi::CStr;
+
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_print;
 pub use crate::command::arguments::args;
@@ -74,18 +76,11 @@ pub static mut cmd_display_message_entry: cmd_entry = cmd_entry {
             ) -> cmd_retval,
     ),
 };
-unsafe extern "C" fn cmd_display_message_each(
-    mut key: *const ::core::ffi::c_char,
-    mut value: *const ::core::ffi::c_char,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    let mut item: *mut cmdq_item = arg as *mut cmdq_item;
-    cmdq_print_fmt(item, |message| {
-        message.c_str(key);
-        message.bytes(b"=");
-        message.c_str(value);
-    });
-}
+/// What C's `cmdq_print` printed for a format key with no value: the tree
+/// passed NULL to `%s`, which this platform's `printf` renders as `(null)`. An
+/// empty value is a value and stays empty.
+const NO_VALUE_TEXT: &[u8] = b"(null)";
+
 unsafe extern "C" fn cmd_display_message_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
@@ -177,18 +172,13 @@ unsafe extern "C" fn cmd_display_message_exec(
     );
     format_defaults(ft, c, s, wl, wp);
     if args_has(args, 'a' as u_char) != 0 && args_has(args, 'j' as u_char) == 0 {
-        format_each(
-            ft,
-            Some(
-                cmd_display_message_each
-                    as unsafe extern "C" fn(
-                        *const ::core::ffi::c_char,
-                        *const ::core::ffi::c_char,
-                        *mut ::core::ffi::c_void,
-                    ) -> (),
-            ),
-            item as *mut ::core::ffi::c_void,
-        );
+        format_each(ft, |key, value| {
+            cmdq_print_fmt(item, |message| {
+                message.bytes(key.to_bytes());
+                message.bytes(b"=");
+                message.bytes(value.map_or(NO_VALUE_TEXT, CStr::to_bytes));
+            });
+        });
         format_free(ft);
         return cmd_retval::CMD_RETURN_NORMAL;
     }

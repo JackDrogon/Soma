@@ -3,7 +3,7 @@ use std::ffi::{CStr, CString};
 
 use crate::app::driver::IoContext;
 use crate::app::server_client::{server_client_get_cwd, server_client_remove_pane};
-use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{cmd_log_argv, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_complete_pending;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -28,7 +28,7 @@ pub use crate::terminal::input::input_ctx;
 use crate::terminal::input::input_free;
 pub use crate::terminal::screen::screen;
 
-pub use crate::config::options::options_entry;
+use crate::config::options::{options_get_number, options_get_string, options_set_number};
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_reset_pane;
@@ -67,31 +67,12 @@ unsafe extern "C" {
     static mut ptm_fd: ::core::ffi::c_int;
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
     unsafe fn environ_for_session(_: *mut session, _: ::core::ffi::c_int) -> *mut environ;
     unsafe fn cmd_find_from_winlink_pane(
         _: *mut cmd_find_state,
         _: *mut winlink,
         _: *mut window_pane,
         _: ::core::ffi::c_int,
-    );
-    unsafe fn cmd_log_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
     );
     unsafe fn cmd_copy_argv(
         _: ::core::ffi::c_int,
@@ -342,7 +323,7 @@ unsafe fn respawn_snapshot_client_path(environment: *mut environ, item: *mut cmd
         environment,
         b"PATH\0".as_ptr() as *const ::core::ffi::c_char,
         value,
-        false,
+        0 as ::core::ffi::c_int,
     );
 }
 
@@ -651,28 +632,15 @@ unsafe extern "C" fn spawn_fire_pane_created(mut sc: *mut spawn_context, mut wp:
         cmd = cmd_stringify_argv((*wp).argc, (*wp).argv);
     }
     if !cmd.is_null() && *cmd as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        event_payload_set_string(
-            ep,
-            b"pane_command\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            cmd,
-        );
+        event_payload_set_string(ep, c"pane_command".as_ptr(), |value| value.c_str(cmd));
     } else if !(*wp).shell.is_null() {
-        event_payload_set_string(
-            ep,
-            b"pane_command\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).shell,
-        );
+        event_payload_set_string(ep, c"pane_command".as_ptr(), |value| {
+            value.c_str((*wp).shell)
+        });
     }
     free(cmd as *mut ::core::ffi::c_void);
     if !cwd.is_null() {
-        event_payload_set_string(
-            ep,
-            b"pane_current_path\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            cwd,
-        );
+        event_payload_set_string(ep, c"pane_current_path".as_ptr(), |value| value.c_str(cwd));
     }
     if (*sc).flags & SPAWN_EMPTY != 0 {
         event_payload_set_int(
@@ -1100,7 +1068,7 @@ pub unsafe extern "C" fn spawn_pane(
                 child,
                 b"PATH\0".as_ptr() as *const ::core::ffi::c_char,
                 value,
-                false,
+                0 as ::core::ffi::c_int,
             );
         }
     }
@@ -1109,7 +1077,7 @@ pub unsafe extern "C" fn spawn_pane(
             child,
             b"PATH\0".as_ptr() as *const ::core::ffi::c_char,
             _PATH_DEFPATH.as_ptr(),
-            false,
+            0 as ::core::ffi::c_int,
         );
     }
     if !(*sc).flags & SPAWN_RESPAWN != 0 {
@@ -1127,7 +1095,7 @@ pub unsafe extern "C" fn spawn_pane(
         child,
         b"SHELL\0".as_ptr() as *const ::core::ffi::c_char,
         (*new_wp).shell,
-        false,
+        0 as ::core::ffi::c_int,
     );
     log_debug(
         b"%s: shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1148,12 +1116,7 @@ pub unsafe extern "C" fn spawn_pane(
         b"spawn_pane\0".as_ptr() as *const ::core::ffi::c_char,
         (*new_wp).cwd,
     );
-    cmd_log_argv(
-        (*new_wp).argc,
-        (*new_wp).argv,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"spawn_pane\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmd_log_argv((*new_wp).argc, (*new_wp).argv, c"spawn_pane");
     environment::environ_log(child, c"spawn_pane: environment ");
     memset(
         &raw mut ws as *mut ::core::ffi::c_void,

@@ -1,4 +1,5 @@
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 
 use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
@@ -6,11 +7,6 @@ use crate::events::payload::{event_payload_create, event_payload_set_string};
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn xasprintf(
         _: *mut *mut ::core::ffi::c_char,
@@ -22,10 +18,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn utf8_strvis(
         _: *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -33,10 +25,12 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> size_t;
 }
-use crate::platform::libc_bindings::{free, strcmp, strlcpy, time};
+use crate::app::log::{fatal, fatalx};
+use crate::platform::libc_bindings::{free, strcmp, time};
 pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
 use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::ops::Bound;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -76,7 +70,6 @@ pub struct paste_time_tree {
 pub struct paste_name_tree {
     pub rbh_root: *mut paste_buffer,
 }
-pub use crate::platform::libc_bindings::NULL;
 pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -197,12 +190,7 @@ unsafe extern "C" fn paste_fire_event(
 ) {
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     ep = event_payload_create();
-    event_payload_set_string(
-        ep,
-        b"paste_buffer\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        pbname,
-    );
+    event_payload_set_string(ep, c"paste_buffer".as_ptr(), |value| value.c_str(pbname));
     events_fire(name, ep);
 }
 #[unsafe(no_mangle)]
@@ -509,29 +497,83 @@ pub unsafe extern "C" fn paste_replace(
         (*pb).name,
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn paste_make_sample(mut pb: *mut paste_buffer) -> *mut ::core::ffi::c_char {
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut len: size_t = 0;
-    let mut used: size_t = 0;
+/// Escaped bytes a sample shows before it is cut short.
+const SAMPLE_WIDTH: usize = 200;
+
+/// What a cut sample ends with, in place of the escaped bytes at the cut.
+const SAMPLE_ELLIPSIS: &[u8] = b"...";
+
+/// A short printable preview of a paste buffer, the value behind
+/// `#{buffer_sample}`.
+///
+/// The sample is the buffer's leading bytes escaped by [`utf8_strvis`], cut at
+/// [`SAMPLE_WIDTH`] escaped bytes and marked with [`SAMPLE_ELLIPSIS`] when
+/// anything was left out. The cut is a byte position, not a character boundary:
+/// C overwrote the escaped bytes there and that position is kept exactly,
+/// including in the middle of a multi-byte character.
+///
+/// `paste_add`, `paste_set` and the one `paste_replace` call site all refuse a
+/// zero-length buffer, so an empty sample is unreachable in the server. A zero
+/// length is still the old `xreallocarray` error: the process ends under
+/// `fatalx` before any allocation, rather than returning an empty string.
+///
+/// The returned string is the caller's; nothing is handed back to C to free.
+///
+/// # Safety
+/// `pb` must point at a live paste buffer whose `data` holds `size` bytes.
+pub(crate) unsafe fn paste_make_sample(pb: *mut paste_buffer) -> CString {
+    /// Bytes `utf8_strvis` can write per source byte. It expands one byte to at
+    /// most four, and C reserved twice that.
+    const EXPANSION: usize = 4 + 4;
+
     let flags: ::core::ffi::c_int = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
-    let width: size_t = 200 as size_t;
-    len = (*pb).size;
-    if len > width {
-        len = width;
+    let size = (*pb).size as usize;
+    let len = size.min(SAMPLE_WIDTH);
+
+    // C's `xreallocarray(NULL, len, 8)` ends the process on a zero count before
+    // allocating. Production never stores an empty buffer; the old error stays.
+    if len == 0 {
+        fatalx(c"xreallocarray: zero size".as_ptr());
     }
-    buf = xreallocarray(
-        NULL,
-        len,
-        (4 as ::core::ffi::c_int + 4 as ::core::ffi::c_int) as size_t,
-    ) as *mut ::core::ffi::c_char;
-    used = utf8_strvis(buf, (*pb).data, len, flags);
-    if (*pb).size > width || used > width {
-        strlcpy(
-            buf.offset(width as isize),
-            b"...\0".as_ptr() as *const ::core::ffi::c_char,
-            4 as size_t,
+
+    // Eight bytes per source byte, as C reserved. `utf8_strvis` writes at most
+    // four per byte plus a terminator, which fits in `8 * len` once `len` is
+    // nonzero, so the reservation is not padded. A refused reservation ends
+    // the process under the diagnostic C's `xreallocarray` reported, quoting
+    // the bytes actually asked for.
+    let capacity = len * EXPANSION;
+    let mut sample: Vec<u8> = Vec::new();
+    if sample.try_reserve_exact(capacity).is_err() {
+        fatal(
+            c"xreallocarray: allocating %zu bytes".as_ptr(),
+            capacity as size_t,
         );
     }
-    return buf;
+    sample.resize(capacity, 0);
+
+    let used = utf8_strvis(
+        sample.as_mut_ptr().cast::<::core::ffi::c_char>(),
+        (*pb).data,
+        len as size_t,
+        flags,
+    ) as usize;
+
+    // Either the buffer had more bytes than the width, or escaping grew them
+    // past it. Escaping never shrinks, so a sample wide enough to cut has
+    // already reserved the room the mark needs.
+    let sample_len = if size > SAMPLE_WIDTH || used > SAMPLE_WIDTH {
+        sample[SAMPLE_WIDTH..SAMPLE_WIDTH + SAMPLE_ELLIPSIS.len()].copy_from_slice(SAMPLE_ELLIPSIS);
+        SAMPLE_WIDTH + SAMPLE_ELLIPSIS.len()
+    } else {
+        used
+    };
+    sample.truncate(sample_len);
+
+    // `VIS_OCTAL` and `VIS_CSTYLE` escape a NUL source byte, and a multi-byte
+    // character never holds one, so the escaped sample carries none.
+    CString::new(sample).expect("an escaped sample has no interior NUL")
 }
+
+#[cfg(test)]
+#[path = "paste_sample_tests.rs"]
+mod paste_sample_tests;

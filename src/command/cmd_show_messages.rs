@@ -4,7 +4,7 @@ use crate::command::cmd_queue::{
     cmdq_get_target_client, cmdq_print_c_str, cmdq_print_data, cmdq_print_fmt,
 };
 use crate::format::{
-    format_add, format_add_tv, format_create_from_target, format_expand, format_free,
+    format_add, format_add_time, format_create_from_target, format_expand, format_free,
 };
 use crate::platform::libc_bindings::free;
 
@@ -129,24 +129,16 @@ unsafe extern "C" fn cmd_show_messages_exec(
     ft = format_create_from_target(io.core_handle(), item);
     // Formatting only reads the log, so borrowing it for the whole loop is safe.
     for message in server_messages_newest_first() {
-        format_add(
-            ft,
-            b"message_text\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            message.text.as_ptr(),
-        );
-        format_add(
-            ft,
-            b"message_number\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            message.number,
-        );
-        // `format_add_tv` only reads the timestamp, so the log keeps its own.
-        let mut time = message.time;
-        format_add_tv(
+        format_add(ft, c"message_text".as_ptr(), |value| {
+            value.c_str(message.text.as_ptr())
+        });
+        format_add(ft, c"message_number".as_ptr(), |value| {
+            write!(value, "{}", message.number)
+        });
+        format_add_time(
             ft,
             b"message_time\0".as_ptr() as *const ::core::ffi::c_char,
-            &raw mut time,
+            message.time.tv_sec,
         );
         s = format_expand(ft, SHOW_MESSAGES_TEMPLATE.as_ptr());
         cmdq_print_c_str(item, s);

@@ -387,12 +387,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
                 b"window\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wp).window,
             );
-            event_payload_set_string(
-                ep,
-                b"new_title\0".as_ptr() as *const ::core::ffi::c_char,
-                b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                title,
-            );
+            event_payload_set_string(ep, c"new_title".as_ptr(), |value| value.c_str(title));
             events_fire(
                 b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
                 ep,
@@ -418,12 +413,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
     if window_set_active_pane(w, wp, 1 as ::core::ffi::c_int) != 0 {
         cmd_find_from_winlink_pane(current, wl, wp, 0 as ::core::ffi::c_int);
     }
-    cmdq_insert_hook(
-        s,
-        item,
-        current,
-        b"after-select-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-pane"));
     cmd_select_pane_redraw(w);
     if visible == 0 && window_pop_zoom(w) != 0 {
         server_redraw_window(w);

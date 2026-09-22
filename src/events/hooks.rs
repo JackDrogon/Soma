@@ -30,7 +30,12 @@ pub use crate::mux::window::{window, window_pane, winlink};
 
 pub use crate::config::options::options_entry;
 
-pub use crate::config::options::{options_array_item, options_table_entry, options_value};
+use crate::config::options::{
+    options_array_first, options_array_item_command, options_array_item_string, options_array_next,
+    options_get, options_get_monitor_data, options_get_only, options_get_string,
+    options_hook_fired, options_name, options_search, options_set_monitor_data, options_set_string,
+};
+pub use crate::config::options::{options_array_item, options_table_entry};
 use crate::config::options_table::options_table;
 
 pub use crate::events::events_sink;
@@ -52,30 +57,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_s_options: *mut options;
-    unsafe fn options_name(_: *mut options_entry) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_monitor_data(_: *mut options_entry) -> *mut ::core::ffi::c_void;
-    unsafe fn options_set_monitor_data(_: *mut options_entry, _: *mut ::core::ffi::c_void);
-    unsafe fn options_hook_fired(_: *mut options_entry);
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
-    unsafe fn options_search(_: *const ::core::ffi::c_char) -> *const options_table_entry;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_set_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> *mut options_entry;
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_empty_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
@@ -307,7 +288,7 @@ unsafe fn hooks_insert(
         a = options_array_first(o);
         while !a.is_null() {
             if (*hd).expand != 0 {
-                value = (*options_array_item_value(a)).string;
+                value = options_array_item_string(a);
                 pr = hooks_parse(core, hd, &raw mut fs, value);
                 match (*pr).status {
                     cmd_parse_status::CMD_PARSE_ERROR => {
@@ -321,7 +302,7 @@ unsafe fn hooks_insert(
                     _ => {}
                 }
             } else {
-                cmdlist = (*options_array_item_value(a)).cmdlist;
+                cmdlist = options_array_item_command(a);
                 item = hooks_insert_one(item, hd, cmdlist, state);
             }
             a = options_array_next(a);
@@ -364,8 +345,7 @@ unsafe fn hooks_insert_event(
     format_add(
         ft,
         b"hook\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| message.c_str(name),
     );
     format_log_debug(
         ft,
@@ -386,7 +366,7 @@ unsafe fn hooks_insert_event(
     hooks_insert(core, item, &raw mut hd);
     format_free(ft);
 }
-unsafe extern "C" fn hooks_event_cb(
+unsafe fn hooks_event_cb(
     mut name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
@@ -437,18 +417,7 @@ pub unsafe extern "C" fn hooks_add_event(mut name: *const ::core::ffi::c_char) {
     }
     he = xcalloc(1 as size_t, ::core::mem::size_of::<hooks_event>()) as *mut hooks_event;
     (*he).name = xstrdup(name);
-    (*he).sink = events_add_sink(
-        name,
-        Some(
-            hooks_event_cb
-                as unsafe extern "C" fn(
-                    *const ::core::ffi::c_char,
-                    *mut event_payload,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
-        NULL,
-    );
+    (*he).sink = events_add_sink(name, Some(hooks_event_cb), NULL);
     (*he).entry.tqe_next = ::core::ptr::null_mut::<hooks_event>();
     (*he).entry.tqe_prev = hooks_events.tqh_last;
     *hooks_events.tqh_last = he;
@@ -524,8 +493,7 @@ pub(crate) unsafe fn hooks_run(
     format_add(
         hd.formats,
         b"hook\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
+        |message| message.c_str(name),
     );
     format_log_debug(
         hd.formats,
@@ -558,7 +526,7 @@ pub(crate) unsafe fn hooks_monitor_remove(
         hooks_monitor_free(hm as *mut ::core::ffi::c_void);
     }
 }
-unsafe extern "C" fn hooks_monitor_hook_cb(
+unsafe fn hooks_monitor_hook_cb(
     mut name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     mut sink_data: *mut ::core::ffi::c_void,
@@ -616,35 +584,14 @@ unsafe extern "C" fn hooks_monitor_cb(
         cmd_find_copy_state(&raw mut fs, &raw mut (*hm).fs);
     }
     event_payload_set_target(ep, &raw mut fs);
-    if !(*change).value.is_null() {
-        event_payload_set_string(
-            ep,
-            b"value\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*change).value,
-        );
-    } else {
-        event_payload_set_string(
-            ep,
-            b"value\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-    }
-    if !(*change).last.is_null() {
-        event_payload_set_string(
-            ep,
-            b"last\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*change).last,
-        );
-    } else {
-        event_payload_set_string(
-            ep,
-            b"last\0".as_ptr() as *const ::core::ffi::c_char,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+    // A change reports an absent value as the empty string, not as a missing
+    // item.
+    for (name, text) in [(c"value", (*change).value), (c"last", (*change).last)] {
+        event_payload_set_string(ep, name.as_ptr(), |value| {
+            if !text.is_null() {
+                value.c_str(text);
+            }
+        });
     }
     if !(*change).c.is_null() {
         event_payload_set_client(
@@ -733,14 +680,7 @@ pub(crate) unsafe fn hooks_monitor_add(
     );
     (*hm).sink = events_add_sink(
         name,
-        Some(
-            hooks_monitor_hook_cb
-                as unsafe extern "C" fn(
-                    *const ::core::ffi::c_char,
-                    *mut event_payload,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
-        ),
+        Some(hooks_monitor_hook_cb),
         hm as *mut ::core::ffi::c_void,
     );
     options_set_monitor_data(o, hm as *mut ::core::ffi::c_void);

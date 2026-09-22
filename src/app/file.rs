@@ -26,7 +26,7 @@ use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, UnregisteredResource,
 };
 
-pub use crate::ipc::imsg::imsg;
+use crate::ipc::owned::PeerMessage;
 pub use crate::mux::session::session;
 use crate::process::proc::proc_send;
 pub use crate::process::proc::{msgtype, tmuxpeer};
@@ -270,7 +270,7 @@ pub type client_file_cb = Option<
     ) -> usize,
 >;
 
-pub use crate::ipc::imsg::{IMSG_HEADER_SIZE, MAX_IMSGSIZE};
+use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{
     E2BIG, EBADF, EINTR, EINVAL, EIO, ENOMEM, O_APPEND, O_CREAT, O_NONBLOCK, O_RDONLY, O_WRONLY,
@@ -732,7 +732,7 @@ pub unsafe fn file_write(
         msglen = strlen((*cf).path)
             .wrapping_add(1 as size_t)
             .wrapping_add(::core::mem::size_of::<msg_write_open>());
-        if msglen > (MAX_IMSGSIZE as usize).wrapping_sub(IMSG_HEADER_SIZE) {
+        if msglen > (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN) {
             file_record_error(cf, E2BIG);
         } else {
             msg = xmalloc(msglen) as *mut msg_write_open;
@@ -851,7 +851,7 @@ pub unsafe fn file_read(
         msglen = strlen((*cf).path)
             .wrapping_add(1 as size_t)
             .wrapping_add(::core::mem::size_of::<msg_read_open>());
-        if msglen > (MAX_IMSGSIZE as usize).wrapping_sub(IMSG_HEADER_SIZE) {
+        if msglen > (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN) {
             file_record_error(cf, E2BIG);
         } else {
             msg = xmalloc(msglen) as *mut msg_read_open;
@@ -925,11 +925,11 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
         sent = left;
         if sent
             > (MAX_IMSGSIZE as usize)
-                .wrapping_sub(IMSG_HEADER_SIZE)
+                .wrapping_sub(WIRE_HEADER_LEN)
                 .wrapping_sub(::core::mem::size_of::<msg_write_data>())
         {
             sent = (MAX_IMSGSIZE as usize)
-                .wrapping_sub(IMSG_HEADER_SIZE)
+                .wrapping_sub(WIRE_HEADER_LEN)
                 .wrapping_sub(::core::mem::size_of::<msg_write_data>())
                 as size_t;
         }
@@ -1330,14 +1330,14 @@ pub unsafe fn file_write_open(
     core: CoreHandle,
     io: &mut IoContext<'_>,
     mut peer: *mut tmuxpeer,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
     mut allow_streams: ::core::ffi::c_int,
     mut close_received: ::core::ffi::c_int,
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) {
-    let mut msg: *mut msg_write_open = (*imsg).data as *mut msg_write_open;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_write_open = message.payload_mut().as_mut_ptr().cast::<msg_write_open>();
     let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut reply: msg_write_ready = msg_write_ready {
         stream: 0,
@@ -1399,9 +1399,9 @@ pub unsafe fn file_write_open(
         ::core::mem::size_of::<msg_write_ready>(),
     );
 }
-pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, mut imsg: *mut imsg) {
-    let mut msg: *mut msg_write_data = (*imsg).data as *mut msg_write_data;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, message: &mut PeerMessage) {
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_write_data = message.payload_mut().as_mut_ptr().cast::<msg_write_data>();
     let mut size: size_t = msglen.wrapping_sub(::core::mem::size_of::<msg_write_data>());
     if msglen < ::core::mem::size_of::<msg_write_data>() {
         fatalx(b"bad MSG_WRITE size\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1434,9 +1434,14 @@ pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, mut imsg
         _ => {}
     }
 }
-pub unsafe fn file_write_close(core: CoreHandle, io: &mut IoContext<'_>, mut imsg: *mut imsg) {
-    let mut msg: *mut msg_write_close = (*imsg).data as *mut msg_write_close;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+pub unsafe fn file_write_close(
+    core: CoreHandle,
+    io: &mut IoContext<'_>,
+    message: &mut PeerMessage,
+) {
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_write_close =
+        message.payload_mut().as_mut_ptr().cast::<msg_write_close>();
     if msglen != ::core::mem::size_of::<msg_write_close>() {
         fatalx(b"bad MSG_WRITE_CLOSE size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1472,7 +1477,7 @@ unsafe fn file_send_read(cf: *mut client_file, bytes: &[u8]) {
     // Each MSG_READ frame must fit in one imsg (upstream file_read_callback);
     // a larger payload is rejected by the peer transport and drops the peer.
     let chunk_limit = (MAX_IMSGSIZE as usize)
-        .wrapping_sub(IMSG_HEADER_SIZE)
+        .wrapping_sub(WIRE_HEADER_LEN)
         .wrapping_sub(::core::mem::size_of::<msg_read_data>());
     for chunk in bytes.chunks(chunk_limit) {
         log_debug(
@@ -1498,14 +1503,14 @@ pub unsafe fn file_read_open(
     core: CoreHandle,
     io: &mut IoContext<'_>,
     mut peer: *mut tmuxpeer,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
     mut allow_streams: ::core::ffi::c_int,
     mut close_received: ::core::ffi::c_int,
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) {
-    let mut msg: *mut msg_read_open = (*imsg).data as *mut msg_read_open;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_read_open = message.payload_mut().as_mut_ptr().cast::<msg_read_open>();
     let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut reply: msg_read_done = msg_read_done {
         stream: 0,
@@ -1582,9 +1587,14 @@ pub unsafe fn file_read_open(
         file_request_completion(core, key, error, FileTerminalCallback::Silent);
     }
 }
-pub unsafe fn file_read_cancel(core: CoreHandle, io: &mut IoContext<'_>, mut imsg: *mut imsg) {
-    let mut msg: *mut msg_read_cancel = (*imsg).data as *mut msg_read_cancel;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+pub unsafe fn file_read_cancel(
+    core: CoreHandle,
+    io: &mut IoContext<'_>,
+    message: &mut PeerMessage,
+) {
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_read_cancel =
+        message.payload_mut().as_mut_ptr().cast::<msg_read_cancel>();
     if msglen != ::core::mem::size_of::<msg_read_cancel>() {
         fatalx(b"bad MSG_READ_CANCEL size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1617,10 +1627,11 @@ pub unsafe fn file_read_cancel(core: CoreHandle, io: &mut IoContext<'_>, mut ims
 pub unsafe fn file_write_ready(
     core: CoreHandle,
     scope: FileScope,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msg: *mut msg_write_ready = (*imsg).data as *mut msg_write_ready;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_write_ready =
+        message.payload_mut().as_mut_ptr().cast::<msg_write_ready>();
     if msglen != ::core::mem::size_of::<msg_write_ready>() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1637,10 +1648,10 @@ pub unsafe fn file_write_ready(
 pub unsafe fn file_write_done(
     core: CoreHandle,
     scope: FileScope,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msg: *mut msg_write_done = (*imsg).data as *mut msg_write_done;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_write_done = message.payload_mut().as_mut_ptr().cast::<msg_write_done>();
     if msglen != ::core::mem::size_of::<msg_write_done>() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1661,10 +1672,10 @@ pub unsafe fn file_write_done(
 pub unsafe fn file_read_data(
     core: CoreHandle,
     scope: FileScope,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msg: *mut msg_read_data = (*imsg).data as *mut msg_read_data;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_read_data = message.payload_mut().as_mut_ptr().cast::<msg_read_data>();
     let mut bdata: *mut ::core::ffi::c_void =
         msg.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_void;
     let mut bsize: size_t = msglen.wrapping_sub(::core::mem::size_of::<msg_read_data>());
@@ -1693,10 +1704,10 @@ pub unsafe fn file_read_data(
 pub unsafe fn file_read_done(
     core: CoreHandle,
     scope: FileScope,
-    mut imsg: *mut imsg,
+    message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msg: *mut msg_read_done = (*imsg).data as *mut msg_read_done;
-    let mut msglen: size_t = ((*imsg).hdr.len as size_t).wrapping_sub(IMSG_HEADER_SIZE);
+    let mut msglen: size_t = message.payload().len();
+    let mut msg: *mut msg_read_done = message.payload_mut().as_mut_ptr().cast::<msg_read_done>();
     if msglen != ::core::mem::size_of::<msg_read_done>() {
         return -1 as ::core::ffi::c_int;
     }

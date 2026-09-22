@@ -14,6 +14,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 USDT_PATH = ROOT / "scripts/perf/collect-soma-usdt-bcc.py"
 PTY_PATH = ROOT / "scripts/perf/trace-pty-syscalls-bcc.py"
+CLIENT_PATH = ROOT / "src/app/client.rs"
+TMUX_PATH = ROOT / "src/app/tmux.rs"
 PTY_COMPAT_PATH = (
     ROOT / "_ref/progress/tokio-migration/script/trace-pty-syscalls-bcc.py"
 )
@@ -131,9 +133,9 @@ class PerfToolTests(unittest.TestCase):
     def test_probe_groups_keep_pairs_and_gate_the_entire_collection_window(self):
         args = USDT.parse_args([
             "--pid", "123", "--duration", "1", "--output", str(self.root / "capture"),
-            "--group", "spawn", "--group", "wait",
+            "--group", "spawn", "--group", "runtime",
         ])
-        self.assertEqual(args.group, ["spawn", "wait"])
+        self.assertEqual(args.group, ["spawn", "runtime"])
         for group in USDT.PROBE_GROUPS:
             self.assertIn(f"#ifdef SOMA_TRACE_{group.upper()}", USDT.BPF_SOURCE)
         for handler in USDT.HANDLERS.values():
@@ -145,6 +147,41 @@ class PerfToolTests(unittest.TestCase):
         source = inspect.getsource(USDT.run)
         self.assertLess(source.index("window.Leaf("), source.index('"event": "ready"'))
         self.assertLess(source.index("finished_monotonic_ns = min"), source.index("detach_uprobes(bpf)"))
+
+    def test_trace_contract_is_versioned_and_rejects_retired_groups(self):
+        self.assertEqual(USDT.TRACE_CONTRACT_VERSION, 2)
+        self.assertEqual(
+            USDT.PROBE_CONTRACT,
+            {
+                "runtime-start": (("role", "u8"),),
+                "runtime-ready": (("role", "u8"),),
+                "runtime-stop": (),
+                "runtime-stopped": (),
+                "spawn-start": (("kind", "u8"),),
+                "spawn-parent": (
+                    ("kind", "u8"),
+                    ("pid", "i32"),
+                    ("error", "i32"),
+                ),
+            },
+        )
+        self.assertEqual(USDT.PROBE_GROUPS, ("runtime", "spawn"))
+        self.assertEqual(
+            USDT.RETIRED_PROBE_GROUPS,
+            ("wait", "dispatch", "fd", "buffer"),
+        )
+
+        for group in USDT.RETIRED_PROBE_GROUPS:
+            rejected = self.run_cli(
+                USDT_PATH,
+                "--pid", str(os.getpid()),
+                "--duration", "1",
+                "--output", str(self.root / f"retired-{group}"),
+                "--group", group,
+            )
+            self.assertEqual(rejected.returncode, 2)
+            self.assertIn(f"probe group '{group}' retired with EventHost", rejected.stderr)
+            self.assertIn("supported groups: runtime, spawn", rejected.stderr)
 
     def test_required_and_bounded_arguments_fail_before_bcc(self):
         missing = self.run_cli(USDT_PATH)
@@ -216,6 +253,7 @@ class PerfToolTests(unittest.TestCase):
         valid = USDT.contract_report(available, "/owned/soma")
 
         self.assertTrue(valid["valid"])
+        self.assertEqual(valid["trace_contract_version"], 2)
         self.assertEqual(valid["missing_required"], [])
         self.assertIn("runtime-start", {item["name"] for item in valid["required"]})
         self.assertEqual(valid["validation_errors"], [])
@@ -298,38 +336,37 @@ class PerfToolTests(unittest.TestCase):
         counters = ArrayTable(len(USDT.COUNTER_NAMES))
         counters.values[USDT.COUNTER_NAMES.index("map_update_failure")].value = 3
         histograms = ArrayTable(len(USDT.PAIR_NAMES) * USDT.HISTOGRAM_BUCKETS)
-        histograms.values[2].value = 4
-        buffer_bytes = ArrayTable(2)
-        buffer_bytes.values[0].value = 128
-        argument_key = SimpleNamespace(group=3, first=2, second=0)
+        histograms.values[0].value = 4
+        argument_key = SimpleNamespace(group=2, first=2, second=0)
         bpf = {
             "counters": counters,
             "argument_counts": HashTable(
                 [(argument_key, SimpleNamespace(value=7))]
             ),
             "duration_histograms": histograms,
-            "buffer_bytes": buffer_bytes,
-            "wait_inflight": HashTable(
+            "spawn_inflight": HashTable(
                 [
                     (
-                        SimpleNamespace(value=0x1234),
-                        SimpleNamespace(started_ns=10, mode=1),
+                        SimpleNamespace(pid_tgid=0x1234, kind=2),
+                        SimpleNamespace(started_ns=10, kind=2),
                     )
                 ]
             ),
-            "dispatch_inflight": HashTable(),
-            "spawn_inflight": HashTable(),
             "runtime_inflight": HashTable(),
         }
 
         summary = USDT.summarize_bpf(bpf)
 
         self.assertEqual(summary["counters"]["map_update_failure"], 3)
-        self.assertEqual(summary["duration_histograms_log2_us"]["wait"]["4-7us"], 4)
-        self.assertEqual(summary["buffer_positive_bytes"]["read"], 128)
-        self.assertEqual(summary["argument_counts"][0]["group"], "wait_done_outcome")
+        self.assertEqual(summary["duration_histograms_log2_us"]["spawn"]["1-1us"], 4)
+        self.assertEqual(summary["argument_counts"][0]["group"], "spawn_start_kind")
         self.assertEqual(summary["incomplete_pair_count"], 1)
-        self.assertEqual(summary["incomplete_pairs"]["wait"][0]["mode"], 1)
+        self.assertEqual(summary["incomplete_pairs"]["spawn"][0]["kind"], 2)
+        self.assertNotIn("buffer_positive_bytes", summary)
+        self.assertEqual(set(summary["incomplete_pairs"]), {"spawn", "runtime"})
+        for sample in summary["argument_counts"]:
+            self.assertIs(type(sample["first"]), int)
+            self.assertIs(type(sample["second"]), int)
 
         bpf["argument_counts"] = HashTable(
             [(SimpleNamespace(group=99, first=0, second=0), SimpleNamespace(value=1))]
@@ -374,7 +411,7 @@ class PerfToolTests(unittest.TestCase):
             },
             "incomplete_pair_count": 2,
         }
-        summary["counters"]["wait_orphan_done"] = 1
+        summary["counters"]["spawn_orphan_parent"] = 1
         self.assertEqual(USDT.integrity_failures(summary), {})
         self.assertEqual(
             USDT.result_status("duration_complete", True, summary),
@@ -396,14 +433,46 @@ class PerfToolTests(unittest.TestCase):
         for handler in ("trace_spawn_start", "trace_spawn_parent"):
             body = re.search(
                 rf"int {handler}\(struct pt_regs \*ctx\) \{{(.*?)\n\}}",
-                USDT.BPF_SOURCE, re.S,
+                USDT.BPF_SOURCE, re.DOTALL,
             ).group(1)
             self.assertIn(
                 "struct spawn_key_t key = {.pid_tgid = bpf_get_current_pid_tgid(), .kind = kind};",
                 body,
             )
-        self.assertTrue({"wait_overwrite", "dispatch_overwrite", "spawn_overwrite", "runtime_overwrite"}
+        self.assertTrue({"spawn_overwrite", "runtime_overwrite"}
                         <= set(USDT.INTEGRITY_COUNTERS))
+
+    def test_client_runtime_stop_brackets_native_cleanup_without_exec_completion(self):
+        client_source = CLIENT_PATH.read_text(encoding="utf-8")
+        role_source = client_source.split("async unsafe fn client_role_main", 1)[1].split(
+            "unsafe extern \"C\" fn client_send_identify", 1
+        )[0]
+
+        self.assertLess(role_source.index("runtime__stop!"), role_source.index("close_pending_owners"))
+        self.assertLess(role_source.index("close_pending_owners"), role_source.index("proc_shutdown"))
+        self.assertLess(role_source.index("proc_shutdown"), role_source.index("driver.shutdown()"))
+        self.assertEqual(role_source.count("runtime__stopped!"), 2)
+
+        error_arm = role_source.split("Err(exitval) =>", 1)[1].split(
+            "Ok(saved_tio) if client_exittype", 1
+        )[0]
+        exec_arm = role_source.split("Ok(saved_tio) if client_exittype", 1)[1].split(
+            "Ok(saved_tio) =>", 1
+        )[0]
+        finished_arm = role_source.split("Ok(saved_tio) =>", 1)[1]
+        for completed_arm in (error_arm, finished_arm):
+            self.assertLess(
+                completed_arm.index("record_shutdown_completed"),
+                completed_arm.index("runtime__stopped!"),
+            )
+        self.assertNotIn("runtime__stopped!", exec_arm)
+
+        tmux_source = TMUX_PATH.read_text(encoding="utf-8")
+        client_call_tail = tmux_source.split(
+            "let retval = client_main(argc, argv, flags, feat);", 1
+        )[1].split("exit(retval);", 1)[0]
+        self.assertNotIn("runtime__stop!", client_call_tail)
+        self.assertNotIn("runtime__stopped!", client_call_tail)
 
     def test_target_exit_and_interrupt_status_are_not_overwritten_by_identity_change(self):
         clean_summary = {"counters": {name: 0 for name in USDT.COUNTER_NAMES}}

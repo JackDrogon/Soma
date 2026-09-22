@@ -8,6 +8,7 @@ use crate::command::cmd_queue::{
 };
 pub use crate::command::cmd_queue::{cmdq_item, cmdq_state};
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 use crate::format::draw::{format_trim_right, format_width};
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single, format_single_from_state};
@@ -36,10 +37,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
     unsafe fn cmd_find_from_window(

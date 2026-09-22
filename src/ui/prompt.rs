@@ -25,7 +25,10 @@ use crate::ui::prompt_history::{prompt_add_history, prompt_down_history, prompt_
 pub use crate::config::options::options_entry;
 
 pub use crate::config::options::options_array_item;
-use crate::config::options::{options_array_first, options_array_item_value, options_array_next};
+use crate::config::options::{
+    options_array_first, options_array_item_string, options_array_next, options_get_number,
+    options_get_only, options_get_string,
+};
 
 pub use crate::terminal::utf8::utf8_state;
 use crate::terminal::utf8::{utf8_append, utf8_open};
@@ -48,18 +51,6 @@ unsafe extern "C" {
     static mut global_options: *mut options;
     static mut global_s_options: *mut options;
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
     unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
@@ -759,33 +750,30 @@ unsafe extern "C" fn prompt_format_tree(mut pr: *mut prompt) -> *mut format_tree
     format_add(
         ft,
         b"prompt_input\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        tmp,
+        |message| message.c_str(tmp),
     );
     free(tmp as *mut ::core::ffi::c_void);
     format_add(
         ft,
         b"prompt_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        prompt_flags_to_string((*pr).flags),
+        |message| message.c_str(prompt_flags_to_string((*pr).flags)),
     );
     format_add(
         ft,
         b"prompt_type\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        prompt_type_string((*pr).r#type),
+        |message| message.c_str(prompt_type_string((*pr).r#type)),
     );
     if (*pr).flags & PROMPT_COMMANDMODE != 0 {
         format_add(
             ft,
             b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             ft,
             b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     return ft;
@@ -800,8 +788,7 @@ unsafe extern "C" fn prompt_expand1(
     format_add(
         ft,
         b"message\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        prompt,
+        |message| message.c_str(prompt),
     );
     expanded = format_expand_time(ft, (*pr).message_format);
     free(prompt as *mut ::core::ffi::c_void);
@@ -2294,7 +2281,7 @@ unsafe extern "C" fn prompt_complete_commands(
                 if a.is_null() {
                     break 's_89;
                 }
-                value = (*options_array_item_value(a)).string;
+                value = options_array_item_string(a);
                 cp = strchr(value, '=' as ::core::ffi::c_int) as *const ::core::ffi::c_char;
                 if !cp.is_null() {
                     valuelen = cp.offset_from(value) as size_t;

@@ -12,7 +12,10 @@ pub use crate::config::options::options;
 
 pub use crate::config::options::options_entry;
 
-pub use crate::config::options::{options_array_item, options_value};
+pub use crate::config::options::options_array_item;
+use crate::config::options::{
+    options_array_first, options_array_item_string, options_array_next, options_get_only,
+};
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -34,13 +37,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
@@ -1225,7 +1221,6 @@ pub unsafe extern "C" fn tty_term_apply(
 pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut acs: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut offset: size_t = 0;
@@ -1236,8 +1231,7 @@ pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
     );
     a = options_array_first(o);
     while !a.is_null() {
-        ov = options_array_item_value(a);
-        s = (*ov).string;
+        s = options_array_item_string(a);
         offset = 0 as size_t;
         first = tty_term_override_next(s, &raw mut offset);
         if !first.is_null()
@@ -1346,7 +1340,6 @@ pub unsafe extern "C" fn tty_term_create(
     let mut code: *mut tty_code = ::core::ptr::null_mut::<tty_code>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -1438,8 +1431,7 @@ pub unsafe extern "C" fn tty_term_create(
     );
     a = options_array_first(o);
     while !a.is_null() {
-        ov = options_array_item_value(a);
-        s = (*ov).string;
+        s = options_array_item_string(a);
         offset = 0 as size_t;
         first = tty_term_override_next(s, &raw mut offset);
         if !first.is_null()

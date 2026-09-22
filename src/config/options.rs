@@ -119,7 +119,7 @@ pub struct options_entry {
     pub owner: *mut options,
     pub name: *const ::core::ffi::c_char,
     pub tableentry: *const options_table_entry,
-    pub value: options_value,
+    value: options_value,
     pub cached: ::core::ffi::c_int,
     pub style: style,
     pub monitor_data: *mut ::core::ffi::c_void,
@@ -138,7 +138,7 @@ pub struct C2Rust_Unnamed_17 {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub union options_value {
+union options_value {
     pub string: *mut ::core::ffi::c_char,
     pub number: ::core::ffi::c_longlong,
     pub style: style,
@@ -154,7 +154,7 @@ pub struct options_array {
 #[repr(C)]
 pub struct options_array_item {
     pub key: *mut ::core::ffi::c_char,
-    pub value: options_value,
+    value: options_value,
     pub entry: C2Rust_Unnamed_18,
 }
 #[derive(Copy, Clone)]
@@ -956,22 +956,19 @@ pub unsafe extern "C" fn options_array_clear(mut o: *mut options_entry) {
 pub unsafe extern "C" fn options_array_get(
     mut o: *mut options_entry,
     mut key: *const ::core::ffi::c_char,
-) -> *mut options_value {
+) -> *mut options_array_item {
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
     let mut new_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
-        return ::core::ptr::null_mut::<options_value>();
+        return ::core::ptr::null_mut::<options_array_item>();
     }
     new_key = options_array_correct_key(key);
     if new_key.is_null() {
-        return ::core::ptr::null_mut::<options_value>();
+        return ::core::ptr::null_mut::<options_array_item>();
     }
     a = options_array_item(o, new_key);
     free(new_key as *mut ::core::ffi::c_void);
-    if a.is_null() {
-        return ::core::ptr::null_mut::<options_value>();
-    }
-    return &raw mut (*a).value;
+    return a;
 }
 /// Looks up one array item by numeric index.
 ///
@@ -979,10 +976,11 @@ pub unsafe extern "C" fn options_array_get(
 /// to [`options_array_get`], so key correction, array validation and null
 /// results stay on that path. The key is always digits: `u32` Display matches
 /// C `%u`. A refused allocation is fatal the way `xvasprintf` was.
+/// NULL means the index is missing. The pointer is the item handle.
 pub(crate) unsafe fn options_array_get_index(
     o: *mut options_entry,
     index: u_int,
-) -> *mut options_value {
+) -> *mut options_array_item {
     let key = build_c_string_or_fatal(|writer| write!(writer, "{index}"));
     options_array_get(o, key.as_ptr())
 }
@@ -1204,11 +1202,23 @@ pub unsafe extern "C" fn options_array_item_key(
 ) -> *const ::core::ffi::c_char {
     return (*a).key;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn options_array_item_value(
-    mut a: *mut options_array_item,
-) -> *mut options_value {
-    return &raw mut (*a).value;
+/// Stored string pointer. A null pointer is a stored null, not a missing item.
+pub(crate) unsafe fn options_array_item_string(
+    item: *mut options_array_item,
+) -> *const ::core::ffi::c_char {
+    (*item).value.string
+}
+
+/// Stored number. Zero is a stored number, not a missing item.
+pub(crate) unsafe fn options_array_item_number(
+    item: *mut options_array_item,
+) -> ::core::ffi::c_longlong {
+    (*item).value.number
+}
+
+/// Stored command list. The caller already knows the item is command-typed.
+pub(crate) unsafe fn options_array_item_command(item: *mut options_array_item) -> *mut cmd_list {
+    (*item).value.cmdlist
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_is_array(mut o: *mut options_entry) -> ::core::ffi::c_int {

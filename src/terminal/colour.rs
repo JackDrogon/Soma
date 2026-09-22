@@ -8,12 +8,12 @@ pub use crate::mux::window::colour_palette;
 
 pub use crate::config::options::options_entry;
 
-use crate::config::options::options_array_get_index;
-pub use crate::config::options::{options_array_item, options_value};
+pub use crate::config::options::options_array_item;
+use crate::config::options::{
+    options_array_first, options_array_get_index, options_array_item_number, options_get,
+};
 
 unsafe extern "C" {
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
@@ -3768,7 +3768,6 @@ pub unsafe extern "C" fn colour_palette_from_option(
 ) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut i: u_int = 0;
     let mut c: ::core::ffi::c_int = 0;
     if p.is_null() {
@@ -3794,9 +3793,9 @@ pub unsafe extern "C" fn colour_palette_from_option(
     }
     i = 0 as u_int;
     while i < 256 as u_int {
-        ov = options_array_get_index(o, i);
-        if !ov.is_null() {
-            c = (*ov).number as ::core::ffi::c_int;
+        let item = options_array_get_index(o, i);
+        if !item.is_null() {
+            c = options_array_item_number(item) as ::core::ffi::c_int;
             *(*p).default_palette.offset(i as isize) = c;
         }
         i = i.wrapping_add(1);

@@ -59,7 +59,7 @@ BCC_PYTHON=/usr/bin/python3
 
 ## Soma USDT contract 与 collector
 
-Soma 的 contract 固定为 provider `soma`，probe name 使用下表中的连字符原名。可选 Cargo
+Soma 的 trace contract v2 固定为 provider `soma`，probe name 使用下表中的连字符原名。可选 Cargo
 feature 为 `usdt-probes`；feature 关闭时 binary 没有这些 probes，collector 必须以 contract
 failure 退出，不能返回空的 PASS。feature 开启但无人附着时，probe 参数求值位于 semaphore
 branch 后。准确地说，`usdt 0.6.0` Linux 后端仍执行 volatile `u16` semaphore 读取和条件分支，
@@ -73,9 +73,7 @@ readelf -n target/release/tmux
 ```
 
 普通构建不启用 `usdt-probes`；不要把探针正在被tracer启用的结果当作普通构建性能。
-角色值为client=1、server=2；wait mode为block=0、nonblock=1，outcome为completed=0、error=1。
-FD kind为unknown=0、pollable=1、regular=2、null=3、full=4、zero=5；spawn kind为pane=1、job=2、
-pipe-pane=3。token编码为`generation << 32 | slot`，不是指针或终端数据。
+角色值为client=1、server=2；spawn kind为pane=1、job=2、pipe-pane=3。
 
 | probe | arguments |
 | --- | --- |
@@ -83,20 +81,34 @@ pipe-pane=3。token编码为`generation << 32 | slot`，不是指针或终端数
 | `runtime-ready` | `role: u8` |
 | `runtime-stop` | none |
 | `runtime-stopped` | none |
-| `wait-start` | `mode: u8` |
-| `wait-done` | `outcome: u8` |
-| `dispatch-start` | `token: u64, fd: i32, events: i16` |
-| `dispatch-done` | `token: u64` |
-| `fd-register` | `fd: i32, kind: u8, status: i32` |
-| `buffer-read` | `token: u64, fd: i32, result: i64, errno: i32` |
-| `buffer-write` | `token: u64, fd: i32, result: i64, errno: i32` |
 | `spawn-start` | `kind: u8` |
 | `spawn-parent` | `kind: u8, pid: i32, error: i32` |
 
+### v2 已退休的 probe 与 group
+
+旧 `EventHost` runtime（`src/runtime/backend.rs`、`src/runtime/reactor.rs`）是下列 probe 的
+唯一调用点。该 runtime 已被物理删除，对应 probe 也一并从 `src/runtime/trace.rs` 移除，
+**不保留永不触发的 location**：否则 collector 会把不可达的 probe 读成"本窗口恰好没有事件"。
+
+| 已退休 probe | 原调用点 | 退休原因 |
+| --- | --- | --- |
+| `wait-start` / `wait-done` | `reactor.rs` `event_loop` 等待 | 角色等待改由 `RoleDriver::wait_for_progress` 的原生 poll 承担，没有等价单点边界 |
+| `dispatch-start` / `dispatch-done` | `reactor.rs` callback dispatch | callback dispatch 已不存在；原生分发按 data/peer/tty/job/file/endpoint 分域 |
+| `fd-register` | `reactor.rs` FD 注册 | FD 分类与注册归 `runtime::io` 的 owned root / lease |
+| `buffer-read` / `buffer-write` | `backend.rs` buffered I/O | buffered-I/O facade 已删除，真实 I/O 在各 transport task 内 |
+
+随之退休的 contract 元数据：wait mode/outcome 编码、FD kind 编码，以及
+`generation << 32 | slot` 的 `token` 编码（唯一产生它的 `EventToken` 已删除）。
+
+collector v2 只支持 `runtime` 与 `spawn`。显式请求已退休的 `wait`、`dispatch`、`fd` 或
+`buffer` 会在导入 BCC 前按参数错误 exit `2`，并列出仍支持的组；未知组也会失败，不会映射到
+空 location、兼容性标签或伪造的 interval。`metadata.json`、`probe-contract.json` 与
+`summary.json` 都记录 `trace_contract_version: 2`，避免把 v1 聚合字段与 v2 混读。
+
 collector 要求 `--pid`、有界的 `--duration`（`0 < seconds <= 3600`）和新的 `--output`。
-可用重复的 `--group` 只启用 `runtime`、`wait`、`dispatch`、`fd`、`buffer` 或 `spawn`，
-未指定时启用全部。组内的 begin/end 一起启用，避免人为制造半边配对；未选组不激活 semaphore。
-例如只调查进程创建，不必承受每次 buffer I/O、wait 和 dispatch 的 uprobe 开销：
+`--group` 可重复，未指定时启用全部；组内的 begin/end 一起启用，避免人为制造半边配对，
+未选组不激活 semaphore。当前 binary 只剩 `runtime` 与 `spawn` 两组有 location。
+例如只调查进程创建，不必承受 runtime 组的 uprobe 开销：
 
 ```bash
 sudo -n /usr/bin/python3 scripts/perf/collect-soma-usdt-bcc.py \
@@ -136,21 +148,20 @@ BPF compile 或 map 读取失败 exit `1`。参数错误由 `argparse` exit `2`�
 - `bcc-usdt-readers.c`：本机 BCC 实际生成的 reader；metadata 保存 BCC 版本、reader SHA-256
   和实际启用的 probe 列表，便于核实编译或参数解码问题；
 - `summary.json`：实际 monotonic 窗口、前后 target identity、全部 raw counters、参数聚合、
-  log2-us duration histograms、buffer positive byte totals、map limits 和 incomplete pairs；
+  log2-us duration histograms、map limits 和 incomplete pairs；
 - `failure.json`：仅失败时出现，记录失败 stage、异常类型和原始消息。
 
 聚合规则：`runtime-start→runtime-ready` 按 role，`runtime-stop→runtime-stopped` 按进程，
-`wait-start→wait-done` 按执行线程，`spawn-start→spawn-parent` 按线程与 kind，
-`dispatch-start→dispatch-done` 按 token 关联。begin 覆盖未完成 begin、无 begin 的 end、spawn kind
-不匹配和 map update failure 均有独立 counter。结束时未配对项保留 token/fd/events 或 mode/kind
-等 contract 元数据，但不含 argv、terminal 数据或 buffer payload。
+`spawn-start→spawn-parent` 按线程与 kind。begin 覆盖未完成 begin、无 begin 的 end、spawn kind
+不匹配和 map update failure 均有独立 counter。结束时未配对项只保留 correlation key、role、
+kind 和 monotonic timestamp 等标量 contract 元数据，不含 argv、terminal 数据或任何 payload。
 pipe-pane 的 `#()` 格式展开可以在同一线程内启动嵌套 job，因此不能只用线程 ID 关联 spawn。
 同一线程、同一 kind 的再次 begin 仍记为 overwrite，并让采集失败，不掩盖不支持的嵌套。
 
-固定上界为：参数聚合 1024 项，wait/dispatch/spawn 各 4096 个 in-flight，runtime 16 个
+固定上界为：参数聚合 1024 项，spawn 4096 个 in-flight，runtime 16 个
 in-flight；duration histogram 每类 64 个 log2-us bucket。到达 map 上限不会扩容，失败通过
-`map_update_failure` 暴露。参数计数只保留低基数的 role/mode/outcome/kind/status/result class/errno；
-不按 buffer token 或 fd 建立长期计数，避免无界基数。
+`map_update_failure` 暴露。参数计数只保留低基数的 role、spawn kind 和 spawn error 标量；
+不采集命令、终端或 I/O payload。
 
 内核侧 monotonic 时间窗在所有 uprobes attach 后开启，在 deadline 或受控停止时关闭，
 避免逐个 attach/detach 的事件污染计数。先 detach 再读取 maps，卸载耗时单独记录在
@@ -171,11 +182,13 @@ SIGINT/SIGTERM 和目标退出由最多 200ms 的采样等待间隔观察；受�
   热路径不使用字符串、JSON/Serialize、堆分配或终端 payload，也不增加逐字节 parser probe。
 - fork 子进程至 exec/_exit 和 signal handler 内不调用 probe。spawn 只观察父侧尝试及其结果；
   `pid=-1` 也可能代表 socketpair 等前置准备失败，不等于一定调用过 fork。
-- `runtime-start → runtime-ready` 描述最终 fork 后的 backend 激活及信号接管，不代表 socket
-  已监听、client 已 identify 或整个服务可用。`runtime-stop → runtime-stopped` 只度量显式
-  shutdown 调用，与启动 span 独立；fatal/abort/进程退出可能留下 incomplete，不伪造成功终点。
-- `wait-start → wait-done` 仅包围等待，不含 dispatch；dispatch token 包含 slot 和 generation。
-  spawn 的准备步骤因 pane/job/pipe 而异，仅比较同一种 kind 的相同边界，不混算为纯 fork 耗时。
+- `runtime-start → runtime-ready` 描述最终 fork 后的角色信号接管，不代表 socket
+  已监听、client 已 identify 或整个服务可用。client 的 `runtime-stop → runtime-stopped` 从
+  `close_pending_owners` 前开始，在 `proc_shutdown`、`RoleDriver::shutdown`、`proc_free` 和 owner
+  后 census 完成后结束；它与启动 span 独立，不改变原清理顺序。`MSG_EXEC` 只发出 stop，成功
+  exec 不伪造 stopped；fatal/abort/进程退出也可能留下 incomplete。server 的 stop/stopped 仍是
+  server role 自身的完成标记，不与 client interval 混作同一语义或跨 PID 配对。
+- spawn 的准备步骤因 pane/job/pipe 而异，仅比较同一种 kind 的相同边界，不混算为纯 fork 耗时。
 - 成本实验分开记录：feature-off、feature-on 未附着、feature-on 已附着，并保持 profile、
   workload、环境一致。按需选组能减少被激活的探针，但不是未经测量的百分比性能承诺。
   已附着 probe 的时延包含观测干扰，不能冒充无插桩产品性能。

@@ -17,6 +17,7 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::runtime::build_current_thread;
+use crate::runtime::census::{collect_after_owners, emit_native_resource_proof};
 
 const CAPACITY: usize = 4;
 
@@ -88,6 +89,12 @@ fn a_held_reservation_keeps_its_slot_spoken_for_until_it_is_let_go() {
     let runtime = build_current_thread().expect("failed to build the channel test runtime");
     let local = LocalSet::new();
     runtime.block_on(local.run_until(async {
+        let start = collect_after_owners();
+        emit_native_resource_proof(
+            "a_held_reservation_keeps_its_slot_spoken_for_until_it_is_let_go",
+            "baseline",
+            start,
+        );
         let (sender, _receiver) = bounded::<Vec<u8>>(CAPACITY);
         let permit = sender
             .clone()
@@ -99,8 +106,20 @@ fn a_held_reservation_keeps_its_slot_spoken_for_until_it_is_let_go() {
         assert_eq!(reserved.reserved, 1);
         assert_eq!(reserved.queued, 0, "an empty slot is not a queued message");
         assert_eq!(reserved.bytes, 0);
+        let retained = collect_after_owners();
+        emit_native_resource_proof(
+            "a_held_reservation_keeps_its_slot_spoken_for_until_it_is_let_go",
+            "retained",
+            retained,
+        );
 
         drop(permit);
+        let released = collect_after_owners();
+        emit_native_resource_proof(
+            "a_held_reservation_keeps_its_slot_spoken_for_until_it_is_let_go",
+            "released",
+            released,
+        );
         assert_eq!(sender.accounting(), empty());
     }));
 }

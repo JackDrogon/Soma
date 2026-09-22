@@ -139,7 +139,6 @@ pub(super) fn run_candidate_exec_conformance() {
             .shutdown()
             .await
             .expect("candidate job driver shutdown failed");
-        crate::runtime::backend::shutdown();
         evidence
     })
     .expect("failed to create candidate job runtime");

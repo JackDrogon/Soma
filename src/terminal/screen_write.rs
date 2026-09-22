@@ -1,5 +1,6 @@
 pub use crate::app::server_client::client;
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
 pub use crate::mux::session::session;
@@ -41,10 +42,6 @@ unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     static mut global_options: *mut options;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     unsafe fn tty_update_window_offset(_: *mut window);
     unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_acs_double_borders(_: ::core::ffi::c_int) -> *const utf8_data;

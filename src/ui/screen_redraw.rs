@@ -2,6 +2,7 @@ pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
+use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
@@ -47,10 +48,6 @@ unsafe extern "C" {
         _: size_t,
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
     static mut marked_pane: cmd_find_state;
     unsafe fn server_is_marked(
         _: *mut session,

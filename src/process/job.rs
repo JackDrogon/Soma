@@ -32,8 +32,10 @@ use crate::runtime::io::{
     ResourceOperationError, TaskMetadata, TransportTaskResource, UnregisteredResource,
 };
 
+use crate::command::cmd::cmd_log_argv;
 use crate::command::cmd_queue::{cmdq_item, cmdq_print_data, cmdq_print_fmt};
 use crate::config::options::options;
+use crate::config::options::options_get_string;
 use crate::mux::session::session;
 
 unsafe extern "C" {
@@ -49,17 +51,7 @@ unsafe extern "C" {
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     static mut cfg_finished: ::core::ffi::c_int;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
     unsafe fn environ_for_session(_: *mut session, _: ::core::ffi::c_int) -> *mut environ;
-    unsafe fn cmd_log_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    );
     unsafe fn cmd_stringify_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
@@ -532,12 +524,7 @@ pub unsafe fn job_run(
         }
         if pid != 0 {
             if cmd.is_null() {
-                cmd_log_argv(
-                    argc,
-                    argv,
-                    b"%s:\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                cmd_log_argv(argc, argv, c"job_run:");
                 log_debug(
                     b"%s: cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
                     b"job_run\0".as_ptr() as *const ::core::ffi::c_char,

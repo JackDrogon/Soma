@@ -1,6 +1,6 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
-use crate::config::options::options_string_to_style;
+use crate::config::options::{options_get, options_get_string, options_string_to_style};
 use crate::format::{format_create_no_jobs, format_free, format_single};
 pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{window_pane, winlink};
@@ -21,11 +21,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn options_get(_: *mut options, _: *const ::core::ffi::c_char) -> *mut options_entry;
-    unsafe fn options_get_string(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn attributes_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;

@@ -1,3 +1,5 @@
+use std::ffi::CStr;
+
 pub use crate::app::server_client::mouse_event;
 pub use crate::command::arguments::{args, args_parse, args_type, args_value};
 pub use crate::command::cmd_find::cmd_find_type;
@@ -11,7 +13,8 @@ use crate::mux::{PaneId, SessionId, WindowId};
 
 pub use crate::config::options::options_entry;
 
-pub use crate::config::options::{options_array_item, options_value};
+pub use crate::config::options::options_array_item;
+use crate::config::options::options_array_item_string;
 
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
@@ -28,11 +31,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
     unsafe fn options_get_only(
         _: *mut options,
@@ -40,7 +38,6 @@ unsafe extern "C" {
     ) -> *mut options_entry;
     unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
     unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn options_array_item_value(_: *mut options_array_item) -> *mut options_value;
     unsafe fn args_copy(
         _: *mut args,
         _: ::core::ffi::c_int,
@@ -320,29 +317,21 @@ pub static mut cmd_table: [*const cmd_entry; 93] = [
     ::core::ptr::null::<cmd_entry>(),
 ];
 static mut cmd_list_next_group: u_int = 1 as u_int;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_log_argv(
-    mut argc: ::core::ffi::c_int,
-    mut argv: *mut *mut ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
+pub(crate) unsafe fn cmd_log_argv(
+    argc: ::core::ffi::c_int,
+    argv: *mut *mut ::core::ffi::c_char,
+    prefix: &CStr,
 ) {
-    let mut prefix: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ap: ::core::ffi::VaList;
-    let mut i: ::core::ffi::c_int = 0;
-    ap = c2rust_args.clone();
-    xvasprintf(&raw mut prefix, fmt, ap.clone());
-    i = 0 as ::core::ffi::c_int;
+    let mut i: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     while i < argc {
         log_debug(
             b"%s: argv[%d]=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            prefix,
+            prefix.as_ptr(),
             i,
             *argv.offset(i as isize),
         );
         i += 1;
     }
-    free(prefix as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_prepend_argv(
@@ -395,12 +384,7 @@ pub unsafe extern "C" fn cmd_pack_argv(
     if argc == 0 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
-    cmd_log_argv(
-        argc,
-        argv,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"cmd_pack_argv\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmd_log_argv(argc, argv, c"cmd_pack_argv");
     *buf = '\0' as ::core::ffi::c_char;
     i = 0 as ::core::ffi::c_int;
     while i < argc {
@@ -446,12 +430,7 @@ pub unsafe extern "C" fn cmd_unpack_argv(
         len = len.wrapping_sub(arglen);
         i += 1;
     }
-    cmd_log_argv(
-        argc,
-        *argv,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"cmd_unpack_argv\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    cmd_log_argv(argc, *argv, c"cmd_unpack_argv");
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -564,7 +543,6 @@ pub unsafe extern "C" fn cmd_get_alias(
 ) -> *mut ::core::ffi::c_char {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut ov: *mut options_value = ::core::ptr::null_mut::<options_value>();
     let mut wanted: size_t = 0;
     let mut n: size_t = 0;
     let mut equals: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -578,11 +556,11 @@ pub unsafe extern "C" fn cmd_get_alias(
     wanted = strlen(name);
     a = options_array_first(o);
     while !a.is_null() {
-        ov = options_array_item_value(a);
-        equals = strchr((*ov).string, '=' as ::core::ffi::c_int);
+        let text = options_array_item_string(a);
+        equals = strchr(text, '=' as ::core::ffi::c_int);
         if !equals.is_null() {
-            n = equals.offset_from((*ov).string) as size_t;
-            if n == wanted && strncmp(name, (*ov).string, n) == 0 as ::core::ffi::c_int {
+            n = equals.offset_from(text) as size_t;
+            if n == wanted && strncmp(name, text, n) == 0 as ::core::ffi::c_int {
                 return xstrdup(equals.offset(1 as ::core::ffi::c_int as isize));
             }
         }
@@ -1200,3 +1178,7 @@ pub unsafe extern "C" fn cmd_template_replace(
     );
     return buf;
 }
+
+#[cfg(test)]
+#[path = "cmd_log_argv_tests.rs"]
+mod cmd_log_argv_tests;

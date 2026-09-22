@@ -66,34 +66,21 @@ unsafe extern "C" fn cmd_list_single_command(
 ) {
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    format_add(
-        ft,
-        b"command_list_name\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*entry).name,
-    );
+    format_add(ft, c"command_list_name".as_ptr(), |value| {
+        value.c_str((*entry).name)
+    });
     if !(*entry).alias.is_null() {
         s = (*entry).alias;
     } else {
         s = b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    format_add(
-        ft,
-        b"command_list_alias\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
-    );
+    format_add(ft, c"command_list_alias".as_ptr(), |value| value.c_str(s));
     if !(*entry).usage.is_null() {
         s = (*entry).usage;
     } else {
         s = b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    format_add(
-        ft,
-        b"command_list_usage\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        s,
-    );
+    format_add(ft, c"command_list_usage".as_ptr(), |value| value.c_str(s));
     line = format_expand(ft, template);
     if *line as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         cmdq_print_c_str(item, line);

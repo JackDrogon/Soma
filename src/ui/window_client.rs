@@ -405,13 +405,13 @@ unsafe extern "C" fn window_client_draw_info(
         format_add(
             ft,
             b"clipboard_invalid\0".as_ptr() as *const ::core::ffi::c_char,
-            b"1\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"1"),
         );
     } else {
         format_add(
             ft,
             b"clipboard_invalid\0".as_ptr() as *const ::core::ffi::c_char,
-            b"0\0".as_ptr() as *const ::core::ffi::c_char,
+            |message| message.bytes(b"0"),
         );
     }
     screen_write_cursormove(
@@ -655,8 +655,7 @@ unsafe extern "C" fn window_client_get_key(
     format_add(
         ft,
         b"line\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        line,
+        |message| write!(message, "{line}"),
     );
     expanded = format_expand(ft, (*data).key_format);
     key = key_string_lookup_string(expanded);

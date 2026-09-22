@@ -2429,12 +2429,7 @@ unsafe extern "C" fn input_fire_pane_title_changed(
         b"window\0".as_ptr() as *const ::core::ffi::c_char,
         (*wp).window,
     );
-    event_payload_set_string(
-        ep,
-        b"new_title\0".as_ptr() as *const ::core::ffi::c_char,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        title,
-    );
+    event_payload_set_string(ep, c"new_title".as_ptr(), |value| value.c_str(title));
     events_fire(
         b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
         ep,
@@ -6350,7 +6345,6 @@ pub unsafe extern "C" fn input_cancel_requests(mut c: *mut client) {
 mod deadline_tests {
     use super::*;
     use crate::app::core::CoreState;
-    use crate::runtime::backend::{shutdown, start_legacy_for_test};
     use crate::terminal::screen_write::screen_write_cline;
 
     unsafe fn parser(core: CoreHandle) -> *mut input_ctx {
@@ -6366,7 +6360,6 @@ mod deadline_tests {
     fn parser_deadlines_rearm_cancel_and_drop_immediately() {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
-        start_legacy_for_test().expect("failed to start test backend");
         let core = Box::new(CoreState::new());
         let handle = core.handle();
         let context = unsafe { parser(handle) };
@@ -6422,14 +6415,12 @@ mod deadline_tests {
             "parser drop retained driver deadlines"
         );
         drop(entered);
-        shutdown();
     }
 
     #[test]
     fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
-        start_legacy_for_test().expect("failed to start test backend");
         let core = Box::new(CoreState::new());
         let handle = core.handle();
         let pane = unsafe { parser(handle) };
@@ -6455,14 +6446,12 @@ mod deadline_tests {
         }
         assert_eq!(unsafe { handle.input_context_count() }, 0);
         drop(entered);
-        shutdown();
     }
 
     #[test]
     fn partial_sequence_timeout_resets_the_live_parser() {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
-        start_legacy_for_test().expect("failed to start test backend");
         let core = Box::new(CoreState::new());
         let handle = core.handle();
         let context = unsafe { parser(handle) };
@@ -6494,14 +6483,12 @@ mod deadline_tests {
         );
         unsafe { input_free(context) };
         drop(entered);
-        shutdown();
     }
 
     #[test]
     fn stale_deadline_cannot_reach_a_freed_parser() {
         let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
         let entered = runtime.enter();
-        start_legacy_for_test().expect("failed to start test backend");
         let core = Box::new(CoreState::new());
         let handle = core.handle();
         let context = unsafe { parser(handle) };
@@ -6517,7 +6504,6 @@ mod deadline_tests {
         assert_eq!(unsafe { handle.input_context_count() }, 0);
         assert_eq!(unsafe { handle.deadline_count() }, 0);
         drop(entered);
-        shutdown();
     }
 }
 unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {
