@@ -6,11 +6,14 @@
 ## 文档分工
 
 - `AGENTS.md`：项目定位、稳定的工作约束与文档入口，不记录逐轮进度或验收流水。
-- 本指南：开发方法、工程约定与性能分析流程，不堆放具体运行结果。
+- 本指南：开发方法与工程约定，不堆放具体运行结果。
+- [perf.md](perf.md)：C/Rust 性能分析与优化的唯一方法论来源。仓库采集器 CLI contract 见
+  [`scripts/perf/README.md`](../scripts/perf/README.md)。
 - [tests/README.md](../tests/README.md)：测试入口、隔离前提及经授权的 fixture 适配规则。
 - [DIFF.md](../DIFF.md)：已授权的用户可见行为差异及适用边界。
 - [Tokio 性能根因与原生执行模型](tokio-architecture-performance.md)：按日期冻结的架构分析快照，
-  记录当时的证据边界、预期收益与风险；它不描述当前代码状态，也不替代迁移计划或验收。
+  记录当时的证据边界、预期收益与风险；它不描述当前代码状态，也不替代 [perf.md](perf.md)
+  或迁移计划、验收。
 - `_ref/progress/<topic>/README.md`：主题当前结论与证据索引；`exploration.md`：行动与失败路径；
   `evidence/`：测试成绩、门禁裁定、二进制 hash、原始观测和运行路径。
 
@@ -64,42 +67,4 @@
 
 ## 性能分析与优化
 
-性能优化必须基于观测和前后对照。源码阅读用于提出假设，不能单独作为热点归因或性能提升的证据。
-
-### 构建与可比性
-
-- 使用 `release` 构建，并在 [Cargo.toml](../Cargo.toml) 中显式设置 `opt-level = 3`。
-- 基线与候选保持相同的优化配置、工具链、依赖环境和固定工作负载；记录构建命令、源码身份及 二进制
-  hash，使用不可变快照，避免并行构建替换被测文件。
-- 为调用栈解析增加调试信息或 frame pointers 时，两边采用相同设置并记录差异。 用于定位的插桩或
-  profiling 构建不能冒充无插桩性能验收。
-- 保持负载、预热、样本数、超时及判定标准一致；不筛掉慢样本，不用重跑覆盖首次失败。
-  基线噪声过大时先改善测量条件，不能据此宣称性能通过。
-
-### 观测工具与流程
-
-仓库内可复用的 PID-scoped USDT、PTY/BCC 入口、精确命令和输出 contract 见
-[`scripts/perf/README.md`](../scripts/perf/README.md)。
-
-1. 检查 `perf`、eBPF/BCC/bpftrace 及 FlameGraph 工具的可用性、版本、权限和内核支持。 工具通过 `PATH`
-   或显式传入的配置定位，不写死发行版、包管理器或个人安装目录。 例如可用 `command -v perf bpftrace`
-   检查命令；具体子命令与选项以本机工具帮助为准。
-2. 优先采集 on-CPU 与 off-CPU profile，并生成对应 flamegraph，分别区分执行热点和阻塞等待。 可以组合
-   perf on-CPU 与 BCC/eBPF off-CPU；工具缺少某项能力时，记录实际限制及替代方式。
-3. 明确采样起止和 workload gate，区分工作负载与启动、预热、空闲和清理阶段。 核对目标 PID、namespace
-   与二进制身份，避免采到错误进程。
-4. 用样本数、CPU 时间、阻塞时间、调用栈占比及双边差分定量定位。
-   检查丢样、未知符号和截断栈比例；kernel-only 栈不能标称完整 userspace 调用栈。 flamegraph
-   的宽度代表什么必须注明，不能只凭图形外观下结论。
-5. 根据证据实施最小修复，再用相同配置与负载比较前后结果，并执行相关行为回归。
-   报告实际提升、离散度及未解决项；没有测量支持的优化仍只是待验证假设。
-
-### 隔离与证据
-
-- 只采集本次自建隔离测试进程，不做宿主全进程采集，不连接或操作开发者的 server。
-- 不擅自修改 sysctl、系统权限策略、CPU affinity、governor 或 priority，也不终止无关进程。
-  权限或环境不足时如实记录，不通过放宽安全边界制造测量结果。
-- 保留原始 profile、folded stacks、flamegraph、精确命令、二进制 hash、采样窗口、环境及栈质量信息。
-  跨会话证据放在项目 `_ref/progress/<topic>/`，一次性产物放在 `_ref/tmp/`；工具输出与缓存位置
-  显式指向项目内的相应目录，不依赖本机绝对路径。
-- 清理仅限本次创建的进程、socket 与临时资源；保留首次失败和用于支持结论的原始证据。
+方法论、构建 profile、工具命令与证据规则见 [C/Rust 性能手册](perf.md)。

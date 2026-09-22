@@ -17,6 +17,7 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 
 - 使用原版 Tokio，不维护 Tokio/mio fork；兼容性以固定 C 版的用户可见行为为准。
 - 开发方法、绑定约束与迁移边界遵循[开发指南](docs/devguide.md)。
+- 性能分析、profiling 构建与优化方法统一见[性能工程指南](docs/perf.md)。
 - 测试入口及已授权的定向同步适配见 [tests/README.md](tests/README.md)；不得扩大例外。
 - 用户可见行为差异以 [DIFF.md](DIFF.md) 为准。
 - 当前 Rust 惯用化按[计划](plans/rust-idiom-migration.md)执行；阶段进度、验收结果和证据
@@ -119,7 +120,7 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 行为变更要补针对性的回归测试，并与已记录的 tmux 基线对比。
 修 bug 时，只要可行，就先建立一个失败的复现再动实现。
 
-- 性能分析与优化遵循[开发指南的性能规范](docs/devguide.md#性能分析与优化)，不在此重复维护。
+- 性能分析与优化遵循[性能工程指南](docs/perf.md)，不在此重复维护。
 
 - 使用隔离的 server、明确的测试 socket 路径、受控配置和一次性 session。
   绝不要把测试挂到开发者正在使用的 server 上，也不要对共享/默认 socket 做清理。

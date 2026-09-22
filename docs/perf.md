@@ -1,0 +1,377 @@
+# C/Rust 性能手册
+
+本文是 Soma 性能分析与优化的**唯一方法论来源**。
+源码阅读只用于提出假设，不能单独作为热点归因或提升证据。
+仓库采集器的完整 CLI、ACK 与 JSON contract 见
+[`scripts/perf/README.md`](../scripts/perf/README.md)，此处不复制。
+按日期冻结的 Tokio 架构快照见 [tokio-architecture-performance.md](tokio-architecture-performance.md)，
+它不描述当前代码，也不替代本文。
+
+**验收**用无插桩 `[profile.release]`（`opt-level = 3`、thin LTO、`codegen-units = 1`）。
+**诊断**可用 `[profile.profiling]`（继承 release，强制 frame pointer 与 unwind tables，保留 DWARF）
+以及可选 `--features usdt-probes`。插桩或 profiling 构建不得冒充无插桩验收。
+不在本文写入运行 hash、成绩表或“零告警”承诺；
+第三方编译告警（如 rustix 忽略的 hint、旧 syn 的 renamed lint）曾经出现。
+
+## 快速工作流
+
+| 问题 | 先做什么 | 首选工具 | 不要做 |
+| --- | --- | --- | --- |
+| 用户可见变慢、不知 on/off-CPU | 固定 workload，分开测 CPU 与阻塞 | `perf record` + BCC `offcputime` | 凭感觉改热路径；全机 `-a` |
+| 想确认“做了更多指令还是更贵” | gated `perf stat` | cycles / instructions / task-clock | 把 multiplex 折算当精确值 |
+| 已知 on-CPU 符号，要看指令 | `perf report` Self vs Children，再 `annotate` | 同一份 `perf.data` | 把 flame 宽度当 self |
+| 怀疑 PTY/调度等待 | 限定 PID/TID/fd 的 map 聚合 | `scripts/perf/trace-pty-syscalls-bcc.py` | `strace` 打热路径；`printf` 逐事件 |
+| 怀疑 runtime/spawn 阶段 | USDT 组采集 | `scripts/perf/collect-soma-usdt-bcc.py` | 启用已退休 group；空 PASS |
+| 堆分配 / 拷贝 | 假设后再测分配器 | heaptrack / DHAT | 用 Cachegrind 证明 false sharing |
+| 微基准或 CLI 墙钟 | 隔离函数或启动开销 | Criterion / hyperfine | 替代产品验收策略 |
+| 正确性、别名、UB | 与性能分轨 | Miri / sanitizers | 为速度关掉检查当“优化” |
+
+固定顺序：
+
+1. 用一句话写下假设（哪条路径、何种资源、可证伪的观察）。
+2. 选验收构建或诊断构建；两边对照必须同 profile。
+3. 确认工具、权限、owned PID 与 identity。
+4. 门控采样：enable ACK → 仅 workload → disable ACK。
+5. 先看栈/计数质量（lost、unknown、root-incomplete、multiplex），再看热点。
+6. 最小修复；同编译器、profile、workload、样本策略对照。
+7. 跑相关行为回归。没有测量支持的改动仍是待验证假设。
+
+基线噪声过大时先改善测量，不能据此宣称通过。不筛掉慢样本，不用重跑覆盖首次失败。
+
+## 可复现测量与假设优先
+
+[USE 方法](https://www.brendangregg.com/usemethod.html)先看资源的 Utilization、Saturation、Errors，
+再决定是 on-CPU、排队、阻塞还是错误路径。
+对终端复用器，至少把 CPU、PTY/IPC 字节路径、调度队列和显式错误分开，禁止合成一个“Soma 变慢”。
+
+必须分开三条成本，禁止混成一个墙钟：
+
+1. **CLI 启动**：短命 client 的进程、socket、ident、立即退出。
+2. **持久 IPC**：control mode 或附着 client 与 server 之间的消息与背压。
+3. **server 稳态**：pane PTY、解析、屏幕、定时器与公平性。
+
+轮询型 observer（含高频率 `perf`、`strace`、逐事件打印）会与被测抢 CPU 和调度，必须记入干扰，
+不能把带高开销探针的墙钟当产品性能。
+栈样本不能重建完整 async 因果链：线程 off-CPU 不等于 Tokio task 挂起；
+task `.await` 也不等于线程阻塞。frame sample 给出的是采样瞬间的栈分布，不是因果边。
+
+假设记录至少包含：预期机制、将观测的指标、证伪条件、构建身份、workload 名称与 gate。源码结构相似或“看起来热”不能代替计数。
+
+### 可比性（硬约束）
+
+- 基线与候选使用**同一**编译器、profile、依赖、固定 workload、预热、样本数、超时与判定标准。
+- 记录构建命令、源码身份、不可变二进制 hash；避免并行构建替换被测文件。
+- 为解析栈而加 debug / frame pointer 时两边相同，并记录与验收构建的差异。
+- 不筛掉慢样本，不用重跑覆盖首次失败。首次失败与支持结论的原始证据一律保留。
+- 明确采样起止与 workload gate：启动、attach、预热、空闲、清理不计入比较窗口。
+- 用样本数、CPU 时间、阻塞时间、调用栈占比及双边差分定量定位；先过质量门再解释热点。
+
+## 构建 profile 与 FP / DWARF
+
+权威：[rustc codegen](https://doc.rust-lang.org/rustc/codegen-options/index.html)、
+[Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)、
+[`profile-rustflags`](https://doc.rust-lang.org/cargo/reference/unstable.html#profile-rustflags-option)、
+[`build.rustflags`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustflags)。
+固定工具链 `nightly-2026-03-03`（见 `rust-toolchain.toml`）支持 crate 根
+`cargo-features = ["profile-rustflags"]`。不要设置 `CARGO_TARGET_DIR`。
+
+| 用途 | profile | 符号 / 栈 | 冒充验收？ |
+| --- | --- | --- | --- |
+| 功能与性能验收 | `release` | 默认；不以栈完整度为目标 | 这是验收构建 |
+| on-CPU / off-CPU 诊断 | `profiling`：`inherits = "release"`，`debug = 2`，`strip = "none"`，`force-frame-pointers=yes`，`force-unwind-tables=yes` | 同时具备 FP 与 DWARF 的条件，仍须检查 ELF | 否 |
+| USDT 阶段边界 | 上者或 release，加 `--features usdt-probes` | 有 STAPSDT notes | 否；附着时更不是 |
+
+```bash
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+# 验收
+rustup run nightly-2026-03-03 cargo build --locked --release
+# 诊断；产物 target/profiling/tmux
+rustup run nightly-2026-03-03 cargo build --locked --profile profiling
+# 可选 USDT
+rustup run nightly-2026-03-03 cargo build --locked --profile profiling --features usdt-probes
+```
+
+继承的 `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` 会干扰 profile 内 `rustflags`，必须显式清空。Cargo.toml 里的选项**不是**完整栈的证明：用 `cargo build -vv` 核对实际 rustc 是否带上 `-C force-frame-pointers=yes` 与 `-C force-unwind-tables=yes`，再用 ELF 核实段。
+
+```bash
+BIN=target/profiling/tmux
+readelf -S "$BIN" | awk '/debug_info|debug_line|symtab|eh_frame/'
+# 可选：看 main 序言是否 push rbp / mov rsp,rbp。
+# 这只说明该函数保留了 FP，不能用“含 FP 指令比例”外推全进程栈覆盖。
+```
+
+三者独立：
+
+| 机制 | 作用 | 缺了会怎样 |
+| --- | --- | --- |
+| DWARF debug（`.debug_*`） | 行号、内联、变量 | 仍可能靠 `.eh_frame` 做用户态 DWARF unwind |
+| CFI / `.eh_frame` | DWARF unwind 表 | `perf --call-graph dwarf` 质量下降 |
+| Frame pointer | FP walk | BCC 本机用户栈（见下）与 `perf --call-graph fp` 变差 |
+
+同一份 `profiling` 二进制**可以**分别用 `--call-graph fp` 与 `--call-graph dwarf,65528` 采集；
+对照时两边必须同一 unwind、同一频率，不要把 FP 图和 DWARF 图当同一数据集。
+`profiling` 的 rustflags 作用于**本 crate 编译的**依赖。
+预编译 std、系统 native / 共享库**不会**自动获得 FP 或完整符号；
+它们在 flame 上出现 unknown 或根截断时，不要解释成本 crate 没开 FP。
+第三方编译告警（例如 rustix 忽略的 hint、旧 syn 的 renamed lint）曾经出现，
+不得把一次成功构建写成“零告警”。
+
+C 诊断模板（默认**不**重建 `_ref/code/tmux/` 参考）：
+
+```text
+-O3 -g -fno-omit-frame-pointer
+# 再加上编译器支持的 unwind-table 开关（如 -funwind-tables）
+```
+
+这只为对照 C 参考提供栈解析条件，不是验收或默认 CI，也不授权改参考检出。
+
+## 工具、权限、PID、门控
+
+先检查 `perf`、eBPF/BCC/bpftrace 及 FlameGraph 的可用性、版本、权限和内核支持。工具通过 `PATH` 或显式配置定位，不写死发行版、包管理器或个人安装目录。例如 `command -v perf bpftrace`；具体子命令以本机 `--help` 为准。
+
+本机**观察值**（不是要写入的 sysctl）：`perf` 7.0.14，libdw-DWARF 可用，
+`bpf_skeletons` 关闭故**没有**内建 `perf --off-cpu`；不要求 libunwind。
+`perf_event_paranoid=4`、`unprivileged_bpf_disabled=2` 表示未授权用户能力受限。
+BCC 0.35.0 可被 `/usr/bin/python3` import；`PATH` 上的 `python3` 可能是无 bcc 的 Homebrew。
+采集用显式 `BCC_PYTHON=/usr/bin/python3`（本机选择，不是产品依赖）：
+
+```bash
+BCC_PYTHON=/usr/bin/python3
+"$BCC_PYTHON" -c 'from bcc import BPF, USDT; print("BCC Python OK")'
+```
+
+隔离与授权：
+
+- 只采集本次自建、调用者拥有的隔离测试进程。禁止宿主全进程、默认 socket、操作开发者 server、`pgrep tmux` 选目标。
+- 采集前后核对 **host PID、starttime、exe 路径、可执行文件 hash、NSpid**。PID 复用或 identity 变化则结果无效。namespace inode 在前一 namespace 销毁后可复用，不代表 server 共用。记录 `/proc/<pid>/stat` 的 starttime、`readlink /proc/<pid>/exe`、对该 exe 的 SHA-256、`/proc/<pid>/status` 的 `NSpid`；不要用 `pgrep`。
+- 经操作者明确授权才使用 `sudo`，且只作用于采集器。root collector **不**意味着 workload 以 root 运行；必须保留正常 `SUDO_UID`。
+- 不自动提权、安装、改 sysctl、governor、affinity、priority，不杀无关进程。权限或环境不足时如实记录，不靠放宽安全边界制造结果。
+- 单条前台命令超时 ≤ 240s（含 attach 与 `DURATION`；不要用拉长前台 timeout 绕过）。产物与工具缓存一律落在项目 `_ref/`：一次性 `_ref/tmp/`，跨会话 `_ref/progress/<topic>/evidence/`。不以独立 `/tmp` 为默认。`--no-buildid-cache` 避免把 cache 写到家目录；若工具仍写 cache，把路径指到本次 `_ref`。
+
+门控协议：采样以 disabled 启动（`perf --delay=-1`，或 BCC 等 ready/enable）
+→ 等到 **enable ACK**（或 collector `ready`）
+→ **只**跑已声明的 workload
+→ 完成后 **disable ACK**。
+启动、attach、预热、空闲、清理不计入窗口。
+对 FIFO 每次只写一行命令、用一次有界 `IFS= read -r` 等对应 ACK；ACK 超时则失败。
+禁止无界 FIFO `read`/`wait`，禁止用固定 `sleep` 猜测编译/attach 完成。
+
+DWARF 原始栈可能含进程内存片段，**不是**无 payload，处理 `perf.data` 时按敏感数据对待。BCC map 聚合不写终端字节；仍须跟踪 map/stack 失败与窗口边缘 incomplete，不能静默当成完整样本。
+
+## perf：stat、record、report、annotate、FlameGraph
+
+手册：[perf-record](https://man7.org/linux/man-pages/man1/perf-record.1.html)、[perf-stat](https://man7.org/linux/man-pages/man1/perf-stat.1.html)、[perf-annotate](https://man7.org/linux/man-pages/man1/perf-annotate.1.html)。FlameGraph：[项目](https://github.com/brendangregg/FlameGraph)、[off-CPU 图](https://www.brendangregg.com/FlameGraphs/offcpuflamegraphs.html)。
+
+`dwarf,65528` 是**每个样本的用户栈字节上限**，不是 `ulimit`、Tokio 栈大小、也不是帧数。本仓库历史采集对 owned host PID 使用：
+
+```text
+perf record --no-buildid-cache --no-inherit --delay=-1 --control=fifo:<ctl>,<ack> \
+  -e cycles:u -F 997 -g --call-graph dwarf,65528 -p <owned-host-pid>
+```
+
+此前 `dwarf,16384` 曾严重截断 Tokio 根栈；65528 改善覆盖而非完美。出处：[profile-20260915T133842Z/report.md](../_ref/progress/tokio-migration/evidence/profile-20260915T133842Z/report.md)，不要把该报告的数字表抄进本文当现状。[`scripts/perf/README.md`](../scripts/perf/README.md) 的 `-F 99` 是低开销起步示例，与那次 997Hz 实测不是同一档开销。
+
+变量经 `command -v` 解析。`SOMA_PID` 必须是刚核对过的 owned PID，示例数字不可当目标。
+
+```bash
+cd /path/to/Soma
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+SOMA_PID=12345          # 替换为已核对的 owned PID
+DURATION=30
+PROFILE_ROOT="$PWD/_ref/tmp/soma-profile-${SOMA_PID}"
+mkdir "$PROFILE_ROOT"
+PERF_BIN="$(command -v perf)"
+STACKCOLLAPSE="$(command -v stackcollapse-perf.pl)"
+FLAMEGRAPH="$(command -v flamegraph.pl)"
+CTL="$PROFILE_ROOT/perf.ctl"
+ACK="$PROFILE_ROOT/perf.ack"
+mkfifo "$CTL" "$ACK"
+
+# 低开销起步（FP）；诊断构建才有意义
+timeout 240 "$PERF_BIN" record -F 99 -g --call-graph fp --no-inherit \
+  --delay=-1 --control="fifo:${CTL},${ACK}" \
+  -p "$SOMA_PID" -o "$PROFILE_ROOT/on-cpu-fp.perf.data"
+
+# 历史级 DWARF；65528 = 每样本用户栈字节
+timeout 240 "$PERF_BIN" record --no-buildid-cache --no-inherit --delay=-1 \
+  --control="fifo:${CTL},${ACK}" \
+  -e cycles:u -F 997 -g --call-graph dwarf,65528 \
+  -p "$SOMA_PID" -o "$PROFILE_ROOT/on-cpu-dwarf.perf.data"
+```
+
+对控制 FIFO 每次只交换一行，ACK 必须在命令超时内到达：
+
+```bash
+exec 9<>"$CTL"
+exec 8<>"$ACK"
+printf 'enable\n' >&9
+IFS= read -r -t 30 -u 8 ENABLE_ACK || exit 1
+# 仅在此之后运行已声明的隔离 workload（占位，禁止连默认 server）
+printf 'disable\n' >&9
+IFS= read -r -t 30 -u 8 DISABLE_ACK || exit 1
+exec 8<&- 9>&-
+```
+
+不要 `-a`。不要运行默认全机的 `perf sched`。`perf -p` 的 sched 跟踪按**当前** pid 过滤，会漏掉 `prev_pid` / `next_pid` / wakee 在目标之外的唤醒，不能当完整调度归因。调度过滤必须使用事件字段里的那些 TID，而不是“当前采样 pid 碰巧等于目标”。
+
+```bash
+timeout 240 "$PERF_BIN" stat --no-inherit --delay=-1 \
+  --control="fifo:${CTL},${ACK}" \
+  -e cycles -e instructions -e task-clock -e context-switches -e cpu-migrations \
+  -p "$SOMA_PID"
+```
+
+计数器常 multiplex：记录 `time_running` / `time_enabled`（或 JSON 里的对应字段）。`<not counted>` 与 unsupported event 不得当 0。context-switches 与 cpu-migrations 的绝对量和 CV 可能都很差，不能单独当机制证明。IPC ≈ instructions/cycles，只在两次计数都有效且 running 时间可比时使用。
+
+```bash
+timeout 240 "$PERF_BIN" report -i "$PROFILE_ROOT/on-cpu-dwarf.perf.data" --stdio \
+  >"$PROFILE_ROOT/report.txt"
+timeout 240 "$PERF_BIN" annotate -i "$PROFILE_ROOT/on-cpu-dwarf.perf.data" --stdio \
+  >"$PROFILE_ROOT/annotate.txt"
+timeout 240 "$PERF_BIN" script -i "$PROFILE_ROOT/on-cpu-dwarf.perf.data" \
+  >"$PROFILE_ROOT/on-cpu.perf-script.txt"
+"$STACKCOLLAPSE" "$PROFILE_ROOT/on-cpu.perf-script.txt" >"$PROFILE_ROOT/on-cpu.folded"
+"$FLAMEGRAPH" --title "Soma on-CPU PID $SOMA_PID" \
+  "$PROFILE_ROOT/on-cpu.folded" >"$PROFILE_ROOT/on-cpu.svg"
+```
+
+`report` 的 **Self** 是符号自身样本，**Children** 含被调者。flame 条带宽度是 **inclusive**（on-CPU 通常是样本数，off-CPU 通常是阻塞微秒），**横轴不是时间**（同类栈按字母折叠）。不能把宽框当成该函数 self。unknown、root-incomplete、lost、throttle 高时，只解释已显示的局部栈，不声称完整 caller 归因。kernel-only 栈不能标称完整 userspace 调用栈。
+
+## BCC / eBPF 与仓库入口
+
+[BCC](https://github.com/iovisor/bcc)、[bpftrace](https://bpftrace.org/docs/release_025/)。
+本 Linux x86_64 上，BCC 标准 helper 的用户态回溯是 **FP walk**，不是 `perf` 那种用户态 DWARF unwind。
+不要对已安装的 `offcputime` 等工具承诺实验性 `--dwarf` / `-D`。
+`BPF_STACK_TRACE(..., 16384)` 与 `--stack-storage-size` 是**唯一栈的 map 槽位数**，
+不是字节、也不是深度；与 `dwarf,65528` 的“每样本字节”不是同一量纲。
+
+off-CPU 经过时间包含可运行队列等待，不只是阻塞 I/O。async 任务挂起不必表现为线程 off-CPU。优先 map 内聚合，记录 map/stack 失败与 incomplete 边界；禁止热路径 per-event `printf` 流。
+
+```bash
+BCC_PYTHON=/usr/bin/python3
+OFFCPU="$(command -v offcputime-bpfcc || command -v offcputime)"
+# 本机包装示例；通用脚本仍用 PATH 解析，并以 --help 为准
+timeout 240 "$BCC_PYTHON" /usr/sbin/offcputime-bpfcc -p "$SOMA_PID" -d -f "$DURATION" \
+  >"$PROFILE_ROOT/off-cpu.folded" 2>"$PROFILE_ROOT/off-cpu.stderr"
+"$FLAMEGRAPH" --title "Soma off-CPU PID $SOMA_PID" --countname usec \
+  "$PROFILE_ROOT/off-cpu.folded" >"$PROFILE_ROOT/off-cpu.svg"
+```
+
+通用脚本仍用 `PATH`/`OFFCPU` 解析，并以该二进制 `--help` 为准。上面的 `/usr/sbin/offcputime-bpfcc` 是本机包装示例。`-K` 只有内核栈，不能标成完整 userspace。`-s` 是地址偏移，**不是** folded。若本机 flags 不接受 `-p PID -d -f DURATION`，记录版本与等价的 **PID 过滤 + folded** 命令，禁止退回 system-wide。若输出不是 folded，先用已记录的 stackcollapse 转换，不要把原始文本直接喂给 FlameGraph。bpftrace / BPF CPU profiler 仅作可选模板：先读本机 `-h`，同样只打 owned PID。
+
+仓库入口（完整协议只查 README，此处只列调用面）：
+
+| 脚本 | 调用 | 要点 |
+| --- | --- | --- |
+| `scripts/perf/trace-pty-syscalls-bcc.py` | `--pid --tid --fd --ack` | control：`ping`/`enable`/`disable`/`stop` 各等一行 JSON ACK；stdout：`ready` 然后 `summary`；内核栈 only；readv 最多 8 iov |
+| `scripts/perf/collect-soma-usdt-bcc.py` | `--pid --duration --output`（新目录）`--group` | 仅 `runtime` / `spawn`；stdout `ready` 回执后再跑负载；不要旧 wait/dispatch/fd/buffer 组 |
+
+`enable` ACK 之前不得放 workload；`disable` ACK 之后才结束窗口。USDT 的 feature-off、feature-on 未附着、feature-on 已附着是三种不同成本，分开存档。kernel-only 栈不得称为完整用户调用栈。
+
+```bash
+BCC_PYTHON=/usr/bin/python3
+OUTPUT="$PWD/_ref/tmp/soma-usdt-${SOMA_PID}-30s"
+timeout 240 "$BCC_PYTHON" scripts/perf/collect-soma-usdt-bcc.py \
+  --pid "$SOMA_PID" --duration 30 --group runtime --group spawn \
+  --output "$OUTPUT"
+# stdout 出现 {"event":"ready",...} 后再启动 workload；完整字段见 README
+# --group 可只开 spawn，避免 runtime uprobe；禁止 wait/dispatch/fd/buffer
+
+# PTY tracer：PID/TID/fd 必须事先确认属于本次隔离 server
+# ACK 协议示例见 scripts/perf/README.md，此处不复制 FIFO 全文
+```
+
+## C / Rust 优化决策
+
+先证据，后改代码。保持 OOM、背压、公平性与用户面正确性。优先 safe Rust。
+禁止把 blanket `unsafe`、全局关边界检查、未测 SIMD、或到处 `inline`/`restrict` 当默认手段。
+[C `restrict`](https://en.cppreference.com/c/language/restrict) 是**别名正确性契约**
+（另见 [object](https://en.cppreference.com/c/language/object)）：写错是 UB，不是加速开关。
+
+| 证据指向 | 调查 | 可考虑 | 禁止 |
+| --- | --- | --- | --- |
+| 业务符号 Self 高 | 算法是否做多余工作 | 减少遍历/格式化/重复解析 | 未定位就上 SIMD |
+| 分配、拷贝高 | heaptrack / DHAT；clone/to_vec | 复用缓冲、少临时 `String` | 去掉 fallible 增长或 OOM 路径 |
+| IPC 低、cache 不友好 | 布局；伪共享需专门测量 | 对齐、减少跨 cache line 共享 | 用 Callgrind 当 false-sharing 证明 |
+| Arc/Mutex 在 flame 中突出 | 争用与唤醒 | 缩小临界区、避免全局锁 | 为拆锁引入无协议共享 |
+| bounds check / dyn / 未内联 | annotate + remarks | 单态、iterator、局部 `inline` | crate 级关检查、盲目 `#[inline(always)]` |
+| 未向量化 / I-cache | remarks、代码体积 | 简化热循环；权衡体积 | 为体积牺牲已测热路径 |
+| I/O 小批次、不公平、水位异常 | PTY/USDT 聚合 | 批次、背压、公平调度 | 改变用户可见顺序或吞 WouldBlock |
+| off-CPU 高 | 阻塞 vs 可运行排队 vs async 挂起 | 对因修复 | 把 `.await` 当线程 sleep 优化 |
+
+工具边界：
+
+| 工具 | 用途 | 不是 |
+| --- | --- | --- |
+| `perf` record / report / annotate | on-CPU 样本、Self/Children、指令 | 完整 async 因果链 |
+| `perf stat` | 计数器（含 multiplex 注释） | 无 running 时间的精确 IPC |
+| BCC / bpftrace | off-CPU、USDT、map 聚合 | 已安装 helper 的 DWARF unwind |
+| `strace -c` | 短窗口 syscall 计数 | 低开销；热路径可接受 |
+| [heaptrack](https://github.com/KDE/heaptrack) / [DHAT](https://valgrind.org/docs/manual/dh-manual.html) | 堆分配 | CPU 热点本身 |
+| Cachegrind / Callgrind | **模拟**缓存与调用模型 | false-sharing 证明 |
+| [Criterion](https://bheisler.github.io/criterion.rs/book/analysis.html) | 微基准 | 产品验收策略 |
+| [hyperfine](https://github.com/sharkdp/hyperfine) | CLI 墙钟 | 持久 server 成本 |
+| [Miri](https://github.com/rust-lang/miri) / sanitizers | 正确性 | 性能；含 FFI/OS 的应用路径常常不受支持 |
+
+Rust 习惯与测量概述见 [The Rust Performance Book](https://nnethercote.github.io/perf-book/)。指标选择应对准正在调查的机制：算法、分配、拷贝、cache 局部性、Arc 争用、bounds check、dyn dispatch、内联、向量化、代码体积、I/O 批次、背压、公平性。不要把无关指标的改善拿来抵消验收失败。正确性工具与性能分轨；Miri/sanitizer 失败不能解释成“没问题”，成功也不能当性能证据。
+
+## 编译器 remarks 与 PGO
+
+Clang 向量化 remarks（输出显式指向 `_ref`）：
+
+```bash
+clang -O3 -Rpass=loop-vectorize -Rpass-missed=loop-vectorize \
+  -Rpass-analysis=loop-vectorize \
+  -fsave-optimization-record \
+  -foptimization-record-file="$PWD/_ref/tmp/opt-remarks.yaml" \
+  ...
+```
+
+语义见 [LLVM Remarks](https://releases.llvm.org/18.1.0/docs/Remarks.html)。missed/analysis 是编译器当时的解释，不是运行时热点，也不能替代 `perf annotate`。
+
+PGO（[rustc PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)）：train、merge、use 必须使用匹配的 LLVM 与 flags；用**留出**的 workload 验证。训练负载上的增益不保证泛化，更不保证产品验收通过。PGO 构建是另一种特化，须与普通 release 分开存档，不能把 PGO binary 的墙钟写成默认验收数字。
+
+## 验证与归档
+
+对照通过前核对：
+
+- 同一编译器、profile、依赖环境、固定 workload、样本策略与判定标准。
+- 不可变二进制；记录构建命令、源码身份与 SHA-256；没有并行构建替换被测文件。
+- 采样窗口只有 workload；startup / attach / warmup / cleanup 已排除。
+- PID / starttime / exe / hash / NSpid 在窗口前后一致。
+- 报告了 CPU 样本总量或阻塞时间总量，以及 unknown、root-incomplete、lost、throttle、multiplexing。
+- flame 宽度已注明 inclusive 含义；未把横轴当时间；未把 Children 当 Self。
+- 没有丢掉慢样本，没有用重跑覆盖首次失败。
+- instrumented 与 uninstrumented 分开保存。
+- 相关行为回归已跑；实际提升、离散度与未解决项已写出。
+
+每份诊断至少留下：精确命令、源码身份、二进制 SHA-256、PID/starttime/namespace、采样窗口、gate 回执、质量计数、产物 SHA-256。on-CPU 与 off-CPU 图分别注明宽度含义。清理仅限本次创建的进程、socket 与临时资源；保留首次失败和用于支持结论的原始证据。跨会话证据放在 `_ref/progress/<topic>/`。
+
+## 常见误读
+
+| 说法 | 实际 |
+| --- | --- |
+| `dwarf,65528` 是 Tokio/ulimit 栈或帧数 | 每样本**用户栈字节**上限 |
+| `--stack-storage-size 16384` 是深度或字节 | BPF **唯一栈 map 槽位** |
+| README 的 `-F 99` 等于历史 997Hz | 99 是低开销起步；997 是那次实测 |
+| `main` 有 `push rbp` 所以全栈完整 | 只说明该函数；覆盖靠 unknown/root-incomplete |
+| `.eh_frame` 没有就绝对不能 DWARF unwind | 无 `.debug_*` 时 `.eh_frame` 仍可能 unwind |
+| flame 越宽、越靠左越热、越像时间线 | 宽度 inclusive；横轴不是时间；Self ≠ Children |
+| off-CPU 微秒 = 阻塞 I/O | 含可运行排队；async 挂起不必 off-CPU |
+| `perf -p` sched 已限定目标 | 可能漏外部 wakeup；默认 `perf sched` 是全机，禁止 |
+| BCC offcputime 会 DWARF unwind | 本机 helper 是 FP walk |
+| root 采集器 ⇒ root workload | 否；须保留 `SUDO_UID` |
+| profiling / USDT binary 可当验收 | 否 |
+| 配置键在就等于栈完整 | 要看 `-vv` 与 ELF；预编译 std 无自动 FP |
+| Callgrind 证明了 false sharing | 它是模拟模型 |
+| 重跑把首次失败刷掉 | 禁止 |
+| 本机 paranoid=4 是要设置的值 | 只是观察约束 |
+
+## 权威参考
+
+- Rust/Cargo：[codegen](https://doc.rust-lang.org/rustc/codegen-options/index.html)、[profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)、[`profile-rustflags`](https://doc.rust-lang.org/cargo/reference/unstable.html#profile-rustflags-option)、[`build.rustflags`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustflags)、[PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
+- Linux：[perf-record](https://man7.org/linux/man-pages/man1/perf-record.1.html)、[perf-stat](https://man7.org/linux/man-pages/man1/perf-stat.1.html)、[perf-annotate](https://man7.org/linux/man-pages/man1/perf-annotate.1.html)
+- 方法：[USE](https://www.brendangregg.com/usemethod.html)、[FlameGraph](https://github.com/brendangregg/FlameGraph)、[off-CPU](https://www.brendangregg.com/FlameGraphs/offcpuflamegraphs.html)
+- 观测：[BCC](https://github.com/iovisor/bcc)、[bpftrace](https://bpftrace.org/docs/release_025/)
+- 优化与测量：[perf-book](https://nnethercote.github.io/perf-book/)、[Criterion](https://bheisler.github.io/criterion.rs/book/analysis.html)、[hyperfine](https://github.com/sharkdp/hyperfine)、[LLVM Remarks](https://releases.llvm.org/18.1.0/docs/Remarks.html)
+- 契约与正确性：[restrict](https://en.cppreference.com/c/language/restrict)、[object](https://en.cppreference.com/c/language/object)、[Miri](https://github.com/rust-lang/miri)、[heaptrack](https://github.com/KDE/heaptrack)、[DHAT](https://valgrind.org/docs/manual/dh-manual.html)
