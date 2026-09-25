@@ -1,6 +1,6 @@
 use crate::app::server::{clients, marked_pane};
-use crate::command::cmd::{cmd_mouse_pane, cmd_mouse_window};
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::command::cmd::{cmd_mouse_pane, cmd_mouse_window};
 use crate::environment::{self as environment, EnvironmentValue};
 pub use crate::mux::session::session;
 use crate::mux::session::{

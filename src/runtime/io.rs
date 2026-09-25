@@ -1233,116 +1233,21 @@ impl PollableTaskResource {
 }
 
 #[cfg(test)]
-#[path = "io_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-mod closed_slot_tests {
-    use std::os::unix::net::UnixStream as StdUnixStream;
-
-    use super::*;
-    use crate::runtime::build_current_thread;
-
-    fn register_stream(resources: &mut IoResources) -> ResourceId {
-        let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
-        stream
-            .set_nonblocking(true)
-            .expect("failed to make test stream nonblocking");
-        let stream = UnixStream::from_std(stream).expect("failed to create Tokio test stream");
-        resources
-            .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
-            .expect("failed to register stream root")
-    }
-
-    /// Every accepted client registers a resource, so a closed one has to give
-    /// its slot back: otherwise the table grows with every connection the
-    /// server ever saw. Its key keeps answering `Closed`, including after the
-    /// slot serves a newer resource.
-    #[test]
-    fn a_closed_resource_releases_its_slot_and_keeps_reporting_closed() {
-        let runtime = build_current_thread().expect("failed to build test runtime");
-        let _entered = runtime.enter();
-        let mut resources = IoResources::default();
-
-        let quiesced = register_stream(&mut resources);
-        resources
-            .begin_quiesce(quiesced, QuiesceIntent::Close)
-            .expect("failed to begin close");
-        assert!(matches!(
-            resources.finish_quiesce(quiesced),
-            Ok(QuiesceOutcome::Closed)
-        ));
-        assert_eq!(
-            resources.lifecycle(quiesced).unwrap(),
-            ResourceLifecycle::Closed
-        );
-
-        let failed = register_stream(&mut resources);
-        assert_eq!(failed.slot(), quiesced.slot());
-        let lease = resources
-            .try_lease_transport(failed)
-            .expect("failed to create outstanding lease");
-        resources
-            .begin_quiesce(failed, QuiesceIntent::Handoff)
-            .expect("failed to begin handoff");
-        assert!(resources.finish_quiesce(failed).is_err());
-        drop(lease);
-        resources
-            .try_close_failed(failed)
-            .expect("unique failed resource did not close");
-
-        let reused = register_stream(&mut resources);
-        assert_eq!(reused.slot(), quiesced.slot());
-        for closed in [quiesced, failed] {
-            assert_eq!(
-                resources.lifecycle(closed).unwrap(),
-                ResourceLifecycle::Closed
-            );
-        }
-        assert_eq!(
-            resources.lifecycle(reused).unwrap(),
-            ResourceLifecycle::Active
-        );
-    }
-
-    #[test]
-    fn a_handed_off_resource_releases_its_slot() {
-        let runtime = build_current_thread().expect("failed to build test runtime");
-        let _entered = runtime.enter();
-        let mut resources = IoResources::default();
-
-        let handed_off = register_stream(&mut resources);
-        resources
-            .begin_quiesce(handed_off, QuiesceIntent::Handoff)
-            .expect("failed to begin handoff");
-        let Ok(QuiesceOutcome::HandedOff(endpoint)) = resources.finish_quiesce(handed_off) else {
-            panic!("unique stream handoff failed");
-        };
-        assert_eq!(
-            resources.lifecycle(handed_off).unwrap(),
-            ResourceLifecycle::Closed
-        );
-
-        let reused = register_stream(&mut resources);
-        assert_eq!(reused.slot(), handed_off.slot());
-        drop(endpoint);
-    }
-}
-
-#[cfg(test)]
-mod continuation_tests {
+mod tests {
+    use std::fs::File;
     use std::future::pending;
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream as StdUnixStream;
 
-    use tokio::net::UnixStream;
     use tokio::task::{JoinSet, LocalSet};
 
+    use nix::pty::openpty;
+    use nix::sys::termios::tcgetattr;
+
     use super::*;
     use crate::runtime::build_current_thread;
-    use crate::runtime::flow::{
-        DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause, TryDataEntry,
-        data_entry,
-    };
+    use crate::runtime::flow::{ResourceFlowProducer, TaskResiduals, TerminalCause, data_entry};
+    use crate::terminal::tty_driver::{RestorePlan, TtyRestore, set_nonblocking};
 
     fn tokio_stream(stream: StdUnixStream) -> UnixStream {
         stream
@@ -1351,8 +1256,19 @@ mod continuation_tests {
         UnixStream::from_std(stream).expect("failed to create Tokio test stream")
     }
 
+    fn task_exit(source: ResourceEpoch) -> IoTaskExit {
+        let (sender, _receiver) = data_entry();
+        let producer = ResourceFlowProducer::new(source, sender);
+        IoTaskExit::new(
+            source,
+            producer.read_fence(TerminalCause::Drained),
+            producer.write_fence(TerminalCause::Drained),
+            TaskResiduals::default(),
+        )
+    }
+
     #[test]
-    fn failed_close_preserves_live_task_and_unique_root_barriers() {
+    fn resource_ownership_join_is_the_handoff_barrier() {
         let runtime = build_current_thread().expect("failed to build test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
@@ -1363,48 +1279,54 @@ mod continuation_tests {
                     UnregisteredResource::stream(tokio_stream(stream)),
                     ModelLink::Role,
                 )
-                .expect("failed to register failed-close stream");
+                .expect("failed to register stream root");
             let source = resources.source(resource).expect("resource disappeared");
             let lease = resources
                 .try_lease_transport(resource)
-                .expect("failed to lease failed-close stream");
+                .expect("failed to create transport lease");
 
+            let mut tasks = JoinSet::new();
             let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
             resources
                 .try_reserve_task(metadata)
-                .unwrap_or_else(|_| panic!("failed to reserve failed-close task"));
-            let mut tasks = JoinSet::new();
-            let handle = tasks.spawn_local(async { pending::<IoTaskExit>().await });
+                .unwrap_or_else(|_| panic!("failed to reserve transport task"));
+            let handle = tasks.spawn_local(async move {
+                assert!(lease.stream().is_some());
+                task_exit(source)
+            });
             let task = handle.id();
             resources.track_reserved_task(task, metadata);
-            resources.fault_source(source, ResourceFault::ProtocolViolation);
+            resources
+                .begin_quiesce(resource, QuiesceIntent::Handoff)
+                .expect("failed to begin handoff");
 
             assert!(matches!(
-                resources.try_close_failed(resource),
+                resources.finish_quiesce(resource),
                 Err(ResourceOperationError::TaskBarrierPending)
             ));
 
-            handle.abort();
-            let error = match tasks
+            let (joined_task, exit) = tasks
                 .join_next_with_id()
                 .await
-                .expect("failed-close task vanished")
-            {
-                Ok(_) => panic!("aborted failed-close task succeeded"),
-                Err(error) => error,
+                .expect("tracked task vanished")
+                .expect("tracked task failed");
+            assert_eq!(joined_task, task);
+            let ObservedTaskExit::Current { metadata, .. } = resources
+                .observe_task_exit(joined_task, exit)
+                .expect("joined task did not release its barrier")
+            else {
+                panic!("current task exit was treated as stale");
             };
-            resources
-                .observe_task_failure(error.id(), TaskFailure::Cancelled)
-                .expect("failed-close task failure was not observed");
-            assert!(matches!(
-                resources.try_close_failed(resource),
-                Err(ResourceOperationError::InvariantOutstandingLease)
-            ));
+            assert_eq!(metadata.source(), source);
+            assert_eq!(metadata.kind(), IoTaskKind::Transport);
 
-            drop(lease);
-            resources
-                .try_close_failed(resource)
-                .expect("unique failed resource did not close");
+            let QuiesceOutcome::HandedOff(HandoffEndpoint::Stream(stream)) = resources
+                .finish_quiesce(resource)
+                .expect("unique stream handoff failed")
+            else {
+                panic!("stream handoff returned the wrong endpoint kind");
+            };
+            assert!(stream.as_raw_fd() >= 0);
             assert_eq!(
                 resources.lifecycle(resource).unwrap(),
                 ResourceLifecycle::Closed
@@ -1413,72 +1335,479 @@ mod continuation_tests {
     }
 
     #[test]
-    fn failed_close_waits_for_terminal_fences() {
+    fn resource_ownership_untracked_lease_faults_instead_of_dup_fallback() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        let mut resources = IoResources::default();
+        let resource = resources
+            .try_register(
+                UnregisteredResource::stream(tokio_stream(stream)),
+                ModelLink::Role,
+            )
+            .expect("failed to register stream root");
+        let _outstanding = resources
+            .try_lease_transport(resource)
+            .expect("failed to create outstanding lease");
+        resources
+            .begin_quiesce(resource, QuiesceIntent::Handoff)
+            .expect("failed to begin handoff");
+
+        assert!(matches!(
+            resources.finish_quiesce(resource),
+            Err(ResourceOperationError::InvariantOutstandingLease)
+        ));
+        assert_eq!(
+            resources.lifecycle(resource).unwrap(),
+            ResourceLifecycle::Faulted(ResourceFault::OutstandingLease)
+        );
+    }
+
+    #[test]
+    fn resource_ownership_pollable_has_one_registration_and_epoch_is_separate() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        descriptor
+            .set_nonblocking(true)
+            .expect("failed to make descriptor nonblocking");
+        let mut resources = IoResources::default();
+        let resource = resources
+            .try_register(
+                UnregisteredResource::fd(OwnedFd::from(descriptor)),
+                ModelLink::Role,
+            )
+            .expect("failed to register pollable descriptor");
+        assert_eq!(resources.kind(resource).unwrap(), ResourceKind::PollableFd);
+        let first_source = resources.source(resource).unwrap();
+        let registration = resources
+            .try_lease_pollable(resource)
+            .expect("failed to create unique AsyncFd registration");
+        assert!(registration.as_fd().as_raw_fd() >= 0);
+        assert!(matches!(
+            resources.try_lease_pollable(resource),
+            Err(ResourceOperationError::ResourceBusy)
+        ));
+        drop(registration);
+
+        resources
+            .begin_quiesce(resource, QuiesceIntent::Suspend)
+            .expect("failed to begin suspension");
+        assert!(matches!(
+            resources.finish_quiesce(resource),
+            Ok(QuiesceOutcome::Suspended)
+        ));
+        let resumed = resources
+            .resume(resource)
+            .expect("failed to resume resource");
+        assert_eq!(resumed.resource(), first_source.resource());
+        assert_ne!(resumed.epoch(), first_source.epoch());
+        assert_eq!(resumed.epoch().get(), first_source.epoch().get() + 1);
+    }
+
+    #[test]
+    fn resource_ownership_immediate_fd_never_builds_asyncfd() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let descriptor = OwnedFd::from(File::open("/dev/null").expect("failed to open /dev/null"));
+        let mut resources = IoResources::default();
+        let resource = resources
+            .try_register(UnregisteredResource::fd(descriptor), ModelLink::Role)
+            .expect("failed to register immediate descriptor");
+
+        assert_eq!(resources.kind(resource).unwrap(), ResourceKind::ImmediateFd);
+        assert!(matches!(
+            resources.try_lease_pollable(resource),
+            Err(ResourceOperationError::WrongResourceKind)
+        ));
+        resources
+            .begin_quiesce(resource, QuiesceIntent::Handoff)
+            .expect("failed to begin immediate handoff");
+        let QuiesceOutcome::HandedOff(HandoffEndpoint::ImmediateFd(descriptor)) = resources
+            .finish_quiesce(resource)
+            .expect("immediate handoff failed")
+        else {
+            panic!("immediate handoff returned the wrong endpoint kind");
+        };
+        assert!(descriptor.as_raw_fd() >= 0);
+    }
+
+    #[test]
+    fn resource_ownership_restore_task_is_tracked_and_failure_faults_resource() {
         let runtime = build_current_thread().expect("failed to build test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
-            let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            descriptor
+                .set_nonblocking(true)
+                .expect("failed to make descriptor nonblocking");
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(
-                    UnregisteredResource::stream(tokio_stream(stream)),
+                    UnregisteredResource::fd(OwnedFd::from(descriptor)),
                     ModelLink::Role,
                 )
-                .expect("failed to register terminal-fence stream");
-            let source = resources.source(resource).expect("resource disappeared");
-            let (data, mut receiver) = data_entry();
-            let mut producer = ResourceFlowProducer::new(source, data);
-            producer
-                .try_read_ready(1, |storage| {
-                    storage[0] = b'x';
-                    DestructiveReadResult::Read(1)
-                })
-                .expect("failed to publish terminal-fence data");
-            let exit = IoTaskExit::new(
-                source,
-                producer.read_fence(TerminalCause::Drained),
-                producer.write_fence(TerminalCause::Drained),
-                TaskResiduals::default(),
-            );
+                .expect("failed to register pollable descriptor");
+            let source = resources.source(resource).unwrap();
+            resources
+                .begin_quiesce(resource, QuiesceIntent::Suspend)
+                .expect("failed to enter quiescing state");
 
-            let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
+            let mut tasks = JoinSet::new();
+            let metadata = TaskMetadata::new(source, IoTaskKind::TtyRestore);
             resources
                 .try_reserve_task(metadata)
-                .unwrap_or_else(|_| panic!("failed to reserve terminal-fence task"));
-            let mut tasks = JoinSet::new();
-            let handle = tasks.spawn_local(async move { exit });
+                .unwrap_or_else(|_| panic!("failed to reserve restore task"));
+            let handle = tasks.spawn_local(async { pending::<()>().await });
             let task = handle.id();
             resources.track_reserved_task(task, metadata);
-            let (joined, exit) = tasks
+            assert_eq!(
+                resources.task_metadata(task).unwrap().kind(),
+                IoTaskKind::TtyRestore
+            );
+
+            handle.abort();
+            let join_error = tasks
                 .join_next_with_id()
                 .await
-                .expect("terminal-fence task vanished")
-                .unwrap_or_else(|_| panic!("terminal-fence task failed"));
-            let ObservedTaskExit::Current { terminal_ready, .. } = resources
-                .observe_task_exit(joined, exit)
-                .expect("terminal-fence exit was not observed")
-            else {
-                panic!("terminal-fence exit became stale");
-            };
-            assert!(!terminal_ready);
-            resources.fault_source(source, ResourceFault::ProtocolViolation);
-            assert!(matches!(
-                resources.try_close_failed(resource),
-                Err(ResourceOperationError::TaskBarrierPending)
-            ));
-
-            let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
-                panic!("terminal-fence data disappeared");
-            };
-            assert!(
-                resources
-                    .observe_data(fact)
-                    .expect("terminal-fence data was rejected")
-                    .is_some_and(|observation| observation.terminal_ready)
-            );
+                .expect("restore task vanished")
+                .expect_err("aborted restore task unexpectedly succeeded");
+            assert_eq!(join_error.id(), task);
             resources
-                .try_close_failed(resource)
-                .expect("failed resource did not close after terminal fence");
+                .observe_task_failure(task, TaskFailure::Cancelled)
+                .expect("restore failure was not observed");
+            assert_eq!(
+                resources.lifecycle(resource).unwrap(),
+                ResourceLifecycle::Faulted(ResourceFault::TaskFailed(TaskFailure::Cancelled))
+            );
         }));
+    }
+
+    #[test]
+    fn active_tty_panic_retains_root_for_tracked_restore() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let pty = openpty(None, None).expect("failed to create TTY panic PTY");
+            set_nonblocking(pty.slave.as_fd(), true)
+                .expect("failed to make TTY panic PTY nonblocking");
+            let saved_termios =
+                tcgetattr(pty.slave.as_fd()).expect("failed to read TTY panic termios");
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(pty.slave), ModelLink::Role)
+                .expect("failed to register TTY descriptor");
+            let source = resources.source(resource).unwrap();
+
+            let mut tasks = JoinSet::new();
+            let metadata = TaskMetadata::new(source, IoTaskKind::TtyActive);
+            resources
+                .try_reserve_task(metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve active TTY task"));
+            let handle = tasks.spawn_local(async move {
+                panic!("injected active TTY panic");
+            });
+            let task = handle.id();
+            resources.track_reserved_task(task, metadata);
+            let join_error = match tasks
+                .join_next_with_id()
+                .await
+                .expect("active TTY task vanished")
+            {
+                Ok(_) => panic!("active TTY panic unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            assert!(join_error.is_panic());
+            resources
+                .observe_task_failure(task, TaskFailure::Panicked)
+                .expect("active TTY panic was not observed");
+
+            assert_eq!(
+                resources.lifecycle(resource).unwrap(),
+                ResourceLifecycle::Quiescing(QuiesceIntent::Close),
+            );
+            let restore_lease = resources
+                .try_lease_tty_restore(resource)
+                .expect("panicked active TTY lost its retained root");
+            assert!(restore_lease.as_fd().as_raw_fd() >= 0);
+            let (data, _receiver) = data_entry();
+            let restore = TtyRestore::new(
+                source,
+                restore_lease,
+                RestorePlan {
+                    saved_termios,
+                    csr_format: None,
+                    controls: Vec::new(),
+                },
+                ResourceFlowProducer::new(source, data),
+            );
+            let metadata = TaskMetadata::new(source, IoTaskKind::TtyRestore);
+            resources
+                .try_reserve_task(metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve restoration after active panic"));
+            let restore_handle = tasks.spawn_local(restore.run());
+            let restore_task = restore_handle.id();
+            resources.track_reserved_task(restore_task, metadata);
+            let (_, exit) = tasks
+                .join_next_with_id()
+                .await
+                .expect("restore task vanished")
+                .expect("restore task failed after active panic");
+            assert!(matches!(
+                resources.observe_task_exit(restore_task, exit),
+                Ok(ObservedTaskExit::Current { .. })
+            ));
+            assert!(matches!(
+                resources.finish_quiesce(resource),
+                Ok(QuiesceOutcome::Closed)
+            ));
+            drop(pty.master);
+        }));
+    }
+
+    mod closed_slot {
+        use std::os::unix::net::UnixStream as StdUnixStream;
+
+        use super::super::*;
+        use crate::runtime::build_current_thread;
+
+        fn register_stream(resources: &mut IoResources) -> ResourceId {
+            let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+            stream
+                .set_nonblocking(true)
+                .expect("failed to make test stream nonblocking");
+            let stream = UnixStream::from_std(stream).expect("failed to create Tokio test stream");
+            resources
+                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+                .expect("failed to register stream root")
+        }
+
+        /// Every accepted client registers a resource, so a closed one has to give
+        /// its slot back: otherwise the table grows with every connection the
+        /// server ever saw. Its key keeps answering `Closed`, including after the
+        /// slot serves a newer resource.
+        #[test]
+        fn a_closed_resource_releases_its_slot_and_keeps_reporting_closed() {
+            let runtime = build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut resources = IoResources::default();
+
+            let quiesced = register_stream(&mut resources);
+            resources
+                .begin_quiesce(quiesced, QuiesceIntent::Close)
+                .expect("failed to begin close");
+            assert!(matches!(
+                resources.finish_quiesce(quiesced),
+                Ok(QuiesceOutcome::Closed)
+            ));
+            assert_eq!(
+                resources.lifecycle(quiesced).unwrap(),
+                ResourceLifecycle::Closed
+            );
+
+            let failed = register_stream(&mut resources);
+            assert_eq!(failed.slot(), quiesced.slot());
+            let lease = resources
+                .try_lease_transport(failed)
+                .expect("failed to create outstanding lease");
+            resources
+                .begin_quiesce(failed, QuiesceIntent::Handoff)
+                .expect("failed to begin handoff");
+            assert!(resources.finish_quiesce(failed).is_err());
+            drop(lease);
+            resources
+                .try_close_failed(failed)
+                .expect("unique failed resource did not close");
+
+            let reused = register_stream(&mut resources);
+            assert_eq!(reused.slot(), quiesced.slot());
+            for closed in [quiesced, failed] {
+                assert_eq!(
+                    resources.lifecycle(closed).unwrap(),
+                    ResourceLifecycle::Closed
+                );
+            }
+            assert_eq!(
+                resources.lifecycle(reused).unwrap(),
+                ResourceLifecycle::Active
+            );
+        }
+
+        #[test]
+        fn a_handed_off_resource_releases_its_slot() {
+            let runtime = build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut resources = IoResources::default();
+
+            let handed_off = register_stream(&mut resources);
+            resources
+                .begin_quiesce(handed_off, QuiesceIntent::Handoff)
+                .expect("failed to begin handoff");
+            let Ok(QuiesceOutcome::HandedOff(endpoint)) = resources.finish_quiesce(handed_off)
+            else {
+                panic!("unique stream handoff failed");
+            };
+            assert_eq!(
+                resources.lifecycle(handed_off).unwrap(),
+                ResourceLifecycle::Closed
+            );
+
+            let reused = register_stream(&mut resources);
+            assert_eq!(reused.slot(), handed_off.slot());
+            drop(endpoint);
+        }
+    }
+
+    mod continuation {
+        use std::future::pending;
+        use std::os::unix::net::UnixStream as StdUnixStream;
+
+        use tokio::net::UnixStream;
+        use tokio::task::{JoinSet, LocalSet};
+
+        use super::super::*;
+        use crate::runtime::build_current_thread;
+        use crate::runtime::flow::{
+            DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause,
+            TryDataEntry, data_entry,
+        };
+
+        fn tokio_stream(stream: StdUnixStream) -> UnixStream {
+            stream
+                .set_nonblocking(true)
+                .expect("failed to make test stream nonblocking");
+            UnixStream::from_std(stream).expect("failed to create Tokio test stream")
+        }
+
+        #[test]
+        fn failed_close_preserves_live_task_and_unique_root_barriers() {
+            let runtime = build_current_thread().expect("failed to build test runtime");
+            let local = LocalSet::new();
+            runtime.block_on(local.run_until(async {
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+                let mut resources = IoResources::default();
+                let resource = resources
+                    .try_register(
+                        UnregisteredResource::stream(tokio_stream(stream)),
+                        ModelLink::Role,
+                    )
+                    .expect("failed to register failed-close stream");
+                let source = resources.source(resource).expect("resource disappeared");
+                let lease = resources
+                    .try_lease_transport(resource)
+                    .expect("failed to lease failed-close stream");
+
+                let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
+                resources
+                    .try_reserve_task(metadata)
+                    .unwrap_or_else(|_| panic!("failed to reserve failed-close task"));
+                let mut tasks = JoinSet::new();
+                let handle = tasks.spawn_local(async { pending::<IoTaskExit>().await });
+                let task = handle.id();
+                resources.track_reserved_task(task, metadata);
+                resources.fault_source(source, ResourceFault::ProtocolViolation);
+
+                assert!(matches!(
+                    resources.try_close_failed(resource),
+                    Err(ResourceOperationError::TaskBarrierPending)
+                ));
+
+                handle.abort();
+                let error = match tasks
+                    .join_next_with_id()
+                    .await
+                    .expect("failed-close task vanished")
+                {
+                    Ok(_) => panic!("aborted failed-close task succeeded"),
+                    Err(error) => error,
+                };
+                resources
+                    .observe_task_failure(error.id(), TaskFailure::Cancelled)
+                    .expect("failed-close task failure was not observed");
+                assert!(matches!(
+                    resources.try_close_failed(resource),
+                    Err(ResourceOperationError::InvariantOutstandingLease)
+                ));
+
+                drop(lease);
+                resources
+                    .try_close_failed(resource)
+                    .expect("unique failed resource did not close");
+                assert_eq!(
+                    resources.lifecycle(resource).unwrap(),
+                    ResourceLifecycle::Closed
+                );
+            }));
+        }
+
+        #[test]
+        fn failed_close_waits_for_terminal_fences() {
+            let runtime = build_current_thread().expect("failed to build test runtime");
+            let local = LocalSet::new();
+            runtime.block_on(local.run_until(async {
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+                let mut resources = IoResources::default();
+                let resource = resources
+                    .try_register(
+                        UnregisteredResource::stream(tokio_stream(stream)),
+                        ModelLink::Role,
+                    )
+                    .expect("failed to register terminal-fence stream");
+                let source = resources.source(resource).expect("resource disappeared");
+                let (data, mut receiver) = data_entry();
+                let mut producer = ResourceFlowProducer::new(source, data);
+                producer
+                    .try_read_ready(1, |storage| {
+                        storage[0] = b'x';
+                        DestructiveReadResult::Read(1)
+                    })
+                    .expect("failed to publish terminal-fence data");
+                let exit = IoTaskExit::new(
+                    source,
+                    producer.read_fence(TerminalCause::Drained),
+                    producer.write_fence(TerminalCause::Drained),
+                    TaskResiduals::default(),
+                );
+
+                let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
+                resources
+                    .try_reserve_task(metadata)
+                    .unwrap_or_else(|_| panic!("failed to reserve terminal-fence task"));
+                let mut tasks = JoinSet::new();
+                let handle = tasks.spawn_local(async move { exit });
+                let task = handle.id();
+                resources.track_reserved_task(task, metadata);
+                let (joined, exit) = tasks
+                    .join_next_with_id()
+                    .await
+                    .expect("terminal-fence task vanished")
+                    .unwrap_or_else(|_| panic!("terminal-fence task failed"));
+                let ObservedTaskExit::Current { terminal_ready, .. } = resources
+                    .observe_task_exit(joined, exit)
+                    .expect("terminal-fence exit was not observed")
+                else {
+                    panic!("terminal-fence exit became stale");
+                };
+                assert!(!terminal_ready);
+                resources.fault_source(source, ResourceFault::ProtocolViolation);
+                assert!(matches!(
+                    resources.try_close_failed(resource),
+                    Err(ResourceOperationError::TaskBarrierPending)
+                ));
+
+                let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
+                    panic!("terminal-fence data disappeared");
+                };
+                assert!(
+                    resources
+                        .observe_data(fact)
+                        .expect("terminal-fence data was rejected")
+                        .is_some_and(|observation| observation.terminal_ready)
+                );
+                resources
+                    .try_close_failed(resource)
+                    .expect("failed resource did not close after terminal fence");
+            }));
+        }
     }
 }

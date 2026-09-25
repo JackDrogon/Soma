@@ -4,11 +4,10 @@
 //! raw name pointer keeps that byte-wise ordering.
 
 use core::cmp::Ordering;
-use core::ffi::c_char;
+use core::ffi::{CStr, c_char};
 
-use crate::platform::libc_bindings::strcmp;
-
-/// Orders and compares by the pointed-to bytes, as `strcmp` does.
+/// Orders and compares by the pointed-to bytes, as `strcmp` does (`CStr`
+/// orders by unsigned bytes, the same as glibc `strcmp`).
 ///
 /// The key does not own the string: callers must keep the pointer valid and
 /// NUL-terminated, with unchanged contents, for as long as the key is stored in
@@ -25,9 +24,10 @@ impl PartialEq for CStrKey {
 impl Eq for CStrKey {}
 
 impl Ord for CStrKey {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         // SAFETY: both pointers satisfy the validity contract on `CStrKey`.
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
+        unsafe { CStr::from_ptr(self.0).cmp(CStr::from_ptr(other.0)) }
     }
 }
 

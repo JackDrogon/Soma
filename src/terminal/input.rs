@@ -5,12 +5,12 @@ use std::ptr::NonNull;
 use tokio::time::{Duration, Instant};
 
 use crate::app::core::CoreHandle;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::cmd_find_from_pane;
+pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::{
-    __b64_ntop, __b64_pton, __errno_location, ENOMEM, bsearch, free, memcpy, memset, strchr,
-    strcmp, strlen, strncmp, strpbrk, strsep, strstr, strtol, strtonum, time,
+    __errno_location, ENOMEM, bsearch, free, memcpy, memset, strchr, strcmp, strlen, strncmp,
+    strpbrk, strsep, strstr, strtol, strtonum, time,
 };
 use crate::platform::opaque::OpaqueCString;
 use crate::runtime::buffer::Buffer;
@@ -2439,13 +2439,6 @@ fn input_unregister_deadlines(state: &InputDeadlineState) {
         unsafe { state.core.remove_input_context(state.owner) };
     }
 }
-
-#[cfg(test)]
-mod input_allocation_tests;
-#[cfg(test)]
-mod pending_tests;
-#[cfg(test)]
-mod reply_tests;
 
 pub(crate) unsafe fn input_init(
     core: CoreHandle,
@@ -5810,7 +5803,13 @@ unsafe extern "C" fn input_osc_52_parse(
         return 0 as ::core::ffi::c_int;
     }
     *out = xmalloc(len) as *mut u_char;
-    *outlen = __b64_pton(end, *out, len);
+    // Zeroed first so the fresh allocation can be viewed as an initialised slice.
+    ::core::ptr::write_bytes(*out, 0, len);
+    *outlen = crate::platform::base64::b64_pton(
+        ::core::ffi::CStr::from_ptr(end).to_bytes(),
+        ::core::slice::from_raw_parts_mut(*out, len),
+    )
+    .map_or(-1, |n| n as ::core::ffi::c_int);
     if *outlen == -1 as ::core::ffi::c_int {
         free(*out as *mut ::core::ffi::c_void);
         *out = ::core::ptr::null_mut::<u_char>();
@@ -5952,12 +5951,13 @@ unsafe fn input_reply_clipboard(
             .wrapping_mul(len.wrapping_add(2 as size_t).wrapping_div(3 as size_t))
             .wrapping_add(1 as size_t) as ::core::ffi::c_int;
         out = xmalloc(outlen as size_t) as *mut ::core::ffi::c_char;
-        outlen = __b64_ntop(
-            buf as *const ::core::ffi::c_uchar,
-            len,
-            out,
-            outlen as size_t,
-        );
+        // Zeroed first so the fresh allocation can be viewed as an initialised slice.
+        ::core::ptr::write_bytes(out, 0, outlen as usize);
+        outlen = crate::platform::base64::b64_ntop(
+            ::core::slice::from_raw_parts(buf.cast::<u8>(), len),
+            ::core::slice::from_raw_parts_mut(out.cast::<u8>(), outlen as usize),
+        )
+        .map_or(-1, |n| n as ::core::ffi::c_int);
         if outlen == -1 as ::core::ffi::c_int {
             free(out as *mut ::core::ffi::c_void);
             return;
@@ -6266,168 +6266,915 @@ pub unsafe extern "C" fn input_cancel_requests(mut c: *mut client) {
 }
 
 #[cfg(test)]
-mod deadline_tests {
-    use super::*;
-    use crate::app::core::CoreState;
-    use crate::terminal::screen_write::screen_write_cline;
+mod tests {
+    mod input_allocation {
+        use std::process::Command;
 
-    unsafe fn parser(core: CoreHandle) -> *mut input_ctx {
-        input_init(
-            core,
-            ::core::ptr::null_mut(),
-            ::core::ptr::null_mut(),
-            ::core::ptr::null_mut(),
-        )
+        use crate::app::core::CoreState;
+        use crate::app::log::{log_add_level, log_open};
+        use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+
+        use super::super::{
+            INPUT_CTX_ALIGNMENT, InputContextAllocation, input_deadline_state, input_free,
+            input_free_request, input_init, input_make_request, input_request_type,
+        };
+
+        const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
+        const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
+            "terminal::input::tests::input_allocation::input_ctx_allocation_failure_child";
+
+        #[test]
+        fn input_context_box_is_aligned_zeroed_and_unregisters_on_drop() {
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let allocation = unsafe { InputContextAllocation::new(handle) };
+            let context = &raw const allocation.context;
+            assert_eq!(context.addr() % INPUT_CTX_ALIGNMENT, 0);
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    context.cast::<u8>(),
+                    core::mem::size_of_val(&allocation.context),
+                )
+            };
+            assert!(bytes.iter().all(|byte| *byte == 0));
+            assert_eq!(unsafe { handle.input_context_count() }, 1);
+            drop(allocation);
+            assert_eq!(unsafe { handle.input_context_count() }, 0);
+        }
+
+        #[test]
+        fn input_context_is_the_aligned_allocation_prefix() {
+            assert_eq!(INPUT_CTX_ALIGNMENT, 64);
+            assert_eq!(core::mem::offset_of!(InputContextAllocation, context), 0);
+        }
+
+        #[test]
+        fn input_request_box_lifecycle_preserves_parser_queue_and_deadline_cleanup() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let input = unsafe {
+                input_init(
+                    handle,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            let owner = DeadlineOwner::Input(unsafe { input_deadline_state(input) }.owner);
+
+            let request =
+                unsafe { input_make_request(input, input_request_type::INPUT_REQUEST_QUEUE) };
+            assert_eq!(unsafe { (*input).request_count }, 1);
+            assert_eq!(unsafe { (*input).requests.tqh_first }, request);
+            assert_eq!(unsafe { handle.deadline_count() }, 1);
+            assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputRequest) });
+
+            unsafe { input_free_request(request) };
+            assert_eq!(unsafe { (*input).request_count }, 0);
+            assert!(unsafe { (*input).requests.tqh_first }.is_null());
+            assert_eq!(unsafe { (*input).requests.tqh_last }, unsafe {
+                &raw mut (*input).requests.tqh_first
+            });
+
+            unsafe { input_free(input) };
+            assert_eq!(unsafe { handle.input_context_count() }, 0);
+            assert_eq!(unsafe { handle.deadline_count() }, 0);
+        }
+
+        #[test]
+        fn input_ctx_allocation_failure_preserves_xcalloc_fatal_contract() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let run_root = root.join("_ref/tmp").join(format!(
+                "input-posix-memalign-failure-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&run_root)
+                .expect("failed to create allocation-failure test directory");
+            let preload = run_root.join("input-posix-memalign-failure.so");
+            let compile = Command::new("/usr/bin/timeout")
+                .args([
+                    "--kill-after=1s",
+                    "10s",
+                    "cc",
+                    "-shared",
+                    "-fPIC",
+                    "-Werror",
+                ])
+                .arg(format!(
+                    "-DINPUT_CTX_SIZE={}",
+                    core::mem::size_of::<InputContextAllocation>()
+                ))
+                .arg(root.join("tests/fixtures/input_posix_memalign_failure.c"))
+                .arg("-o")
+                .arg(&preload)
+                .output()
+                .expect("failed to launch cc for allocation-failure interposer");
+            assert!(
+                compile.status.success(),
+                "failed to compile allocation-failure interposer:\n{}",
+                String::from_utf8_lossy(&compile.stderr),
+            );
+
+            let executable = std::env::current_exe().expect("missing current unit-test executable");
+            let output = Command::new("/usr/bin/timeout")
+                .args(["--signal=TERM", "--kill-after=1s", "5s"])
+                .arg(executable)
+                .args([
+                    "--exact",
+                    INPUT_ALLOC_FAILURE_CHILD_TEST,
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(INPUT_ALLOC_FAILURE_CHILD_ENV, "1")
+                .env("LD_PRELOAD", &preload)
+                .env("LC_ALL", "C")
+                .current_dir(&run_root)
+                .output()
+                .expect("failed to launch allocation-failure child");
+            let log_path = std::fs::read_dir(&run_root)
+                .expect("failed to inspect allocation-failure test directory")
+                .map(|entry| {
+                    entry
+                        .expect("failed to inspect allocation-failure artifact")
+                        .path()
+                })
+                .find(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("tmux-input-allocation-"))
+                })
+                .expect("allocation failure did not produce a fatal log");
+            let fatal_log =
+                std::fs::read_to_string(log_path).expect("failed to read allocation fatal log");
+            assert!(
+                output.status.code() == Some(1),
+                "allocation failure was not fatal: {}\n{fatal_log}",
+                output.status,
+            );
+            let expected = format!(
+                "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
+                core::mem::size_of::<InputContextAllocation>(),
+            );
+            assert!(
+                fatal_log.contains(&expected),
+                "allocation failure did not preserve errno and fatal text:\n{fatal_log}",
+            );
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean allocation-failure test directory");
+        }
+
+        #[test]
+        fn input_ctx_allocation_failure_child() {
+            if std::env::var_os(INPUT_ALLOC_FAILURE_CHILD_ENV).is_none() {
+                return;
+            }
+            unsafe {
+                log_add_level();
+                log_open(c"input-allocation".as_ptr());
+            }
+            let core = Box::new(CoreState::new());
+            // The injected first allocation must fail before any event backend is touched.
+            let input = unsafe {
+                input_init(
+                    core.handle(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            unsafe { input_free(input) };
+            panic!("input_init returned after injected posix_memalign failure");
+        }
     }
 
-    #[test]
-    fn parser_deadlines_rearm_cancel_and_drop_immediately() {
-        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-        let entered = runtime.enter();
-        let core = Box::new(CoreState::new());
-        let handle = core.handle();
-        let context = unsafe { parser(handle) };
-        let state = unsafe { input_deadline_state(context) };
-        let owner = DeadlineOwner::Input(state.owner);
+    mod pending {
+        use std::path::Path;
+        use std::process::Command;
 
-        unsafe {
-            input_arm_deadline(
-                context,
-                DeadlineKind::InputGround,
-                Instant::now() + Duration::from_secs(5),
-            );
+        use crate::app::core::CoreState;
+        use crate::app::tmux::global_options;
+        use crate::config::options::{
+            options_create, options_default, options_free, options_search,
+        };
+        use crate::terminal::screen::{screen, screen_free, screen_init};
+
+        use super::super::{
+            input_ctx, input_free, input_ground, input_init, input_parse_screen, input_pending,
+        };
+
+        const CHILD_ENV: &str = "SOMA_WP8_PENDING_PARSER_CHILD";
+        const PRESERVE_TEST: &str = "terminal::input::tests::pending::pending_bytes_preserve_split_escape_osc_and_truncated_utf8";
+        const BORROW_TEST: &str =
+            "terminal::input::tests::pending::capture_pending_borrows_the_parser_owned_prefix";
+
+        struct ParserFixture {
+            context: *mut input_ctx,
+            screen: screen,
+            _core: Box<CoreState>,
         }
-        assert_eq!(unsafe { handle.input_context_count() }, 1);
-        assert_eq!(unsafe { handle.deadline_count() }, 1);
-        assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputGround) });
 
-        unsafe {
-            input_arm_deadline(
-                context,
-                DeadlineKind::InputGround,
-                Instant::now() + Duration::from_secs(6),
-            );
+        impl ParserFixture {
+            unsafe fn new() -> Self {
+                assert!(unsafe { global_options.is_null() });
+                unsafe {
+                    global_options = options_create(core::ptr::null_mut());
+                    let entry = options_search(c"extended-keys".as_ptr());
+                    assert!(!entry.is_null());
+                    assert!(!options_default(global_options, entry).is_null());
+                }
+
+                let mut screen = unsafe { core::mem::zeroed() };
+                unsafe { screen_init(&mut screen, 80, 24, 0) };
+                let core = Box::new(CoreState::new());
+                let context = unsafe { parser(core.handle()) };
+                Self {
+                    context,
+                    screen,
+                    _core: core,
+                }
+            }
+
+            unsafe fn parse(&mut self, bytes: &[u8]) {
+                unsafe {
+                    input_parse_screen(
+                        self.context,
+                        &mut self.screen,
+                        None,
+                        core::ptr::null_mut(),
+                        bytes.as_ptr(),
+                        bytes.len(),
+                    )
+                };
+            }
         }
-        assert_eq!(
-            unsafe { handle.deadline_count() },
-            1,
-            "rearm inserted a stale record"
-        );
 
-        unsafe { input_cancel_deadline(context, DeadlineKind::InputGround) };
-        assert_eq!(unsafe { handle.deadline_count() }, 0);
-
-        unsafe {
-            input_arm_deadline(
-                context,
-                DeadlineKind::InputGround,
-                Instant::now() + Duration::from_secs(5),
-            );
-            input_arm_deadline(
-                context,
-                DeadlineKind::InputRequest,
-                Instant::now() + Duration::from_micros(100_000),
-            );
+        impl Drop for ParserFixture {
+            fn drop(&mut self) {
+                unsafe {
+                    input_free(self.context);
+                    screen_free(&mut self.screen);
+                    options_free(global_options);
+                    global_options = core::ptr::null_mut();
+                }
+            }
         }
-        assert_eq!(unsafe { handle.deadline_count() }, 2);
 
-        unsafe { input_free(context) };
-        assert_eq!(unsafe { handle.input_context_count() }, 0);
-        assert_eq!(
-            unsafe { handle.deadline_count() },
-            0,
-            "parser drop retained driver deadlines"
-        );
-        drop(entered);
+        fn run_isolated(test: &str) -> bool {
+            if std::env::var_os(CHILD_ENV).is_some() {
+                return false;
+            }
+
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let executable = std::env::current_exe().expect("missing current unit-test executable");
+            let status = Command::new("/usr/bin/timeout")
+                .args([
+                    "--signal=TERM",
+                    "--kill-after=1s",
+                    "5s",
+                    "/usr/bin/bwrap",
+                    "--unshare-all",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--tmpfs",
+                    "/tmp",
+                    "--proc",
+                    "/proc",
+                    "--dev",
+                    "/dev",
+                    "--clearenv",
+                    "--setenv",
+                    "PATH",
+                    "/bin:/usr/bin",
+                    "--setenv",
+                    CHILD_ENV,
+                    "1",
+                    "--chdir",
+                ])
+                .arg(root)
+                .arg(executable)
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .status()
+                .expect("failed to launch isolated pending-parser child");
+            assert!(
+                status.success(),
+                "isolated pending-parser child failed: {status}"
+            );
+            true
+        }
+
+        unsafe fn parser(core: crate::app::core::CoreHandle) -> *mut input_ctx {
+            input_init(
+                core,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        }
+
+        unsafe fn pending(context: *mut input_ctx) -> Vec<u8> {
+            input_pending(&*context).to_vec()
+        }
+
+        #[test]
+        fn pending_bytes_preserve_split_escape_osc_and_truncated_utf8() {
+            if run_isolated(PRESERVE_TEST) {
+                return;
+            }
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+
+            {
+                let mut fixture = unsafe { ParserFixture::new() };
+                let context = fixture.context;
+                unsafe { fixture.parse(b"\x1b") };
+                assert_eq!(unsafe { pending(context) }, b"\x1b");
+                unsafe { fixture.parse(b"[31") };
+                assert_eq!(unsafe { pending(context) }, b"\x1b[31");
+                unsafe { input_ground(context) };
+                assert!(unsafe { pending(context) }.is_empty());
+            }
+
+            {
+                let mut fixture = unsafe { ParserFixture::new() };
+                let context = fixture.context;
+                unsafe { fixture.parse(b"\x1b]0;") };
+                unsafe { fixture.parse(b"split title") };
+                assert_eq!(unsafe { pending(context) }, b"\x1b]0;split title");
+                unsafe { input_ground(context) };
+                assert!(unsafe { pending(context) }.is_empty());
+            }
+
+            let mut fixture = unsafe { ParserFixture::new() };
+            let context = fixture.context;
+            unsafe { fixture.parse(b"\xf0") };
+            unsafe { fixture.parse(b"\x9f") };
+            assert!(unsafe { pending(context) }.is_empty());
+            assert_ne!(unsafe { (*context).utf8started }, 0);
+            unsafe { input_ground(context) };
+            assert!(unsafe { pending(context) }.is_empty());
+        }
+
+        #[test]
+        fn capture_pending_borrows_the_parser_owned_prefix() {
+            if run_isolated(BORROW_TEST) {
+                return;
+            }
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ParserFixture::new() };
+            let context = fixture.context;
+            unsafe { fixture.parse(b"\x1b]52;c;truncated") };
+
+            let first = unsafe { input_pending(&*context) };
+            assert_eq!(first, b"\x1b]52;c;truncated");
+            assert_eq!(first.as_ptr(), unsafe { input_pending(&*context) }.as_ptr());
+        }
     }
 
-    #[test]
-    fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
-        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-        let entered = runtime.enter();
-        let core = Box::new(CoreState::new());
-        let handle = core.handle();
-        let pane = unsafe { parser(handle) };
-        let popup = unsafe { parser(handle) };
-        let copy = unsafe { parser(handle) };
-        let pane_state = unsafe { input_deadline_state(pane) };
-        let popup_state = unsafe { input_deadline_state(popup) };
-        let copy_state = unsafe { input_deadline_state(copy) };
+    mod reply {
+        //! What the parser answers with, and when it is allowed to say it.
+        //!
+        //! A reply used to be a `char *` from `xvasprintf` that `input_reply` either
+        //! wrote to the pane or parked on a queued request until the requests ahead of
+        //! it were answered. The native builder has to keep both halves of that: the
+        //! exact bytes of every fixed escape sequence, and the order and ownership of a
+        //! deferred one.
+        //!
+        //! The cases drive a real parser whose replies are captured instead of written
+        //! to a pane, which is the same context popups already parse in. Allocation
+        //! failure ends the process, so it goes through the shared
+        //! [`crate::platform::alloc_failure_harness`] rather than being observed here.
 
-        assert_ne!(pane_state.owner, popup_state.owner);
-        assert_ne!(pane_state.owner, copy_state.owner);
-        assert_ne!(popup_state.owner, copy_state.owner);
-        assert_ne!(pane_state.ground_order, popup_state.ground_order);
-        assert_ne!(popup_state.ground_order, copy_state.ground_order);
-        assert_ne!(pane_state.request_order, popup_state.request_order);
-        assert_ne!(popup_state.request_order, copy_state.request_order);
-        assert_eq!(unsafe { handle.input_context_count() }, 3);
+        use crate::app::core::CoreState;
+        use crate::app::log::{log_add_level, log_open};
+        use crate::app::server::tests::message::MessageLog;
+        use crate::app::tmux::global_options;
+        use crate::config::options::{options_default, options_search};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+        use crate::terminal::screen::{screen, screen_free, screen_init};
 
-        unsafe {
-            input_free(pane);
-            input_free(popup);
-            input_free(copy);
+        use super::super::{
+            colour_join_rgb, getversion, input_ctx, input_end_type, input_free, input_init_bytes,
+            input_make_request, input_osc_colour_reply, input_parse_screen, input_reply,
+            input_request_timer_callback, input_request_type, input_take_replies,
+        };
+
+        /// A parser with no pane, whose replies stay in the context so a case can read
+        /// exactly what the terminal would have received.
+        struct ReplyFixture {
+            context: *mut input_ctx,
+            screen: screen,
+            core: Box<CoreState>,
+            /// Exclusive use of the process-wide server options every screen reads.
+            _options: MessageLog,
         }
-        assert_eq!(unsafe { handle.input_context_count() }, 0);
-        drop(entered);
+
+        impl ReplyFixture {
+            unsafe fn new() -> Self {
+                let options = MessageLog::new(1000, 0);
+                let entry = options_search(c"extended-keys".as_ptr());
+                assert!(!entry.is_null(), "extended-keys is not a known option");
+                assert!(!options_default(global_options, entry).is_null());
+
+                let mut screen = core::mem::zeroed();
+                screen_init(&mut screen, 80, 24, 0);
+                let core = Box::new(CoreState::new());
+                let context = input_init_bytes(
+                    core.handle(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                );
+                Self {
+                    context,
+                    screen,
+                    core,
+                    _options: options,
+                }
+            }
+
+            unsafe fn parse(&mut self, bytes: &[u8]) {
+                input_parse_screen(
+                    self.context,
+                    &mut self.screen,
+                    None,
+                    core::ptr::null_mut(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                );
+            }
+
+            /// The bytes written back so far, and clears them for the next step.
+            unsafe fn replies(&mut self) -> Vec<u8> {
+                input_take_replies(self.context)
+            }
+
+            unsafe fn free(self) {
+                let ReplyFixture {
+                    context,
+                    mut screen,
+                    core,
+                    _options,
+                } = self;
+                input_free(context);
+                screen_free(&mut screen);
+                assert_eq!(core.handle().input_context_count(), 0);
+                assert_eq!(core.handle().deadline_count(), 0);
+            }
+        }
+
+        #[test]
+        fn every_immediate_reply_keeps_its_fixed_escape_sequence() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ReplyFixture::new() };
+
+            let mut version = b"\x1BP>|tmux ".to_vec();
+            version
+                .extend_from_slice(unsafe { core::ffi::CStr::from_ptr(getversion()) }.to_bytes());
+            version.extend_from_slice(b"\x1B\\");
+
+            for (request, expected) in [
+                // Primary and secondary device attributes: fixed literals.
+                (&b"\x1B[c"[..], &b"\x1B[?1;2c"[..]),
+                (&b"\x1B[>c"[..], &b"\x1B[>84;0;0c"[..]),
+                // Device status: literal, then the one-based cursor position.
+                (&b"\x1B[5n"[..], &b"\x1B[0n"[..]),
+                (&b"\x1B[6n"[..], &b"\x1B[1;1R"[..]),
+                // DECRQM for insert mode, which this screen does not have set.
+                (&b"\x1B[4$p"[..], &b"\x1B[4;2$y"[..]),
+                // Window operations report the screen in cells.
+                (&b"\x1B[18t"[..], &b"\x1B[8;24;80t"[..]),
+                (&b"\x1B[19t"[..], &b"\x1B[9;24;80t"[..]),
+                // XTVERSION embeds a C string.
+                (&b"\x1B[>q"[..], &version[..]),
+                // DECRQSS: too short to be a cursor style request, then one that is,
+                // for the cursor style set just before it.
+                (&b"\x1BP$qm\x1B\\"[..], &b"\x1BP0$r\x1B\\"[..]),
+                (&b"\x1B[2 q\x1BP$q q\x1B\\"[..], &b"\x1BP1$r q2 q\x1B\\"[..]),
+            ] {
+                unsafe { fixture.parse(request) };
+                assert_eq!(
+                    unsafe { fixture.replies() },
+                    expected.to_vec(),
+                    "unexpected reply to {request:?}",
+                );
+            }
+
+            unsafe { fixture.free() };
+        }
+
+        /// The OSC colour replies are the only ones with a repeated hexadecimal
+        /// conversion and an optional palette index, and they are reached from a client
+        /// answer rather than from the byte stream.
+        #[test]
+        fn osc_colour_replies_keep_their_hex_and_terminator() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ReplyFixture::new() };
+            let colour = unsafe { colour_join_rgb(0x0a, 0xb0, 0xff) };
+
+            unsafe {
+                input_osc_colour_reply(
+                    fixture.context,
+                    0,
+                    4,
+                    3,
+                    colour,
+                    input_end_type::INPUT_END_ST,
+                );
+            }
+            assert_eq!(
+                unsafe { fixture.replies() },
+                b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\".to_vec(),
+            );
+
+            unsafe {
+                input_osc_colour_reply(
+                    fixture.context,
+                    0,
+                    11,
+                    -1,
+                    colour,
+                    input_end_type::INPUT_END_BEL,
+                );
+            }
+            assert_eq!(
+                unsafe { fixture.replies() },
+                b"\x1B]11;rgb:0a0a/b0b0/ffff\x07".to_vec(),
+            );
+
+            unsafe { fixture.free() };
+        }
+
+        #[test]
+        fn replies_wait_behind_an_outstanding_request_and_drain_in_order() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ReplyFixture::new() };
+
+            // A palette request the terminal has not answered yet. Everything replied
+            // to after it has to wait, or it would overtake that answer.
+            let outstanding = unsafe {
+                input_make_request(fixture.context, input_request_type::INPUT_REQUEST_PALETTE)
+            };
+            unsafe {
+                fixture.parse(b"\x1B[c");
+                fixture.parse(b"\x1B[5n");
+            }
+            assert_eq!(unsafe { (*fixture.context).request_count }, 3);
+            assert!(
+                unsafe { fixture.replies() }.is_empty(),
+                "a reply overtook the outstanding request",
+            );
+
+            // Time out every request, which is what releases the queued replies when
+            // the terminal never answers.
+            let mut request = unsafe { (*fixture.context).requests.tqh_first };
+            while !request.is_null() {
+                unsafe {
+                    (*request).t = 0;
+                    request = (*request).entry.tqe_next;
+                }
+            }
+            unsafe {
+                input_request_timer_callback(0, 0, fixture.context.cast());
+            }
+
+            assert_eq!(
+                unsafe { fixture.replies() },
+                b"\x1B[?1;2c\x1B[0n".to_vec(),
+                "queued replies left in the wrong order",
+            );
+            assert_eq!(unsafe { (*fixture.context).request_count }, 0);
+            assert!(unsafe { (*fixture.context).requests.tqh_first }.is_null());
+            let _ = outstanding;
+
+            unsafe { fixture.free() };
+        }
+
+        #[test]
+        fn a_parser_that_goes_away_releases_the_replies_it_was_holding() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ReplyFixture::new() };
+
+            unsafe {
+                input_make_request(fixture.context, input_request_type::INPUT_REQUEST_PALETTE)
+            };
+            unsafe { fixture.parse(b"\x1B[c") };
+            assert_eq!(unsafe { (*fixture.context).request_count }, 2);
+            assert!(unsafe { fixture.replies() }.is_empty());
+
+            // The queued reply is never sent, and its owner ends with the parser.
+            unsafe { fixture.free() };
+        }
+
+        /// Bytes the child's reply carries. The length is odd and unusual so no
+        /// unrelated allocation in the child matches a reservation under test.
+        const REPLY_SIZE: usize = 6143;
+
+        const CHILD_ENV: &str = "SOMA_INPUT_REPLY_ALLOC_FAILURE_CHILD";
+        const CHILD_TEST: &str = "terminal::input::tests::reply::allocation_failure_child";
+        const LOG_PREFIX: &str = "tmux-input-reply-allocation-";
+        const PROCEEDED: &str = "proceeded";
+
+        /// Building the reply is the first of the two allocations that replaced
+        /// `xvasprintf`, and it reports what `xvasprintf` reported.
+        #[test]
+        fn reply_allocation_failure_exits_like_fatal() {
+            prove_fatal("input-reply", REPLY_SIZE);
+        }
+
+        /// The second: the assembled bytes are copied into the NUL-terminated buffer
+        /// the reply goes on to own.
+        #[test]
+        fn reply_nul_buffer_allocation_failure_exits_like_fatal() {
+            prove_fatal("input-reply-nul", REPLY_SIZE + 1);
+        }
+
+        /// Negative control: the same child and the same payload with only the refused
+        /// reservation removed, so the fatal exits above are attributable to the
+        /// injected failure rather than to the payload or the harness.
+        #[test]
+        fn replying_succeeds_without_the_injected_failure() {
+            let run_root = new_run_root("input-reply-control");
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, REPLY_SIZE, None);
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert!(
+                !log.contains("fatal:"),
+                "control child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "control child never sent its reply",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean the reply allocation directory");
+        }
+
+        fn prove_fatal(case: &str, fail_size: usize) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let child_stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !child_stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
+            );
+            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: xvasprintf");
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} sent a reply after a refused allocation",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean the reply allocation directory");
+        }
+
+        /// The child answers one parser with a single large reply, which is the
+        /// shortest path through both reply allocations.
+        #[test]
+        fn allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            // `fatal` reports to the log file rather than to a standard stream.
+            unsafe {
+                log_add_level();
+                log_open(c"input-reply-allocation".as_ptr());
+            }
+
+            let core = Box::new(CoreState::new());
+            let context = unsafe {
+                input_init_bytes(
+                    core.handle(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            };
+
+            // The payload is built with spare capacity, before arming, so neither its
+            // own buffer nor its length can be confused with the reservations under
+            // test.
+            let mut payload = Vec::with_capacity(2 * REPLY_SIZE);
+            payload.resize(REPLY_SIZE, b'x');
+
+            arm_interposer();
+            unsafe { input_reply(context, false, |reply| reply.bytes(&payload)) };
+
+            assert_eq!(
+                unsafe { input_take_replies(context) },
+                payload,
+                "the reply did not reach the parser's sink",
+            );
+            std::fs::write(PROCEEDED, b"1").expect("failed to record reply allocation progress");
+        }
     }
 
-    #[test]
-    fn partial_sequence_timeout_resets_the_live_parser() {
-        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-        let entered = runtime.enter();
-        let core = Box::new(CoreState::new());
-        let handle = core.handle();
-        let context = unsafe { parser(handle) };
-        let mut target = unsafe { ::core::mem::MaybeUninit::<screen>::zeroed().assume_init() };
-        let mut line =
-            unsafe { ::core::mem::MaybeUninit::<screen_write_cline>::zeroed().assume_init() };
-        let mut item =
-            unsafe { ::core::mem::MaybeUninit::<screen_write_citem>::zeroed().assume_init() };
-        target.write_list = &raw mut line;
-        unsafe {
-            (*context).ctx.s = &raw mut target;
-            (*context).ctx.item = &raw mut item;
+    mod deadline_tests {
+        use super::super::*;
+        use crate::app::core::CoreState;
+        use crate::terminal::screen_write::screen_write_cline;
+
+        unsafe fn parser(core: CoreHandle) -> *mut input_ctx {
+            input_init(
+                core,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+            )
         }
-        let partial = b"\x1b]0;partial";
 
-        unsafe { input_parse(context, partial.as_ptr(), partial.len()) };
-        assert_ne!(unsafe { (*context).state }, &raw const input_state_ground);
-        assert_eq!(unsafe { handle.deadline_count() }, 1);
+        #[test]
+        fn parser_deadlines_rearm_cancel_and_drop_immediately() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let context = unsafe { parser(handle) };
+            let state = unsafe { input_deadline_state(context) };
+            let owner = DeadlineOwner::Input(state.owner);
 
-        let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(6)) }
-            .expect("ground deadline was not due");
-        unsafe { input_handle_deadline(handle, due) };
+            unsafe {
+                input_arm_deadline(
+                    context,
+                    DeadlineKind::InputGround,
+                    Instant::now() + Duration::from_secs(5),
+                );
+            }
+            assert_eq!(unsafe { handle.input_context_count() }, 1);
+            assert_eq!(unsafe { handle.deadline_count() }, 1);
+            assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputGround) });
 
-        assert_eq!(unsafe { (*context).state }, &raw const input_state_ground);
-        assert_eq!(
-            unsafe { handle.deadline_count() },
-            0,
-            "ground timeout remained armed"
-        );
-        unsafe { input_free(context) };
-        drop(entered);
-    }
+            unsafe {
+                input_arm_deadline(
+                    context,
+                    DeadlineKind::InputGround,
+                    Instant::now() + Duration::from_secs(6),
+                );
+            }
+            assert_eq!(
+                unsafe { handle.deadline_count() },
+                1,
+                "rearm inserted a stale record"
+            );
 
-    #[test]
-    fn stale_deadline_cannot_reach_a_freed_parser() {
-        let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
-        let entered = runtime.enter();
-        let core = Box::new(CoreState::new());
-        let handle = core.handle();
-        let context = unsafe { parser(handle) };
+            unsafe { input_cancel_deadline(context, DeadlineKind::InputGround) };
+            assert_eq!(unsafe { handle.deadline_count() }, 0);
 
-        unsafe {
-            input_arm_deadline(context, DeadlineKind::InputGround, Instant::now());
+            unsafe {
+                input_arm_deadline(
+                    context,
+                    DeadlineKind::InputGround,
+                    Instant::now() + Duration::from_secs(5),
+                );
+                input_arm_deadline(
+                    context,
+                    DeadlineKind::InputRequest,
+                    Instant::now() + Duration::from_micros(100_000),
+                );
+            }
+            assert_eq!(unsafe { handle.deadline_count() }, 2);
+
+            unsafe { input_free(context) };
+            assert_eq!(unsafe { handle.input_context_count() }, 0);
+            assert_eq!(
+                unsafe { handle.deadline_count() },
+                0,
+                "parser drop retained driver deadlines"
+            );
+            drop(entered);
         }
-        let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(1)) }
-            .expect("ground deadline was not due");
-        unsafe { input_free(context) };
 
-        unsafe { input_handle_deadline(handle, due) };
-        assert_eq!(unsafe { handle.input_context_count() }, 0);
-        assert_eq!(unsafe { handle.deadline_count() }, 0);
-        drop(entered);
+        #[test]
+        fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let pane = unsafe { parser(handle) };
+            let popup = unsafe { parser(handle) };
+            let copy = unsafe { parser(handle) };
+            let pane_state = unsafe { input_deadline_state(pane) };
+            let popup_state = unsafe { input_deadline_state(popup) };
+            let copy_state = unsafe { input_deadline_state(copy) };
+
+            assert_ne!(pane_state.owner, popup_state.owner);
+            assert_ne!(pane_state.owner, copy_state.owner);
+            assert_ne!(popup_state.owner, copy_state.owner);
+            assert_ne!(pane_state.ground_order, popup_state.ground_order);
+            assert_ne!(popup_state.ground_order, copy_state.ground_order);
+            assert_ne!(pane_state.request_order, popup_state.request_order);
+            assert_ne!(popup_state.request_order, copy_state.request_order);
+            assert_eq!(unsafe { handle.input_context_count() }, 3);
+
+            unsafe {
+                input_free(pane);
+                input_free(popup);
+                input_free(copy);
+            }
+            assert_eq!(unsafe { handle.input_context_count() }, 0);
+            drop(entered);
+        }
+
+        #[test]
+        fn partial_sequence_timeout_resets_the_live_parser() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let context = unsafe { parser(handle) };
+            let mut target = unsafe { ::core::mem::MaybeUninit::<screen>::zeroed().assume_init() };
+            let mut line =
+                unsafe { ::core::mem::MaybeUninit::<screen_write_cline>::zeroed().assume_init() };
+            let mut item =
+                unsafe { ::core::mem::MaybeUninit::<screen_write_citem>::zeroed().assume_init() };
+            target.write_list = &raw mut line;
+            unsafe {
+                (*context).ctx.s = &raw mut target;
+                (*context).ctx.item = &raw mut item;
+            }
+            let partial = b"\x1b]0;partial";
+
+            unsafe { input_parse(context, partial.as_ptr(), partial.len()) };
+            assert_ne!(unsafe { (*context).state }, &raw const input_state_ground);
+            assert_eq!(unsafe { handle.deadline_count() }, 1);
+
+            let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(6)) }
+                .expect("ground deadline was not due");
+            unsafe { input_handle_deadline(handle, due) };
+
+            assert_eq!(unsafe { (*context).state }, &raw const input_state_ground);
+            assert_eq!(
+                unsafe { handle.deadline_count() },
+                0,
+                "ground timeout remained armed"
+            );
+            unsafe { input_free(context) };
+            drop(entered);
+        }
+
+        #[test]
+        fn stale_deadline_cannot_reach_a_freed_parser() {
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let context = unsafe { parser(handle) };
+
+            unsafe {
+                input_arm_deadline(context, DeadlineKind::InputGround, Instant::now());
+            }
+            let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(1)) }
+                .expect("ground deadline was not due");
+            unsafe { input_free(context) };
+
+            unsafe { input_handle_deadline(handle, due) };
+            assert_eq!(unsafe { handle.input_context_count() }, 0);
+            assert_eq!(unsafe { handle.deadline_count() }, 0);
+            drop(entered);
+        }
     }
 }
 unsafe extern "C" fn input_report_current_theme(mut ictx: *mut input_ctx) {

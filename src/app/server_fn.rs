@@ -1,7 +1,7 @@
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::cmd_find_from_pane;
+pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
@@ -23,13 +23,13 @@ use std::ffi::CStr;
 pub use crate::terminal::screen_write::screen_write_citem;
 
 use crate::app::server::{clients as server_clients, marked_pane};
-use crate::mux::layout::layout_close_pane;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_string,
     event_payload_set_target, event_payload_set_window,
 };
 use crate::events::{events_fire, events_fire_winlink};
+use crate::mux::layout::layout_close_pane;
 
 use crate::mux::window::{
     PaneLifecycleResult, window_add_ref, window_count_panes, window_pane_request_server_destroy,

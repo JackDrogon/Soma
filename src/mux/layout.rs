@@ -9,13 +9,13 @@ pub use crate::mux::window::layout_geometry;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::pane_lines;
 use crate::mux::window::window_pane_get_pane_lines;
+pub use crate::mux::window::{window, window_pane};
 use crate::mux::window::{
     window_active_pane_is_over_zoom, window_get_pane_status, window_pane_get_pane_status,
     window_pane_is_floating, window_pane_resize, window_pane_scrollbar_reserve, window_push_zoom,
 };
-pub use crate::mux::window::{window, window_pane};
-use crate::ui::screen_redraw::redraw_invalidate_scene;
 pub use crate::terminal::style::style;
+use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 use crate::events::events_fire_window;
 

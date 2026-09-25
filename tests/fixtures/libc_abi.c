@@ -1,6 +1,5 @@
 #define _GNU_SOURCE 1
 
-#include <getopt.h>
 #include <glob.h>
 #include <grp.h>
 #include <netinet/in.h>
@@ -258,13 +257,6 @@ main(void)
     TYPE_END();
     TYPE_HEADER("bitstr_t", bitstr_t);
     TYPE_END();
-    TYPE_HEADER("option", struct option);
-    FIELD(struct option, name);
-    FIELD(struct option, has_arg);
-    FIELD(struct option, flag);
-    FIELD(struct option, val);
-    TYPE_END();
-    printf("option_arguments %d %d %d\n", no_argument, required_argument, optional_argument);
     printf("poll_write_flags %d %d\n", POLLOUT, POLLNVAL);
     TYPE_HEADER("intptr_t", intptr_t);
     printf(" %d", (intptr_t)-1 < 0);

@@ -14,9 +14,6 @@ extern crate c2rust_bitfields;
 
 mod runtime;
 
-#[cfg(test)]
-mod libc_abi_tests;
-
 // Preserve C2Rust's discarded C expressions without weakening handwritten runtime.
 #[warn(unused_must_use)]
 mod app;

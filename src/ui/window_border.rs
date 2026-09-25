@@ -8,10 +8,10 @@ use crate::format::{
     format_expand, format_expand_time, format_free,
 };
 pub use crate::mux::session::session;
+pub use crate::mux::window::{pane_lines, window, window_pane, winlink};
 use crate::mux::window::{
     window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_index,
 };
-pub use crate::mux::window::{pane_lines, window, window_pane, winlink};
 use crate::terminal::grid::{grid, grid_cell, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::screen::screen_sel;

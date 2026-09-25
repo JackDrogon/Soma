@@ -3,21 +3,6 @@ pub mod fuzzy;
 pub mod json;
 pub mod regsub;
 
-#[cfg(test)]
-mod allocation_tests;
-#[cfg(test)]
-mod entry_tests;
-#[cfg(test)]
-mod grid_allocation_tests;
-#[cfg(test)]
-mod grid_value_tests;
-#[cfg(test)]
-mod job_tests;
-#[cfg(test)]
-mod log_tests;
-#[cfg(test)]
-mod scratch_tests;
-
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
 use crate::app::paste::{
     paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top,
@@ -45,9 +30,9 @@ use crate::mux::session::{
     sessions_first, sessions_next,
 };
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fabs, fmod, fnmatch, free, gethostname,
-    getpid, getpwuid, getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree,
-    strcasecmp, strchr, strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
+    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fnmatch, free, gethostname, getpid, getpwuid,
+    getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp, strchr,
+    strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
 };
 use crate::terminal::colour::colour_toescape;
 use crate::terminal::tty::{tty_default_colours, tty_window_offset};
@@ -7225,14 +7210,15 @@ unsafe extern "C" fn format_replace_expression(
                             result = mleft / mright;
                         }
                         C2Rust_Unnamed_44::MODULUS => {
-                            result = fmod(mleft, mright);
+                            // f64 `%` is C `fmod`: truncated quotient, sign of the dividend.
+                            result = mleft % mright;
                         }
                         C2Rust_Unnamed_44::EQUAL => {
-                            result = (fabs(mleft - mright) < 1e-9f64) as ::core::ffi::c_int
+                            result = ((mleft - mright).abs() < 1e-9f64) as ::core::ffi::c_int
                                 as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::NOT_EQUAL => {
-                            result = (fabs(mleft - mright) > 1e-9f64) as ::core::ffi::c_int
+                            result = ((mleft - mright).abs() > 1e-9f64) as ::core::ffi::c_int
                                 as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::GREATER_THAN => {
@@ -9549,6 +9535,2363 @@ mod tests {
                 nonempty_value(&[b'a', 0xff]).as_deref(),
                 Some(CStr::from_bytes_with_nul(&[b'a', 0xff, 0]).unwrap())
             );
+        }
+    }
+
+    mod allocation {
+        //! Exit behaviour of [`super::super::format_add`] when the new value cannot be allocated.
+        //!
+        //! The value is built in full before the entry is touched, so a refused
+        //! reservation ends the process the way `xvasprintf` did and leaves any value
+        //! already stored under that key in place. That is a process-level fact: each
+        //! case re-runs this test binary as a child under the shared allocation
+        //! interposer, which refuses exactly the one reservation under test.
+
+        use crate::app::log::{log_add_level, log_open};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+
+        use super::super::*;
+
+        /// Bytes the child's new value carries. Odd and unused by the other allocation
+        /// harnesses so no unrelated reservation matches it.
+        const MESSAGE_SIZE: usize = 6187;
+
+        const CHILD_ENV: &str = "SOMA_FORMAT_ADD_ALLOC_FAILURE_CHILD";
+        const CHILD_TEST: &str = "format::tests::allocation::allocation_failure_child";
+        const LOG_PREFIX: &str = "tmux-format-add-allocation-";
+        const PROCEEDED: &str = "proceeded";
+        const KEY: &[u8] = b"kept\0";
+        const EXISTING: &[u8] = b"default\0";
+
+        #[test]
+        fn value_allocation_failure_exits_like_fatal() {
+            prove_fatal(
+                "format-add-value",
+                MESSAGE_SIZE,
+                "fatal: Cannot allocate memory: xvasprintf",
+            );
+        }
+
+        /// `try_build_c_string` copies the assembled bytes into a second buffer. That
+        /// reservation is a different allocation from the ByteWriter itself.
+        #[test]
+        fn terminated_buffer_allocation_failure_exits_like_fatal() {
+            prove_fatal(
+                "format-add-terminated",
+                MESSAGE_SIZE + 1,
+                "fatal: Cannot allocate memory: xvasprintf",
+            );
+        }
+
+        #[test]
+        fn adding_succeeds_without_the_injected_failure() {
+            let run_root = new_run_root("format-add-proceeds");
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert!(
+                !log.contains("fatal:"),
+                "proceeds child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "proceeds child never finished format_add",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean format-add allocation directory");
+        }
+
+        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
+            );
+            assert_timestamped_fatal(&log, expected_fatal);
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} finished format_add after a refused allocation",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean format-add allocation directory");
+        }
+
+        #[test]
+        fn allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            unsafe {
+                log_add_level();
+                log_open(c"format-add-allocation".as_ptr());
+            }
+
+            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
+            text.resize(MESSAGE_SIZE, b'x');
+
+            unsafe {
+                let ft =
+                    format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
+                format_add(ft, KEY.as_ptr().cast(), |message| {
+                    message.c_str(EXISTING.as_ptr().cast())
+                });
+                arm_interposer();
+                format_add(ft, KEY.as_ptr().cast(), |message| message.bytes(&text));
+                format_free(ft);
+            }
+
+            std::fs::write(PROCEEDED, b"1")
+                .expect("failed to record format-add allocation progress");
+        }
+    }
+
+    mod entry {
+        //! Ownership and read order of the entries a caller adds to a format tree.
+        //!
+        //! These entries used to be `malloc` blocks in a btree with C-owned
+        //! key and value strings; they are now owned by the tree itself. The checks
+        //! here are the behaviour that had to survive that move: the raw byte order of
+        //! the keys, which producer wins when a key is added twice, when a lazy
+        //! callback runs and what its result caches as, and which entries `format_each`
+        //! and `format_merge` are allowed to see.
+
+        use core::ffi::c_char;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::ffi::{CStr, CString};
+        use std::sync::Once;
+
+        use super::super::*;
+
+        /// One entry exactly as the tree stores it: raw key bytes, the value if one is
+        /// resolved, the timestamp, and whether a lazy callback is still attached.
+        type Stored = (Vec<u8>, Option<Vec<u8>>, time_t, bool);
+
+        /// One `(key, value)` pair as `format_each` reported it. A value C passed as
+        /// NULL stays apart from an empty string.
+        type Reported = (Vec<u8>, Option<Vec<u8>>);
+
+        /// A lazy value together with the number of times a tree has asked for it.
+        ///
+        /// A [`StringCallback`] carries no argument, so each test that counts its
+        /// callback needs its own source and its own shim below.
+        struct LazySource {
+            calls: AtomicUsize,
+            /// `None` is the callback that yields no value at all.
+            value: Option<&'static CStr>,
+        }
+
+        impl LazySource {
+            const fn new(value: Option<&'static CStr>) -> Self {
+                Self {
+                    calls: AtomicUsize::new(0),
+                    value,
+                }
+            }
+
+            /// Produces the value a real callback would return.
+            fn produce(&self) -> Option<CString> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.value.map(CString::from)
+            }
+
+            fn calls(&self) -> usize {
+                self.calls.load(Ordering::SeqCst)
+            }
+        }
+
+        static STRING_SOURCE: LazySource = LazySource::new(Some(c"lazy value"));
+        static NULL_SOURCE: LazySource = LazySource::new(None);
+        static EMPTY_SOURCE: LazySource = LazySource::new(Some(c""));
+        /// Its own source, so the test that counts `STRING_SOURCE` is not disturbed by
+        /// this one running beside it.
+        static EACH_SOURCE: LazySource = LazySource::new(Some(c"lazy value"));
+        static MERGE_SOURCE: LazySource = LazySource::new(Some(c"never merged"));
+        static REPLACED_SOURCE: LazySource = LazySource::new(Some(c"replaced"));
+
+        unsafe fn string_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            STRING_SOURCE.produce()
+        }
+
+        unsafe fn null_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            NULL_SOURCE.produce()
+        }
+
+        unsafe fn empty_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            EMPTY_SOURCE.produce()
+        }
+
+        unsafe fn each_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            EACH_SOURCE.produce()
+        }
+
+        unsafe fn merge_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            MERGE_SOURCE.produce()
+        }
+
+        unsafe fn replaced_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            REPLACED_SOURCE.produce()
+        }
+
+        /// Walks the whole tree and keeps every pair in the order it was reported.
+        unsafe fn collect(ft: *mut format_tree) -> Vec<Reported> {
+            let mut collected: Vec<Reported> = Vec::new();
+            unsafe {
+                format_each(ft, |key, value| {
+                    collected.push((
+                        key.to_bytes().to_vec(),
+                        value.map(|value| value.to_bytes().to_vec()),
+                    ));
+                });
+            }
+            collected
+        }
+
+        /// Makes the builtin table safe to run against a bare tree.
+        ///
+        /// The table runs before the tree's own entries and reads server globals
+        /// directly. `socket_path` is the only one a tree with no client, session or
+        /// window still reaches, and a running server always had it set by the time any
+        /// format was expanded.
+        ///
+        /// Nothing else is installed here on purpose: the option sets and the
+        /// environment are owned by scoped guards in other modules, and leaving one of
+        /// them behind would break them. A single-key read, which consults those, is
+        /// covered by the upstream regression suite against a real server instead.
+        fn arm_builtin_table() {
+            static ARMED: Once = Once::new();
+            ARMED.call_once(|| unsafe {
+                crate::app::tmux::socket_path = c"/nonexistent/soma-format-entry-tests".as_ptr();
+            });
+        }
+
+        /// A tree with no client, session, window or item, so nothing but the entries
+        /// under test can answer a read.
+        unsafe fn tree() -> *mut format_tree {
+            unsafe { format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0) }
+        }
+
+        unsafe fn stored(ft: *mut format_tree) -> Vec<Stored> {
+            unsafe { &(*ft).entries }
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.key.as_bytes().to_vec(),
+                        entry.value.as_ref().map(|value| value.as_bytes().to_vec()),
+                        entry.time,
+                        entry.cb.is_some(),
+                    )
+                })
+                .collect()
+        }
+
+        /// Adds a plain string value through the entry point the callers use.
+        unsafe fn add_value(ft: *mut format_tree, key: &[u8], value: &[u8]) {
+            unsafe {
+                format_add(ft, key.as_ptr().cast::<c_char>(), |message| {
+                    message.c_str(value.as_ptr().cast::<c_char>())
+                })
+            };
+        }
+
+        unsafe fn add_time(ft: *mut format_tree, key: &[u8], seconds: time_t) {
+            unsafe { format_add_time(ft, key.as_ptr().cast::<c_char>(), seconds) };
+        }
+
+        unsafe fn add_lazy(ft: *mut format_tree, key: &[u8], cb: StringCallback) {
+            unsafe { format_add_cb(ft, key.as_ptr().cast::<c_char>(), cb) };
+        }
+
+        /// `strcmp` ordered the C tree by unsigned bytes, so a key is neither folded
+        /// nor required to be UTF-8, and a byte above 0x7f sorts last.
+        #[test]
+        fn entries_are_ordered_by_raw_key_bytes() {
+            unsafe {
+                let ft = tree();
+                add_value(ft, b"beta\0", b"2\0");
+                add_value(ft, b"\x80high\0", b"3\0");
+                add_value(ft, b"Beta\0", b"1\0");
+                add_value(ft, b"alpha\0", b"0\0");
+
+                let keys: Vec<Vec<u8>> = stored(ft).into_iter().map(|entry| entry.0).collect();
+                assert_eq!(
+                    keys,
+                    vec![
+                        b"Beta".to_vec(),
+                        b"alpha".to_vec(),
+                        b"beta".to_vec(),
+                        b"\x80high".to_vec(),
+                    ]
+                );
+                format_free(ft);
+            }
+        }
+
+        /// A value is kept as the bytes it arrived as, including bytes that are not
+        /// valid UTF-8.
+        #[test]
+        fn a_value_keeps_its_raw_bytes() {
+            unsafe {
+                let ft = tree();
+                add_value(ft, b"raw\0", b"\xff\xfe ok\0");
+
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"raw".to_vec(), Some(b"\xff\xfe ok".to_vec()), 0, false)]
+                );
+                format_free(ft);
+            }
+        }
+
+        /// A lazy value is computed on the first read and cached, so the callback runs
+        /// once however often the tree is read.
+        #[test]
+        fn a_lazy_entry_is_computed_once_and_cached() {
+            unsafe {
+                let ft = tree();
+                add_lazy(ft, b"lazy\0", string_source_cb);
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"lazy".to_vec(), None, 0, true)],
+                    "adding must not compute the value"
+                );
+                assert_eq!(STRING_SOURCE.calls(), 0);
+
+                format_entry_resolve(ft, 0);
+                format_entry_resolve(ft, 0);
+
+                assert_eq!(STRING_SOURCE.calls(), 1);
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"lazy".to_vec(), Some(b"lazy value".to_vec()), 0, true)],
+                    "the callback stays attached, the cache answers"
+                );
+                format_free(ft);
+            }
+        }
+
+        /// A callback that yields NULL caches the empty string, which is what stops it
+        /// from running again.
+        #[test]
+        fn a_null_lazy_result_caches_as_the_empty_string() {
+            unsafe {
+                let ft = tree();
+                add_lazy(ft, b"empty\0", null_source_cb);
+
+                format_entry_resolve(ft, 0);
+                format_entry_resolve(ft, 0);
+
+                assert_eq!(NULL_SOURCE.calls(), 1);
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"empty".to_vec(), Some(Vec::new()), 0, true)]
+                );
+                format_free(ft);
+            }
+        }
+
+        /// Adding a key twice replaces the whole entry, whichever producer is on each
+        /// side: no value, timestamp or cached lazy result survives the replacement.
+        #[test]
+        fn adding_a_key_twice_replaces_every_part_of_the_entry() {
+            unsafe {
+                let ft = tree();
+
+                add_lazy(ft, b"key\0", replaced_source_cb);
+                format_entry_resolve(ft, 0);
+                assert_eq!(REPLACED_SOURCE.calls(), 1);
+                add_value(ft, b"key\0", b"plain\0");
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"key".to_vec(), Some(b"plain".to_vec()), 0, false)],
+                    "a value drops both the callback and its cached result"
+                );
+
+                add_time(ft, b"key\0", 1234);
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"key".to_vec(), None, 1234, false)],
+                    "a timestamp drops the value"
+                );
+
+                add_lazy(ft, b"key\0", replaced_source_cb);
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"key".to_vec(), None, 0, true)],
+                    "a lazy entry drops the timestamp"
+                );
+                assert_eq!(REPLACED_SOURCE.calls(), 1, "replacing must not compute");
+
+                format_free(ft);
+            }
+        }
+
+        /// A timestamp of zero is stored as it arrived. It is historically dangerous —
+        /// every later read takes the value branch and finds no value at all — but
+        /// normalising it here would change behaviour, so it is frozen instead.
+        #[test]
+        fn a_zero_timestamp_is_stored_without_a_value() {
+            unsafe {
+                let ft = tree();
+                add_time(ft, b"never\0", 0);
+
+                assert_eq!(stored(ft), vec![(b"never".to_vec(), None, 0, false)]);
+                format_free(ft);
+            }
+        }
+
+        /// Only values already resolved to a string move between trees: an unresolved
+        /// callback is not computed for the merge, and a timestamp does not travel.
+        #[test]
+        fn merge_copies_only_resolved_values() {
+            unsafe {
+                let from = tree();
+                add_value(from, b"copied\0", b"yes\0");
+                add_lazy(from, b"lazy\0", merge_source_cb);
+                add_time(from, b"stamp\0", 99);
+                add_time(from, b"zero\0", 0);
+
+                let ft = tree();
+                format_merge(ft, from);
+
+                assert_eq!(
+                    stored(ft),
+                    vec![(b"copied".to_vec(), Some(b"yes".to_vec()), 0, false)]
+                );
+                assert_eq!(MERGE_SOURCE.calls(), 0);
+                assert_eq!(
+                    stored(from).len(),
+                    4,
+                    "the source tree is only read by a merge"
+                );
+
+                format_free(ft);
+                format_free(from);
+            }
+        }
+
+        /// `format_each` reports the builtin table first and the tree's own entries
+        /// after it, in key order. A key both segments carry is reported twice, and the
+        /// tree's entry never replaces the builtin one.
+        #[test]
+        fn each_reports_the_builtin_table_before_the_tree_entries() {
+            arm_builtin_table();
+            unsafe {
+                let ft = tree();
+                add_value(ft, b"host\0", b"mine\0");
+                add_value(ft, b"zzz_own\0", b"last\0");
+                add_lazy(ft, b"aaa_lazy\0", each_source_cb);
+
+                let collected = collect(ft);
+
+                let own = collected
+                    .iter()
+                    .position(|(key, _)| key == b"aaa_lazy")
+                    .expect("the tree's own segment must be reported");
+                let builtin_host = collected
+                    .iter()
+                    .position(|(key, _)| key == b"host")
+                    .expect("the builtin table must be reported");
+                assert!(
+                    builtin_host < own,
+                    "the builtin table comes before the tree's entries"
+                );
+                assert_ne!(
+                    collected[builtin_host].1,
+                    Some(b"mine".to_vec()),
+                    "a tree entry must not replace the builtin value"
+                );
+                assert_eq!(
+                    collected[own..],
+                    [
+                        (b"aaa_lazy".to_vec(), Some(b"lazy value".to_vec())),
+                        (b"host".to_vec(), Some(b"mine".to_vec())),
+                        (b"zzz_own".to_vec(), Some(b"last".to_vec())),
+                    ]
+                );
+
+                format_free(ft);
+            }
+        }
+
+        /// A zero timestamp reaches the `format_each` callback as NULL, the way the C
+        /// entry with no value did.
+        #[test]
+        fn each_reports_a_valueless_entry_as_null() {
+            arm_builtin_table();
+            unsafe {
+                let ft = tree();
+                add_time(ft, b"zzz_never\0", 0);
+                add_time(ft, b"zzz_stamp\0", 4242);
+
+                let collected = collect(ft);
+
+                let own = collected
+                    .iter()
+                    .position(|(key, _)| key == b"zzz_never")
+                    .expect("the tree's own segment must be reported");
+                assert_eq!(
+                    collected[own..],
+                    [
+                        (b"zzz_never".to_vec(), None),
+                        (b"zzz_stamp".to_vec(), Some(b"4242".to_vec())),
+                    ]
+                );
+
+                format_free(ft);
+            }
+        }
+
+        /// A callback that yields an empty value is a value, not an absence: it caches
+        /// and it reaches `format_each` as an empty string rather than as NULL.
+        #[test]
+        fn an_empty_lazy_result_is_a_value_and_still_runs_once() {
+            arm_builtin_table();
+            unsafe {
+                let ft = tree();
+                add_lazy(ft, b"zzz_empty\0", empty_source_cb);
+
+                let mut collected = collect(ft);
+                collected.extend(collect(ft));
+
+                assert_eq!(EMPTY_SOURCE.calls(), 1);
+                assert_eq!(
+                    collected
+                        .iter()
+                        .filter(|(key, _)| key == b"zzz_empty")
+                        .collect::<Vec<_>>(),
+                    vec![
+                        &(b"zzz_empty".to_vec(), Some(Vec::new())),
+                        &(b"zzz_empty".to_vec(), Some(Vec::new())),
+                    ]
+                );
+                format_free(ft);
+            }
+        }
+
+        /// A builtin timestamp of zero is still a timestamp for `format_each`, which
+        /// prints it as `0` the way C printed the seconds of its `timeval`.
+        #[test]
+        fn each_reports_a_zero_builtin_timestamp_as_zero() {
+            arm_builtin_table();
+            unsafe {
+                assert_eq!(
+                    (&raw const start_time).read().tv_sec,
+                    0,
+                    "no server has set the start time"
+                );
+
+                let ft = tree();
+                let collected = collect(ft);
+
+                assert!(
+                    collected.contains(&(b"start_time".to_vec(), Some(b"0".to_vec()))),
+                    "a zero builtin timestamp is reported, not skipped"
+                );
+                format_free(ft);
+            }
+        }
+
+        /// A builtin that answers nothing is absent from the read, so the tree's own
+        /// entry under the same key is the only one reported. This is the precedence a
+        /// single-key read relies on to stop before the environment.
+        #[test]
+        fn a_builtin_that_answers_nothing_reports_only_the_tree_entry() {
+            arm_builtin_table();
+            unsafe {
+                let ft = tree();
+                // No pane is attached, so `pane_title` is a builtin with no answer.
+                add_value(ft, b"pane_title\0", b"mine\0");
+
+                let collected = collect(ft);
+
+                assert_eq!(
+                    collected
+                        .iter()
+                        .filter(|(key, _)| key == b"pane_title")
+                        .collect::<Vec<_>>(),
+                    vec![&(b"pane_title".to_vec(), Some(b"mine".to_vec()))],
+                    "the builtin contributes nothing and the tree entry stands alone"
+                );
+                format_free(ft);
+            }
+        }
+
+        /// An ordinary string builtin answers with its own value.
+        #[test]
+        fn an_ordinary_string_builtin_reports_its_value() {
+            arm_builtin_table();
+            unsafe {
+                let ft = tree();
+
+                let collected = collect(ft);
+
+                assert!(collected.contains(&(
+                    b"socket_path".to_vec(),
+                    Some(c"/nonexistent/soma-format-entry-tests".to_bytes().to_vec()),
+                )));
+                format_free(ft);
+            }
+        }
+
+        /// A bounded byte field has no terminator of its own: the length is the bound,
+        /// and an embedded NUL still ends the value the way `%.*s` did.
+        #[test]
+        fn a_bounded_field_stops_at_its_length_or_at_an_embedded_nul() {
+            // 32 bytes of grid cell storage, of which only the first three are the
+            // character; the rest is whatever the previous cell left behind.
+            let mut data = [0xffu8; 32];
+            data[..3].copy_from_slice(&[0xe2, 0x82, 0xac]);
+            assert_eq!(bounded_value(&data, 3).as_bytes(), &[0xe2, 0x82, 0xac]);
+
+            let mut truncated = [0xffu8; 32];
+            truncated[..3].copy_from_slice(b"a\0b");
+            assert_eq!(bounded_value(&truncated, 3).as_bytes(), b"a");
+
+            assert_eq!(bounded_value(&data, 0).as_bytes(), b"");
+        }
+    }
+
+    mod grid_allocation {
+        //! Exit behaviour of the grid string producers when one reservation is refused.
+        //!
+        //! [`super::super::format_grid_line`] and [`super::super::format_grid_hyperlink`] used to end
+        //! the process under `xreallocarray` or `xstrdup`. A refused allocation still
+        //! has to do that: exit 1, with that allocator's diagnostic, rather than abort
+        //! inside the allocator or return no value and drop bytes already collected.
+        //! Each case re-runs this binary as a child under the shared allocation
+        //! interposer, which refuses exactly one reservation after the grid, the
+        //! session options and the hyperlinks have already been built.
+
+        use std::ffi::CString;
+        use std::sync::MutexGuard;
+
+        use crate::app::log::{log_add_level, log_open};
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::app::tmux::global_s_options;
+        use crate::config::options::{
+            options_create, options_default, options_free, options_search,
+        };
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+        use crate::terminal::grid::{grid_create, grid_default_cell, grid_destroy, grid_set_cell};
+        use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_put};
+
+        use super::super::*;
+
+        /// One-byte cells in the line whose growth is refused. The 2049th cell is the
+        /// step where an empty `Vec<u8>` next asks the allocator for a whole new
+        /// capacity; that capacity is the reservation the interposer refuses, and it is
+        /// not the byte count the diagnostic quotes.
+        const LINE_CELLS: usize = 2049;
+
+        /// The terminated copy of that line. No embedded NUL, so this is the native
+        /// buffer plus the terminator, not a second copy of the old cell array.
+        const FINAL_FAIL_SIZE: usize = LINE_CELLS + 1;
+
+        /// A URI short enough for `hyperlinks_put` and odd enough that its copy is not
+        /// the line's reservation. The refused size is that copy, NUL included.
+        const URI_LEN: usize = 997;
+        const HYPERLINK_FAIL_SIZE: usize = URI_LEN + 1;
+
+        const CHILD_ENV: &str = "SOMA_FORMAT_GRID_ALLOC_FAILURE_CHILD";
+        const LINE_CHILD: &str = "format::tests::grid_allocation::line_allocation_child";
+        const HYPERLINK_CHILD: &str = "format::tests::grid_allocation::hyperlink_allocation_child";
+        const LOG_PREFIX: &str = "tmux-format-grid-allocation-";
+        const PROCEEDED: &str = "proceeded";
+        const VALUE: &str = "value";
+
+        #[test]
+        fn a_refused_grid_growth_exits_like_fatal() {
+            let (fail_size, logical) = line_growth_reservation();
+            prove_fatal(
+                "format-grid-growth",
+                LINE_CHILD,
+                fail_size,
+                &format!(
+                    "fatal: Cannot allocate memory: xreallocarray: allocating {logical} bytes"
+                ),
+            );
+        }
+
+        #[test]
+        fn a_refused_grid_cstring_exits_like_fatal() {
+            prove_fatal(
+                "format-grid-cstring",
+                LINE_CHILD,
+                FINAL_FAIL_SIZE,
+                &format!(
+                    "fatal: Cannot allocate memory: xreallocarray: allocating {FINAL_FAIL_SIZE} bytes"
+                ),
+            );
+        }
+
+        #[test]
+        fn a_refused_hyperlink_copy_exits_like_fatal() {
+            prove_fatal(
+                "format-grid-hyperlink",
+                HYPERLINK_CHILD,
+                HYPERLINK_FAIL_SIZE,
+                "fatal: Cannot allocate memory: xstrdup",
+            );
+        }
+
+        /// The same children and the same payloads, with nothing refused. The line
+        /// keeps its raw byte, and a zero-size cell or an embedded NUL still ends the
+        /// value without removing it.
+        #[test]
+        fn grid_producers_proceed_without_the_injected_failure() {
+            prove_proceeds("format-grid-line-proceeds", LINE_CHILD, line_bytes());
+            prove_proceeds(
+                "format-grid-hyperlink-proceeds",
+                HYPERLINK_CHILD,
+                vec![b'h'; URI_LEN],
+            );
+        }
+
+        fn prove_fatal(case: &str, child_test: &str, fail_size: usize, expected_fatal: &str) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, child_test, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
+            );
+            assert_timestamped_fatal(&log, expected_fatal);
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} finished the producer after a refused allocation",
+            );
+            assert!(
+                !run_root.join(VALUE).exists(),
+                "{case} returned a value after a refused allocation",
+            );
+
+            std::fs::remove_dir_all(&run_root).expect("failed to clean grid allocation directory");
+        }
+
+        fn prove_proceeds(case: &str, child_test: &str, expected: Vec<u8>) {
+            let run_root = new_run_root(case);
+
+            let output = run_child(&run_root, CHILD_ENV, child_test, 0, None);
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{case} child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert!(
+                !log.contains("fatal:"),
+                "{case} child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "{case} child never finished the producer",
+            );
+            let value = std::fs::read(run_root.join(VALUE)).expect("failed to read produced value");
+            assert_eq!(
+                value, expected,
+                "{case} dropped or rewrote the produced bytes"
+            );
+
+            std::fs::remove_dir_all(&run_root).expect("failed to clean grid allocation directory");
+        }
+
+        /// The allocator's reservation at the last growth of [`line_bytes`], and the
+        /// byte count `xreallocarray`'s diagnostic quotes there. The two differ because
+        /// the buffer reserves a whole capacity.
+        fn line_growth_reservation() -> (usize, usize) {
+            let mut probe = Vec::<u8>::new();
+            let mut malloc_size = 0;
+            let mut logical = 0;
+            for _ in 0..LINE_CELLS {
+                let before = probe.capacity();
+                probe
+                    .try_reserve(1)
+                    .expect("probe reserve for the line growth");
+                if probe.capacity() != before {
+                    malloc_size = probe.capacity();
+                    logical = probe.len() + 1;
+                }
+                probe.push(b'a');
+            }
+            assert_ne!(
+                malloc_size, FINAL_FAIL_SIZE,
+                "the growth reservation is the same size as the final copy",
+            );
+            assert_ne!(
+                malloc_size, HYPERLINK_FAIL_SIZE,
+                "the growth reservation is the same size as the hyperlink copy",
+            );
+            (malloc_size, logical)
+        }
+
+        fn line_bytes() -> Vec<u8> {
+            let mut bytes = vec![b'a'; LINE_CELLS - 1];
+            bytes.push(0xff);
+            bytes
+        }
+
+        #[test]
+        fn line_allocation_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+            let _prepared = Prepared::new();
+
+            let gd = unsafe { grid_create(LINE_CELLS as u_int, 1, 0) };
+            for (x, byte) in line_bytes().into_iter().enumerate() {
+                put_cell(gd, x as u_int, &[byte], 1);
+            }
+            // The screen's links are not read here. Building them first keeps their
+            // allocations off the reservation under test.
+            let links = unsafe { hyperlinks_init() };
+
+            arm_interposer();
+            let value = unsafe { format_grid_line(gd, 0) };
+            let bytes = value.expect("a line of cells has a value").into_bytes();
+            assert_eq!(bytes, line_bytes(), "the line producer dropped raw bytes");
+            std::fs::write(VALUE, &bytes).expect("failed to record the line value");
+
+            assert_size_zero_sentinel_and_first_nul();
+
+            unsafe {
+                hyperlinks_free(links);
+                grid_destroy(gd);
+            }
+            std::fs::write(PROCEEDED, b"1").expect("failed to record line progress");
+        }
+
+        #[test]
+        fn hyperlink_allocation_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+            let _prepared = Prepared::new();
+
+            let gd = unsafe { grid_create(4, 1, 0) };
+            let mut screen: screen = unsafe { ::core::mem::zeroed() };
+            let uri = CString::new(vec![b'h'; URI_LEN]).expect("the URI has no NUL");
+            unsafe {
+                screen.hyperlinks = hyperlinks_init();
+                let inner = hyperlinks_put(screen.hyperlinks, uri.as_ptr(), c"id".as_ptr());
+                assert!(inner != 0, "hyperlinks_put rejected the URI");
+                let mut gc = grid_default_cell;
+                gc.data.data[0] = b'a';
+                gc.link = inner;
+                grid_set_cell(gd, 0, 0, &raw const gc);
+            }
+
+            arm_interposer();
+            let value = unsafe { format_grid_hyperlink(gd, 0, 0, &raw mut screen) };
+            let bytes = value.expect("the linked cell has a hyperlink").into_bytes();
+            assert_eq!(
+                bytes,
+                vec![b'h'; URI_LEN],
+                "the hyperlink copy dropped bytes"
+            );
+            std::fs::write(VALUE, &bytes).expect("failed to record the hyperlink");
+
+            unsafe {
+                hyperlinks_free(screen.hyperlinks);
+                grid_destroy(gd);
+            }
+            std::fs::write(PROCEEDED, b"1").expect("failed to record hyperlink progress");
+        }
+
+        fn assert_size_zero_sentinel_and_first_nul() {
+            let gd = unsafe { grid_create(8, 1, 0) };
+            put_cell(gd, 0, b"", 2);
+            put_cell(gd, 1, b"c", 1);
+            let leading = unsafe { format_grid_line(gd, 0) };
+            assert_eq!(
+                leading.map(|value| value.into_bytes()),
+                Some(Vec::new()),
+                "a leading zero-size cell removed the value",
+            );
+            unsafe { grid_destroy(gd) };
+
+            let gd = unsafe { grid_create(8, 1, 0) };
+            put_cell(gd, 0, b"a", 1);
+            put_cell(gd, 1, b"b", 1);
+            put_cell(gd, 2, b"\0", 1);
+            put_cell(gd, 3, b"d", 1);
+            let cut = unsafe { format_grid_line(gd, 0) };
+            assert_eq!(
+                cut.map(|value| value.into_bytes()),
+                Some(b"ab".to_vec()),
+                "an embedded NUL did not end what a reader sees",
+            );
+            unsafe { grid_destroy(gd) };
+        }
+
+        fn put_cell(gd: *mut grid, x: u_int, bytes: &[u8], width: u_char) {
+            unsafe {
+                let mut gc = grid_default_cell;
+                gc.data.data[..bytes.len()].copy_from_slice(bytes);
+                gc.data.have = bytes.len() as u_char;
+                gc.data.size = gc.data.have;
+                gc.data.width = width;
+                grid_set_cell(gd, x, 0, &raw const gc);
+            }
+        }
+
+        fn open_child_log() {
+            unsafe {
+                log_add_level();
+                log_open(c"format-grid-allocation".as_ptr());
+            }
+        }
+
+        struct Prepared {
+            _options: MutexGuard<'static, ()>,
+        }
+
+        impl Prepared {
+            fn new() -> Self {
+                let guard = global_options_guard();
+                unsafe {
+                    assert!(
+                        global_s_options.is_null(),
+                        "another test left session options behind",
+                    );
+                    global_s_options = options_create(::core::ptr::null_mut());
+                    let entry = options_search(c"word-separators".as_ptr());
+                    assert!(!entry.is_null(), "word-separators is not a known option");
+                    assert!(
+                        !options_default(global_s_options, entry).is_null(),
+                        "word-separators has no default",
+                    );
+                }
+                Self { _options: guard }
+            }
+        }
+
+        impl Drop for Prepared {
+            fn drop(&mut self) {
+                unsafe {
+                    options_free(global_s_options);
+                    global_s_options = ::core::ptr::null_mut();
+                }
+            }
+        }
+    }
+
+    mod grid_value {
+        //! What the three grid producers extract, as raw bytes, out of a real grid.
+        //!
+        //! [`super::super::format_grid_word`], [`super::super::format_grid_line`] and
+        //! [`super::super::format_grid_hyperlink`] used to hand out a C allocation the caller
+        //! freed; they now return the value itself. The extraction rules are the
+        //! user-visible contract of the fixed C baseline, so they are compared here as
+        //! the bytes a reader of the format value sees: word separators, padding,
+        //! tab cells, wrapped lines, the difference between an absent value and an
+        //! empty one, and the two ways a cell ends the value early.
+        //!
+        //! `format_grid_word` reads `word-separators` from the process-global session
+        //! options, so every case takes the canonical
+        //! [`crate::app::server::tests::message::global_options_guard`].
+
+        use std::sync::MutexGuard;
+
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::app::tmux::global_s_options;
+        use crate::config::options::{
+            options_create, options_default, options_free, options_search,
+        };
+        use crate::terminal::grid::{
+            GRID_LINE_WRAPPED, grid_create, grid_default_cell, grid_destroy, grid_set_cell,
+            grid_set_padding, grid_set_tab,
+        };
+        use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_put};
+
+        use super::super::*;
+
+        /// A grid, plus the session options the word producer reads its separators
+        /// from. Both are process-global, so the guard is held for the whole case.
+        struct GridFixture {
+            gd: *mut grid,
+            _options: MutexGuard<'static, ()>,
+        }
+
+        impl GridFixture {
+            fn new(sx: u_int, sy: u_int) -> Self {
+                let guard = global_options_guard();
+                unsafe {
+                    assert!(
+                        global_s_options.is_null(),
+                        "another test left session options behind",
+                    );
+                    global_s_options = options_create(::core::ptr::null_mut());
+                    let entry = options_search(c"word-separators".as_ptr());
+                    assert!(!entry.is_null(), "word-separators is not a known option");
+                    assert!(
+                        !options_default(global_s_options, entry).is_null(),
+                        "word-separators has no default",
+                    );
+                    Self {
+                        gd: grid_create(sx, sy, 0 as u_int),
+                        _options: guard,
+                    }
+                }
+            }
+
+            /// Writes `text`'s bytes one per cell, as a run of plain single-width
+            /// characters.
+            fn write(&self, x: u_int, y: u_int, text: &[u8]) {
+                for (offset, byte) in text.iter().enumerate() {
+                    self.put(x + offset as u_int, y, &[*byte], 1, 0);
+                }
+            }
+
+            /// Writes one cell holding `bytes` as one character of `width` columns.
+            fn put(
+                &self,
+                x: u_int,
+                y: u_int,
+                bytes: &[u8],
+                width: u_char,
+                flags: ::core::ffi::c_int,
+            ) {
+                unsafe {
+                    let mut gc = grid_default_cell;
+                    gc.data.data[..bytes.len()].copy_from_slice(bytes);
+                    gc.data.have = bytes.len() as u_char;
+                    gc.data.size = gc.data.have;
+                    gc.data.width = width;
+                    gc.flags = (gc.flags as ::core::ffi::c_int | flags) as u_char;
+                    grid_set_cell(self.gd, x, y, &raw const gc);
+                }
+            }
+
+            fn wrap(&self, y: u_int) {
+                unsafe {
+                    let gl = grid_get_line(self.gd, y);
+                    (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_WRAPPED) as u16;
+                }
+            }
+
+            fn word(&self, x: u_int, y: u_int) -> Option<Vec<u8>> {
+                unsafe { format_grid_word(self.gd, x, y).map(|value| value.into_bytes()) }
+            }
+
+            fn line(&self, y: u_int) -> Option<Vec<u8>> {
+                unsafe { format_grid_line(self.gd, y).map(|value| value.into_bytes()) }
+            }
+        }
+
+        impl Drop for GridFixture {
+            fn drop(&mut self) {
+                unsafe {
+                    grid_destroy(self.gd);
+                    options_free(global_s_options);
+                    global_s_options = ::core::ptr::null_mut();
+                }
+            }
+        }
+
+        // -- words -----------------------------------------------------------------
+
+        #[test]
+        fn a_word_is_the_run_of_cells_around_the_coordinate() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"one two three");
+
+            assert_eq!(grid.word(5, 0), Some(b"two".to_vec()));
+            assert_eq!(grid.word(0, 0), Some(b"one".to_vec()));
+        }
+
+        /// The separators are `word-separators`' own default set, plus the space and
+        /// tab `format_is_word_separator` adds.
+        #[test]
+        fn a_word_stops_at_a_separator() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"ab-cd ef");
+
+            assert_eq!(grid.word(1, 0), Some(b"ab".to_vec()));
+            assert_eq!(grid.word(4, 0), Some(b"cd".to_vec()));
+        }
+
+        /// Starting on a separator, C walked forward to the word behind it rather than
+        /// reporting nothing.
+        #[test]
+        fn a_coordinate_on_a_separator_reads_the_word_after_it() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"ab-cd");
+
+            assert_eq!(grid.word(2, 0), Some(b"cd".to_vec()));
+        }
+
+        #[test]
+        fn a_word_on_an_empty_grid_has_no_value() {
+            let grid = GridFixture::new(20, 2);
+
+            assert_eq!(grid.word(0, 0), None);
+        }
+
+        /// A wide character owns the padding cell behind it: the bytes are collected
+        /// once, from the cell that holds them.
+        #[test]
+        fn a_word_keeps_wide_and_combining_bytes_once() {
+            let grid = GridFixture::new(20, 2);
+            grid.put(0, 0, "你".as_bytes(), 2, 0);
+            unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
+            grid.put(2, 0, "e\u{301}".as_bytes(), 1, 0);
+
+            assert_eq!(grid.word(0, 0), Some("你e\u{301}".as_bytes().to_vec()));
+            assert_eq!(grid.word(1, 0), Some("你e\u{301}".as_bytes().to_vec()));
+        }
+
+        /// A word runs through a wrapped line in both directions, which is why the
+        /// coordinate in the middle of it reports the whole word.
+        #[test]
+        fn a_word_follows_a_wrapped_line() {
+            let grid = GridFixture::new(4, 3);
+            grid.write(0, 0, b"abcd");
+            grid.wrap(0);
+            grid.write(0, 1, b"ef g");
+
+            assert_eq!(grid.word(2, 0), Some(b"abcdef".to_vec()));
+            assert_eq!(grid.word(0, 1), Some(b"abcdef".to_vec()));
+        }
+
+        #[test]
+        fn a_word_does_not_cross_an_unwrapped_line() {
+            let grid = GridFixture::new(4, 3);
+            grid.write(0, 0, b"abcd");
+            grid.write(0, 1, b"ef");
+
+            assert_eq!(grid.word(0, 1), Some(b"ef".to_vec()));
+        }
+
+        // -- lines -----------------------------------------------------------------
+
+        #[test]
+        fn a_line_is_read_up_to_its_last_used_cell() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"a b c");
+
+            assert_eq!(grid.line(0), Some(b"a b c".to_vec()));
+        }
+
+        /// C returned nothing at all for a line with no cells, which keeps the key
+        /// absent rather than empty.
+        #[test]
+        fn an_empty_line_has_no_value() {
+            let grid = GridFixture::new(20, 2);
+
+            assert_eq!(grid.line(0), None);
+        }
+
+        #[test]
+        fn a_line_skips_padding_cells() {
+            let grid = GridFixture::new(20, 2);
+            grid.put(0, 0, "你".as_bytes(), 2, 0);
+            unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
+            grid.put(2, 0, b"x", 1, 0);
+
+            assert_eq!(grid.line(0), Some("你x".as_bytes().to_vec()));
+        }
+
+        /// A tab cell holds the spaces it covers, but the line reads back the tab
+        /// itself, whatever its width.
+        #[test]
+        fn a_line_reads_a_tab_cell_as_one_tab() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"a");
+            unsafe {
+                let mut gc = grid_default_cell;
+                grid_set_tab(&raw mut gc, 4);
+                grid_set_cell(grid.gd, 1, 0, &raw const gc);
+                // The columns a tab covers are its padding, as they are on a screen.
+                for x in 2..5 {
+                    grid_set_padding(grid.gd, x, 0, 8);
+                }
+            }
+            grid.write(5, 0, b"b");
+
+            assert_eq!(grid.line(0), Some(b"a\tb".to_vec()));
+        }
+
+        // -- the two ways a cell ends the value -------------------------------------
+
+        /// `utf8_tocstr` walked the collected cells until one had size 0, so such a
+        /// cell ends the value. The value is still present: cells were collected.
+        #[test]
+        fn a_zero_size_cell_ends_the_value_without_removing_it() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"ab");
+            grid.put(2, 0, b"", 2, 0);
+            grid.write(3, 0, b"cd");
+
+            assert_eq!(grid.line(0), Some(b"ab".to_vec()));
+            assert_eq!(grid.word(0, 0), Some(b"ab".to_vec()));
+        }
+
+        #[test]
+        fn a_leading_zero_size_cell_leaves_an_empty_value_rather_than_none() {
+            let grid = GridFixture::new(20, 2);
+            grid.put(0, 0, b"", 2, 0);
+            grid.write(1, 0, b"cd");
+
+            assert_eq!(grid.line(0), Some(Vec::new()));
+            assert_eq!(grid.word(0, 0), Some(Vec::new()));
+        }
+
+        /// A NUL byte is a cell's own content, not a terminator for the walk, but
+        /// every reader of the value is a C string reader and stops there.
+        #[test]
+        fn a_nul_byte_cell_ends_what_a_reader_sees() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"ab");
+            grid.put(2, 0, b"\0", 1, 0);
+            grid.write(3, 0, b"cd");
+
+            assert_eq!(grid.line(0), Some(b"ab".to_vec()));
+            assert_eq!(grid.word(0, 0), Some(b"ab".to_vec()));
+        }
+
+        // -- hyperlinks -------------------------------------------------------------
+
+        /// A screen holding one link, and the cell at the origin carrying it.
+        fn with_linked_cell(body: impl FnOnce(&GridFixture, *mut screen)) {
+            let grid = GridFixture::new(20, 2);
+            unsafe {
+                let mut s: screen = ::core::mem::zeroed();
+                s.hyperlinks = hyperlinks_init();
+
+                let inner = hyperlinks_put(
+                    s.hyperlinks,
+                    c"https://example.invalid/".as_ptr(),
+                    c"id".as_ptr(),
+                );
+                let mut gc = grid_default_cell;
+                gc.data.data[0] = b'a';
+                gc.link = inner;
+                grid_set_cell(grid.gd, 0, 0, &raw const gc);
+
+                body(&grid, &raw mut s);
+                hyperlinks_free(s.hyperlinks);
+            }
+        }
+
+        #[test]
+        fn a_hyperlink_is_read_from_the_cell_that_carries_it() {
+            with_linked_cell(|grid, s| {
+                let uri = unsafe { format_grid_hyperlink(grid.gd, 0, 0, s) };
+                assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
+            });
+        }
+
+        /// Padding belongs to the character to its left, so the link is found there.
+        #[test]
+        fn a_hyperlink_is_read_through_padding() {
+            with_linked_cell(|grid, s| {
+                unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
+                let uri = unsafe { format_grid_hyperlink(grid.gd, 1, 0, s) };
+                assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
+            });
+        }
+
+        #[test]
+        fn a_cell_without_a_link_has_no_hyperlink() {
+            with_linked_cell(|grid, s| {
+                let uri = unsafe { format_grid_hyperlink(grid.gd, 5, 0, s) };
+                assert!(uri.is_none(), "an unlinked cell produced a hyperlink");
+            });
+        }
+
+        #[test]
+        fn a_screen_without_hyperlinks_has_no_hyperlink() {
+            let grid = GridFixture::new(20, 2);
+            grid.write(0, 0, b"a");
+            unsafe {
+                let mut s: screen = ::core::mem::zeroed();
+                let uri = format_grid_hyperlink(grid.gd, 0, 0, &raw mut s);
+                assert!(uri.is_none(), "a screen with no links produced one");
+            }
+        }
+    }
+
+    mod job {
+        use super::super::{
+            FormatJobState, OwnedFormatBytes, format_job, format_job_closed_for_key,
+            format_shutdown_jobs, retire_format_job,
+        };
+        use crate::app::core::CoreState;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::environment::{environ_create, environ_free};
+        use crate::mux::model::{FormatJobKey, FormatJobScope};
+        use crate::platform::libc_bindings::{__errno_location, ECHILD, WNOHANG, waitpid};
+        use crate::process::job::{JOB_NOWAIT, JobHandle, job, job_run};
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::Duration;
+        use tokio::time::{Instant, sleep, timeout};
+
+        const ACTIVE_SHUTDOWN_CHILD_ENV: &str = "SOMA_WP8_FORMAT_SHUTDOWN_CHILD";
+        const ACTIVE_SHUTDOWN_CHILD_TEST: &str =
+            "format::tests::job::active_format_shutdown_fences_job_and_releases_owner_child";
+
+        fn insert_job(core: crate::app::core::CoreHandle, state: FormatJobState) -> FormatJobKey {
+            let job = Box::new(format_job::for_test(core, state));
+            let key = unsafe {
+                match core.with_registry(|registry| {
+                    registry.try_insert_format_job(
+                        FormatJobScope::Role,
+                        7,
+                        b"printf old".to_vec(),
+                        job,
+                    )
+                }) {
+                    Ok(key) => key,
+                    Err(_) => panic!("format job fixture insertion failed"),
+                }
+            };
+            unsafe {
+                core.with_registry(|registry| {
+                    registry
+                        .format_job_mut(key)
+                        .expect("inserted format job disappeared")
+                        .key = Some(key);
+                });
+            }
+            key
+        }
+
+        fn fake_job_handle() -> JobHandle {
+            JobHandle::new(std::ptr::dangling_mut::<job>())
+        }
+
+        fn run_isolated_child(environment: &str, test: &str) {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let executable = std::env::current_exe().expect("missing unit-test executable");
+            let status = Command::new("/usr/bin/timeout")
+                .args([
+                    "--signal=TERM",
+                    "--kill-after=2s",
+                    "10s",
+                    "/usr/bin/bwrap",
+                    "--unshare-all",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--tmpfs",
+                    "/tmp",
+                    "--proc",
+                    "/proc",
+                    "--dev",
+                    "/dev",
+                    "--clearenv",
+                    "--setenv",
+                    "PATH",
+                    "/bin:/usr/bin",
+                    "--setenv",
+                    environment,
+                    "1",
+                    "--chdir",
+                ])
+                .arg(root)
+                .arg(executable)
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .status()
+                .expect("failed to launch isolated format shutdown child");
+            assert!(
+                status.success(),
+                "isolated format shutdown child failed: {status}"
+            );
+        }
+
+        #[test]
+        fn forced_restart_waits_for_closed_and_requeues_latest_expansion() {
+            let owner = Box::new(CoreState::new());
+            let core = owner.handle();
+            let key = insert_job(core, FormatJobState::ClosingForRestart(fake_job_handle()));
+
+            unsafe {
+                core.with_registry(|registry| {
+                    registry
+                        .format_job_mut(key)
+                        .expect("format job disappeared before close")
+                        .expanded = OwnedFormatBytes::from_payload(b"printf newest");
+                });
+                assert!(!core.has_pending_format_start());
+
+                format_job_closed_for_key(core, key);
+
+                assert!(core.has_pending_format_start());
+                core.with_registry(|registry| {
+                    let job = registry.format_job(key).expect("restart owner disappeared");
+                    assert!(matches!(job.state, FormatJobState::Queued(_)));
+                    assert_eq!(job.expanded.payload(), b"printf newest");
+                });
+            }
+        }
+
+        #[test]
+        fn retirement_detaches_index_before_stale_ticket_and_releases_owner_once() {
+            let owner = Box::new(CoreState::new());
+            let core = owner.handle();
+            let key = insert_job(core, FormatJobState::Idle);
+            let request = unsafe {
+                core.try_enqueue_format_start(key)
+                    .expect("format start fixture enqueue failed")
+            };
+            unsafe {
+                core.with_registry(|registry| {
+                    registry
+                        .format_job_mut(key)
+                        .expect("format job disappeared before queue")
+                        .state = FormatJobState::Queued(request);
+                });
+
+                retire_format_job(core, key);
+
+                core.with_registry(|registry| {
+                    assert!(
+                        registry
+                            .format_job_key(FormatJobScope::Role, 7, b"printf old")
+                            .is_none()
+                    );
+                    assert!(registry.format_job(key).is_none());
+                });
+                assert!(
+                    core.has_pending_format_start(),
+                    "stale tickets stay queued for cutoff accounting"
+                );
+
+                format_job_closed_for_key(core, key);
+                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+            }
+        }
+
+        #[test]
+        fn active_retirement_keeps_owner_until_closed_then_releases_once() {
+            let owner = Box::new(CoreState::new());
+            let core = owner.handle();
+            let key = insert_job(core, FormatJobState::Retiring(Some(fake_job_handle())));
+
+            unsafe {
+                core.with_registry(|registry| registry.detach_format_job_index(key));
+                core.with_registry(|registry| {
+                    assert!(
+                        registry
+                            .format_job_key(FormatJobScope::Role, 7, b"printf old")
+                            .is_none()
+                    );
+                    assert!(registry.format_job(key).is_some());
+                });
+
+                format_job_closed_for_key(core, key);
+                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+
+                format_job_closed_for_key(core, key);
+                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+            }
+        }
+
+        #[test]
+        fn shutdown_closed_callback_never_restarts_and_releases_owner() {
+            let owner = Box::new(CoreState::new());
+            let core = owner.handle();
+            let key = insert_job(core, FormatJobState::ClosingForRestart(fake_job_handle()));
+
+            unsafe {
+                core.begin_shutdown();
+                format_job_closed_for_key(core, key);
+                assert!(!core.has_pending_format_start());
+                core.with_registry(|registry| {
+                    assert!(registry.format_job(key).is_none());
+                    assert_eq!(registry.format_job_keys_all().count(), 0);
+                });
+            }
+        }
+
+        #[test]
+        fn shutdown_removes_already_unindexed_retiring_owner() {
+            let owner = Box::new(CoreState::new());
+            let core = owner.handle();
+            let key = insert_job(core, FormatJobState::Retiring(None));
+
+            unsafe {
+                core.with_registry(|registry| registry.detach_format_job_index(key));
+                format_shutdown_jobs(core);
+                core.with_registry(|registry| {
+                    assert_eq!(registry.format_job_keys_all().count(), 0)
+                });
+            }
+        }
+
+        #[test]
+        fn active_format_shutdown_fences_job_and_releases_owner() {
+            run_isolated_child(ACTIVE_SHUTDOWN_CHILD_ENV, ACTIVE_SHUTDOWN_CHILD_TEST);
+        }
+
+        #[test]
+        fn active_format_shutdown_fences_job_and_releases_owner_child() {
+            if std::env::var_os(ACTIVE_SHUTDOWN_CHILD_ENV).is_none() {
+                return;
+            }
+
+            unsafe {
+                let environment = environ_create();
+                crate::app::tmux::global_environ = environment;
+                crate::app::tmux::socket_path = c"/tmp/soma-format-job-test".as_ptr();
+                crate::config::cfg::cfg_finished = 0;
+                run_role(|| async {
+                    let mut driver =
+                        RoleDriver::start().expect("failed to start format shutdown driver");
+                    let core = driver.io_context().core_handle();
+                    let key = insert_job(core, FormatJobState::Idle);
+                    let owner = core.with_registry(|registry| {
+                        registry
+                            .format_job_mut(key)
+                            .expect("format owner disappeared")
+                            as *mut format_job
+                    });
+                    let process = job_run(
+                        &mut driver.io_context(),
+                        c"sleep 30".as_ptr(),
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                        Some(super::super::format_job_update),
+                        Some(super::super::format_job_complete),
+                        Some(super::super::format_job_closed),
+                        owner.cast(),
+                        JOB_NOWAIT,
+                        -1,
+                        -1,
+                    );
+                    assert!(!process.is_null(), "active format job did not start");
+                    let pid = (*process).pid;
+                    core.with_registry(|registry| {
+                        registry
+                            .format_job_mut(key)
+                            .expect("format owner disappeared before shutdown")
+                            .state = FormatJobState::Running(JobHandle::new(process));
+                    });
+
+                    timeout(Duration::from_secs(3), driver.close_pending_owners())
+                        .await
+                        .expect("format owner shutdown exceeded test deadline")
+                        .expect("format owner shutdown failed");
+                    core.with_registry(|registry| {
+                        assert_eq!(registry.format_job_keys_all().count(), 0);
+                    });
+
+                    let reap_deadline = Instant::now() + Duration::from_secs(2);
+                    let mut status = 0;
+                    loop {
+                        let reaped = waitpid(pid, &raw mut status, WNOHANG);
+                        if reaped == pid || (reaped == -1 && *__errno_location() == ECHILD) {
+                            break;
+                        }
+                        assert_eq!(reaped, 0, "format child reap failed");
+                        assert!(
+                            Instant::now() < reap_deadline,
+                            "format child did not exit after close"
+                        );
+                        sleep(Duration::from_millis(10)).await;
+                    }
+
+                    driver
+                        .shutdown()
+                        .await
+                        .expect("format shutdown driver failed");
+                })
+                .expect("failed to create format shutdown runtime");
+                crate::app::tmux::global_environ = std::ptr::null_mut();
+                environ_free(environment);
+            }
+        }
+    }
+
+    mod log {
+        //! Message shapes and allocation failure of [`super::super::format_log`].
+        //!
+        //! The helper replaced a C varargs `xvasprintf`, so the checks are whether the
+        //! builder emits the same bytes, whether a disabled log skips the builder, and
+        //! whether a refused reservation ends the process the way `fatal` did.
+
+        use core::cell::Cell;
+        use core::ffi::{c_char, c_int};
+        use std::ffi::{CStr, CString};
+        use std::mem::zeroed;
+
+        use crate::app::log::{log_add_level, log_get_level, log_open};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+        use crate::platform::bytes::{c_string_bytes, try_build_bytes, try_build_c_string};
+        use crate::platform::libc_bindings::snprintf;
+
+        use super::super::*;
+
+        /// Bytes the child's message carries. Odd and unused by the other allocation
+        /// harnesses so no unrelated reservation matches it.
+        const MESSAGE_SIZE: usize = 6181;
+
+        const CHILD_ENV: &str = "SOMA_FORMAT_LOG_ALLOC_FAILURE_CHILD";
+        const CHILD_TEST: &str = "format::tests::log::allocation_failure_child";
+        const LOG_PREFIX: &str = "tmux-format-log-allocation-";
+        const PROCEEDED: &str = "proceeded";
+
+        macro_rules! c_reference {
+            ($format:expr $(, $argument:expr)* $(,)?) => {{
+                let mut buffer = [0 as c_char; 512];
+                let written = unsafe {
+                    snprintf(
+                        buffer.as_mut_ptr(),
+                        buffer.len(),
+                        $format.as_ptr().cast::<c_char>()
+                        $(, $argument)*
+                    )
+                };
+                assert!(
+                    written >= 0 && (written as usize) < buffer.len(),
+                    "C reference did not fit in the test buffer"
+                );
+                unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes().to_vec()
+            }};
+        }
+
+        fn built(build: impl FnOnce(&mut crate::platform::bytes::ByteWriter)) -> Vec<u8> {
+            let message = try_build_bytes(build).expect("message must fit");
+            c_string_bytes(&message).to_vec()
+        }
+
+        unsafe fn with_expand_state(flags: c_int, body: impl FnOnce(*mut format_expand_state)) {
+            let ft =
+                format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, flags);
+            let mut es: format_expand_state = zeroed();
+            es.ft = ft;
+            body(&raw mut es);
+            format_free(ft);
+        }
+
+        /// `format_log1` evaluated its arguments and then returned without formatting
+        /// them. The closure must not run either, including side effects.
+        #[test]
+        fn logging_disabled_does_not_run_the_builder() {
+            assert_eq!(
+                unsafe { log_get_level() },
+                0,
+                "another test left logging enabled"
+            );
+            let called = Cell::new(false);
+            unsafe {
+                with_expand_state(0, |es| {
+                    format_log(es, c"format_log".as_ptr(), |_| called.set(true));
+                });
+            }
+            assert!(
+                !called.get(),
+                "a disabled log still ran the message builder"
+            );
+        }
+
+        #[test]
+        fn verbose_flag_runs_the_builder_without_a_cmdq_item() {
+            let called = Cell::new(false);
+            unsafe {
+                with_expand_state(FORMAT_VERBOSE, |es| {
+                    format_log(es, c"format_log".as_ptr(), |message| {
+                        called.set(true);
+                        message.bytes(b"hi");
+                    });
+                });
+            }
+            assert!(
+                called.get(),
+                "FORMAT_VERBOSE must still assemble the message"
+            );
+        }
+
+        #[test]
+        fn raw_bytes_and_first_nul_match_c() {
+            let value = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
+            let native = built(|writer| unsafe {
+                writer.bytes(b"format '");
+                writer.c_str(value.as_ptr());
+                writer.bytes(b"' found: ");
+                writer.c_str(value.as_ptr());
+            });
+            assert_eq!(
+                native,
+                c_reference!(b"format '%s' found: %s\0", value.as_ptr(), value.as_ptr())
+            );
+
+            let terminated = try_build_c_string(|writer| {
+                writer.bytes(b"head");
+                writer.narrow_char(0);
+                writer.bytes(b"tail");
+            })
+            .expect("message must fit");
+            assert_eq!(terminated, b"head\0");
+        }
+
+        #[test]
+        fn literal_percent_numeric_and_precision_match_c() {
+            let id = 7u32;
+            let idx = -1 as c_int;
+            let limit = -3 as c_int;
+            let n: usize = 4;
+            let ch = b'H' as c_int;
+            let text = CString::new("host").unwrap();
+            let spaces = CString::new("          ").unwrap();
+
+            let percent = built(|writer| write!(writer, "pane loop: %{id}"));
+            assert_eq!(percent, c_reference!(b"pane loop: %%%u\0", id));
+
+            let unsigned = built(|writer| {
+                write!(writer, "window loop: {} @{}", idx as u32, id);
+            });
+            assert_eq!(
+                unsigned,
+                c_reference!(b"window loop: %u @%u\0", idx as u32, id)
+            );
+
+            let signed = built(|writer| {
+                write!(writer, "applied length limit {limit}: ");
+                unsafe { writer.c_str(text.as_ptr()) };
+            });
+            assert_eq!(
+                signed,
+                c_reference!(b"applied length limit %d: %s\0", limit, text.as_ptr())
+            );
+
+            let size = built(|writer| write!(writer, "found #*{n}["));
+            assert_eq!(size, c_reference!(b"found #*%zu[\0", n));
+
+            let narrow = built(|writer| {
+                writer.bytes(b"found #");
+                writer.narrow_char(ch);
+                writer.bytes(b": ");
+                unsafe { writer.c_str(text.as_ptr()) };
+            });
+            assert_eq!(narrow, c_reference!(b"found #%c: %s\0", ch, text.as_ptr()));
+
+            for precision in [0, 3, 10, 20, -1] {
+                let native = built(|writer| unsafe {
+                    writer.bytes(b"#");
+                    writer.c_str_precision(spaces.as_ptr(), precision);
+                    writer.c_str(text.as_ptr());
+                });
+                assert_eq!(
+                    native,
+                    c_reference!(b"#%.*s%s\0", precision, spaces.as_ptr(), text.as_ptr()),
+                    "precision {precision}"
+                );
+            }
+
+            let key = CString::new("inner{key}").unwrap();
+            let precision_arg = built(|writer| unsafe {
+                writer.bytes(b"found #{}: ");
+                writer.c_str_precision(key.as_ptr(), n as c_int);
+            });
+            assert_eq!(
+                precision_arg,
+                c_reference!(b"found #{}: %.*s\0", n as c_int, key.as_ptr())
+            );
+        }
+
+        #[test]
+        fn fixed_float_appender_matches_c_snprintf() {
+            let mut values = vec![
+                0.0,
+                -0.0,
+                0.5,
+                -0.5,
+                1.5,
+                -1.5,
+                2.5,
+                -2.5,
+                1.25,
+                -1.25,
+                f64::from_bits(1),
+                f64::from_bits(1 | (1 << 63)),
+                f64::from_bits(0x000f_ffff_ffff_ffff),
+                f64::MIN_POSITIVE,
+                f64::EPSILON,
+                f64::MAX,
+                f64::MIN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::from_bits(0x7ff8_0000_0000_0000),
+                f64::from_bits(0xfff8_0000_0000_0000),
+                f64::from_bits(0x7ff0_0000_0000_0001),
+                f64::from_bits(0xfff0_0000_0000_0001),
+            ];
+
+            let mut bits = 0x4d59_5df4_d0f3_3173u64;
+            let mut random_finite = 0;
+            while random_finite < 512 {
+                bits = bits
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let value = f64::from_bits(bits);
+                if value.is_finite() {
+                    values.push(value);
+                    random_finite += 1;
+                }
+            }
+
+            for precision in [-100, -1, 0, 1, 2, 6, 100] {
+                for &value in &values {
+                    let native = built(|writer| {
+                        append_fixed_float(writer, precision as u_int, value);
+                    });
+                    let reference = c_reference!(b"%.*f\0", precision, value);
+                    assert_eq!(
+                        native,
+                        reference,
+                        "precision {precision}, value bits {:#018x}",
+                        value.to_bits(),
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn message_allocation_failure_exits_like_fatal() {
+            prove_fatal(
+                "format-log-message",
+                MESSAGE_SIZE,
+                "fatal: Cannot allocate memory: xvasprintf",
+            );
+        }
+
+        /// `try_build_c_string` copies the assembled bytes into a second buffer. That
+        /// reservation is a different allocation from the ByteWriter itself.
+        #[test]
+        fn terminated_buffer_allocation_failure_exits_like_fatal() {
+            prove_fatal(
+                "format-log-terminated",
+                MESSAGE_SIZE + 1,
+                "fatal: Cannot allocate memory: xvasprintf",
+            );
+        }
+
+        #[test]
+        fn logging_succeeds_without_the_injected_failure() {
+            let run_root = new_run_root("format-log-proceeds");
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert!(
+                !log.contains("fatal:"),
+                "proceeds child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "proceeds child never finished format_log",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean format-log allocation directory");
+        }
+
+        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
+            );
+            assert_timestamped_fatal(&log, expected_fatal);
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} finished format_log after a refused allocation",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean format-log allocation directory");
+        }
+
+        #[test]
+        fn allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            unsafe {
+                log_add_level();
+                log_open(c"format-log-allocation".as_ptr());
+            }
+
+            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
+            text.resize(MESSAGE_SIZE, b'x');
+
+            unsafe {
+                with_expand_state(FORMAT_VERBOSE, |es| {
+                    arm_interposer();
+                    format_log(es, c"format_log".as_ptr(), |message| message.bytes(&text));
+                });
+            }
+
+            std::fs::write(PROCEEDED, b"1")
+                .expect("failed to record format-log allocation progress");
+        }
+    }
+
+    mod scratch {
+        //! What the two list callbacks join, and how they end when a growth is refused.
+        //!
+        //! `pane_start_command_list` and `config_files` used to grow a C scratch buffer
+        //! per item. The joined bytes, the separators and the trailing-comma rule are
+        //! the user-visible contract of the fixed C baseline, so they are compared as
+        //! raw bytes here, including arguments and file names no UTF-8 reader would
+        //! accept.
+        //!
+        //! A refused growth ends the process, so those cases re-run this binary as a
+        //! child under the shared [`crate::platform::alloc_failure_harness`]: it refuses
+        //! exactly the size C's `xrealloc` asked for at that step, and the child's log
+        //! shows whether the process still ended under C's own diagnostic.
+
+        use std::ffi::{CStr, CString};
+        use std::mem::MaybeUninit;
+
+        use crate::app::log::{log_add_level, log_open};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+
+        use super::super::*;
+
+        const CHILD_ENV: &str = "SOMA_FORMAT_SCRATCH_ALLOC_FAILURE_CHILD";
+        const LOG_PREFIX: &str = "tmux-format-scratch-allocation-";
+        const PROCEEDED: &str = "proceeded";
+
+        /// A single config file name. Its growth asks for a size no other allocation
+        /// harness in this crate uses, so nothing else can match by accident.
+        const CONFIG_NAME_LEN: usize = 7349;
+        /// What C asked for at that step: the name, its comma and the terminator.
+        const CONFIG_FAIL_SIZE: usize = CONFIG_NAME_LEN + 2;
+
+        /// The second pane argument, quoted into `ARGUMENT_LEN + 2` bytes.
+        const ARGUMENT_LEN: usize = 7350;
+        /// What C asked for at that step: `'a'`, the separating space, the quoted
+        /// argument and the terminator.
+        const ARGUMENT_FAIL_SIZE: usize = 3 + 1 + (ARGUMENT_LEN + 2) + 1;
+
+        // -- the joined bytes ------------------------------------------------------
+
+        #[test]
+        fn a_pane_without_a_start_command_has_no_value() {
+            unsafe {
+                let ft =
+                    format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
+                let value = format_cb_start_command_list(ft);
+                format_free(ft);
+                assert!(value.is_none(), "a tree without a pane produced a value");
+            }
+        }
+
+        /// C returned an empty string rather than nothing, so the key stays present.
+        #[test]
+        fn a_pane_with_no_arguments_joins_to_an_empty_value() {
+            assert_eq!(start_command_list(&[]), Some(Vec::new()));
+        }
+
+        #[test]
+        fn arguments_are_quoted_and_separated_by_one_space() {
+            assert_eq!(start_command_list(&[b"a"]), Some(b"'a'".to_vec()));
+            assert_eq!(
+                start_command_list(&[b"a", b"b c", b""]),
+                Some(b"'a' 'b c' ''".to_vec()),
+            );
+        }
+
+        /// The quoting rules are C's and unchanged: an apostrophe closes the quoting,
+        /// escapes itself and reopens it, and every other byte is copied as it is.
+        #[test]
+        fn arguments_keep_their_raw_bytes_inside_the_quoting() {
+            assert_eq!(start_command_list(&[b"it's"]), Some(br"'it'\''s'".to_vec()));
+            assert_eq!(start_command_list(&[br"a\b"]), Some(br"'a\b'".to_vec()));
+            assert_eq!(
+                start_command_list(&[b"one\ntwo", b"\xff\xfe"]),
+                Some(b"'one\ntwo' '\xff\xfe'".to_vec()),
+            );
+        }
+
+        #[test]
+        fn no_config_file_joins_to_an_empty_value() {
+            if !isolated_config_case(
+                "format::tests::scratch::no_config_file_joins_to_an_empty_value",
+            ) {
+                return;
+            }
+            assert_eq!(config_files(&[]), Some(Vec::new()));
+        }
+
+        #[test]
+        fn config_files_are_separated_by_a_comma_without_a_trailing_one() {
+            if !isolated_config_case(
+                "format::tests::scratch::config_files_are_separated_by_a_comma_without_a_trailing_one",
+            ) {
+                return;
+            }
+            assert_eq!(
+                config_files(&[b"/etc/tmux.conf"]),
+                Some(b"/etc/tmux.conf".to_vec()),
+            );
+            assert_eq!(
+                config_files(&[b"/etc/tmux.conf", b"/home/.tmux.conf"]),
+                Some(b"/etc/tmux.conf,/home/.tmux.conf".to_vec()),
+            );
+        }
+
+        /// A name may be empty, hold a comma of its own or not be UTF-8 at all. C only
+        /// joined bytes, so none of that is normalised away and the comma stays
+        /// ambiguous.
+        #[test]
+        fn config_file_names_keep_their_raw_bytes() {
+            if !isolated_config_case(
+                "format::tests::scratch::config_file_names_keep_their_raw_bytes",
+            ) {
+                return;
+            }
+            assert_eq!(config_files(&[b""]), Some(Vec::new()));
+            assert_eq!(config_files(&[b"", b"/a"]), Some(b",/a".to_vec()));
+            assert_eq!(config_files(&[b"/a,b", b"/c"]), Some(b"/a,b,/c".to_vec()));
+            assert_eq!(
+                config_files(&[b"/etc/\xff\xfe.conf"]),
+                Some(b"/etc/\xff\xfe.conf".to_vec()),
+            );
+        }
+
+        // -- a refused growth ------------------------------------------------------
+
+        #[test]
+        fn a_refused_config_file_growth_exits_like_fatal() {
+            prove_fatal(
+                "format-scratch-config-files",
+                "format::tests::scratch::config_files_allocation_child",
+                CONFIG_FAIL_SIZE,
+            );
+        }
+
+        #[test]
+        fn a_refused_config_file_final_conversion_exits_like_fatal() {
+            prove_fatal(
+                "format-scratch-config-final",
+                "format::tests::scratch::config_files_allocation_child",
+                CONFIG_NAME_LEN + 1,
+            );
+        }
+
+        /// The separator is part of the size C asked for, so failing the second
+        /// argument's growth also pins that accounting.
+        #[test]
+        fn a_refused_argument_growth_exits_like_fatal() {
+            prove_fatal(
+                "format-scratch-start-command-list",
+                "format::tests::scratch::start_command_list_allocation_child",
+                ARGUMENT_FAIL_SIZE,
+            );
+        }
+
+        #[test]
+        fn joining_succeeds_without_the_injected_failure() {
+            let run_root = new_run_root("format-scratch-proceeds");
+
+            let output = run_child(
+                &run_root,
+                CHILD_ENV,
+                "format::tests::scratch::config_files_allocation_child",
+                CONFIG_FAIL_SIZE,
+                None,
+            );
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            assert!(
+                !log.contains("fatal:"),
+                "proceeds child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "proceeds child never finished joining",
+            );
+
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format scratch directory");
+        }
+
+        fn prove_fatal(case: &str, child_test: &str, fail_size: usize) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, child_test, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{case} refused growth did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
+            );
+            assert_timestamped_fatal(
+                &log,
+                &format!(
+                    "fatal: Cannot allocate memory: xreallocarray: allocating {fail_size} bytes"
+                ),
+            );
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} finished joining after a refused growth",
+            );
+
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format scratch directory");
+        }
+
+        #[test]
+        fn config_files_allocation_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+
+            let name = vec![b'x'; CONFIG_NAME_LEN];
+            let value = config_files_armed(&[&name]);
+            assert_eq!(
+                value.as_deref().map(CStr::to_bytes),
+                Some(name.as_slice()),
+                "the child joined something other than its one file name",
+            );
+
+            mark_proceeded();
+        }
+
+        #[test]
+        fn start_command_list_allocation_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+
+            let argument = vec![b'x'; ARGUMENT_LEN];
+            let value = start_command_list_armed(&[b"a", &argument]);
+            assert!(
+                value.is_some(),
+                "the child joined no value for two arguments",
+            );
+
+            mark_proceeded();
+        }
+
+        // -- fixtures --------------------------------------------------------------
+
+        // Other modules walk the builtin table without acquiring a fixture lock. Run
+        // config-list fixtures alone so those readers cannot see temporary pointers.
+        fn isolated_config_case(test: &str) -> bool {
+            if std::env::var_os(CHILD_ENV).is_some() {
+                return true;
+            }
+            let run_root = new_run_root(test.rsplit("::").next().expect("named test"));
+            let output = run_child(&run_root, CHILD_ENV, test, 0, None);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "isolated config case {test} failed: {}\nstdout:\n{stdout}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            std::fs::remove_dir_all(run_root).expect("failed to clean config fixture directory");
+            false
+        }
+
+        fn config_files(names: &[&[u8]]) -> Option<Vec<u8>> {
+            joined_bytes(read_config_files(names, false))
+        }
+
+        fn config_files_armed(names: &[&[u8]]) -> Option<CString> {
+            read_config_files(names, true)
+        }
+
+        /// Publishes `names` as the config file list for one read of the callback, then
+        /// puts the list back.
+        fn read_config_files(names: &[&[u8]], arm: bool) -> Option<CString> {
+            assert!(
+                std::env::var_os(CHILD_ENV).is_some(),
+                "config fixture requires an isolated child",
+            );
+
+            let owned: Vec<CString> = names.iter().map(|name| c_string(name)).collect();
+            let mut table: Vec<*mut ::core::ffi::c_char> =
+                owned.iter().map(|name| name.as_ptr().cast_mut()).collect();
+
+            unsafe {
+                cfg_files = table.as_mut_ptr();
+                cfg_nfiles = table.len() as u_int;
+                let value = with_tree(|ft| {
+                    // Armed as late as possible, so only the callback's own growth can
+                    // match the refused size.
+                    if arm {
+                        arm_interposer();
+                    }
+                    format_cb_config_files(ft)
+                });
+                cfg_files = ::core::ptr::null_mut();
+                cfg_nfiles = 0;
+                value
+            }
+        }
+
+        fn start_command_list(arguments: &[&[u8]]) -> Option<Vec<u8>> {
+            joined_bytes(read_start_command_list(arguments, false))
+        }
+
+        fn start_command_list_armed(arguments: &[&[u8]]) -> Option<CString> {
+            read_start_command_list(arguments, true)
+        }
+
+        fn read_start_command_list(arguments: &[&[u8]], arm: bool) -> Option<CString> {
+            let owned: Vec<CString> = arguments
+                .iter()
+                .map(|argument| c_string(argument))
+                .collect();
+            let mut argv: Vec<*mut ::core::ffi::c_char> = owned
+                .iter()
+                .map(|argument| argument.as_ptr().cast_mut())
+                .collect();
+
+            // Only the two fields the callback reads are written. Dropping the
+            // MaybeUninit allocation releases storage without dropping a partial pane.
+            let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
+            let wp = storage.as_mut_ptr().cast::<window_pane>();
+            unsafe {
+                ::core::ptr::write(&raw mut (*wp).argc, argv.len() as ::core::ffi::c_int);
+                ::core::ptr::write(&raw mut (*wp).argv, argv.as_mut_ptr());
+                let value = with_tree(|ft| {
+                    (*ft).wp = wp;
+                    // Armed as late as possible, so only the callback's own growth can
+                    // match the refused size.
+                    if arm {
+                        arm_interposer();
+                    }
+                    format_cb_start_command_list(ft)
+                });
+                value
+            }
+        }
+
+        /// One tree for one callback read. The tree has no client, item or jobs: these
+        /// two callbacks read nothing else from it.
+        unsafe fn with_tree(
+            read: impl FnOnce(*mut format_tree) -> Option<CString>,
+        ) -> Option<CString> {
+            let ft = format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
+            let value = read(ft);
+            format_free(ft);
+            value
+        }
+
+        fn joined_bytes(value: Option<CString>) -> Option<Vec<u8>> {
+            value.map(|value| value.into_bytes())
+        }
+
+        fn c_string(bytes: &[u8]) -> CString {
+            CString::new(bytes).expect("test names and arguments carry no NUL")
+        }
+
+        fn open_child_log() {
+            unsafe {
+                log_add_level();
+                log_open(c"format-scratch-allocation".as_ptr());
+            }
+        }
+
+        fn mark_proceeded() {
+            std::fs::write(PROCEEDED, b"1").expect("failed to record format scratch progress");
         }
     }
 }

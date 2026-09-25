@@ -200,10 +200,10 @@ def _proof(short, module, source, phases, residual_keys, *, fault=False):
     )
 
 
-_CENSUS = "runtime::census::owner_tests"
-_CENSUS_SOURCE = "src/runtime/census_tests.rs"
+_CENSUS = "runtime::census::tests::owner"
+_CENSUS_SOURCE = "src/runtime/census.rs"
 _CHANNEL = "runtime::channel::tests"
-_CHANNEL_SOURCE = "src/runtime/channel_tests.rs"
+_CHANNEL_SOURCE = "src/runtime/channel.rs"
 
 # The seven real negative controls that print proofs. Each drives a genuine
 # carrier and is already asserting the movement; the proof is the same
@@ -318,23 +318,23 @@ SUPPORTING_CASES = (
     ),
     _supporting(
         "runtime::flow::tests::destructive_read_runs_only_after_all_reservations_and_commits_without_growth",
-        "src/runtime/flow_tests.rs",
+        "src/runtime/flow.rs",
     ),
     _supporting(
         "runtime::flow::tests::byte_credit_failure_returns_the_reserved_message_slot_without_reading",
-        "src/runtime/flow_tests.rs",
+        "src/runtime/flow.rs",
     ),
     _supporting(
         "runtime::flow::tests::fallible_storage_failure_returns_message_and_byte_reservations",
-        "src/runtime/flow_tests.rs",
+        "src/runtime/flow.rs",
     ),
     _supporting(
         "runtime::flow::tests::nonproductive_read_results_release_every_reservation",
-        "src/runtime/flow_tests.rs",
+        "src/runtime/flow.rs",
     ),
     _supporting(
         "runtime::flow::tests::a_partial_write_shortens_the_pending_payload_without_returning_its_storage",
-        "src/runtime/flow_tests.rs",
+        "src/runtime/flow.rs",
     ),
     _supporting(
         "runtime::witness::tests::payload_follows_its_carrier_and_a_commit_keeps_the_storage",
@@ -362,16 +362,16 @@ SUPPORTING_CASES = (
     ),
     _supporting(
         "runtime::io::tests::active_tty_panic_retains_root_for_tracked_restore",
-        "src/runtime/io_tests.rs",
+        "src/runtime/io.rs",
     ),
-    _supporting("ipc::codec_tests::codec_drops_unbound_or_stale_descriptors", "src/ipc/codec_tests.rs"),
+    _supporting("ipc::codec::tests::codec_drops_unbound_or_stale_descriptors", "src/ipc/codec.rs"),
     _supporting(
-        "ipc::codec_tests::codec_enforces_existing_maximum_and_rejects_only_malformed_lengths",
-        "src/ipc/codec_tests.rs",
+        "ipc::codec::tests::codec_enforces_existing_maximum_and_rejects_only_malformed_lengths",
+        "src/ipc/codec.rs",
     ),
     _supporting(
-        "ipc::codec_tests::codec_malformed_frame_reclaims_ancillary_and_queue_full_returns_owned_frame",
-        "src/ipc/codec_tests.rs",
+        "ipc::codec::tests::codec_malformed_frame_reclaims_ancillary_and_queue_full_returns_owned_frame",
+        "src/ipc/codec.rs",
     ),
     # The two outer wrappers of the real identify lifecycle runner. They drive
     # a real server through a shell runner and carry their own 70s deadline,

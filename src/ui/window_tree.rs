@@ -1,5 +1,5 @@
-pub use crate::app::server_client::{client, mouse_event};
 use crate::app::server::server_set_marked;
+pub use crate::app::server_client::{client, mouse_event};
 use crate::app::server_fn::{
     server_destroy_session, server_kill_pane, server_kill_window, server_redraw_session_group,
 };
@@ -23,12 +23,12 @@ use crate::mux::session::{
     session_destroy, session_find_by_id, session_group, session_group_contains,
     session_group_synchronize_from, session_set_current,
 };
+pub use crate::mux::window::{
+    window, window_mode, window_mode_entry, window_pane, winlink, winlinks,
+};
 use crate::mux::window::{
     window_count_panes, window_has_pane, window_pane_find_by_id, window_pane_index,
     window_pane_reset_mode, winlink_find_by_index, winlinks_first, winlinks_next,
-};
-pub use crate::mux::window::{
-    window, window_mode, window_mode_entry, window_pane, winlink, winlinks,
 };
 use crate::mux::{PaneId, SessionId};
 use crate::terminal::grid::{grid_cell, utf8_data};
@@ -53,8 +53,9 @@ pub use crate::ui::mode_tree::mode_tree_item;
 use crate::ui::mode_tree::{
     mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw, mode_tree_each_tagged,
     mode_tree_expand, mode_tree_expand_current, mode_tree_free, mode_tree_get_current,
-    mode_tree_key, mode_tree_remove, mode_tree_resize, mode_tree_run_command, mode_tree_set_current,
-    mode_tree_set_prompt, mode_tree_start, mode_tree_view_name, mode_tree_zoom,
+    mode_tree_key, mode_tree_remove, mode_tree_resize, mode_tree_run_command,
+    mode_tree_set_current, mode_tree_set_prompt, mode_tree_start, mode_tree_view_name,
+    mode_tree_zoom,
 };
 
 unsafe extern "C" {

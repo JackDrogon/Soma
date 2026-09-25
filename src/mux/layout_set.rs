@@ -1,17 +1,17 @@
 use crate::platform::libc_bindings::{free, strcmp, strlen, strncmp};
 
+use crate::app::server_fn::server_redraw_window;
 pub use crate::config::options::options;
 use crate::config::options::{options_get_number, options_get_string};
-use crate::app::server_fn::server_redraw_window;
 use crate::mux::layout::{
     layout_cell_is_tiled, layout_create_cell, layout_fix_offsets, layout_fix_panes, layout_free,
     layout_make_node, layout_print_cell, layout_resize_adjust, layout_set_size, layout_spread_cell,
 };
-use crate::mux::window::{window_count_panes, window_resize};
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_cells;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::{window, window_pane};
+use crate::mux::window::{window_count_panes, window_resize};
 
 use crate::events::events_fire_window;
 

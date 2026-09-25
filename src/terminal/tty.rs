@@ -25,7 +25,6 @@ pub use crate::mux::session::{options, session};
 pub use crate::mux::window::{
     colour_palette, visible_range, visible_ranges, window, window_pane, winlink,
 };
-use crate::platform::libc_bindings::__b64_ntop;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress};
 use crate::runtime::identity::ResourceId;
@@ -98,8 +97,7 @@ pub use crate::platform::libc_bindings::{
     u_int, u_short, uint64_t, winsize,
 };
 use crate::platform::libc_bindings::{
-    abs, fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp, strlen, strncmp, time,
-    write,
+    fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp, strlen, strncmp, time, write,
 };
 #[repr(C)]
 pub struct tty {
@@ -3441,7 +3439,12 @@ pub unsafe extern "C" fn tty_set_selection(
         .wrapping_mul(len.wrapping_add(2 as size_t).wrapping_div(3 as size_t))
         .wrapping_add(1 as size_t);
     encoded = xmalloc(size) as *mut ::core::ffi::c_char;
-    __b64_ntop(buf as *const ::core::ffi::c_uchar, len, encoded, size);
+    // Zeroed first so the fresh allocation can be viewed as an initialised slice.
+    ::core::ptr::write_bytes(encoded, 0, size);
+    let _ = crate::platform::base64::b64_ntop(
+        ::core::slice::from_raw_parts(buf.cast::<u8>(), len),
+        ::core::slice::from_raw_parts_mut(encoded.cast::<u8>(), size),
+    );
     (*tty).flags |= TTY_NOBLOCK;
     tty_putcode_ss(tty, tty_code_code::TTYC_MS, clip, encoded);
     free(encoded as *mut ::core::ffi::c_void);
@@ -3765,7 +3768,8 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
                     break '_out;
                 } else {
                     change = thisx.wrapping_sub(cx) as ::core::ffi::c_int;
-                    if abs(change) as u_int > cx && tty_term_has(term, tty_code_code::TTYC_HPA) != 0
+                    if change.unsigned_abs() > cx
+                        && tty_term_has(term, tty_code_code::TTYC_HPA) != 0
                     {
                         tty_putcode_i(tty, tty_code_code::TTYC_HPA, cx as ::core::ffi::c_int);
                         break '_out;
@@ -3806,7 +3810,7 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
                     break '_out;
                 } else {
                     change = thisy.wrapping_sub(cy) as ::core::ffi::c_int;
-                    if abs(change) as u_int > cy
+                    if change.unsigned_abs() > cy
                         || change < 0 as ::core::ffi::c_int
                             && cy.wrapping_sub(change as u_int) > (*tty).rlower
                         || change > 0 as ::core::ffi::c_int

@@ -1251,618 +1251,908 @@ unsafe fn cmdq_error_write_to_client(c: *mut client, text: *const ::core::ffi::c
 }
 
 #[cfg(test)]
-mod completion_behavior_tests {
-    use std::mem::MaybeUninit;
-    use std::path::Path;
-    use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+mod tests {
+    mod completion_behavior_tests {
+        use std::mem::MaybeUninit;
+        use std::path::Path;
+        use std::process::Command;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::*;
-    use crate::app::driver::{RoleDriver, run_role};
-    use crate::command::arguments::args_parse;
-    use crate::command::cmd::cmd_find_type;
+        use super::super::*;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::command::arguments::args_parse;
+        use crate::command::cmd::cmd_find_type;
 
-    static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static SURVIVOR_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static WAIT_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static SURVIVOR_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static WAIT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-    const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
-    const DEFERRED_COMPLETION_CHILD_TEST: &str = "command::cmd_queue::completion_behavior_tests::deferred_completion_queue_transitions_child";
+        const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
+        const DEFERRED_COMPLETION_CHILD_TEST: &str = "command::cmd_queue::tests::completion_behavior_tests::deferred_completion_queue_transitions_child";
 
-    fn run_isolated_child(environment: &str, test: &str) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let executable = std::env::current_exe().expect("missing unit-test executable");
-        let status = Command::new("/usr/bin/timeout")
-            .args([
-                "--signal=TERM",
-                "--kill-after=2s",
-                "10s",
-                "/usr/bin/bwrap",
-                "--unshare-all",
-                "--die-with-parent",
-                "--new-session",
-                "--ro-bind",
-                "/",
-                "/",
-                "--tmpfs",
-                "/tmp",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-                "--clearenv",
-                "--setenv",
-                "PATH",
-                "/bin:/usr/bin",
-                "--setenv",
-                environment,
-                "1",
-                "--chdir",
-            ])
-            .arg(root)
-            .arg(executable)
-            .args(["--exact", test, "--nocapture", "--test-threads=1"])
-            .status()
-            .expect("failed to launch isolated cmdq child");
-        assert!(status.success(), "isolated cmdq child failed: {status}");
-    }
+        fn run_isolated_child(environment: &str, test: &str) {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let executable = std::env::current_exe().expect("missing unit-test executable");
+            let status = Command::new("/usr/bin/timeout")
+                .args([
+                    "--signal=TERM",
+                    "--kill-after=2s",
+                    "10s",
+                    "/usr/bin/bwrap",
+                    "--unshare-all",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--tmpfs",
+                    "/tmp",
+                    "--proc",
+                    "/proc",
+                    "--dev",
+                    "/dev",
+                    "--clearenv",
+                    "--setenv",
+                    "PATH",
+                    "/bin:/usr/bin",
+                    "--setenv",
+                    environment,
+                    "1",
+                    "--chdir",
+                ])
+                .arg(root)
+                .arg(executable)
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .status()
+                .expect("failed to launch isolated cmdq child");
+            assert!(status.success(), "isolated cmdq child failed: {status}");
+        }
 
-    const NO_TARGET: cmd_entry_flag = cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    };
+        const NO_TARGET: cmd_entry_flag = cmd_entry_flag {
+            flag: 0,
+            r#type: cmd_find_type::CMD_FIND_PANE,
+            flags: 0,
+        };
 
-    static mut DEFER_ENTRY: cmd_entry = cmd_entry {
-        name: b"test-deferred\0".as_ptr().cast(),
-        alias: core::ptr::null(),
-        args: args_parse {
-            template: b"\0".as_ptr().cast(),
-            lower: 0,
-            upper: 0,
-            cb: None,
-        },
-        usage: b"\0".as_ptr().cast(),
-        source: NO_TARGET,
-        target: NO_TARGET,
-        flags: 0,
-        exec: Some(defer_command),
-    };
-
-    unsafe extern "C" fn defer_command(
-        _cmd: *mut cmd,
-        item: *mut cmdq_item,
-        _io: &mut crate::app::driver::IoContext<'_>,
-    ) -> cmd_retval {
-        assert!(cmdq_defer_completion(item));
-        cmd_retval::CMD_RETURN_WAIT
-    }
-
-    unsafe extern "C" fn count_followup(
-        _item: *mut cmdq_item,
-        _data: *mut core::ffi::c_void,
-        _io: &mut crate::app::driver::IoContext<'_>,
-    ) -> cmd_retval {
-        FOLLOWUP_COUNT.fetch_add(1, Ordering::SeqCst);
-        cmd_retval::CMD_RETURN_NORMAL
-    }
-
-    unsafe extern "C" fn count_pruned(
-        _item: *mut cmdq_item,
-        _data: *mut core::ffi::c_void,
-        _io: &mut crate::app::driver::IoContext<'_>,
-    ) -> cmd_retval {
-        PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
-        cmd_retval::CMD_RETURN_NORMAL
-    }
-
-    unsafe extern "C" fn count_survivor(
-        _item: *mut cmdq_item,
-        _data: *mut core::ffi::c_void,
-        _io: &mut crate::app::driver::IoContext<'_>,
-    ) -> cmd_retval {
-        SURVIVOR_COUNT.fetch_add(1, Ordering::SeqCst);
-        cmd_retval::CMD_RETURN_NORMAL
-    }
-
-    unsafe extern "C" fn wait_once(
-        _item: *mut cmdq_item,
-        _data: *mut core::ffi::c_void,
-        _io: &mut crate::app::driver::IoContext<'_>,
-    ) -> cmd_retval {
-        WAIT_COUNT.fetch_add(1, Ordering::SeqCst);
-        cmd_retval::CMD_RETURN_WAIT
-    }
-
-    unsafe fn test_client() -> *mut client {
-        let mut allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
-        let client = Box::into_raw(allocation).cast::<client>();
-        (*client).references = 100;
-        (*client).queue = cmdq_new();
-        (*client).environ = crate::environment::environ_create();
-        client
-    }
-
-    unsafe fn free_test_client(client: *mut client) {
-        assert_eq!((*client).references, 100);
-        assert!((*(*client).queue).list.tqh_first.is_null());
-        cmdq_free((*client).queue);
-        crate::environment::environ_free((*client).environ);
-        drop(Box::from_raw(client.cast::<MaybeUninit<client>>()));
-    }
-
-    unsafe fn deferred_item(group: u_int) -> (*mut cmdq_item, *mut cmd) {
-        let command = Box::into_raw(Box::new(cmd {
-            entry: &raw const DEFER_ENTRY,
-            args: core::ptr::null_mut(),
-            group,
-            file: core::ptr::null_mut(),
-            line: 0,
-            parse_flags: 0,
-            qentry: crate::command::cmd::C2Rust_Unnamed_33 {
-                tqe_next: core::ptr::null_mut(),
-                tqe_prev: core::ptr::null_mut(),
+        static mut DEFER_ENTRY: cmd_entry = cmd_entry {
+            name: b"test-deferred\0".as_ptr().cast(),
+            alias: core::ptr::null(),
+            args: args_parse {
+                template: b"\0".as_ptr().cast(),
+                lower: 0,
+                upper: 0,
+                cb: None,
             },
-        }));
-        let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
-        (*item).name = xstrdup(b"[test-deferred]\0".as_ptr().cast());
-        (*item).r#type = cmdq_type::CMDQ_COMMAND;
-        (*item).group = group;
-        (*item).state = cmdq_new_state(
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            CMDQ_STATE_NOHOOKS,
-        );
-        (*item).cmd = command;
-        (item, command)
-    }
+            usage: b"\0".as_ptr().cast(),
+            source: NO_TARGET,
+            target: NO_TARGET,
+            flags: 0,
+            exec: Some(defer_command),
+        };
 
-    unsafe fn callback(name: &'static [u8], cb: cmdq_cb, group: u_int) -> *mut cmdq_item {
-        let item = cmdq_get_callback1(name.as_ptr().cast(), cb, core::ptr::null_mut());
-        (*item).group = group;
-        item
-    }
-
-    fn reset_counts() {
-        for count in [&FOLLOWUP_COUNT, &PRUNED_COUNT, &SURVIVOR_COUNT, &WAIT_COUNT] {
-            count.store(0, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn deferred_completion_exercises_real_queue_state_transitions() {
-        run_isolated_child(
-            DEFERRED_COMPLETION_CHILD_ENV,
-            DEFERRED_COMPLETION_CHILD_TEST,
-        );
-    }
-
-    #[test]
-    fn deferred_completion_queue_transitions_child() {
-        if std::env::var_os(DEFERRED_COMPLETION_CHILD_ENV).is_none() {
-            return;
+        unsafe extern "C" fn defer_command(
+            _cmd: *mut cmd,
+            item: *mut cmdq_item,
+            _io: &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval {
+            assert!(cmdq_defer_completion(item));
+            cmd_retval::CMD_RETURN_WAIT
         }
 
-        reset_counts();
-        run_role(|| async {
-            let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
-            unsafe {
-                let client = test_client();
+        unsafe extern "C" fn count_followup(
+            _item: *mut cmdq_item,
+            _data: *mut core::ffi::c_void,
+            _io: &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval {
+            FOLLOWUP_COUNT.fetch_add(1, Ordering::SeqCst);
+            cmd_retval::CMD_RETURN_NORMAL
+        }
 
-                let (item, command) = deferred_item(1);
-                cmdq_append(client, item);
-                cmdq_append(client, callback(b"followup\0", Some(count_followup), 0));
-                assert_eq!((*client).references, 102);
-                assert!(
-                    !cmdq_defer_completion(item),
-                    "defer is only valid during dispatch"
-                );
-                assert_eq!((*client).references, 102);
+        unsafe extern "C" fn count_pruned(
+            _item: *mut cmdq_item,
+            _data: *mut core::ffi::c_void,
+            _io: &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval {
+            PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
+            cmd_retval::CMD_RETURN_NORMAL
+        }
 
-                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
-                assert_eq!(
-                    (*item).flags & (CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING),
-                    CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING
-                );
-                assert_eq!((*client).references, 103);
-                assert!(!cmdq_complete_pending(
-                    item,
-                    cmd_retval::CMD_RETURN_WAIT,
-                    &mut driver.io_context()
-                ));
-                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
-                assert!(cmdq_complete_pending(
-                    item,
-                    cmd_retval::CMD_RETURN_NORMAL,
-                    &mut driver.io_context()
-                ));
-                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
-                assert!((*(*client).queue).list.tqh_first.is_null());
-                assert_eq!((*client).references, 100);
-                drop(Box::from_raw(command));
+        unsafe extern "C" fn count_survivor(
+            _item: *mut cmdq_item,
+            _data: *mut core::ffi::c_void,
+            _io: &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval {
+            SURVIVOR_COUNT.fetch_add(1, Ordering::SeqCst);
+            cmd_retval::CMD_RETURN_NORMAL
+        }
 
-                let (error_item, error_command) = deferred_item(7);
-                cmdq_append(client, error_item);
-                cmdq_append(client, callback(b"pruned\0", Some(count_pruned), 7));
-                cmdq_append(client, callback(b"survivor\0", Some(count_survivor), 8));
-                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                let dangling = 1usize as *mut session;
-                (*error_item).target.s = dangling;
-                (*error_item).target.wl = 1usize as *mut winlink;
-                (*error_item).target.w = 1usize as *mut window;
-                (*error_item).target.wp = 1usize as *mut window_pane;
-                assert!(cmdq_complete_pending(
-                    error_item,
-                    cmd_retval::CMD_RETURN_ERROR,
-                    &mut driver.io_context()
-                ));
-                assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
-                assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
-                assert!((*(*client).queue).list.tqh_first.is_null());
-                assert_eq!((*client).references, 100);
-                drop(Box::from_raw(error_command));
+        unsafe extern "C" fn wait_once(
+            _item: *mut cmdq_item,
+            _data: *mut core::ffi::c_void,
+            _io: &mut crate::app::driver::IoContext<'_>,
+        ) -> cmd_retval {
+            WAIT_COUNT.fetch_add(1, Ordering::SeqCst);
+            cmd_retval::CMD_RETURN_WAIT
+        }
 
-                let waiting = callback(b"ordinary-wait\0", Some(wait_once), 0);
-                cmdq_append(client, waiting);
-                cmdq_append(
-                    client,
-                    callback(b"wait-followup\0", Some(count_followup), 0),
-                );
-                assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
-                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
-                assert_eq!(
-                    (*waiting).flags & (CMDQ_FIRED | CMDQ_WAITING),
-                    CMDQ_FIRED | CMDQ_WAITING
-                );
-                assert_eq!((*waiting).flags & CMDQ_COMPLETION_PENDING, 0);
-                cmdq_continue(waiting);
-                assert_eq!(cmdq_next(client, &mut driver.io_context()), 1);
-                assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
-                assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
+        unsafe fn test_client() -> *mut client {
+            let mut allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
+            let client = Box::into_raw(allocation).cast::<client>();
+            (*client).references = 100;
+            (*client).queue = cmdq_new();
+            (*client).environ = crate::environment::environ_create();
+            client
+        }
 
-                free_test_client(client);
+        unsafe fn free_test_client(client: *mut client) {
+            assert_eq!((*client).references, 100);
+            assert!((*(*client).queue).list.tqh_first.is_null());
+            cmdq_free((*client).queue);
+            crate::environment::environ_free((*client).environ);
+            drop(Box::from_raw(client.cast::<MaybeUninit<client>>()));
+        }
+
+        unsafe fn deferred_item(group: u_int) -> (*mut cmdq_item, *mut cmd) {
+            let command = Box::into_raw(Box::new(cmd {
+                entry: &raw const DEFER_ENTRY,
+                args: core::ptr::null_mut(),
+                group,
+                file: core::ptr::null_mut(),
+                line: 0,
+                parse_flags: 0,
+                qentry: crate::command::cmd::C2Rust_Unnamed_33 {
+                    tqe_next: core::ptr::null_mut(),
+                    tqe_prev: core::ptr::null_mut(),
+                },
+            }));
+            let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
+            (*item).name = xstrdup(b"[test-deferred]\0".as_ptr().cast());
+            (*item).r#type = cmdq_type::CMDQ_COMMAND;
+            (*item).group = group;
+            (*item).state = cmdq_new_state(
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                CMDQ_STATE_NOHOOKS,
+            );
+            (*item).cmd = command;
+            (item, command)
+        }
+
+        unsafe fn callback(name: &'static [u8], cb: cmdq_cb, group: u_int) -> *mut cmdq_item {
+            let item = cmdq_get_callback1(name.as_ptr().cast(), cb, core::ptr::null_mut());
+            (*item).group = group;
+            item
+        }
+
+        fn reset_counts() {
+            for count in [&FOLLOWUP_COUNT, &PRUNED_COUNT, &SURVIVOR_COUNT, &WAIT_COUNT] {
+                count.store(0, Ordering::SeqCst);
             }
-            driver
-                .shutdown()
-                .await
-                .expect("cmdq test driver shutdown failed");
-        })
-        .expect("failed to create cmdq test runtime");
+        }
+
+        #[test]
+        fn deferred_completion_exercises_real_queue_state_transitions() {
+            run_isolated_child(
+                DEFERRED_COMPLETION_CHILD_ENV,
+                DEFERRED_COMPLETION_CHILD_TEST,
+            );
+        }
+
+        #[test]
+        fn deferred_completion_queue_transitions_child() {
+            if std::env::var_os(DEFERRED_COMPLETION_CHILD_ENV).is_none() {
+                return;
+            }
+
+            reset_counts();
+            run_role(|| async {
+                let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+                unsafe {
+                    let client = test_client();
+
+                    let (item, command) = deferred_item(1);
+                    cmdq_append(client, item);
+                    cmdq_append(client, callback(b"followup\0", Some(count_followup), 0));
+                    assert_eq!((*client).references, 102);
+                    assert!(
+                        !cmdq_defer_completion(item),
+                        "defer is only valid during dispatch"
+                    );
+                    assert_eq!((*client).references, 102);
+
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                    assert_eq!(
+                        (*item).flags & (CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING),
+                        CMDQ_FIRED | CMDQ_WAITING | CMDQ_COMPLETION_PENDING
+                    );
+                    assert_eq!((*client).references, 103);
+                    assert!(!cmdq_complete_pending(
+                        item,
+                        cmd_retval::CMD_RETURN_WAIT,
+                        &mut driver.io_context()
+                    ));
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                    assert!(cmdq_complete_pending(
+                        item,
+                        cmd_retval::CMD_RETURN_NORMAL,
+                        &mut driver.io_context()
+                    ));
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                    assert!((*(*client).queue).list.tqh_first.is_null());
+                    assert_eq!((*client).references, 100);
+                    drop(Box::from_raw(command));
+
+                    let (error_item, error_command) = deferred_item(7);
+                    cmdq_append(client, error_item);
+                    cmdq_append(client, callback(b"pruned\0", Some(count_pruned), 7));
+                    cmdq_append(client, callback(b"survivor\0", Some(count_survivor), 8));
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    let dangling = 1usize as *mut session;
+                    (*error_item).target.s = dangling;
+                    (*error_item).target.wl = 1usize as *mut winlink;
+                    (*error_item).target.w = 1usize as *mut window;
+                    (*error_item).target.wp = 1usize as *mut window_pane;
+                    assert!(cmdq_complete_pending(
+                        error_item,
+                        cmd_retval::CMD_RETURN_ERROR,
+                        &mut driver.io_context()
+                    ));
+                    assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
+                    assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
+                    assert!((*(*client).queue).list.tqh_first.is_null());
+                    assert_eq!((*client).references, 100);
+                    drop(Box::from_raw(error_command));
+
+                    let waiting = callback(b"ordinary-wait\0", Some(wait_once), 0);
+                    cmdq_append(client, waiting);
+                    cmdq_append(
+                        client,
+                        callback(b"wait-followup\0", Some(count_followup), 0),
+                    );
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                    assert_eq!(
+                        (*waiting).flags & (CMDQ_FIRED | CMDQ_WAITING),
+                        CMDQ_FIRED | CMDQ_WAITING
+                    );
+                    assert_eq!((*waiting).flags & CMDQ_COMPLETION_PENDING, 0);
+                    cmdq_continue(waiting);
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 1);
+                    assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
+
+                    free_test_client(client);
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .expect("cmdq test driver shutdown failed");
+            })
+            .expect("failed to create cmdq test runtime");
+        }
     }
-}
 
-#[cfg(test)]
-mod add_format_tests {
-    use std::sync::Once;
+    mod add_format_tests {
+        use std::sync::Once;
 
-    use super::*;
-    use crate::format::format_each;
+        use super::super::*;
+        use crate::format::format_each;
 
-    /// One `(key, value)` pair as `format_each` reported it.
-    type Reported = (Vec<u8>, Option<Vec<u8>>);
+        /// One `(key, value)` pair as `format_each` reported it.
+        type Reported = (Vec<u8>, Option<Vec<u8>>);
 
-    /// Makes the builtin table safe to walk on a bare tree. `socket_path` is
-    /// the only global a tree with no client, session or window still reaches.
-    fn arm_builtin_table() {
-        static ARMED: Once = Once::new();
-        ARMED.call_once(|| unsafe {
-            crate::app::tmux::socket_path = c"/nonexistent/soma-cmdq-add-format-tests".as_ptr();
-        });
-    }
-
-    fn stored_value(ft: *mut format_tree, key: &[u8]) -> Option<Vec<u8>> {
-        let mut collected: Vec<Reported> = Vec::new();
-        unsafe {
-            format_each(ft, |key, value| {
-                collected.push((
-                    key.to_bytes().to_vec(),
-                    value.map(|value| value.to_bytes().to_vec()),
-                ));
+        /// Makes the builtin table safe to walk on a bare tree. `socket_path` is
+        /// the only global a tree with no client, session or window still reaches.
+        fn arm_builtin_table() {
+            static ARMED: Once = Once::new();
+            ARMED.call_once(|| unsafe {
+                crate::app::tmux::socket_path = c"/nonexistent/soma-cmdq-add-format-tests".as_ptr();
             });
         }
-        collected
-            .into_iter()
-            .find_map(|(k, v)| if k.as_slice() == key { v } else { None })
-    }
 
-    #[test]
-    fn cmdq_add_format_builds_the_value_before_creating_the_tree() {
-        arm_builtin_table();
-        unsafe {
-            let state = cmdq_new_state(
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                0 as ::core::ffi::c_int,
-            );
-            assert!((*state).formats.is_null());
-            cmdq_add_format(state, c"cmdq_add_format_test_key".as_ptr(), |value| {
-                assert!(
-                    (*state).formats.is_null(),
-                    "the tree must not exist until the value is built",
+        fn stored_value(ft: *mut format_tree, key: &[u8]) -> Option<Vec<u8>> {
+            let mut collected: Vec<Reported> = Vec::new();
+            unsafe {
+                format_each(ft, |key, value| {
+                    collected.push((
+                        key.to_bytes().to_vec(),
+                        value.map(|value| value.to_bytes().to_vec()),
+                    ));
+                });
+            }
+            collected
+                .into_iter()
+                .find_map(|(k, v)| if k.as_slice() == key { v } else { None })
+        }
+
+        #[test]
+        fn cmdq_add_format_builds_the_value_before_creating_the_tree() {
+            arm_builtin_table();
+            unsafe {
+                let state = cmdq_new_state(
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0 as ::core::ffi::c_int,
                 );
-                value.bytes(b"payload");
-            });
-            let ft = (*state).formats;
-            assert!(!ft.is_null());
+                assert!((*state).formats.is_null());
+                cmdq_add_format(state, c"cmdq_add_format_test_key".as_ptr(), |value| {
+                    assert!(
+                        (*state).formats.is_null(),
+                        "the tree must not exist until the value is built",
+                    );
+                    value.bytes(b"payload");
+                });
+                let ft = (*state).formats;
+                assert!(!ft.is_null());
+                assert_eq!(
+                    stored_value(ft, b"cmdq_add_format_test_key"),
+                    Some(b"payload".to_vec()),
+                );
+                cmdq_free_state(state);
+            }
+        }
+
+        #[test]
+        fn cmdq_add_format_keeps_raw_bytes_and_stops_at_the_first_nul() {
+            arm_builtin_table();
+            unsafe {
+                let state = cmdq_new_state(
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0 as ::core::ffi::c_int,
+                );
+                cmdq_add_format(state, c"cmdq_add_format_raw".as_ptr(), |value| {
+                    value.bytes(b"raw \xff\xfe")
+                });
+                cmdq_add_format(state, c"cmdq_add_format_nul".as_ptr(), |value| {
+                    value.bytes(b"visible\0hidden")
+                });
+                let ft = (*state).formats;
+                assert_eq!(
+                    stored_value(ft, b"cmdq_add_format_raw"),
+                    Some(b"raw \xff\xfe".to_vec()),
+                );
+                assert_eq!(
+                    stored_value(ft, b"cmdq_add_format_nul"),
+                    Some(b"visible".to_vec()),
+                );
+                cmdq_free_state(state);
+            }
+        }
+
+        #[test]
+        fn cmdq_add_format_reuses_the_tree_for_later_keys() {
+            arm_builtin_table();
+            unsafe {
+                let state = cmdq_new_state(
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0 as ::core::ffi::c_int,
+                );
+                cmdq_add_format(state, c"cmdq_add_format_first".as_ptr(), |value| {
+                    value.bytes(b"one")
+                });
+                let first = (*state).formats;
+                cmdq_add_format(state, c"cmdq_add_format_second".as_ptr(), |value| {
+                    value.bytes(b"two")
+                });
+                assert_eq!((*state).formats, first);
+                assert_eq!(
+                    stored_value(first, b"cmdq_add_format_first"),
+                    Some(b"one".to_vec()),
+                );
+                assert_eq!(
+                    stored_value(first, b"cmdq_add_format_second"),
+                    Some(b"two".to_vec()),
+                );
+                cmdq_free_state(state);
+            }
+        }
+    }
+
+    mod insert_hook_tests {
+        use std::cell::Cell;
+        use std::ffi::{CStr, c_char, c_void};
+
+        use super::super::*;
+        use crate::app::log::{log_add_level, log_open};
+        use crate::command::arguments::{args_create, args_free};
+        use crate::events::{events_add_sink, events_remove_sink};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+
+        /// Bytes the child's hook name carries. Odd and unused by other allocation
+        /// cases so the interposer cannot match an unrelated reservation.
+        const MESSAGE_SIZE: usize = 6193;
+
+        const CHILD_ENV: &str = "SOMA_CMDQ_INSERT_HOOK_ALLOC_FAILURE_CHILD";
+        const CHILD_TEST: &str =
+            "command::cmd_queue::tests::insert_hook_tests::allocation_failure_child";
+        const LOG_PREFIX: &str = "tmux-cmdq-insert-hook-allocation-";
+        const PROCEEDED: &str = "proceeded";
+
+        unsafe fn hook_item(flags: ::core::ffi::c_int) -> (*mut cmdq_item, *mut cmd, *mut args) {
+            let args = args_create();
+            let command = Box::into_raw(Box::new(cmd {
+                entry: core::ptr::null(),
+                args,
+                group: 0,
+                file: core::ptr::null_mut(),
+                line: 0,
+                parse_flags: 0,
+                qentry: crate::command::cmd::C2Rust_Unnamed_33 {
+                    tqe_next: core::ptr::null_mut(),
+                    tqe_prev: core::ptr::null_mut(),
+                },
+            }));
+            let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
+            (*item).state = cmdq_new_state(core::ptr::null_mut(), core::ptr::null_mut(), flags);
+            (*item).cmd = command;
+            (item, command, args)
+        }
+
+        unsafe fn free_hook_item(item: *mut cmdq_item, command: *mut cmd, args: *mut args) {
+            cmdq_free_state((*item).state);
+            args_free(args);
+            drop(Box::from_raw(command));
+            free(item as *mut ::core::ffi::c_void);
+        }
+
+        unsafe fn capture_name(name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+            let captured = unsafe { &mut *(data as *mut Vec<Vec<u8>>) };
+            captured.push(unsafe { CStr::from_ptr(name) }.to_bytes().to_vec());
+        }
+
+        #[test]
+        fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
+            let built = Cell::new(false);
+            unsafe {
+                let (item, command, args) = hook_item(CMDQ_STATE_NOHOOKS);
+                cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                    built.set(true);
+                    name.bytes(b"command-error");
+                });
+                free_hook_item(item, command, args);
+            }
+            assert!(
+                !built.get(),
+                "CMDQ_STATE_NOHOOKS must return before the name is built",
+            );
+        }
+
+        #[test]
+        fn cmdq_insert_hook_fires_raw_and_dynamic_names() {
+            let _registry = crate::events::tests::registry_turn();
+            let mut captured: Vec<Vec<u8>> = Vec::new();
+            unsafe {
+                let (item, command, args) = hook_item(0);
+                let raw = events_add_sink(
+                    b"cmdq-hook-\xff\0".as_ptr().cast(),
+                    Some(capture_name),
+                    (&raw mut captured) as *mut c_void,
+                );
+                let dynamic = events_add_sink(
+                    c"after-new-session".as_ptr(),
+                    Some(capture_name),
+                    (&raw mut captured) as *mut c_void,
+                );
+                let truncated = events_add_sink(
+                    c"visible".as_ptr(),
+                    Some(capture_name),
+                    (&raw mut captured) as *mut c_void,
+                );
+
+                cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                    name.bytes(b"cmdq-hook-\xff")
+                });
+                let entry_name = b"new-session\0";
+                cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                    name.bytes(b"after-");
+                    name.c_str(entry_name.as_ptr().cast());
+                });
+                cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                    name.bytes(b"visible\0hidden")
+                });
+
+                events_remove_sink(raw);
+                events_remove_sink(dynamic);
+                events_remove_sink(truncated);
+                free_hook_item(item, command, args);
+            }
             assert_eq!(
-                stored_value(ft, b"cmdq_add_format_test_key"),
-                Some(b"payload".to_vec()),
+                captured,
+                vec![
+                    b"cmdq-hook-\xff".to_vec(),
+                    b"after-new-session".to_vec(),
+                    b"visible".to_vec(),
+                ],
             );
-            cmdq_free_state(state);
         }
-    }
 
-    #[test]
-    fn cmdq_add_format_keeps_raw_bytes_and_stops_at_the_first_nul() {
-        arm_builtin_table();
-        unsafe {
-            let state = cmdq_new_state(
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                0 as ::core::ffi::c_int,
+        #[test]
+        fn name_allocation_failure_exits_like_fatal() {
+            prove_fatal(
+                "cmdq-insert-hook-name",
+                MESSAGE_SIZE,
+                "fatal: Cannot allocate memory: xvasprintf",
             );
-            cmdq_add_format(state, c"cmdq_add_format_raw".as_ptr(), |value| {
-                value.bytes(b"raw \xff\xfe")
-            });
-            cmdq_add_format(state, c"cmdq_add_format_nul".as_ptr(), |value| {
-                value.bytes(b"visible\0hidden")
-            });
-            let ft = (*state).formats;
+        }
+
+        #[test]
+        fn insert_hook_proceeds_without_the_injected_failure() {
+            let run_root = new_run_root("cmdq-insert-hook-control");
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
+            let log = child_log(&run_root, LOG_PREFIX);
+
             assert_eq!(
-                stored_value(ft, b"cmdq_add_format_raw"),
-                Some(b"raw \xff\xfe".to_vec()),
+                output.status.code(),
+                Some(0),
+                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
             );
+            assert!(
+                !log.contains("fatal:"),
+                "control child reported a fatal without an injected failure:\n{log}",
+            );
+            assert!(
+                run_root.join(PROCEEDED).is_file(),
+                "control child never finished the hook",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean the insert-hook allocation directory");
+        }
+
+        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
+            let run_root = new_run_root(case);
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
             assert_eq!(
-                stored_value(ft, b"cmdq_add_format_nul"),
-                Some(b"visible".to_vec()),
+                output.status.code(),
+                Some(1),
+                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
             );
-            cmdq_free_state(state);
+            let child_stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !child_stderr.contains("memory allocation of"),
+                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
+            );
+            assert_timestamped_fatal(&log, expected_fatal);
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{case} finished the hook after a refused allocation",
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean the insert-hook allocation directory");
+        }
+
+        #[test]
+        fn allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            unsafe {
+                log_add_level();
+                log_open(c"cmdq-insert-hook-allocation".as_ptr());
+            }
+
+            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
+            text.resize(MESSAGE_SIZE, b'x');
+
+            unsafe {
+                let (item, command, args) = hook_item(0);
+                arm_interposer();
+                cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
+                    name.bytes(&text)
+                });
+                std::fs::write(PROCEEDED, b"1")
+                    .expect("failed to record insert-hook allocation progress");
+                free_hook_item(item, command, args);
+            }
         }
     }
 
-    #[test]
-    fn cmdq_add_format_reuses_the_tree_for_later_keys() {
-        arm_builtin_table();
-        unsafe {
-            let state = cmdq_new_state(
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                0 as ::core::ffi::c_int,
-            );
-            cmdq_add_format(state, c"cmdq_add_format_first".as_ptr(), |value| {
-                value.bytes(b"one")
-            });
-            let first = (*state).formats;
-            cmdq_add_format(state, c"cmdq_add_format_second".as_ptr(), |value| {
-                value.bytes(b"two")
-            });
-            assert_eq!((*state).formats, first);
+    mod print_allocation {
+        //! Exit behaviour of the command print path when its message cannot be allocated.
+        //!
+        //! The print path builds a whole message before any of it reaches a client, so a
+        //! refused allocation has to end the process the way tmux's `fatal` does instead
+        //! of printing part of a line or aborting on an infallible append. That is a
+        //! process-level fact, so every case re-runs this test binary as a child under a
+        //! `malloc` interposer that refuses exactly the one reservation under test, and
+        //! reads the outcome back from the exit status and the child's own log.
+        //!
+        //! Two sites carry the contract and are driven separately:
+        //!
+        //! - the composed path, where [`cmdq_print_fmt`] assembles a message;
+        //! - the copied path, where [`server_client_print`] makes the terminated copy that every sink below
+        //!   it reads as a C string.
+        //!
+        //! What the log proves is that nothing reached the sink: `server_client_print`
+        //! logs the message it is about to hand on, so an abandoned message must leave
+        //! no such line. The negative control runs the same children without the
+        //! interposer, where that line does appear.
+
+        use std::path::{Path, PathBuf};
+        use std::process::{Command, Output};
+
+        use crate::app::log::{log_add_level, log_open};
+        use crate::app::server_client::server_client_print;
+        use crate::command::cmd_queue::{cmdq_item, cmdq_print_fmt};
+
+        /// Byte count of the single reservation the interposer refuses. Both sites are
+        /// driven to request exactly this many bytes; it is odd and unusual so that no
+        /// unrelated allocation in the child matches it.
+        const FAILURE_SIZE: usize = 6151;
+
+        /// Leading text of every payload, so the log line the sink would have produced
+        /// is recognisable.
+        const MARKER: &str = "print-allocation-marker";
+
+        const CHILD_ENV: &str = "SOMA_PRINT_ALLOC_FAILURE_CHILD";
+        const COMPOSED_CHILD: &str = "command::cmd_queue::tests::print_allocation::composed_message_allocation_failure_child";
+        const COPIED_CHILD: &str =
+            "command::cmd_queue::tests::print_allocation::copied_message_allocation_failure_child";
+
+        #[test]
+        fn composed_message_allocation_failure_exits_like_fatal() {
+            let run_root = new_run_root("composed");
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, COMPOSED_CHILD, Some(&preload));
+            let log = child_log(&run_root);
+
+            assert_fatal_exit(&output, &log);
+            // `xvasprintf` is what the fixed C tmux reported for this same failure.
+            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: xvasprintf");
+            assert_nothing_reached_the_sink(&output, &log);
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean composed print failure directory");
+        }
+
+        #[test]
+        fn copied_message_allocation_failure_exits_like_fatal() {
+            let run_root = new_run_root("copied");
+            let preload = compile_interposer(&run_root);
+
+            let output = run_child(&run_root, COPIED_CHILD, Some(&preload));
+            let log = child_log(&run_root);
+
+            assert_fatal_exit(&output, &log);
+            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: out of memory");
+            assert_nothing_reached_the_sink(&output, &log);
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean copied print failure directory");
+        }
+
+        /// Negative control: the same children and the same payloads with only the
+        /// refused reservation removed. Both messages then reach the sink, so the fatal
+        /// exits above are attributable to the injected failure rather than to the
+        /// payload, the null client or the child harness.
+        #[test]
+        fn print_paths_reach_the_sink_without_the_injected_failure() {
+            for (case, child) in [("composed", COMPOSED_CHILD), ("copied", COPIED_CHILD)] {
+                let run_root = new_run_root(&format!("control-{case}"));
+
+                let output = run_child(&run_root, child, None);
+                let log = child_log(&run_root);
+
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{case} control child did not finish normally: {}\n{log}",
+                    output.status,
+                );
+                assert!(
+                    !log.contains("fatal:"),
+                    "{case} control child reported a fatal without an injected failure:\n{log}",
+                );
+                assert!(
+                    log.contains(&format!("server_client_print: {MARKER}")),
+                    "{case} control child never handed a message to the sink:\n{log}",
+                );
+
+                std::fs::remove_dir_all(&run_root)
+                    .expect("failed to clean control print failure directory");
+            }
+        }
+
+        fn assert_fatal_exit(output: &Output, log: &str) {
             assert_eq!(
-                stored_value(first, b"cmdq_add_format_first"),
-                Some(b"one".to_vec()),
+                output.status.code(),
+                Some(1),
+                "refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
             );
-            assert_eq!(
-                stored_value(first, b"cmdq_add_format_second"),
-                Some(b"two".to_vec()),
-            );
-            cmdq_free_state(state);
-        }
-    }
-}
-
-#[cfg(test)]
-mod insert_hook_tests {
-    use std::cell::Cell;
-    use std::ffi::{CStr, c_char, c_void};
-
-    use super::*;
-    use crate::app::log::{log_add_level, log_open};
-    use crate::command::arguments::{args_create, args_free};
-    use crate::events::{events_add_sink, events_remove_sink};
-    use crate::platform::alloc_failure_harness::{
-        arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-        run_child,
-    };
-
-    /// Bytes the child's hook name carries. Odd and unused by other allocation
-    /// cases so the interposer cannot match an unrelated reservation.
-    const MESSAGE_SIZE: usize = 6193;
-
-    const CHILD_ENV: &str = "SOMA_CMDQ_INSERT_HOOK_ALLOC_FAILURE_CHILD";
-    const CHILD_TEST: &str = "command::cmd_queue::insert_hook_tests::allocation_failure_child";
-    const LOG_PREFIX: &str = "tmux-cmdq-insert-hook-allocation-";
-    const PROCEEDED: &str = "proceeded";
-
-    unsafe fn hook_item(flags: ::core::ffi::c_int) -> (*mut cmdq_item, *mut cmd, *mut args) {
-        let args = args_create();
-        let command = Box::into_raw(Box::new(cmd {
-            entry: core::ptr::null(),
-            args,
-            group: 0,
-            file: core::ptr::null_mut(),
-            line: 0,
-            parse_flags: 0,
-            qentry: crate::command::cmd::C2Rust_Unnamed_33 {
-                tqe_next: core::ptr::null_mut(),
-                tqe_prev: core::ptr::null_mut(),
-            },
-        }));
-        let item = xcalloc(1, core::mem::size_of::<cmdq_item>()).cast::<cmdq_item>();
-        (*item).state = cmdq_new_state(core::ptr::null_mut(), core::ptr::null_mut(), flags);
-        (*item).cmd = command;
-        (item, command, args)
-    }
-
-    unsafe fn free_hook_item(item: *mut cmdq_item, command: *mut cmd, args: *mut args) {
-        cmdq_free_state((*item).state);
-        args_free(args);
-        drop(Box::from_raw(command));
-        free(item as *mut ::core::ffi::c_void);
-    }
-
-    unsafe fn capture_name(name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
-        let captured = unsafe { &mut *(data as *mut Vec<Vec<u8>>) };
-        captured.push(unsafe { CStr::from_ptr(name) }.to_bytes().to_vec());
-    }
-
-    #[test]
-    fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
-        let built = Cell::new(false);
-        unsafe {
-            let (item, command, args) = hook_item(CMDQ_STATE_NOHOOKS);
-            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
-                built.set(true);
-                name.bytes(b"command-error");
-            });
-            free_hook_item(item, command, args);
-        }
-        assert!(
-            !built.get(),
-            "CMDQ_STATE_NOHOOKS must return before the name is built",
-        );
-    }
-
-    #[test]
-    fn cmdq_insert_hook_fires_raw_and_dynamic_names() {
-        let _registry = crate::events::tests::registry_turn();
-        let mut captured: Vec<Vec<u8>> = Vec::new();
-        unsafe {
-            let (item, command, args) = hook_item(0);
-            let raw = events_add_sink(
-                b"cmdq-hook-\xff\0".as_ptr().cast(),
-                Some(capture_name),
-                (&raw mut captured) as *mut c_void,
-            );
-            let dynamic = events_add_sink(
-                c"after-new-session".as_ptr(),
-                Some(capture_name),
-                (&raw mut captured) as *mut c_void,
-            );
-            let truncated = events_add_sink(
-                c"visible".as_ptr(),
-                Some(capture_name),
-                (&raw mut captured) as *mut c_void,
-            );
-
-            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
-                name.bytes(b"cmdq-hook-\xff")
-            });
-            let entry_name = b"new-session\0";
-            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
-                name.bytes(b"after-");
-                name.c_str(entry_name.as_ptr().cast());
-            });
-            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
-                name.bytes(b"visible\0hidden")
-            });
-
-            events_remove_sink(raw);
-            events_remove_sink(dynamic);
-            events_remove_sink(truncated);
-            free_hook_item(item, command, args);
-        }
-        assert_eq!(
-            captured,
-            vec![
-                b"cmdq-hook-\xff".to_vec(),
-                b"after-new-session".to_vec(),
-                b"visible".to_vec(),
-            ],
-        );
-    }
-
-    #[test]
-    fn name_allocation_failure_exits_like_fatal() {
-        prove_fatal(
-            "cmdq-insert-hook-name",
-            MESSAGE_SIZE,
-            "fatal: Cannot allocate memory: xvasprintf",
-        );
-    }
-
-    #[test]
-    fn insert_hook_proceeds_without_the_injected_failure() {
-        let run_root = new_run_root("cmdq-insert-hook-control");
-
-        let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-        let log = child_log(&run_root, LOG_PREFIX);
-
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        assert!(
-            !log.contains("fatal:"),
-            "control child reported a fatal without an injected failure:\n{log}",
-        );
-        assert!(
-            run_root.join(PROCEEDED).is_file(),
-            "control child never finished the hook",
-        );
-
-        std::fs::remove_dir_all(&run_root)
-            .expect("failed to clean the insert-hook allocation directory");
-    }
-
-    fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-        let run_root = new_run_root(case);
-        let preload = compile_interposer(&run_root);
-
-        let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-        let log = child_log(&run_root, LOG_PREFIX);
-
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        let child_stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !child_stderr.contains("memory allocation of"),
-            "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
-        );
-        assert_timestamped_fatal(&log, expected_fatal);
-        assert!(
-            !run_root.join(PROCEEDED).exists(),
-            "{case} finished the hook after a refused allocation",
-        );
-
-        std::fs::remove_dir_all(&run_root)
-            .expect("failed to clean the insert-hook allocation directory");
-    }
-
-    #[test]
-    fn allocation_failure_child() {
-        if std::env::var_os(CHILD_ENV).is_none() {
-            return;
-        }
-        unsafe {
-            log_add_level();
-            log_open(c"cmdq-insert-hook-allocation".as_ptr());
         }
 
-        let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-        text.resize(MESSAGE_SIZE, b'x');
+        /// The diagnostic has to keep the timestamped shape of every other log line, not
+        /// just carry the right text.
+        fn assert_timestamped_fatal(log: &str, expected: &str) {
+            let line = log
+                .lines()
+                .find(|line| line.ends_with(expected))
+                .unwrap_or_else(|| panic!("no {expected:?} line in child log:\n{log}"));
+            let (timestamp, text) = line
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("fatal line has no timestamp: {line:?}"));
+            let (seconds, microseconds) = timestamp
+                .split_once('.')
+                .unwrap_or_else(|| panic!("fatal timestamp is not seconds.microseconds: {line:?}"));
+            assert!(
+                !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()),
+                "fatal timestamp has no seconds: {line:?}",
+            );
+            assert!(
+                microseconds.len() == 6 && microseconds.bytes().all(|byte| byte.is_ascii_digit()),
+                "fatal timestamp has no six-digit microseconds: {line:?}",
+            );
+            assert_eq!(text, expected, "unexpected fatal text");
+        }
 
-        unsafe {
-            let (item, command, args) = hook_item(0);
-            arm_interposer();
-            cmdq_insert_hook(core::ptr::null_mut(), item, core::ptr::null_mut(), |name| {
-                name.bytes(&text)
-            });
-            std::fs::write(PROCEEDED, b"1")
-                .expect("failed to record insert-hook allocation progress");
-            free_hook_item(item, command, args);
+        fn assert_nothing_reached_the_sink(output: &Output, log: &str) {
+            assert!(
+                !log.contains("server_client_print"),
+                "an abandoned message still reached the sink:\n{log}",
+            );
+            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                assert!(
+                    !String::from_utf8_lossy(bytes).contains(MARKER),
+                    "an abandoned message leaked to {stream}:\n{}",
+                    String::from_utf8_lossy(bytes),
+                );
+            }
+        }
+
+        fn new_run_root(case: &str) -> PathBuf {
+            let run_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("_ref/tmp")
+                .join(format!(
+                    "print-allocation-failure-{case}-{}",
+                    std::process::id()
+                ));
+            std::fs::create_dir_all(&run_root)
+                .expect("failed to create print failure test directory");
+            run_root
+        }
+
+        fn compile_interposer(run_root: &Path) -> PathBuf {
+            let preload = run_root.join("print-allocation-failure.so");
+            let compile = Command::new("/usr/bin/timeout")
+                .args([
+                    "--kill-after=1s",
+                    "10s",
+                    "cc",
+                    "-shared",
+                    "-fPIC",
+                    "-Werror",
+                ])
+                .arg(format!("-DPRINT_ALLOCATION_FAILURE_SIZE={FAILURE_SIZE}"))
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/print_allocation_failure.c"),
+                )
+                .arg("-o")
+                .arg(&preload)
+                .output()
+                .expect("failed to launch cc for the print allocation interposer");
+            assert!(
+                compile.status.success(),
+                "failed to compile the print allocation interposer:\n{}",
+                String::from_utf8_lossy(&compile.stderr),
+            );
+            preload
+        }
+
+        fn run_child(run_root: &Path, child_test: &str, preload: Option<&Path>) -> Output {
+            let executable = std::env::current_exe().expect("missing current unit-test executable");
+            let mut child = Command::new("/usr/bin/timeout");
+            child
+                .args(["--signal=TERM", "--kill-after=1s", "5s"])
+                .arg(executable)
+                .args(["--exact", child_test, "--nocapture", "--test-threads=1"])
+                .env(CHILD_ENV, "1")
+                // The fatal text quotes strerror, which is locale dependent.
+                .env("LC_ALL", "C")
+                .current_dir(run_root);
+            if let Some(preload) = preload {
+                child.env("LD_PRELOAD", preload);
+            }
+            child
+                .output()
+                .expect("failed to launch print failure child")
+        }
+
+        /// The child's log, or an empty string when the run produced none.
+        fn child_log(run_root: &Path) -> String {
+            std::fs::read_dir(run_root)
+                .expect("failed to inspect print failure test directory")
+                .map(|entry| {
+                    entry
+                        .expect("failed to inspect print failure artifact")
+                        .path()
+                })
+                .find(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("tmux-print-allocation-"))
+                })
+                .map(|path| {
+                    std::fs::read_to_string(path).expect("failed to read print failure log")
+                })
+                .unwrap_or_default()
+        }
+
+        /// Gives the child somewhere to write, since `fatal` and the sink's own log line
+        /// both go to the log file rather than to a standard stream.
+        fn open_child_log() {
+            unsafe {
+                log_add_level();
+                log_open(c"print-allocation".as_ptr());
+            }
+        }
+
+        /// Builds a payload of `length` bytes that starts with [`MARKER`].
+        ///
+        /// The buffer is given spare capacity up front so its own allocation never
+        /// matches the refused size.
+        fn payload(length: usize) -> Vec<u8> {
+            let mut bytes = Vec::with_capacity(2 * FAILURE_SIZE);
+            bytes.extend_from_slice(MARKER.as_bytes());
+            bytes.resize(length, b'x');
+            bytes
+        }
+
+        #[test]
+        fn composed_message_allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+
+            // An empty writer reserves exactly what the first append asks for, so the
+            // payload goes in first to make the refused size predictable. The appends
+            // after it must be dropped rather than resurrect a partial message.
+            let message = payload(FAILURE_SIZE);
+            let mut item: cmdq_item = unsafe { core::mem::zeroed() };
+            unsafe {
+                cmdq_print_fmt(&raw mut item, |writer| {
+                    writer.bytes(&message);
+                    write!(writer, " [{FAILURE_SIZE}]");
+                });
+            }
+        }
+
+        #[test]
+        fn copied_message_allocation_failure_child() {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            open_child_log();
+
+            // The copy carries a terminator, so it reserves one byte more than the
+            // message it was handed. A null client keeps the case to the copy itself.
+            let message = payload(FAILURE_SIZE - 1);
+            unsafe { server_client_print(std::ptr::null_mut(), 1, &message) };
         }
     }
 }

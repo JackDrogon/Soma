@@ -23,18 +23,26 @@ tests/                     Cargo、隔离 e2e 与固定上游回归入口
 scripts/perf/              PID-scoped 观测入口（USDT、PTY/BCC），不属于产品运行路径
 docs/devguide.md           开发方法、工程约定与性能分析流程
 DIFF.md                    已授权的用户可见行为差异及适用边界
-THIRD_PARTY_NOTICES.md      上游来源、版权和许可通知
-third_party/tmux-sources.tsv  逐文件来源与通知映射
 ```
+
+## 来源
+
+Soma 从 [tmux](https://github.com/tmux/tmux) 迁移而来：以固定 commit
+`e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`）为基线，先用 C2Rust 做 1:1 翻译，
+再原地重构为 Rust 实现，属于 tmux 的派生作品。tmux 主要采用 ISC 许可，其 `compat/` 下部分文件
+另有 BSD 等许可；版权与许可声明以该 commit 的上游源文件头部及 `COPYING` 为准。
+terminfo 的查找与参数展开参考 ncurses `6.6`，base64 与 vis 编码来自 tmux `compat/`（BIND / BSD）。
+Soma 自身的整体许可证尚未选定。
 
 ## 构建
 
 固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；生成代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。
 
-原生库仅保留该 C 基准仍使用的系统 libc/libm/libresolv。`build.rs` 只链接 `m`、`resolv`，不再添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
+原生库仅保留系统 libc：原先的 libm（`fabs`/`fmod`/`round`）与 libresolv（base64）调用已改为 Rust 实现，`build.rs` 不再添加任何原生链接，也不添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
 Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`）、
-`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
+`signal-hook-registry`、`terminfokit`、Rust 惯用化迁移使用的 `bitflags`、`bstr`（仅 `std`）、
+`smallvec` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
 `signal-hook-registry` 计数并经一个共享 socket 唤醒，不使用 Tokio 的信号驱动），
 版本在 `Cargo.lock` 中锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
 仅为 `ENOEXEC` shell fallback 可失败地预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
@@ -58,11 +66,14 @@ rustup run nightly-2026-03-03 cargo check --workspace --locked
 rustup run nightly-2026-03-03 cargo build --workspace --locked
 rustup run nightly-2026-03-03 cargo build --workspace --locked --release
 rustup run nightly-2026-03-03 cargo test --workspace --locked --lib
+rustup run nightly-2026-03-03 cargo nextest run --workspace --locked --all-targets
 ./target/debug/tmux -V
 ./target/release/tmux -V
 ```
 
-Cargo 始终使用根目录默认的 `target/`。`_ref` 中的工具链和原始转换证据可以用于复现，但根工程不通过路径引用其中的生成实现。
+`just test` 与 `tests/verify.sh` 用 [cargo-nextest](https://nexte.st/) 逐进程并行运行测试
+（配置见 `.config/nextest.toml`），doctest 仍走 `cargo test --doc`；未安装 nextest 时可用
+`just test-cargo`。Cargo 始终使用根目录默认的 `target/`。`_ref` 中的工具链和原始转换证据可以用于复现，但根工程不通过路径引用其中的生成实现。
 
 下面是**首次移植验收当时**的记录，不描述当前后端的验证状态：根工程实际通过了上述
 locked check、debug/release build，以及 `cargo test --workspace --locked --all-targets`
@@ -94,16 +105,16 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 
 参数展开由 Rust 移植固定 ncurses `6.6` 的 typed 参数分析与解释规则，保留原始字节、
 参数数量/类型检查、大小写变量生命周期及返回缓冲区的调用期语义；不引入新的渲染框架、
-固定 ANSI 替代路径或 native fallback。来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+固定 ANSI 替代路径或 native fallback。
 
 ## 运行时测试
 
-当前 libc-family 整合将 system libc、libm、libresolv 和 `src/compat` 提供的 BSD
+当前 libc-family 整合将 system libc 和 `src/compat` 提供的 BSD
 libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式导入或重导出；
 不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。唯一经审计的例外是 process child
 trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，不复制类型或声明。`client`、`proc`、`cmd_parse`
 中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或当时的 libevent/ncurses
-声明；这些原生声明此后已随各自迁移删除。`src/libc_abi_tests.rs` 使用 system `cc` 编译 C 头文件探针，
+声明；这些原生声明此后已随各自迁移删除。`src/platform/libc_bindings.rs` 的 `mod tests` 使用 system `cc` 编译 C 头文件探针，
 对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；
 源码文本审计不再作为 Cargo 测试。
 这些检查面向当前 Linux x86_64 GNU 基线。
@@ -124,4 +135,4 @@ trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，�
   - 步骤四与步骤五均已完成，并已通过一次独立只读 gate 复核（verdict APPROVE，无 blocker），结论见 [gate 复核](_ref/progress/tmux-rust-port/evidence/20260912T182626Z/final/review.md)。C/Rust CLI 输出逐字节一致；三次相互独立的真实 PTY 检查各 32/32 项通过。上游 `pane-ops.sh` 暴露的非 UTF-8 argv panic 已最小修复。
   - 固定 151 项上游回归三边均已完整遍历：debug 151/151 首次 PASS；release 首次 150 PASS，`screen-redraw-menus` 失败一次，其后两次原样重跑 PASS；C 基准首次 150 PASS，`cursor-test2` 失败一次，其后三次原样重跑 PASS。两处首次失败原样保留，重跑通过不抵消；这不等于完整 tmux 兼容。
 - `justfile` 仅保留运行时测试入口并使用全局 Rust 工具链，CI 与格式/lint 配置保留；其中 stable/fmt/Clippy 门禁不是当前 C2Rust 验收标准。不要对生成代码自动运行格式化、`cargo fix` 或 Rust 化重构。
-- 保留适用的上游通知，不据此替 Soma 选择项目整体许可证。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 来源说明见上文“来源”一节；不据此替 Soma 选择项目整体许可证。

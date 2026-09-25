@@ -25,6 +25,7 @@ impl<T> OpaqueBox<T> {
         unsafe { *Box::from_raw(owner.ptr.as_ptr().cast::<T>()) }
     }
 
+    #[must_use]
     pub fn new(value: T) -> Self {
         Self::from_owner(Box::new(value))
     }
@@ -48,6 +49,7 @@ impl<T> OpaqueBox<T> {
 impl<T> Deref for OpaqueBox<T> {
     type Target = T;
 
+    #[inline]
     fn deref(&self) -> &T {
         // SAFETY: ptr came from Box::into_raw::<T> and is owned until Drop.
         unsafe { &*self.ptr.as_ptr().cast::<T>() }
@@ -55,6 +57,7 @@ impl<T> Deref for OpaqueBox<T> {
 }
 
 impl<T> DerefMut for OpaqueBox<T> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as in Deref; &mut self guarantees exclusive access.
         unsafe { &mut *self.ptr.as_ptr().cast::<T>() }
@@ -78,12 +81,15 @@ impl<T> Drop for OpaqueBox<T> {
 pub struct OpaqueCString(NonNull<c_char>);
 
 impl OpaqueCString {
+    #[inline]
+    #[must_use]
     pub fn new(value: CString) -> Self {
         // SAFETY: CString::into_raw never returns null.
         Self(unsafe { NonNull::new_unchecked(value.into_raw()) })
     }
 
     /// The bytes before the terminator: exactly what a `%s` reader saw.
+    #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         // SAFETY: ptr came from CString::into_raw and is owned until Drop.
         unsafe { CStr::from_ptr(self.0.as_ptr()) }.to_bytes()
@@ -91,6 +97,7 @@ impl OpaqueCString {
 
     /// A borrow for the sinks that still take a `const char *`. It is valid
     /// only while this owner is.
+    #[inline]
     pub fn as_ptr(&self) -> *const c_char {
         self.0.as_ptr()
     }

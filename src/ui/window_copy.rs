@@ -145,8 +145,8 @@ unsafe extern "C" {
 }
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{
-    abs, free, llabs, memcmp, memcpy, memmove, memset, regcomp, regexec, regfree, strcasecmp,
-    strchr, strcmp, strcspn, strlen, strncmp, tolower,
+    free, memcmp, memcpy, memmove, memset, regcomp, regexec, regfree, strcasecmp, strchr, strcmp,
+    strcspn, strlen, strncmp, tolower,
 };
 pub use crate::platform::libc_bindings::{
     re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, u_short, uint64_t,
@@ -2044,7 +2044,7 @@ unsafe extern "C" fn window_copy_cmd_scroll_to(
     let mut delta: u_int = 0;
     let mut scroll_up: ::core::ffi::c_int = 0;
     scroll_up = (*data).cy.wrapping_sub(to) as ::core::ffi::c_int;
-    delta = abs(scroll_up) as u_int;
+    delta = scroll_up.unsigned_abs();
     oy = (*(*(*data).backing).grid).hsize.wrapping_sub((*data).oy);
     if scroll_up > 0 as ::core::ffi::c_int && (*data).oy >= delta {
         window_copy_scroll_up(wme, delta);
@@ -8340,8 +8340,8 @@ unsafe extern "C" fn window_copy_mouse_in_selection(
         epos = (*data).endsely as ::core::ffi::c_longlong
             * sx.wrapping_add(1 as u_int) as ::core::ffi::c_longlong
             + (*data).endselx as ::core::ffi::c_longlong;
-        dstart = llabs(mpos - spos);
-        dend = llabs(mpos - epos);
+        dstart = (mpos - spos).wrapping_abs();
+        dend = (mpos - epos).wrapping_abs();
         if dstart <= dend {
             if !on_start.is_null() {
                 *on_start = 1 as ::core::ffi::c_int;

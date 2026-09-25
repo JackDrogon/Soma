@@ -8,11 +8,11 @@ use crate::app::endpoint::{
 use crate::app::file::{file_cancel, file_read};
 use crate::app::server::{clients as server_clients, marked_pane};
 use crate::app::server_client::server_client_unref;
+pub use crate::app::server_client::{client, client_theme, mouse_event, prompt};
 use crate::app::server_fn::{
     server_destroy_pane, server_kill_pane, server_redraw_window, server_redraw_window_borders,
     server_status_session, server_status_window,
 };
-pub use crate::app::server_client::{client, client_theme, mouse_event, prompt};
 use crate::command::cmd::{cmd_mouse_at, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
@@ -70,13 +70,13 @@ use crate::terminal::input_keys::input_key_pane;
 use crate::terminal::screen_write::{screen_write_clear_dirty, screen_write_stop_sync};
 pub use crate::ui::menu::menu_data;
 use crate::ui::menu::{menu_destroy, menu_resize};
-pub use crate::ui::prompt::{
-    prompt_create_data, prompt_free_cb, prompt_input_cb, prompt_key_result, prompt_result,
-    prompt_type,
-};
 use crate::ui::prompt::{
     prompt_closed, prompt_create, prompt_free, prompt_incremental_start, prompt_key, prompt_mouse,
     prompt_set_options, prompt_update,
+};
+pub use crate::ui::prompt::{
+    prompt_create_data, prompt_free_cb, prompt_input_cb, prompt_key_result, prompt_result,
+    prompt_type,
 };
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 

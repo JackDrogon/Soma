@@ -8,9 +8,7 @@ use crate::config::key_bindings::{
 pub use crate::mux::session::session;
 use crate::mux::session::{sessions_first, sessions_next};
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{
-    window_pane_index, window_pane_zindex, winlinks_first, winlinks_next,
-};
+use crate::mux::window::{window_pane_index, window_pane_zindex, winlinks_first, winlinks_next};
 
 unsafe extern "C" {
     unsafe fn xreallocarray(

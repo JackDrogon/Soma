@@ -65,7 +65,7 @@ class VerifySnapshotTest(unittest.TestCase):
                             chmod 0755 target/debug/tmux
                         fi
                         ;;
-                    test)
+                    test | nextest)
                         if [[ -e _ref/tmp/stall-mode ]]; then
                             printf '%s\\n' "$$" >_ref/tmp/owned-cargo.pid
                             while [[ ! -e _ref/tmp/owned-cli.pid ||

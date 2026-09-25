@@ -1,11 +1,11 @@
 pub use crate::app::server_client::client;
+use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::{options_get_number, options_get_string};
 pub use crate::format::format_tree;
 use crate::format::{
     format_create, format_defaults_pane, format_defaults_window, format_expand, format_free,
 };
-use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
 pub use crate::mux::window::window;
 use crate::mux::window::window_set_name;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};

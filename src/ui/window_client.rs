@@ -12,8 +12,8 @@ use crate::format::{
     format_single, format_true,
 };
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::window_pane_reset_mode;
+pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 pub use crate::process::proc::msgtype;
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;

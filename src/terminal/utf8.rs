@@ -55,8 +55,8 @@ pub struct utf8_item {
 }
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::ULLONG_MAX;
-pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
 pub use crate::platform::libc_bindings::VIS_DQ;
+pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 static mut UTF8_WIDTH_CACHE: BTreeMap<wchar_t, *mut utf8_width_item> = BTreeMap::new();
 static mut UTF8_BY_DATA: BTreeMap<Utf8DataKey, *mut utf8_item> = BTreeMap::new();

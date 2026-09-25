@@ -15,8 +15,8 @@ use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::window_pane_reset_mode;
+pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::terminal::grid::{grid_cell, utf8_data};
 use crate::terminal::style::style_apply;
 

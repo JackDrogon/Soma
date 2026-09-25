@@ -52,11 +52,13 @@ pub use crate::platform::libc_bindings::{
     uint64_t,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, BSDgetopt, BSDoptarg, BSDoptind, access, clock_gettime, environ, err, errx,
-    exit, fcntl, fprintf, free, getcwd, getenv, getprogname, getpwuid, getuid, lstat, mkdir,
-    nl_langinfo, printf, realpath, setlocale, stderr, stdout, strcasecmp, strcasestr, strchr,
-    strcmp, strcspn, strerror, strncmp, strrchr, strsep, strstr, tzset,
+    __errno_location, access, clock_gettime, environ, err, errx, exit, fcntl, fprintf, free,
+    getcwd, getenv, getprogname, getpwuid, getuid, lstat, mkdir, nl_langinfo, printf, realpath,
+    setlocale, stderr, stdout, strcasecmp, strcasestr, strchr, strcmp, strcspn, strerror, strncmp,
+    strrchr, strsep, strstr, tzset,
 };
+
+use crate::platform::compat::getopt_long::GetOpt;
 
 use crate::config::options::{
     options_create, options_default, options_set_number, options_set_string, options_table_entry,
@@ -596,7 +598,6 @@ unsafe fn main_0(
         ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cwd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut opt: ::core::ffi::c_int = 0;
     let mut keys: ::core::ffi::c_int = 0;
     let mut feat: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut fflag: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -660,15 +661,14 @@ unsafe fn main_0(
         &raw mut cfg_nfiles,
         1 as ::core::ffi::c_int,
     );
-    loop {
-        opt = BSDgetopt(
-            argc,
-            argv,
-            b"2c:CDdf:hlL:NqS:T:uUvV\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        if opt == -1 as ::core::ffi::c_int {
-            break;
-        }
+    // `main` keeps the argument strings alive until the process exits, so the
+    // option arguments can be kept as raw pointers like the C globals were.
+    let args: Vec<&::core::ffi::CStr> = (0..argc as usize)
+        .map(|i| ::core::ffi::CStr::from_ptr(*argv.add(i)))
+        .collect();
+    let mut getopt = GetOpt::new(&args, b"2c:CDdf:hlL:NqS:T:uUvV");
+    while let Some((opt, optarg)) = getopt.next_opt() {
+        let optarg = optarg.map_or(::core::ptr::null(), ::core::ffi::CStr::as_ptr);
         match opt {
             50 => {
                 tty_parse_features(
@@ -679,7 +679,7 @@ unsafe fn main_0(
                 );
             }
             99 => {
-                shell_command = BSDoptarg;
+                shell_command = optarg;
             }
             68 => {
                 flags |= CLIENT_NOFORK as uint64_t;
@@ -708,7 +708,7 @@ unsafe fn main_0(
                 ) as *mut *mut ::core::ffi::c_char;
                 let c2rust_fresh1 = cfg_nfiles;
                 cfg_nfiles = cfg_nfiles.wrapping_add(1);
-                *cfg_files.offset(c2rust_fresh1 as isize) = xstrdup(BSDoptarg);
+                *cfg_files.offset(c2rust_fresh1 as isize) = xstrdup(optarg);
                 cfg_quiet = 0 as ::core::ffi::c_int;
             }
             104 => {
@@ -726,7 +726,7 @@ unsafe fn main_0(
             }
             76 => {
                 free(label as *mut ::core::ffi::c_void);
-                label = xstrdup(BSDoptarg);
+                label = xstrdup(optarg);
             }
             78 => {
                 flags |= CLIENT_NOSTARTSERVER as uint64_t;
@@ -734,11 +734,11 @@ unsafe fn main_0(
             113 => {}
             83 => {
                 free(path as *mut ::core::ffi::c_void);
-                path = xstrdup(BSDoptarg);
+                path = xstrdup(optarg);
             }
             84 => {
                 tty_parse_features(
-                    BSDoptarg,
+                    optarg,
                     b":,\0".as_ptr() as *const ::core::ffi::c_char,
                     &raw mut feat,
                     ::core::ptr::null_mut::<::core::ffi::c_int>(),
@@ -755,8 +755,9 @@ unsafe fn main_0(
             }
         }
     }
-    argc -= BSDoptind;
-    argv = argv.offset(BSDoptind as isize);
+    let optind = getopt.optind();
+    argc -= optind as ::core::ffi::c_int;
+    argv = argv.add(optind);
     if !shell_command.is_null() && argc != 0 as ::core::ffi::c_int {
         usage(1 as ::core::ffi::c_int);
     }

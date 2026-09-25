@@ -70,10 +70,16 @@ spellcheck:
 #  Test
 # ═════════════════════════════════════════════════════════════════════
 
-# Run unit and integration tests
+# Run unit and integration tests with cargo-nextest (doctests via cargo test)
 [group('test')]
-test:
-    cargo test --all-features
+test *args:
+    cargo nextest run --workspace --locked --all-targets --all-features {{ args }}
+    cargo test --workspace --locked --doc --all-features
+
+# Run the tests with the plain libtest harness (fallback when nextest is missing)
+[group('test')]
+test-cargo:
+    cargo test --workspace --locked --all-targets --all-features
 
 # Run fast verification (`just verify --full` runs all 151 upstream cases)
 [group('test')]
@@ -98,7 +104,7 @@ check:
     dprint check
     typos .
     cargo clippy --all-targets --all-features -- -D warnings
-    cargo test --all-features
+    just test
 
 # Run the same checks before committing
 [group('test')]

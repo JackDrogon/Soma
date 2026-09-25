@@ -41,8 +41,8 @@ pub use crate::mux::session::session;
 use crate::mux::session::{session_add_ref, session_alive, session_remove_ref};
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
-    window_add_ref, window_has_pane, window_pane_add_ref, window_pane_remove_ref, window_remove_ref,
-    winlink_find_by_index,
+    window_add_ref, window_has_pane, window_pane_add_ref, window_pane_remove_ref,
+    window_remove_ref, winlink_find_by_index,
 };
 
 unsafe extern "C" {
@@ -627,6 +627,668 @@ pub(crate) unsafe fn event_payload_log(
 }
 
 #[cfg(test)]
-mod allocation_tests;
-#[cfg(test)]
-mod tests;
+mod tests {
+    //! What a payload keeps, what it replaces, and what it releases.
+    //!
+    //! The reference-counted variants are driven against objects that carry only
+    //! the fields the payload reads, so a count can be observed without standing up
+    //! a session tree. Their counts start above zero: reaching zero is the owning
+    //! module's business, not the payload's.
+
+    use std::ffi::{CStr, CString};
+    use std::mem::{ManuallyDrop, MaybeUninit};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::mux::{PaneId, SessionId};
+
+    use super::*;
+
+    /// Objects the payload paths can read without constructing the rest of one.
+    /// Only the fields those paths touch are written, and the box is leaked so Drop
+    /// never runs on the uninitialised remainder.
+    fn test_session(id: u_int, name: &'static CStr, references: c_int) -> *mut session {
+        let mut storage = Box::new(MaybeUninit::<session>::uninit());
+        let s = storage.as_mut_ptr().cast::<session>();
+        unsafe {
+            (&raw mut (*s).id).write(SessionId::new(id));
+            (&raw mut (*s).name).write(name.as_ptr().cast_mut());
+            (&raw mut (*s).references).write(references);
+        }
+        let _ = ManuallyDrop::new(storage);
+        s
+    }
+
+    fn test_pane(id: u_int, references: c_int) -> *mut window_pane {
+        let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
+        let wp = storage.as_mut_ptr().cast::<window_pane>();
+        unsafe {
+            (&raw mut (*wp).id).write(PaneId::new(id));
+            (&raw mut (*wp).references).write(references);
+        }
+        let _ = ManuallyDrop::new(storage);
+        wp
+    }
+
+    fn test_client(name: &'static CStr, references: c_int) -> *mut client {
+        let mut storage = Box::new(MaybeUninit::<client>::uninit());
+        let c = storage.as_mut_ptr().cast::<client>();
+        unsafe {
+            (&raw mut (*c).name).write(name.as_ptr().cast_mut());
+            (&raw mut (*c).references).write(references);
+        }
+        let _ = ManuallyDrop::new(storage);
+        c
+    }
+
+    /// What a named item prints as. The payload hands the value over, so it is
+    /// released by going out of scope here rather than by a free the caller owes.
+    unsafe fn printed_bytes(ep: *mut event_payload, name: *const c_char) -> Vec<u8> {
+        event_payload_print(ep, name)
+            .expect("the payload has an item under this name")
+            .into_bytes()
+    }
+
+    unsafe fn visited(ep: *mut event_payload) -> Vec<(CString, Vec<u8>)> {
+        let mut items = Vec::new();
+        event_payload_visit_public(ep, |name, value| {
+            items.push((name.to_owned(), value.to_vec()));
+        });
+        items
+    }
+
+    #[test]
+    fn payload_printing_preserves_raw_empty_scalar_and_key_order_bytes() {
+        unsafe {
+            let ep = event_payload_create();
+            let raw = [0xff_u8, b'=', 0];
+
+            event_payload_set_uint(ep, c"z".as_ptr(), u_int::MAX);
+            event_payload_set_string(ep, c"raw".as_ptr(), |value| value.bytes(&raw));
+            event_payload_set_time(ep, c"middle".as_ptr(), time_t::MIN);
+            event_payload_set_string(ep, c"empty".as_ptr(), |_| {});
+            event_payload_set_int(ep, c"a".as_ptr(), c_int::MIN);
+            event_payload_set_pointer(ep, c"pointer".as_ptr(), 0x1234_usize as *mut c_void, None);
+            event_payload_set_pointer(ep, c"null".as_ptr(), NULL, None);
+
+            assert_eq!(printed_bytes(ep, c"raw".as_ptr()), &raw[..2]);
+            assert_eq!(printed_bytes(ep, c"empty".as_ptr()), b"");
+            assert!(
+                event_payload_print(ep, c"absent".as_ptr()).is_none(),
+                "a missing item must stay distinguishable from one that prints as nothing"
+            );
+            assert_eq!(
+                printed_bytes(ep, c"middle".as_ptr()),
+                time_t::MIN.to_string().as_bytes()
+            );
+            assert_eq!(
+                printed_bytes(ep, c"a".as_ptr()),
+                c_int::MIN.to_string().as_bytes()
+            );
+            assert_eq!(
+                printed_bytes(ep, c"z".as_ptr()),
+                u_int::MAX.to_string().as_bytes()
+            );
+            assert_eq!(printed_bytes(ep, c"pointer".as_ptr()), b"0x1234");
+            assert_eq!(printed_bytes(ep, c"null".as_ptr()), b"(nil)");
+
+            let names: Vec<CString> = visited(ep).into_iter().map(|(name, _)| name).collect();
+            assert_eq!(
+                names,
+                [
+                    c"a".to_owned(),
+                    c"empty".to_owned(),
+                    c"middle".to_owned(),
+                    c"null".to_owned(),
+                    c"pointer".to_owned(),
+                    c"raw".to_owned(),
+                    c"z".to_owned(),
+                ]
+            );
+
+            let mut expected_log = Vec::new();
+            expected_log.extend_from_slice(b"a=");
+            expected_log.extend_from_slice(c_int::MIN.to_string().as_bytes());
+            expected_log.extend_from_slice(b", empty=, middle=");
+            expected_log.extend_from_slice(time_t::MIN.to_string().as_bytes());
+            expected_log.extend_from_slice(b", null=(nil), pointer=0x1234, raw=");
+            expected_log.extend_from_slice(&raw[..2]);
+            expected_log.extend_from_slice(b", z=");
+            expected_log.extend_from_slice(u_int::MAX.to_string().as_bytes());
+            assert_eq!(payload_log_bytes(ep), expected_log);
+
+            event_payload_free(ep);
+        }
+    }
+
+    /// The names a payload sorts by are raw bytes, which `strcmp` ordered as
+    /// unsigned. A name is also kept whole: an item is found by every byte of it,
+    /// not by a prefix.
+    #[test]
+    fn payload_orders_and_finds_names_by_raw_unsigned_bytes() {
+        unsafe {
+            let ep = event_payload_create();
+
+            for (index, name) in [c"\x7f", c"\xff", c"\x01", c"name", c"name_long"]
+                .into_iter()
+                .enumerate()
+            {
+                event_payload_set_int(ep, name.as_ptr(), index as c_int);
+            }
+
+            let names: Vec<CString> = visited(ep).into_iter().map(|(name, _)| name).collect();
+            assert_eq!(
+                names,
+                [
+                    c"\x01".to_owned(),
+                    c"name".to_owned(),
+                    c"name_long".to_owned(),
+                    c"\x7f".to_owned(),
+                    c"\xff".to_owned(),
+                ],
+                "names were not ordered as unsigned bytes"
+            );
+
+            let mut value: c_int = -1;
+            assert_eq!(
+                event_payload_get_int(ep, c"name".as_ptr(), &raw mut value),
+                0
+            );
+            assert_eq!(value, 3);
+            assert_eq!(
+                event_payload_get_int(ep, c"name_long".as_ptr(), &raw mut value),
+                0
+            );
+            assert_eq!(value, 4);
+            assert_eq!(
+                event_payload_get_int(ep, c"nam".as_ptr(), &raw mut value),
+                -1,
+                "a prefix of a name must not find that name"
+            );
+
+            event_payload_free(ep);
+        }
+    }
+
+    /// A string value ends at its first NUL, which is where `xvasprintf`'s result
+    /// ended. Everything that reads it back sees the same cut.
+    #[test]
+    fn payload_string_values_end_at_their_first_nul() {
+        unsafe {
+            let ep = event_payload_create();
+            event_payload_set_string(ep, c"text".as_ptr(), |value| {
+                value.bytes(b"kept\0dropped");
+            });
+
+            assert_eq!(
+                CStr::from_ptr(event_payload_get_string(ep, c"text".as_ptr())).to_bytes(),
+                b"kept",
+            );
+            assert_eq!(printed_bytes(ep, c"text".as_ptr()), b"kept");
+            assert_eq!(payload_log_bytes(ep), b"text=kept");
+            assert_eq!(visited(ep), [(c"text".to_owned(), b"kept".to_vec())]);
+
+            event_payload_free(ep);
+        }
+    }
+
+    /// Items whose name starts with `_` belong to the dispatcher, so a consumer
+    /// walking the payload never sees them -- but naming one still finds it.
+    #[test]
+    fn payload_hides_internal_items_from_a_walk_but_not_from_a_lookup() {
+        unsafe {
+            let ep = event_payload_create();
+            let owner = 0x2000_usize as *mut c_void;
+
+            event_payload_set_pointer(ep, c"_cmdq_item".as_ptr(), owner, None);
+            event_payload_set_int(ep, c"shown".as_ptr(), 7);
+
+            assert_eq!(visited(ep), [(c"shown".to_owned(), b"7".to_vec())]);
+            assert_eq!(event_payload_get_pointer(ep, c"_cmdq_item".as_ptr()), owner);
+
+            event_payload_free(ep);
+        }
+    }
+
+    static REPLACED_POINTER_FREES: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_replaced_pointer_free(_: *mut c_void) {
+        REPLACED_POINTER_FREES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Replacing an item under a name it already has leaves one value behind and
+    /// releases the one it displaced, once, for every variant that owns something.
+    #[test]
+    fn payload_replacement_keeps_one_value_and_releases_the_displaced_one() {
+        unsafe {
+            let ep = event_payload_create();
+            let old_session = test_session(1, c"old-session", 5);
+            let new_session = test_session(2, c"new-session", 5);
+            let old_pane = test_pane(3, 5);
+            let new_pane = test_pane(4, 5);
+            let old_client = test_client(c"old-client", 5);
+            let new_client = test_client(c"new-client", 5);
+
+            event_payload_set_string(ep, c"value".as_ptr(), |value| value.bytes(b"first"));
+            event_payload_set_session(ep, c"session".as_ptr(), old_session);
+            event_payload_set_pane(ep, c"pane".as_ptr(), old_pane);
+            event_payload_set_client(ep, c"client".as_ptr(), old_client);
+            event_payload_set_pointer(
+                ep,
+                c"pointer".as_ptr(),
+                0x10_usize as *mut c_void,
+                Some(count_replaced_pointer_free),
+            );
+
+            // Replacing a string with a scalar also proves a name keeps whatever
+            // variant was stored last, not the variant it was created with.
+            event_payload_set_int(ep, c"value".as_ptr(), 9);
+            event_payload_set_session(ep, c"session".as_ptr(), new_session);
+            event_payload_set_pane(ep, c"pane".as_ptr(), new_pane);
+            event_payload_set_client(ep, c"client".as_ptr(), new_client);
+            event_payload_set_pointer(ep, c"pointer".as_ptr(), 0x20_usize as *mut c_void, None);
+
+            assert_eq!(
+                REPLACED_POINTER_FREES.load(Ordering::Relaxed),
+                1,
+                "the displaced pointer was not released exactly once"
+            );
+            assert!(event_payload_get_string(ep, c"value".as_ptr()).is_null());
+            let mut number: c_int = 0;
+            assert_eq!(
+                event_payload_get_int(ep, c"value".as_ptr(), &raw mut number),
+                0
+            );
+            assert_eq!(number, 9);
+            assert_eq!(
+                event_payload_get_session(ep, c"session".as_ptr()),
+                new_session
+            );
+            assert_eq!(event_payload_get_pane(ep, c"pane".as_ptr()), new_pane);
+            assert_eq!(event_payload_get_client(ep, c"client".as_ptr()), new_client);
+            assert_eq!(
+                event_payload_get_pointer(ep, c"pointer".as_ptr()),
+                0x20_usize as *mut c_void
+            );
+
+            assert_eq!(
+                (*old_session).references,
+                5,
+                "displaced session kept a reference"
+            );
+            assert_eq!((*old_pane).references, 5, "displaced pane kept a reference");
+            assert_eq!(
+                (*old_client).references,
+                5,
+                "displaced client kept a reference"
+            );
+            assert_eq!((*new_session).references, 6);
+            assert_eq!((*new_pane).references, 6);
+            assert_eq!((*new_client).references, 6);
+
+            // The replaced payload still prints one item per name.
+            assert_eq!(
+                visited(ep),
+                [
+                    (c"client".to_owned(), b"new-client".to_vec()),
+                    (c"pane".to_owned(), b"%4".to_vec()),
+                    (c"pointer".to_owned(), b"0x20".to_vec()),
+                    (c"session".to_owned(), b"$2".to_vec()),
+                    (c"value".to_owned(), b"9".to_vec()),
+                ]
+            );
+
+            event_payload_free(ep);
+            assert_eq!(REPLACED_POINTER_FREES.load(Ordering::Relaxed), 1);
+            assert_eq!((*new_session).references, 5);
+            assert_eq!((*new_pane).references, 5);
+            assert_eq!((*new_client).references, 5);
+        }
+    }
+
+    static FREED_POINTER_FREES: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_freed_pointer_free(_: *mut c_void) {
+        FREED_POINTER_FREES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Freeing a payload releases every reference it took, once each, and runs a
+    /// pointer's callback once.
+    #[test]
+    fn freeing_a_payload_releases_every_reference_exactly_once() {
+        unsafe {
+            let ep = event_payload_create();
+            let s = test_session(11, c"session", 4);
+            let wp = test_pane(12, 4);
+            let c = test_client(c"client", 4);
+
+            event_payload_set_session(ep, c"session".as_ptr(), s);
+            event_payload_set_pane(ep, c"pane".as_ptr(), wp);
+            event_payload_set_client(ep, c"client".as_ptr(), c);
+            event_payload_set_pointer(
+                ep,
+                c"pointer".as_ptr(),
+                0x30_usize as *mut c_void,
+                Some(count_freed_pointer_free),
+            );
+            assert_eq!(
+                ((*s).references, (*wp).references, (*c).references),
+                (5, 5, 5)
+            );
+
+            event_payload_free(ep);
+
+            assert_eq!(
+                ((*s).references, (*wp).references, (*c).references),
+                (4, 4, 4)
+            );
+            assert_eq!(FREED_POINTER_FREES.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    mod allocation {
+        //! Exit behaviour of the payload's own allocations when one is refused.
+        //!
+        //! The payload used to build itself out of `xcalloc`, `xstrdup` and
+        //! `xvasprintf`, each of which ended the process under its own diagnostic
+        //! rather than leaving a half-built payload behind. The native storage keeps
+        //! that policy, and that is a process-level fact: every case re-runs this test
+        //! binary as a child under the shared allocation interposer, which refuses
+        //! exactly the one reservation under test once the setup before it has
+        //! succeeded.
+        //!
+        //! Each case has its own child test rather than its own environment variable,
+        //! so the parent never has to mutate its own environment to select one.
+
+        use std::mem::size_of;
+        use std::path::Path;
+        use std::process::Output;
+
+        use crate::app::log::{log_add_level, log_open};
+        use crate::platform::alloc_failure_harness::{
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
+            run_child,
+        };
+
+        use super::super::*;
+
+        /// Bytes a refused string value carries. The length is odd and unusual so no
+        /// unrelated allocation in the child matches the message reservation.
+        const MESSAGE_SIZE: usize = 6173;
+
+        /// Length of the name a refused `xstrdup` is asked to copy, chosen for the same
+        /// reason.
+        const NAME_SIZE: usize = 4093;
+
+        const CHILD_ENV: &str = "SOMA_EVENT_PAYLOAD_ALLOC_FAILURE_CHILD";
+        const LOG_PREFIX: &str = "tmux-event-payload-allocation-";
+        const PROCEEDED: &str = "proceeded";
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Site {
+            /// The payload itself, the old `xcalloc(1, sizeof(struct event_payload))`.
+            Payload,
+            /// The vector that takes a new item, the old per-item `xcalloc`.
+            Item,
+            /// The payload's own copy of an item name, the old `xstrdup`.
+            Name,
+            /// A string value, the old `xvasprintf`.
+            Value,
+            /// The NUL-terminated buffer that value is handed out as. That is a second
+            /// reservation, not the one the writer assembled.
+            ValueNul,
+        }
+
+        const SITES: [Site; 5] = [
+            Site::Payload,
+            Site::Item,
+            Site::Name,
+            Site::Value,
+            Site::ValueNul,
+        ];
+
+        impl Site {
+            fn case(self) -> &'static str {
+                match self {
+                    Self::Payload => "payload",
+                    Self::Item => "item",
+                    Self::Name => "name",
+                    Self::Value => "value",
+                    Self::ValueNul => "value-nul",
+                }
+            }
+
+            fn child_test(self) -> &'static str {
+                match self {
+                    Self::Payload => "events::payload::tests::allocation::payload_child",
+                    Self::Item => "events::payload::tests::allocation::item_child",
+                    Self::Name => "events::payload::tests::allocation::name_child",
+                    Self::Value => "events::payload::tests::allocation::value_child",
+                    Self::ValueNul => "events::payload::tests::allocation::value_nul_child",
+                }
+            }
+
+            /// Byte count the interposer refuses, which is the real reservation rather
+            /// than the size the diagnostic quotes.
+            fn fail_size(self) -> usize {
+                match self {
+                    Self::Payload => size_of::<event_payload>(),
+                    Self::Item => item_reserve_malloc_size(),
+                    Self::Name => NAME_SIZE + 1,
+                    Self::Value => MESSAGE_SIZE,
+                    Self::ValueNul => MESSAGE_SIZE + 1,
+                }
+            }
+
+            /// Text the refused reservation is fatal under, kept from the allocator C
+            /// used at that step.
+            fn expected_fatal(self) -> String {
+                match self {
+                    Self::Payload => format!(
+                        "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
+                        size_of::<event_payload>()
+                    ),
+                    Self::Item => format!(
+                        "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
+                        size_of::<PayloadItem>()
+                    ),
+                    Self::Name => "fatal: Cannot allocate memory: xstrdup".to_owned(),
+                    Self::Value | Self::ValueNul => {
+                        "fatal: Cannot allocate memory: xvasprintf".to_owned()
+                    }
+                }
+            }
+        }
+
+        /// Bytes the allocator sees when an empty item vector takes its first item. A
+        /// vector reserves a whole capacity, not the one element the diagnostic
+        /// reports.
+        fn item_reserve_malloc_size() -> usize {
+            let mut probe = Vec::<PayloadItem>::new();
+            probe
+                .try_reserve(1)
+                .expect("probe reserve for an empty payload");
+            probe
+                .capacity()
+                .checked_mul(size_of::<PayloadItem>())
+                .expect("item reserve size overflow")
+        }
+
+        #[test]
+        fn payload_allocation_failure_exits_like_fatal() {
+            prove_fatal(Site::Payload);
+        }
+
+        #[test]
+        fn item_allocation_failure_exits_like_fatal() {
+            prove_fatal(Site::Item);
+        }
+
+        #[test]
+        fn item_name_allocation_failure_exits_like_fatal() {
+            prove_fatal(Site::Name);
+        }
+
+        #[test]
+        fn string_value_allocation_failure_exits_like_fatal() {
+            prove_fatal(Site::Value);
+        }
+
+        #[test]
+        fn string_value_nul_buffer_allocation_failure_exits_like_fatal() {
+            prove_fatal(Site::ValueNul);
+        }
+
+        /// Negative control: the same children and the same payloads with only the
+        /// interposer removed. Each path then finishes and records it, so the fatal
+        /// exits above are attributable to the injected failure rather than to the
+        /// payload or the child harness.
+        #[test]
+        fn payload_allocation_paths_proceed_without_the_injected_failure() {
+            for site in SITES {
+                let run_root = new_run_root(&format!("event-payload-control-{}", site.case()));
+
+                let output = spawn(&run_root, site, None);
+                let log = child_log(&run_root, LOG_PREFIX);
+
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{} control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                    site.case(),
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                );
+                assert!(
+                    !log.contains("fatal:"),
+                    "{} control child reported a fatal without an injected failure:\n{log}",
+                    site.case(),
+                );
+                assert!(
+                    run_root.join(PROCEEDED).is_file(),
+                    "{} control child never reached the end of the production path",
+                    site.case(),
+                );
+
+                std::fs::remove_dir_all(&run_root)
+                    .expect("failed to clean the payload control directory");
+            }
+        }
+
+        fn prove_fatal(site: Site) {
+            let run_root = new_run_root(&format!("event-payload-{}", site.case()));
+            let preload = compile_interposer(&run_root);
+
+            let output = spawn(&run_root, site, Some(&preload));
+            let log = child_log(&run_root, LOG_PREFIX);
+
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
+                site.case(),
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("memory allocation of"),
+                "{} aborted in the allocator instead of exiting like fatal:\n{stderr}",
+                site.case(),
+            );
+            assert_timestamped_fatal(&log, &site.expected_fatal());
+            assert!(
+                !run_root.join(PROCEEDED).exists(),
+                "{} recorded progress after a refused allocation",
+                site.case(),
+            );
+
+            std::fs::remove_dir_all(&run_root)
+                .expect("failed to clean the payload failure directory");
+        }
+
+        fn spawn(run_root: &Path, site: Site, preload: Option<&Path>) -> Output {
+            run_child(
+                run_root,
+                CHILD_ENV,
+                site.child_test(),
+                site.fail_size(),
+                preload,
+            )
+        }
+
+        /// Runs one case's production path in the child, arming the interposer only
+        /// once everything the case does not test already exists.
+        fn run_site(site: Site) {
+            if std::env::var_os(CHILD_ENV).is_none() {
+                return;
+            }
+            unsafe {
+                log_add_level();
+                log_open(c"event-payload-allocation".as_ptr());
+            }
+
+            // Both payloads are built with spare capacity, before arming, so neither
+            // their own buffers nor their lengths can be confused with the reservation
+            // under test.
+            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
+            text.resize(MESSAGE_SIZE, b'x');
+            let mut name = Vec::with_capacity(2 * NAME_SIZE);
+            name.resize(NAME_SIZE, b'n');
+            let name = std::ffi::CString::new(name).expect("the long name has no NUL");
+
+            unsafe {
+                if site == Site::Payload {
+                    arm_interposer();
+                }
+                let ep = event_payload_create();
+
+                match site {
+                    Site::Payload => {}
+                    Site::Item => {
+                        arm_interposer();
+                        event_payload_set_int(ep, c"item".as_ptr(), 1);
+                    }
+                    Site::Name => {
+                        arm_interposer();
+                        event_payload_set_int(ep, name.as_ptr(), 1);
+                    }
+                    Site::Value | Site::ValueNul => {
+                        arm_interposer();
+                        event_payload_set_string(ep, c"value".as_ptr(), |value| value.bytes(&text));
+                    }
+                }
+
+                std::fs::write(PROCEEDED, b"1")
+                    .expect("failed to record payload allocation progress");
+                event_payload_free(ep);
+            }
+        }
+
+        #[test]
+        fn payload_child() {
+            run_site(Site::Payload);
+        }
+
+        #[test]
+        fn item_child() {
+            run_site(Site::Item);
+        }
+
+        #[test]
+        fn name_child() {
+            run_site(Site::Name);
+        }
+
+        #[test]
+        fn value_child() {
+            run_site(Site::Value);
+        }
+
+        #[test]
+        fn value_nul_child() {
+            run_site(Site::ValueNul);
+        }
+    }
+}

@@ -22,19 +22,32 @@
 
 ## 翻译与 Rust 惯用化迁移边界
 
-- C2Rust 首次翻译保留了固定 tmux 基线的结构、语义和资源管理；该历史阶段不再约束当前源码永久保持 C
-  的文件布局或内部 self-FFI。现阶段按
+- C2Rust 首次翻译保留了固定 tmux 基线的结构、语义和资源管理；该历史阶段不再约束当前源码保持 C
+  的文件布局、结构体形状、命名或内部 self-FFI。现阶段按
   [`plans/rust-idiom-migration.md`](../plans/rust-idiom-migration.md)
-  逐域聚合、封装和转换，同时保持固定 tmux 的用户可见语义。
-- 每个领域迁移先建立唯一类型 owner 和窄 Rust API，再替换私有表示与资源所有权，最后删除旧实现和 临时
-  bridge。只移动文件、增加 wrapper 或降低 `pub` 可见性，不能单独算作完成。
+  原地渐进重构：以文件为工作单元、以类型依赖定顺序，用计划中的重构手法（M1–M13）逐步把
+  结构体与框架改为 Rust 原生模型，每一步保持固定 tmux 的用户可见语义并可独立验证。
+- 结构、命名、内部表示与算法实现都可以演进；约束是用户可见行为、资源安全与来源可追溯。
+  改变算法或解析/编码实现时，旧实现删除前须有差分测试。只移动文件、增加 wrapper 或降低 `pub`
+  可见性，不能单独算作完成。
 - Rust visibility 与链接符号分别治理：本 crate 内的调用一律走普通 Rust 路径和领域自有类型。
   应用自身的 `no_mangle`、foreign declaration 和 C-layout 壳随相应调用方闭包一起删除， 不再以外部 C
   ABI 消费者确认为退休前置；增量迁移期间的存量声明要登记退休任务。 应用 C ABI
   与内存布局不是兼容承诺，迁移也不得新建长期存在的 FFI 适配层。
 - libc-family 类型、常量和声明统一在 `src/platform/libc_bindings.rs`，包括 system
-  libc、libm、libresolv 和 `src/platform/compat`
+  libc 和 `src/platform/compat`
   提供的兼容接口；尚未转换的调用方不得另起声明或改用第三方 `libc` crate 定义。
+  该文件与 OS 类 compat 模块是过渡边界，随调用方转换逐类删除，终态由 std、Tokio、rustix/nix 等
+  typed API 替代；终态 crate 级 `unsafe_code = "deny"`，剩余 unsafe 只在经审计的 OS 边界白名单内。
+- 字节串约定：终端、环境、参数、选项、缓冲区等数据按原始字节处理。拥有型用 `Vec<u8>` 或
+  `bstr::BString`，借用型用 `&[u8]` 或 `&BStr`，字符串操作优先用 `bstr` 的 `ByteSlice`/`ByteVec`；
+  `CString`/`CStr` 只出现在 OS 调用与 NUL 结尾边界。`BStr` 的 `Display` 会把非法字节替换为
+  U+FFFD，只能用于日志和调试，写给终端、client、control、文件或子进程的输出必须原样写出字节。
+  不得为方便改用 `String` 或 lossy UTF-8。
+- 单元测试写在被测文件内唯一的 `#[cfg(test)] mod tests` 中（多组用内部子模块），不新增独立的
+  `*_tests.rs` 文件或 `#[path]` 挂载。
+- 日志与致命错误用 `crate::log_debug!`、`crate::fatal!`、`crate::fatalx!`；原始字节参数用
+  `app::log::LogBytes` 包装，以保持与 C `%s` 相同的逐字节转义结果。C 变参入口仅供未迁移调用方过渡使用。
   匿名类型按父结构和字段对应，不能仅凭生成名称合并；仍跨真实系统 ABI 的绑定须核对布局。
   应用内部的重复类型则收敛为唯一 Rust 定义，不继续冻结 C 偏移。这些过渡规则不限制已迁移领域 改用
   std、Tokio 或契约吻合的 typed Rust crate API；process child trampoline 经审计的单一

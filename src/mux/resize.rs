@@ -1,12 +1,12 @@
 pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::app::server_fn::server_redraw_window;
 use crate::command::cmd_find::cmd_find_from_window;
+pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::config::options::options;
 use crate::config::options::{options_get_number, options_get_string};
-use crate::app::server_fn::server_redraw_window;
+use crate::mux::layout::layout_resize;
 pub use crate::mux::session::session;
 use crate::mux::session::{session_has, sessions_first, sessions_next};
-use crate::mux::layout::layout_resize;
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_has_pane, window_resize, window_unzoom, window_zoom, window_zoomed_pane, windows_first,

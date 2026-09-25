@@ -1,7 +1,6 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
 use crate::app::server_client::{server_client_handle_key, server_client_update_theme_colours};
 use crate::events::events_fire_client;
-use crate::platform::libc_bindings::__b64_pton;
 use crate::runtime::deadline::DeadlineKind;
 use crate::terminal::grid::{utf8_char, utf8_data};
 pub use crate::terminal::tty::tty;
@@ -2454,7 +2453,13 @@ unsafe extern "C" fn tty_keys_clipboard(
         return 0 as ::core::ffi::c_int;
     }
     out = xmalloc(needed) as *mut ::core::ffi::c_char;
-    outlen = __b64_pton(copy, out as *mut ::core::ffi::c_uchar, needed);
+    // Zeroed first so the fresh allocation can be viewed as an initialised slice.
+    ::core::ptr::write_bytes(out, 0, needed);
+    outlen = crate::platform::base64::b64_pton(
+        ::core::ffi::CStr::from_ptr(copy).to_bytes(),
+        ::core::slice::from_raw_parts_mut(out.cast::<u8>(), needed),
+    )
+    .map_or(-1, |n| n as ::core::ffi::c_int);
     if outlen == -1 as ::core::ffi::c_int {
         free(out as *mut ::core::ffi::c_void);
         free(copy as *mut ::core::ffi::c_void);

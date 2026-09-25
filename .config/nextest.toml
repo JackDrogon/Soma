@@ -1,0 +1,12 @@
+# cargo-nextest configuration. Every test runs in its own process, which also
+# keeps process-global state (logger, locale, global options) from leaking
+# between tests.
+
+[profile.default]
+# Report every failure in one run instead of stopping at the first.
+fail-fast = false
+# Flag tests slower than 60s; kill one still running after 180s, the same
+# per-stage bound tests/verify.sh uses for the Cargo stage.
+slow-timeout = { period = "60s", terminate-after = 3 }
+# Tests that spawn children keep their own deadlines; give them a moment to reap.
+leak-timeout = "500ms"

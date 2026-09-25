@@ -1,445 +1,188 @@
-pub use crate::platform::libc_bindings::size_t;
-use crate::platform::libc_bindings::{getenv, strchr, strlen, strncmp, warnx};
-pub use crate::platform::libc_bindings::{
-    no_argument, option, optional_argument, required_argument,
-};
-#[unsafe(no_mangle)]
-pub static mut BSDopterr: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut BSDoptind: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut BSDoptopt: ::core::ffi::c_int = '?' as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut BSDoptreset: ::core::ffi::c_int = 0;
-#[unsafe(no_mangle)]
-pub static mut BSDoptarg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-pub const FLAG_PERMUTE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const FLAG_ALLARGS: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const FLAG_LONGONLY: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const BADCH: ::core::ffi::c_int = '?' as ::core::ffi::c_int;
-pub const INORDER: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const EMSG: *mut ::core::ffi::c_char =
-    b"\0".as_ptr() as *const ::core::ffi::c_char as *mut ::core::ffi::c_char;
-static mut place: *mut ::core::ffi::c_char = EMSG;
-static mut nonopt_start: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-static mut nonopt_end: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-static mut recargchar: [::core::ffi::c_char; 34] = unsafe {
-    ::core::mem::transmute::<[u8; 34], [::core::ffi::c_char; 34]>(
-        *b"option requires an argument -- %c\0",
-    )
-};
-static mut recargstring: [::core::ffi::c_char; 34] = unsafe {
-    ::core::mem::transmute::<[u8; 34], [::core::ffi::c_char; 34]>(
-        *b"option requires an argument -- %s\0",
-    )
-};
-static mut ambig: [::core::ffi::c_char; 25] = unsafe {
-    ::core::mem::transmute::<[u8; 25], [::core::ffi::c_char; 25]>(*b"ambiguous option -- %.*s\0")
-};
-static mut noarg: [::core::ffi::c_char; 40] = unsafe {
-    ::core::mem::transmute::<[u8; 40], [::core::ffi::c_char; 40]>(
-        *b"option doesn't take an argument -- %.*s\0",
-    )
-};
-static mut illoptchar: [::core::ffi::c_char; 21] = unsafe {
-    ::core::mem::transmute::<[u8; 21], [::core::ffi::c_char; 21]>(*b"unknown option -- %c\0")
-};
-static mut illoptstring: [::core::ffi::c_char; 21] = unsafe {
-    ::core::mem::transmute::<[u8; 21], [::core::ffi::c_char; 21]>(*b"unknown option -- %s\0")
-};
-unsafe extern "C" fn gcd(
-    mut a: ::core::ffi::c_int,
-    mut b: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut c: ::core::ffi::c_int = 0;
-    c = a % b;
-    while c != 0 as ::core::ffi::c_int {
-        a = b;
-        b = c;
-        c = a % b;
-    }
-    return b;
+//! BSD `getopt(3)`, adapted from tmux `compat/getopt_long.c`
+//! (Copyright (c) 2002 Todd C. Miller, (c) 2000 The NetBSD Foundation).
+//!
+//! tmux only parses its own short options, so the long-option, permutation and
+//! `optreset` machinery of the C file has no caller and is not carried over.
+//! `POSIXLY_CORRECT` and the default permutation only matter to `getopt_long`;
+//! plain `getopt` always stops at the first operand, as here.
+
+use core::ffi::{CStr, c_int};
+
+use crate::platform::libc_bindings::warnx;
+
+/// BSD `getopt(3)` over short options.
+pub(crate) struct GetOpt<'a> {
+    args: &'a [&'a CStr],
+    optstring: &'a [u8],
+    /// Index of the argument being scanned, `optind`.
+    optind: usize,
+    /// Unscanned option characters of `args[optind]`; empty when the next call
+    /// must fetch a new argument.
+    place: &'a [u8],
 }
-unsafe extern "C" fn permute_args(
-    mut panonopt_start: ::core::ffi::c_int,
-    mut panonopt_end: ::core::ffi::c_int,
-    mut opt_end: ::core::ffi::c_int,
-    mut nargv: *const *mut ::core::ffi::c_char,
-) {
-    let mut cstart: ::core::ffi::c_int = 0;
-    let mut cyclelen: ::core::ffi::c_int = 0;
-    let mut i: ::core::ffi::c_int = 0;
-    let mut j: ::core::ffi::c_int = 0;
-    let mut ncycle: ::core::ffi::c_int = 0;
-    let mut nnonopts: ::core::ffi::c_int = 0;
-    let mut nopts: ::core::ffi::c_int = 0;
-    let mut pos: ::core::ffi::c_int = 0;
-    let mut swap: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    nnonopts = panonopt_end - panonopt_start;
-    nopts = opt_end - panonopt_end;
-    ncycle = gcd(nnonopts, nopts);
-    cyclelen = (opt_end - panonopt_start) / ncycle;
-    i = 0 as ::core::ffi::c_int;
-    while i < ncycle {
-        cstart = panonopt_end + i;
-        pos = cstart;
-        j = 0 as ::core::ffi::c_int;
-        while j < cyclelen {
-            if pos >= panonopt_end {
-                pos -= nnonopts;
-            } else {
-                pos += nopts;
-            }
-            swap = *nargv.offset(pos as isize);
-            *(nargv as *mut *mut ::core::ffi::c_char).offset(pos as isize) =
-                *nargv.offset(cstart as isize);
-            *(nargv as *mut *mut ::core::ffi::c_char).offset(cstart as isize) = swap;
-            j += 1;
+
+impl<'a> GetOpt<'a> {
+    /// Scans `args` (with `args[0]` the program name) against `optstring`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn new(args: &'a [&'a CStr], optstring: &'a [u8]) -> Self {
+        Self {
+            args,
+            optstring,
+            optind: 1,
+            place: &[],
         }
-        i += 1;
     }
-}
-unsafe extern "C" fn parse_long_options(
-    mut nargv: *const *mut ::core::ffi::c_char,
-    mut options: *const ::core::ffi::c_char,
-    mut long_options: *const option,
-    mut idx: *mut ::core::ffi::c_int,
-    mut short_too: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut current_argv: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut has_equal: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut current_argv_len: size_t = 0;
-    let mut i: ::core::ffi::c_int = 0;
-    let mut r#match: ::core::ffi::c_int = 0;
-    current_argv = place;
-    r#match = -1 as ::core::ffi::c_int;
-    BSDoptind += 1;
-    has_equal = strchr(current_argv, '=' as ::core::ffi::c_int);
-    if !has_equal.is_null() {
-        current_argv_len = has_equal.offset_from(current_argv) as size_t;
-        has_equal = has_equal.offset(1);
-    } else {
-        current_argv_len = strlen(current_argv);
+
+    /// Index of the first argument not consumed as an option.
+    #[inline]
+    pub(crate) fn optind(&self) -> usize {
+        self.optind
     }
-    i = 0 as ::core::ffi::c_int;
-    while !(*long_options.offset(i as isize)).name.is_null() {
-        if strncmp(
-            current_argv,
-            (*long_options.offset(i as isize)).name,
-            current_argv_len,
-        ) == 0
-        {
-            if strlen((*long_options.offset(i as isize)).name) == current_argv_len {
-                r#match = i;
-                break;
-            } else if !(short_too != 0 && current_argv_len == 1 as size_t) {
-                if r#match == -1 as ::core::ffi::c_int {
-                    r#match = i;
-                } else {
-                    if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int
-                    {
-                        warnx(
-                            &raw const ambig as *const ::core::ffi::c_char,
-                            current_argv_len as ::core::ffi::c_int,
-                            current_argv,
-                        );
-                    }
-                    BSDoptopt = 0 as ::core::ffi::c_int;
-                    return BADCH;
-                }
+
+    /// Returns the next option with its argument, or `None` at the first operand,
+    /// after `--`, or at the end. An unknown option returns `?`; a missing
+    /// argument returns `?`, or `:` when `optstring` starts with `:`, which also
+    /// silences the warnings. An option argument borrows from `args`.
+    pub(crate) fn next_opt(&mut self) -> Option<(u8, Option<&'a CStr>)> {
+        // Step 1: once the current argument is used up, fetch the next one.
+        if self.place.is_empty() {
+            let arg = self.args.get(self.optind)?.to_bytes();
+            let is_option =
+                arg.first() == Some(&b'-') && (arg.len() > 1 || self.optstring.contains(&b'-'));
+            if !is_option {
+                return None;
             }
+            if arg == b"--" {
+                self.optind += 1;
+                return None;
+            }
+            // A lone `-` is itself the option character when `optstring` lists it.
+            self.place = if arg.len() > 1 { &arg[1..] } else { arg };
         }
-        i += 1;
-    }
-    if r#match != -1 as ::core::ffi::c_int {
-        if (*long_options.offset(r#match as isize)).has_arg == no_argument && !has_equal.is_null() {
-            if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-                warnx(
-                    &raw const noarg as *const ::core::ffi::c_char,
-                    current_argv_len as ::core::ffi::c_int,
-                    current_argv,
-                );
+
+        // Step 2: look the character up; `:` never names an option, and `-` only
+        // does as a whole argument.
+        let optchar = self.place[0];
+        self.place = &self.place[1..];
+        let known = optchar != b':' && (optchar != b'-' || self.place.is_empty());
+        let Some(spec) = self
+            .optstring
+            .iter()
+            .position(|&c| c == optchar)
+            .filter(|_| known)
+        else {
+            // BSD quirk: a trailing `-` in a cluster ends the scan in place.
+            if optchar == b'-' && self.place.is_empty() {
+                return None;
             }
-            if (*long_options.offset(r#match as isize)).flag.is_null() {
-                BSDoptopt = (*long_options.offset(r#match as isize)).val;
-            } else {
-                BSDoptopt = 0 as ::core::ffi::c_int;
+            if self.place.is_empty() {
+                self.optind += 1;
             }
-            return if *options as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-                ':' as ::core::ffi::c_int
-            } else {
-                '?' as ::core::ffi::c_int
+            self.warn(c"unknown option -- %c", optchar);
+            return Some((b'?', None));
+        };
+
+        // Step 3: its argument, if it takes one: the rest of this argument or the
+        // next argument (`x:`), or only the rest of this argument (`x::`).
+        let takes = &self.optstring[spec + 1..];
+        if takes.first() != Some(&b':') {
+            if self.place.is_empty() {
+                self.optind += 1;
+            }
+            return Some((optchar, None));
+        }
+        let optarg = if !self.place.is_empty() {
+            // `place` is a suffix of `args[optind]`, so it is a C string too.
+            let arg = self.args[self.optind].to_bytes_with_nul();
+            let tail = &arg[arg.len() - self.place.len() - 1..];
+            Some(CStr::from_bytes_with_nul(tail).expect("a C string suffix is a C string"))
+        } else if takes.get(1) != Some(&b':') {
+            self.optind += 1;
+            let Some(&next) = self.args.get(self.optind) else {
+                self.warn(c"option requires an argument -- %c", optchar);
+                let silent = self.optstring.first() == Some(&b':');
+                return Some((if silent { b':' } else { b'?' }, None));
             };
-        }
-        if (*long_options.offset(r#match as isize)).has_arg == required_argument
-            || (*long_options.offset(r#match as isize)).has_arg == optional_argument
-        {
-            if !has_equal.is_null() {
-                BSDoptarg = has_equal;
-            } else if (*long_options.offset(r#match as isize)).has_arg == required_argument {
-                let c2rust_fresh2 = BSDoptind;
-                BSDoptind += 1;
-                BSDoptarg = *nargv.offset(c2rust_fresh2 as isize);
-            }
-        }
-        if (*long_options.offset(r#match as isize)).has_arg == required_argument
-            && BSDoptarg.is_null()
-        {
-            if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-                warnx(
-                    &raw const recargstring as *const ::core::ffi::c_char,
-                    current_argv,
-                );
-            }
-            if (*long_options.offset(r#match as isize)).flag.is_null() {
-                BSDoptopt = (*long_options.offset(r#match as isize)).val;
-            } else {
-                BSDoptopt = 0 as ::core::ffi::c_int;
-            }
-            BSDoptind -= 1;
-            return if *options as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-                ':' as ::core::ffi::c_int
-            } else {
-                '?' as ::core::ffi::c_int
-            };
-        }
-    } else {
-        if short_too != 0 {
-            BSDoptind -= 1;
-            return -1 as ::core::ffi::c_int;
-        }
-        if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-            warnx(
-                &raw const illoptstring as *const ::core::ffi::c_char,
-                current_argv,
-            );
-        }
-        BSDoptopt = 0 as ::core::ffi::c_int;
-        return BADCH;
-    }
-    if !idx.is_null() {
-        *idx = r#match;
-    }
-    if !(*long_options.offset(r#match as isize)).flag.is_null() {
-        *(*long_options.offset(r#match as isize)).flag =
-            (*long_options.offset(r#match as isize)).val;
-        return 0 as ::core::ffi::c_int;
-    } else {
-        return (*long_options.offset(r#match as isize)).val;
-    };
-}
-unsafe extern "C" fn getopt_internal(
-    mut nargc: ::core::ffi::c_int,
-    mut nargv: *const *mut ::core::ffi::c_char,
-    mut options: *const ::core::ffi::c_char,
-    mut long_options: *const option,
-    mut idx: *mut ::core::ffi::c_int,
-    mut flags: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut oli: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut optchar: ::core::ffi::c_int = 0;
-    let mut short_too: ::core::ffi::c_int = 0;
-    static mut posixly_correct: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    if options.is_null() {
-        return -1 as ::core::ffi::c_int;
-    }
-    if BSDoptind == 0 as ::core::ffi::c_int {
-        BSDoptreset = 1 as ::core::ffi::c_int;
-        BSDoptind = BSDoptreset;
-    }
-    if posixly_correct == -1 as ::core::ffi::c_int || BSDoptreset != 0 {
-        posixly_correct = !getenv(b"POSIXLY_CORRECT\0".as_ptr() as *const ::core::ffi::c_char)
-            .is_null() as ::core::ffi::c_int;
-    }
-    if *options as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
-        flags |= FLAG_ALLARGS;
-    } else if posixly_correct != 0 || *options as ::core::ffi::c_int == '+' as ::core::ffi::c_int {
-        flags &= !FLAG_PERMUTE;
-    }
-    if *options as ::core::ffi::c_int == '+' as ::core::ffi::c_int
-        || *options as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-    {
-        options = options.offset(1);
-    }
-    BSDoptarg = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if BSDoptreset != 0 {
-        nonopt_end = -1 as ::core::ffi::c_int;
-        nonopt_start = nonopt_end;
-    }
-    while BSDoptreset != 0 || *place == 0 {
-        BSDoptreset = 0 as ::core::ffi::c_int;
-        if BSDoptind >= nargc {
-            place = EMSG;
-            if nonopt_end != -1 as ::core::ffi::c_int {
-                permute_args(nonopt_start, nonopt_end, BSDoptind, nargv);
-                BSDoptind -= nonopt_end - nonopt_start;
-            } else if nonopt_start != -1 as ::core::ffi::c_int {
-                BSDoptind = nonopt_start;
-            }
-            nonopt_end = -1 as ::core::ffi::c_int;
-            nonopt_start = nonopt_end;
-            return -1 as ::core::ffi::c_int;
-        }
-        place = *nargv.offset(BSDoptind as isize);
-        if *place as ::core::ffi::c_int != '-' as ::core::ffi::c_int
-            || *place.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-                && (strchr(options, '-' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-                    .is_null()
-        {
-            place = EMSG;
-            if flags & FLAG_ALLARGS != 0 {
-                let c2rust_fresh0 = BSDoptind;
-                BSDoptind += 1;
-                BSDoptarg = *nargv.offset(c2rust_fresh0 as isize);
-                return INORDER;
-            }
-            if flags & FLAG_PERMUTE == 0 {
-                return -1 as ::core::ffi::c_int;
-            }
-            if nonopt_start == -1 as ::core::ffi::c_int {
-                nonopt_start = BSDoptind;
-            } else if nonopt_end != -1 as ::core::ffi::c_int {
-                permute_args(nonopt_start, nonopt_end, BSDoptind, nargv);
-                nonopt_start = BSDoptind - (nonopt_end - nonopt_start);
-                nonopt_end = -1 as ::core::ffi::c_int;
-            }
-            BSDoptind += 1;
+            Some(next)
         } else {
-            if nonopt_start != -1 as ::core::ffi::c_int && nonopt_end == -1 as ::core::ffi::c_int {
-                nonopt_end = BSDoptind;
-            }
-            if *place.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-                && {
-                    place = place.offset(1);
-                    *place as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-                }
-                && *place.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-            {
-                BSDoptind += 1;
-                place = EMSG;
-                if nonopt_end != -1 as ::core::ffi::c_int {
-                    permute_args(nonopt_start, nonopt_end, BSDoptind, nargv);
-                    BSDoptind -= nonopt_end - nonopt_start;
-                }
-                nonopt_end = -1 as ::core::ffi::c_int;
-                nonopt_start = nonopt_end;
-                return -1 as ::core::ffi::c_int;
-            }
-            break;
+            None
+        };
+        self.place = &[];
+        self.optind += 1;
+        Some((optchar, optarg))
+    }
+
+    /// Prints `progname: message` unless `optstring` starts with `:`.
+    #[cold]
+    fn warn(&self, message: &CStr, optchar: u8) {
+        if self.optstring.first() != Some(&b':') {
+            // SAFETY: `message` has exactly one `%c` conversion, given an `int`.
+            unsafe { warnx(message.as_ptr(), c_int::from(optchar)) };
         }
     }
-    if !long_options.is_null()
-        && place != *nargv.offset(BSDoptind as isize)
-        && (*place as ::core::ffi::c_int == '-' as ::core::ffi::c_int || flags & FLAG_LONGONLY != 0)
-    {
-        short_too = 0 as ::core::ffi::c_int;
-        if *place as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
-            place = place.offset(1);
-        } else if *place as ::core::ffi::c_int != ':' as ::core::ffi::c_int
-            && !(strchr(options, *place as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-                .is_null()
-        {
-            short_too = 1 as ::core::ffi::c_int;
-        }
-        optchar = parse_long_options(nargv, options, long_options, idx, short_too);
-        if optchar != -1 as ::core::ffi::c_int {
-            place = EMSG;
-            return optchar;
-        }
-    }
-    let c2rust_fresh1 = place;
-    place = place.offset(1);
-    optchar = *c2rust_fresh1 as ::core::ffi::c_int;
-    if optchar == ':' as ::core::ffi::c_int
-        || optchar == '-' as ::core::ffi::c_int
-            && *place as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-        || {
-            oli = strchr(options, optchar) as *const ::core::ffi::c_char;
-            oli.is_null()
-        }
-    {
-        if optchar == '-' as ::core::ffi::c_int
-            && *place as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        {
-            return -1 as ::core::ffi::c_int;
-        }
-        if *place == 0 {
-            BSDoptind += 1;
-        }
-        if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-            warnx(&raw const illoptchar as *const ::core::ffi::c_char, optchar);
-        }
-        BSDoptopt = optchar;
-        return BADCH;
-    }
-    if !long_options.is_null()
-        && optchar == 'W' as ::core::ffi::c_int
-        && *oli.offset(1isize) as ::core::ffi::c_int == ';' as ::core::ffi::c_int
-    {
-        if *place == 0 {
-            BSDoptind += 1;
-            if BSDoptind >= nargc {
-                place = EMSG;
-                if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-                    warnx(&raw const recargchar as *const ::core::ffi::c_char, optchar);
-                }
-                BSDoptopt = optchar;
-                return if *options as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-                    ':' as ::core::ffi::c_int
-                } else {
-                    '?' as ::core::ffi::c_int
-                };
-            } else {
-                place = *nargv.offset(BSDoptind as isize);
-            }
-        }
-        optchar = parse_long_options(nargv, options, long_options, idx, 0 as ::core::ffi::c_int);
-        place = EMSG;
-        return optchar;
-    }
-    oli = oli.offset(1);
-    if *oli as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-        if *place == 0 {
-            BSDoptind += 1;
-        }
-    } else {
-        BSDoptarg = ::core::ptr::null_mut::<::core::ffi::c_char>();
-        if *place != 0 {
-            BSDoptarg = place;
-        } else if *oli.offset(1isize) as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-            BSDoptind += 1;
-            if BSDoptind >= nargc {
-                place = EMSG;
-                if BSDopterr != 0 && *options as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-                    warnx(&raw const recargchar as *const ::core::ffi::c_char, optchar);
-                }
-                BSDoptopt = optchar;
-                return if *options as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-                    ':' as ::core::ffi::c_int
-                } else {
-                    '?' as ::core::ffi::c_int
-                };
-            } else {
-                BSDoptarg = *nargv.offset(BSDoptind as isize);
-            }
-        }
-        place = EMSG;
-        BSDoptind += 1;
-    }
-    return optchar;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn BSDgetopt(
-    mut nargc: ::core::ffi::c_int,
-    mut nargv: *const *mut ::core::ffi::c_char,
-    mut options: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    return getopt_internal(
-        nargc,
-        nargv,
-        options,
-        ::core::ptr::null::<option>(),
-        ::core::ptr::null_mut::<::core::ffi::c_int>(),
-        0 as ::core::ffi::c_int,
-    );
+
+// `GetOpt` replaced the C2Rust translation after a differential run over every
+// argv of up to four tokens drawn from clusters, attached and detached
+// arguments, `-`, `--`, `--x`, `-:`, `-a-` and operands, against five option
+// strings with `:`, `::`, a leading `:` and a listed `-` (154,705 argv; identical
+// return, optarg pointer and optind after every call). These cases pin each rule.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All options of `args` plus the final `optind`, with arguments as bytes.
+    fn scan<'a>(args: &'a [&'a CStr], optstring: &'a [u8]) -> (Vec<(u8, Option<&'a [u8]>)>, usize) {
+        let mut getopt = GetOpt::new(args, optstring);
+        let mut seen = Vec::new();
+        while let Some((opt, arg)) = getopt.next_opt() {
+            seen.push((opt, arg.map(CStr::to_bytes)));
+        }
+        (seen, getopt.optind())
+    }
+
+    #[test]
+    fn clusters_and_attached_or_detached_arguments() {
+        let args = [c"tmux", c"-ab", c"X", c"-cY", c"-c", c"rest"];
+        let (seen, optind) = scan(&args, b":ab:c::");
+        let expected = [
+            (b'a', None),
+            (b'b', Some(&b"X"[..])),
+            (b'c', Some(&b"Y"[..])),
+            (b'c', None),
+        ];
+        assert_eq!((seen.as_slice(), optind), (&expected[..], 5));
+    }
+
+    #[test]
+    fn stops_at_the_first_operand_and_consumes_double_dash() {
+        assert_eq!(
+            scan(&[c"tmux", c"-a", c"new", c"-b"], b"ab"),
+            (vec![(b'a', None)], 2)
+        );
+        assert_eq!(scan(&[c"tmux", c"--", c"-a"], b"a"), (vec![], 2));
+        assert_eq!(scan(&[c"tmux", c"-"], b"a"), (vec![], 1));
+        assert_eq!(scan(&[c"tmux", c"-"], b"a-"), (vec![(b'-', None)], 2));
+    }
+
+    #[test]
+    fn unknown_and_missing_arguments_report_per_optstring() {
+        assert_eq!(
+            scan(&[c"tmux", c"-xa"], b":a"),
+            (vec![(b'?', None), (b'a', None)], 2)
+        );
+        assert_eq!(scan(&[c"tmux", c"-b"], b":b:"), (vec![(b':', None)], 2));
+        assert_eq!(scan(&[c"tmux", c"-a-"], b":a"), (vec![(b'a', None)], 1));
+    }
+
+    #[test]
+    fn option_arguments_point_into_argv() {
+        let args = [c"tmux", c"-cls", c"-S", c"/tmp/sock"];
+        let mut getopt = GetOpt::new(&args, b"c:S:");
+        let (_, attached) = getopt.next_opt().unwrap();
+        assert_eq!(attached.unwrap().as_ptr(), args[1].as_ptr().wrapping_add(2));
+        let (_, detached) = getopt.next_opt().unwrap();
+        assert_eq!(detached.unwrap().as_ptr(), args[3].as_ptr());
+    }
 }

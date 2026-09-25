@@ -506,10 +506,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                     }
                     session_group_add(sg, s);
                     session_group_synchronize_to(s);
-                    session_select(
-                        s,
-                        (*winlinks_first(&raw mut (*s).windows)).idx,
-                    );
+                    session_select(s, (*winlinks_first(&raw mut (*s).windows)).idx);
                 }
                 events_fire_session(
                     b"session-created\0".as_ptr() as *const ::core::ffi::c_char,

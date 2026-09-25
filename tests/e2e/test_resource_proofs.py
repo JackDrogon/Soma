@@ -72,10 +72,10 @@ def write_fake_build(root, executable):
     return path
 
 LEASED = CASES_BY_TEST[
-    "runtime::census::owner_tests::a_leased_descriptor_survives_the_owner_that_registered_it"
+    "runtime::census::tests::owner::a_leased_descriptor_survives_the_owner_that_registered_it"
 ]
 ABANDONED = CASES_BY_TEST[
-    "runtime::census::owner_tests::an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone"
+    "runtime::census::tests::owner::an_abandoned_task_keeps_owing_its_exit_after_its_table_is_gone"
 ]
 
 # Real stdout, captured from `--exact --nocapture --test-threads=1` on the
@@ -83,7 +83,7 @@ ABANDONED = CASES_BY_TEST[
 # fault reason with spaces in it.
 LEASED_STDOUT = """
 running 1 test
-test runtime::census::owner_tests::a_leased_descriptor_survives_the_owner_that_registered_it ... native-resource-proof case=a_leased_descriptor_survives_the_owner_that_registered_it phase=baseline tasks_live=0 join_debt=0 roots=0 owned_fds=0 registrations=0 leases=0 msg_capacity=0 msg_available=0 msg_reserved=0 msg_queued=0 byte_capacity=0 byte_available=0 byte_held=0 payload_bytes=0 payload_storage=0 coverage=resources,public-flow,endpoint,control,job,file,peer,tty,transit,transport-locals,owner-channels,scm-rights faults=0 first_fault=none
+test runtime::census::tests::owner::a_leased_descriptor_survives_the_owner_that_registered_it ... native-resource-proof case=a_leased_descriptor_survives_the_owner_that_registered_it phase=baseline tasks_live=0 join_debt=0 roots=0 owned_fds=0 registrations=0 leases=0 msg_capacity=0 msg_available=0 msg_reserved=0 msg_queued=0 byte_capacity=0 byte_available=0 byte_held=0 payload_bytes=0 payload_storage=0 coverage=resources,public-flow,endpoint,control,job,file,peer,tty,transit,transport-locals,owner-channels,scm-rights faults=0 first_fault=none
 native-resource-proof case=a_leased_descriptor_survives_the_owner_that_registered_it phase=abandoned tasks_live=0 join_debt=0 roots=1 owned_fds=1 registrations=1 leases=1 msg_capacity=0 msg_available=0 msg_reserved=0 msg_queued=0 byte_capacity=0 byte_available=0 byte_held=0 payload_bytes=0 payload_storage=0 coverage=resources,public-flow,endpoint,control,job,file,peer,tty,transit,transport-locals,scm-rights faults=1 first_fault=a root lease outlived every tracked task
 native-resource-proof case=a_leased_descriptor_survives_the_owner_that_registered_it phase=released tasks_live=0 join_debt=0 roots=0 owned_fds=0 registrations=0 leases=0 msg_capacity=0 msg_available=0 msg_reserved=0 msg_queued=0 byte_capacity=0 byte_available=0 byte_held=0 payload_bytes=0 payload_storage=0 coverage=resources,public-flow,endpoint,control,job,file,peer,tty,transit,transport-locals,scm-rights faults=0 first_fault=none
 ok
@@ -95,7 +95,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 550 filtered out; fi
 # capacity it created. It is here so that "released" is proved to compare only
 # the counts the case claimed, not everything on the wire.
 CREDIT_CASE = CASES_BY_TEST[
-    "runtime::census::owner_tests::"
+    "runtime::census::tests::owner::"
     "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped"
 ]
 _CREDIT = "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped"
@@ -816,7 +816,7 @@ class ManifestProvenanceTests(unittest.TestCase):
 
     def test_an_unknown_case_is_refused(self):
         def change(document):
-            document["receipts"][0]["test"] = "runtime::census::owner_tests::invented"
+            document["receipts"][0]["test"] = "runtime::census::tests::owner::invented"
 
         self.assert_rejected(change)
 

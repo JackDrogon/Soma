@@ -27,9 +27,9 @@ use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single};
+use crate::mux::layout::layout_add_horizontal_border;
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
-use crate::mux::layout::layout_add_horizontal_border;
 pub use crate::mux::window::{layout_cell, layout_type};
 pub use crate::mux::window::{
     window, window_mode, window_mode_entry, window_pane, window_panes_zindex, winlink,

@@ -133,7 +133,7 @@ IFS=$'\t' read -r _ build_status _ <"$RUN_ROOT/stages/cargo-build.tsv"
 # The build stage also freezes and hashes the runtime binary before any
 # parallel stage starts. Cargo may relink its target while the immutable
 # snapshot continues through every runtime consumer.
-run_stage cargo-test 180 cargo test --workspace --locked --all-targets &
+run_stage cargo-test 180 cargo nextest run --workspace --locked --all-targets &
 cargo_test_pid=$!
 run_stage upstream-runner-tests 15 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
     -m unittest discover -s "$ROOT/tests/upstream" -p 'test_*.py' &

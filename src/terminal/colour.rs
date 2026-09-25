@@ -1,6 +1,6 @@
 pub use crate::app::server_client::{client, client_theme};
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, free, round, sscanf, strcasecmp, strcmp, strlen, strncasecmp, strtonum,
+    __ctype_b_loc, free, sscanf, strcasecmp, strcmp, strlen, strncasecmp, strtonum,
 };
 
 pub use crate::config::options::options;
@@ -3551,7 +3551,8 @@ pub unsafe extern "C" fn colour_byname(mut name: *const ::core::ffi::c_char) -> 
         if !errstr.is_null() {
             return -1 as ::core::ffi::c_int;
         }
-        c = round(2.55f64 * c as ::core::ffi::c_double) as ::core::ffi::c_int;
+        // f64::round matches C round: halves round away from zero.
+        c = (2.55f64 * c as ::core::ffi::c_double).round() as ::core::ffi::c_int;
         if c < 0 as ::core::ffi::c_int || c > 255 as ::core::ffi::c_int {
             return -1 as ::core::ffi::c_int;
         }

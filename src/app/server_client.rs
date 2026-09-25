@@ -3,8 +3,8 @@ use crate::app::file::{
     file_fire_done, file_keys, file_pending_bytes, file_print_fmt, file_read_data, file_read_done,
     file_write_done, file_write_ready,
 };
-use crate::command::cmd_find::{cmd_find_from_client, cmd_find_from_mouse};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_from_client, cmd_find_from_mouse};
 use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::command::cmd_queue::cmdq_get_command;
 use crate::command::cmd_queue::{cmdq_append, cmdq_error_fmt, cmdq_get_client};
@@ -21,22 +21,22 @@ use crate::ipc::owned::PeerMessage;
 use crate::mux::model::{ClientKey, FileScope};
 pub use crate::mux::session::{options, session};
 use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
+pub use crate::mux::window::{
+    pane_lines, visible_range, visible_ranges, window, window_mode, window_mode_entry, window_pane,
+    window_pane_offset, window_pane_resize, window_pane_resizes, winlink,
+};
 use crate::mux::window::{
-    window_get_active_at, window_pane_clear_resizes, window_pane_contains,
-    window_pane_drain_input, window_pane_find_by_id, window_pane_get_new_data,
-    window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_has_prompt,
-    window_pane_input_len, window_pane_is_floating, window_pane_is_visible, window_pane_key,
-    window_pane_paste, window_pane_scrollbar_overlay, window_pane_scrollbar_overlay_visible,
+    window_get_active_at, window_pane_clear_resizes, window_pane_contains, window_pane_drain_input,
+    window_pane_find_by_id, window_pane_get_new_data, window_pane_get_pane_lines,
+    window_pane_get_pane_status, window_pane_has_prompt, window_pane_input_len,
+    window_pane_is_floating, window_pane_is_visible, window_pane_key, window_pane_paste,
+    window_pane_scrollbar_overlay, window_pane_scrollbar_overlay_visible,
     window_pane_scrollbar_reserve, window_pane_scrollbar_show, window_pane_scrollbar_start_timer,
     window_pane_scrollbar_visible, window_pane_send_resize, window_pane_send_theme_update,
     window_pane_set_mode, window_pane_set_read_enabled, window_pane_status_get_range,
-    window_pane_tree_first,
-    window_pane_tree_next, window_redraw_active_switch, window_set_active_pane,
-    window_update_focus, windows_first, windows_next, winlink_find_by_index,
-};
-pub use crate::mux::window::{
-    pane_lines, visible_range, visible_ranges, window, window_mode, window_mode_entry,
-    window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, winlink,
+    window_pane_tree_first, window_pane_tree_next, window_redraw_active_switch,
+    window_set_active_pane, window_update_focus, windows_first, windows_next,
+    winlink_find_by_index,
 };
 use crate::mux::{PaneId, SessionId};
 use crate::platform::opaque::{OpaqueBox, OpaqueCString};
@@ -108,12 +108,12 @@ use crate::events::payload::{
     event_payload_set_window,
 };
 use crate::events::{events_fire, events_fire_client};
-use crate::mux::window::window_pane_prompt_key;
-use crate::terminal::tty_term::tty_term_has;
 use crate::mux::alerts::alerts_check_session;
 use crate::mux::names::check_window_name;
 use crate::mux::resize::{recalculate_size, resize_window};
+use crate::mux::window::window_pane_prompt_key;
 use crate::mux::window_visible::window_visible_ranges;
+use crate::terminal::tty_term::tty_term_has;
 use crate::ui::menu::{menu_close, menu_get_cursor, menu_key, menu_screen};
 use crate::ui::prompt::prompt_free;
 use crate::ui::screen_redraw::{

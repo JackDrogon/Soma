@@ -7,8 +7,8 @@ use crate::app::server_fn::{
     server_redraw_window, server_redraw_window_borders, server_status_window,
 };
 use crate::command::cmd::{cmd_log_argv, cmd_retval};
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::cmd_find_from_winlink_pane;
+pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_complete_pending;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target};
@@ -19,8 +19,8 @@ use crate::mux::layout::{
     layout_assign_pane, layout_close_pane, layout_floating_pane, layout_free, layout_init,
 };
 use crate::mux::model::{ModelHandle, PaneKey, SessionKey, WindowKey};
-pub use crate::mux::session::session;
 use crate::mux::names::default_window_name;
+pub use crate::mux::session::session;
 use crate::mux::session::{
     session_add_ref, session_group_synchronize_from, session_remove_ref, session_select,
 };

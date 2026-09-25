@@ -1,5 +1,5 @@
-pub use crate::app::server_client::client;
 use crate::app::server::{marked_pane, server_is_marked};
+pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 use crate::config::options::options_get_number;

@@ -3,7 +3,9 @@ use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
 pub use crate::command::arguments::args;
 use crate::command::cmd::cmd_mouse_at;
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_from_session, cmd_find_from_winlink};
+use crate::command::cmd_find::{
+    cmd_find_clear_state, cmd_find_from_session, cmd_find_from_winlink,
+};
 use crate::command::cmd_parse::cmd_parse_and_append;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
 use crate::command::cmd_queue::{cmdq_free_state, cmdq_new_state};
@@ -16,9 +18,7 @@ use crate::format::{format_create, format_defaults, format_expand, format_free};
 use crate::mux::SessionId;
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
-pub use crate::mux::window::{
-    window, window_mode, window_mode_entry, window_pane, winlink,
-};
+pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_reset_mode, window_zoom, winlink_find_by_index};
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::{screen, screen_cursor_style};

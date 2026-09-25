@@ -11,18 +11,18 @@
 | 入口 | 覆盖范围 |
 | --- | --- |
 | `argv_bytes.rs` | Cargo 集成测试；验证 Unix 非 UTF-8 argv 原始字节。此文件保持原样。 |
-| `src/terminfo/loader_tests.rs`、`tparm_tests.rs` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
+| `src/terminal/terminfo/mod.rs`、`tparm.rs` 的 `mod tests` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
 | `terminfo.rs`、`e2e/terminfo.sh`、`e2e/check-terminfo.py` | Cargo 自动发现的真实 PTY 回归：私有数据库优先级、双 client 能力快照、features/overrides、实际光标/sync 序列与精确错误；先复制只读 binary，使用预编译 fixture，不需要运行 tic。 |
 | `terminfo_linkage.rs` | 用 binutils `readelf`/`nm` 检查实际 Cargo binary 不含 ncurses/libtinfo 的 NEEDED、专用 RUNPATH 或七个原生 capability 符号。 |
-| `src/libc_abi_tests.rs`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 38 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `option`、`intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 option argument 常量、`intptr_t` signedness 与 `SIG_IGN` 表示。 |
+| `src/platform/libc_bindings.rs` 的 `mod tests`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 37 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 `intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |
 | `control_backpressure.rs`、`e2e/control-backpressure.sh`、`e2e/check-control-backpressure.py` | 隔离 control 背压回归：慢 reader 触发 pause、恢复后继续推进，且不影响同 server 的其他 client；另有负向控制，验证 harness 会拒绝伪造的通过证据。只操作本次私有 socket。Cargo 用例连续独立运行 3 次，每次都须观察到自动 `%pause`：该时机曾取决于 server 何时补写 control 队列，单次运行可能侥幸通过。 |
 | `src/runtime/reactor_tests.rs`、`reactor_fd_tests.rs`、`reactor_signal_tests.rs` | 唯一产品后端 legacy resource host 的 lib 测试：async wait 与 bounded synchronous dispatch、取消不丢 queued activation/revision、热源公平性，以及真实 socket I/O 的 readiness、方向校验、部分写/反向读、EOF 与真实 errno；注册保留/租约共享/回滚与 FD generation 误分类；信号只唤醒不饥饿、角色派发顺序、SIGCHLD 单次不计数、溢出与 shutdown 注销。PTY 尾数据后的 EIO 及 FD/signal 场景在 bwrap 子进程中执行。 |
 | `src/runtime/backend_tests.rs`、`backend_owner_tests.rs` | backend facade 与真实 owner 回收：pane、job、transient peer、input、monitor 的生命周期后 registry 与 FD 计数回到 baseline；已移植的 `job_transfer` 单独验证替换 watcher 时不转移原 FD 所有权，原 FD 仍可 I/O。 |
-| `src/runtime/buffer_tests.rs`、`fd_tests.rs`、`slots.rs` | Rust evbuffer 语义（追加、pullup、drain、五种 EOL、`printf`/`vprintf` 走 libc 格式化边界、可失败扩容）与 FD 分类契约：regular/`/dev/null` 等 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，非法 FD 报 `EBADF`，状态标志与调用方所有权不变。`slots.rs` 内含 token slot/generation 的单元测试。 |
-| `src/runtime/signal_tests.rs`、`src/app/driver.rs` | fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister；driver 场景另核对真实 role signal 的计数、固定顺序、跨 turn 余量和 signal backlog 下 LegacyTail 继续服务。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
+| `src/runtime/buffer.rs`、`fd.rs`、`slots.rs` 的 `mod tests` | Rust evbuffer 语义（追加、pullup、drain、五种 EOL、`printf`/`vprintf` 走 libc 格式化边界、可失败扩容）与 FD 分类契约：regular/`/dev/null` 等 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，非法 FD 报 `EBADF`，状态标志与调用方所有权不变。`slots.rs` 内含 token slot/generation 的单元测试。 |
+| `src/runtime/signal.rs`、`src/app/driver.rs` 的 `mod tests` | fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister；driver 场景另核对真实 role signal 的计数、固定顺序、跨 turn 余量和 signal backlog 下 LegacyTail 继续服务。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、suspend/resume、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。当前报告包含 41 个 facts。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
@@ -38,12 +38,12 @@
 | `perf/` | 性能压测工具包：两个 binary 的交替 A/B 采集（latency/throughput/slow-control 配置集）、短命 CLI 往返的 perf/bpftrace 剖析与 summarizer，以及它们的确定性测试。场景参数与运行规则见 [`perf/README.md`](perf/README.md)，现状与复盘见 [`docs/perf-optimization-review.md`](../docs/perf-optimization-review.md)。不属于 `just verify`，产出不代表功能验收。 |
 | `lib/sandbox.sh` | 运行时入口与 `perf/` 工具共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
-| `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 `cargo test` 替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
+| `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 Cargo 测试阶段（`cargo nextest run`）替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
 
 ## 前提与隔离
 
 - Linux x86_64，locale `C.UTF-8` 可用。
-- `src/libc_abi_tests.rs` 需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
+- `src/platform/libc_bindings.rs` 的 ABI 测试需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
 - `/usr/bin/bwrap`、`/usr/bin/timeout`、`/usr/bin/prlimit`、`/usr/bin/python3`、
   `sha256sum`、`rg` 及上游脚本使用的基本 shell 工具可用。
 - bwrap 固定使用 `--unshare-all --die-with-parent --new-session --ro-bind / /`，并为
@@ -115,8 +115,8 @@ probe 进程。该 suite 不覆盖 fd read/write、bufferevent、buffer move、p
 POSIX 屏蔽期间的合并区别，以及 callback 内 del/rearm/free 对旧批次剩余回调的取消。每个 probe
 只向自身发送已安装 handler 的信号，固定使用 `poll` 后端；`SIGCHLD` 只参与一次相对排序观察，
 不据此改为计数处理。该 suite 不覆盖同 signum 多 watcher、计数竞争/溢出、在途 handler teardown
-或完整 bootstrap；Rust 侧的对应行为由 `src/runtime/signal_tests.rs` 与
-`reactor_signal_tests.rs` 验证，不由这份 native 对照代表。
+或完整 bootstrap；Rust 侧的对应行为由 `src/runtime/signal.rs` 的 `mod tests`
+验证，不由这份 native 对照代表。
 
 ## 统一验证入口
 

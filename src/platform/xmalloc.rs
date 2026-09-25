@@ -1,176 +1,184 @@
-unsafe extern "C" {
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
-pub use crate::platform::libc_bindings::{INT_MAX, SIZE_MAX, size_t};
+//! Aborting C-heap allocation, from tmux `xmalloc.c`.
+//!
+//! These stay `no_mangle` C entry points because the translated modules still
+//! reach them through their own `extern "C"` declarations and free the results
+//! with `free`. They retire with the last C-heap owner (adapter `xmalloc-c-heap`).
+//! A failed libc allocation is reported with the `Errno` read right after it.
+
+use core::ffi::{VaList, c_char, c_int, c_void};
+
+use nix::errno::Errno;
+
 use crate::platform::libc_bindings::{
-    calloc, malloc, memcpy, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
+    INT_MAX, calloc, malloc, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
 };
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xmalloc(mut size: size_t) -> *mut ::core::ffi::c_void {
-    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    if size == 0 as size_t {
-        fatalx(b"xmalloc: zero size\0".as_ptr() as *const ::core::ffi::c_char);
+pub unsafe extern "C" fn xmalloc(size: usize) -> *mut c_void {
+    if size == 0 {
+        crate::fatalx!("xmalloc: zero size");
     }
-    ptr = malloc(size);
+    // SAFETY: plain allocation.
+    let ptr = unsafe { malloc(size) };
     if ptr.is_null() {
-        fatal(
-            b"xmalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size,
-        );
+        crate::fatal!(Errno::last(), "xmalloc: allocating {size} bytes");
     }
-    return ptr;
+    ptr
 }
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xcalloc(mut nmemb: size_t, mut size: size_t) -> *mut ::core::ffi::c_void {
-    let mut ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    if size == 0 as size_t || nmemb == 0 as size_t {
-        fatalx(b"xcalloc: zero size\0".as_ptr() as *const ::core::ffi::c_char);
+pub unsafe extern "C" fn xcalloc(nmemb: usize, size: usize) -> *mut c_void {
+    if size == 0 || nmemb == 0 {
+        crate::fatalx!("xcalloc: zero size");
     }
-    if (SIZE_MAX as size_t).wrapping_div(nmemb) < size {
-        fatalx(b"xcalloc: nmemb * size > SIZE_MAX\0".as_ptr() as *const ::core::ffi::c_char);
+    if usize::MAX / nmemb < size {
+        crate::fatalx!("xcalloc: nmemb * size > SIZE_MAX");
     }
-    ptr = calloc(nmemb, size);
+    // SAFETY: plain allocation.
+    let ptr = unsafe { calloc(nmemb, size) };
     if ptr.is_null() {
-        fatal(
-            b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size.wrapping_mul(nmemb),
-        );
+        crate::fatal!(Errno::last(), "xcalloc: allocating {} bytes", nmemb * size);
     }
-    return ptr;
+    ptr
 }
+
+/// # Safety
+/// `ptr` must be null or a live C-heap block.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xrealloc(
-    mut ptr: *mut ::core::ffi::c_void,
-    mut size: size_t,
-) -> *mut ::core::ffi::c_void {
-    return xreallocarray(ptr, 1 as size_t, size);
+pub unsafe extern "C" fn xrealloc(ptr: *mut c_void, size: usize) -> *mut c_void {
+    // SAFETY: forwarded.
+    unsafe { xreallocarray(ptr, 1, size) }
 }
+
+/// # Safety
+/// `ptr` must be null or a live C-heap block.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xreallocarray(
-    mut ptr: *mut ::core::ffi::c_void,
-    mut nmemb: size_t,
-    mut size: size_t,
-) -> *mut ::core::ffi::c_void {
-    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    if nmemb == 0 as size_t || size == 0 as size_t {
-        fatalx(b"xreallocarray: zero size\0".as_ptr() as *const ::core::ffi::c_char);
+pub unsafe extern "C" fn xreallocarray(ptr: *mut c_void, nmemb: usize, size: usize) -> *mut c_void {
+    if nmemb == 0 || size == 0 {
+        crate::fatalx!("xreallocarray: zero size");
     }
-    new_ptr = reallocarray(ptr, nmemb, size);
+    // SAFETY: the caller guarantees `ptr`.
+    let new_ptr = unsafe { reallocarray(ptr, nmemb, size) };
     if new_ptr.is_null() {
-        fatal(
-            b"xreallocarray: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size.wrapping_mul(nmemb),
+        crate::fatal!(
+            Errno::last(),
+            "xreallocarray: allocating {} bytes",
+            size.wrapping_mul(nmemb)
         );
     }
-    return new_ptr;
+    new_ptr
 }
+
+/// # Safety
+/// `ptr` must be null or a live C-heap block of `oldnmemb * size` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrecallocarray(
-    mut ptr: *mut ::core::ffi::c_void,
-    mut oldnmemb: size_t,
-    mut nmemb: size_t,
-    mut size: size_t,
-) -> *mut ::core::ffi::c_void {
-    let mut new_ptr: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
-    if nmemb == 0 as size_t || size == 0 as size_t {
-        fatalx(b"xrecallocarray: zero size\0".as_ptr() as *const ::core::ffi::c_char);
+    ptr: *mut c_void,
+    oldnmemb: usize,
+    nmemb: usize,
+    size: usize,
+) -> *mut c_void {
+    if nmemb == 0 || size == 0 {
+        crate::fatalx!("xrecallocarray: zero size");
     }
-    new_ptr = recallocarray(ptr, oldnmemb, nmemb, size);
-    if new_ptr.is_null() {
-        fatal(
-            b"xrecallocarray: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size.wrapping_mul(nmemb),
-        );
+    // SAFETY: the caller guarantees `ptr`.
+    match unsafe { recallocarray(ptr, oldnmemb, nmemb, size) } {
+        Ok(new_ptr) => new_ptr.as_ptr(),
+        Err(error) => crate::fatal!(
+            error,
+            "xrecallocarray: allocating {} bytes",
+            size.wrapping_mul(nmemb)
+        ),
     }
-    return new_ptr;
 }
+
+/// # Safety
+/// `str` must be a C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xstrdup(mut str: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    cp = strdup(str);
+pub unsafe extern "C" fn xstrdup(str: *const c_char) -> *mut c_char {
+    // SAFETY: the caller guarantees `str`.
+    let cp = unsafe { strdup(str) };
     if cp.is_null() {
-        fatal(b"xstrdup\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(Errno::last(), "xstrdup");
     }
-    return cp;
+    cp
 }
+
+/// # Safety
+/// `str` must be readable up to `maxlen` bytes or its NUL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xstrndup(
-    mut str: *const ::core::ffi::c_char,
-    mut maxlen: size_t,
-) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    cp = strndup(str, maxlen);
+pub unsafe extern "C" fn xstrndup(str: *const c_char, maxlen: usize) -> *mut c_char {
+    // SAFETY: the caller guarantees `str`.
+    let cp = unsafe { strndup(str, maxlen) };
     if cp.is_null() {
-        fatal(b"xstrndup\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(Errno::last(), "xstrndup");
     }
-    return cp;
+    cp
 }
+
+/// Copies `len` bytes and appends a NUL.
+///
+/// # Safety
+/// `ptr` must be readable for `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xmemdup(
-    mut ptr: *const ::core::ffi::c_void,
-    mut len: size_t,
-) -> *mut ::core::ffi::c_char {
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    cp = xmalloc(len.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
-    if len != 0 as size_t {
-        memcpy(cp as *mut ::core::ffi::c_void, ptr, len);
+pub unsafe extern "C" fn xmemdup(ptr: *const c_void, len: usize) -> *mut c_char {
+    // SAFETY: the new block has `len + 1` bytes; the caller guarantees the source.
+    // An empty copy is skipped, as in C, because `ptr` may then be null.
+    unsafe {
+        let cp = xmalloc(len.wrapping_add(1)).cast::<u8>();
+        if len != 0 {
+            core::ptr::copy_nonoverlapping(ptr.cast::<u8>(), cp, len);
+        }
+        *cp.add(len) = 0;
+        cp.cast()
     }
-    *cp.offset(len as isize) = '\0' as ::core::ffi::c_char;
-    return cp;
 }
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xasprintf(
-    mut ret: *mut *mut ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> ::core::ffi::c_int {
-    let mut ap: ::core::ffi::VaList;
-    let mut i: ::core::ffi::c_int = 0;
-    ap = c2rust_args.clone();
-    i = xvasprintf(ret, fmt, ap.clone());
-    return i;
+pub unsafe extern "C" fn xasprintf(ret: *mut *mut c_char, fmt: *const c_char, args: ...) -> c_int {
+    // SAFETY: forwarded.
+    unsafe { xvasprintf(ret, fmt, args.clone()) }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xvasprintf(
-    mut ret: *mut *mut ::core::ffi::c_char,
-    mut fmt: *const ::core::ffi::c_char,
-    mut ap: ::core::ffi::VaList,
-) -> ::core::ffi::c_int {
-    let mut i: ::core::ffi::c_int = 0;
-    i = vasprintf(ret, fmt, ap.clone());
-    if i == -1 as ::core::ffi::c_int || (*ret).is_null() {
-        fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char);
+    ret: *mut *mut c_char,
+    fmt: *const c_char,
+    ap: VaList,
+) -> c_int {
+    // SAFETY: the caller guarantees a writable `ret` and matching arguments.
+    let i = unsafe { vasprintf(ret, fmt, ap.clone()) };
+    if i == -1 || unsafe { (*ret).is_null() } {
+        crate::fatal!(Errno::last(), "xvasprintf");
     }
-    return i;
+    i
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xsnprintf(
-    mut str: *mut ::core::ffi::c_char,
-    mut len: size_t,
-    mut fmt: *const ::core::ffi::c_char,
-    mut c2rust_args: ...
-) -> ::core::ffi::c_int {
-    let mut ap: ::core::ffi::VaList;
-    let mut i: ::core::ffi::c_int = 0;
-    ap = c2rust_args.clone();
-    i = xvsnprintf(str, len, fmt, ap.clone());
-    return i;
+    str: *mut c_char,
+    len: usize,
+    fmt: *const c_char,
+    args: ...
+) -> c_int {
+    // SAFETY: forwarded.
+    unsafe { xvsnprintf(str, len, fmt, args.clone()) }
 }
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xvsnprintf(
-    mut str: *mut ::core::ffi::c_char,
-    mut len: size_t,
-    mut fmt: *const ::core::ffi::c_char,
-    mut ap: ::core::ffi::VaList,
-) -> ::core::ffi::c_int {
-    let mut i: ::core::ffi::c_int = 0;
-    if len > INT_MAX as size_t {
-        fatalx(b"xsnprintf: len > INT_MAX\0".as_ptr() as *const ::core::ffi::c_char);
+    str: *mut c_char,
+    len: usize,
+    fmt: *const c_char,
+    ap: VaList,
+) -> c_int {
+    if len > INT_MAX as usize {
+        crate::fatalx!("xsnprintf: len > INT_MAX");
     }
-    i = vsnprintf(str, len, fmt, ap.clone());
-    if i < 0 as ::core::ffi::c_int || i >= len as ::core::ffi::c_int {
-        fatalx(b"xsnprintf: overflow\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the caller guarantees `str` has `len` bytes and matching arguments.
+    let i = unsafe { vsnprintf(str, len, fmt, ap.clone()) };
+    if i < 0 || i >= len as c_int {
+        crate::fatalx!("xsnprintf: overflow");
     }
-    return i;
+    i
 }

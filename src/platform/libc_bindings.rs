@@ -1,8 +1,7 @@
 //! Existing C2Rust C-runtime-family declarations, shared for the fixed Linux
 //! x86_64 baseline. Layouts and signatures are retained from the generated
-//! modules. Functions are provided by the system libc, libm, libresolv, or the
-//! translated compatibility modules as identified below; see
-//! `THIRD_PARTY_NOTICES.md` for source and licensing context.
+//! modules. Functions are provided by the system libc or the translated
+//! compatibility modules as identified below.
 
 use ::c2rust_bitfields;
 
@@ -646,18 +645,6 @@ pub struct group {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct option {
-    pub name: *const ::core::ffi::c_char,
-    pub has_arg: ::core::ffi::c_int,
-    pub flag: *mut ::core::ffi::c_int,
-    pub val: ::core::ffi::c_int,
-}
-pub const no_argument: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const required_argument: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const optional_argument: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct utsname {
     pub sysname: [::core::ffi::c_char; 65],
     pub nodename: [::core::ffi::c_char; 65],
@@ -1251,11 +1238,13 @@ pub const VIS_DQ: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
 pub const VIS_ALL: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const VIS_NOSLASH: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const VIS_GLOB: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const UNVIS_VALID: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const UNVIS_VALIDPUSH: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const UNVIS_NOCHAR: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const UNVIS_SYNBAD: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const UNVIS_END: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
+// Transitional re-exports: compat functions now implemented as Rust over byte
+// slices, with C-signature adapters until their callers are migrated.
+pub(crate) use crate::platform::compat::getprogname::getprogname;
+pub(crate) use crate::platform::compat::recallocarray::recallocarray;
+pub(crate) use crate::platform::compat::strtonum::strtonum;
+pub(crate) use crate::platform::compat::unvis::strunvis;
+pub(crate) use crate::platform::compat::vis::{strnvis, vis};
 
 unsafe extern "C" {
     pub(crate) static mut environ: *mut *mut ::core::ffi::c_char;
@@ -1263,80 +1252,13 @@ unsafe extern "C" {
     pub(crate) static mut stderr: *mut FILE;
     pub(crate) static mut program_invocation_short_name: *mut ::core::ffi::c_char;
 
-    // Renamed OpenBSD libc getopt implementation in `src/platform/compat/getopt_long.rs`.
-    pub(crate) static mut BSDoptind: ::core::ffi::c_int;
-    pub(crate) static mut BSDoptarg: *mut ::core::ffi::c_char;
-
-    // System libm on the fixed GNU/Linux baseline.
-    pub(crate) fn fabs(__x: ::core::ffi::c_double) -> ::core::ffi::c_double;
-    pub(crate) fn fmod(
-        __x: ::core::ffi::c_double,
-        __y: ::core::ffi::c_double,
-    ) -> ::core::ffi::c_double;
-    pub(crate) fn round(__x: ::core::ffi::c_double) -> ::core::ffi::c_double;
-
-    // glibc libresolv on the fixed GNU/Linux baseline.
-    pub(crate) fn __b64_ntop(
-        _: *const ::core::ffi::c_uchar,
-        _: size_t,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    pub(crate) fn __b64_pton(
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_uchar,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-
     // BSD libc-compatible APIs supplied by translated modules in `src/platform/compat`.
-    pub(crate) fn BSDgetopt(
-        _: ::core::ffi::c_int,
-        _: *const *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    pub(crate) fn freezero(_: *mut ::core::ffi::c_void, _: size_t);
     pub(crate) fn getpeereid(
         _: ::core::ffi::c_int,
         _: *mut uid_t,
         _: *mut gid_t,
     ) -> ::core::ffi::c_int;
-    pub(crate) fn getprogname() -> *const ::core::ffi::c_char;
-    pub(crate) fn htonll(_: uint64_t) -> uint64_t;
-    pub(crate) fn ntohll(_: uint64_t) -> uint64_t;
-    pub(crate) fn recallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
     pub(crate) fn setproctitle(_: *const ::core::ffi::c_char, ...);
-    pub(crate) fn stravis(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    pub(crate) fn strnvis(
-        _: *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    pub(crate) fn strtonum(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    pub(crate) fn strunvis(
-        _: *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    pub(crate) fn vis(
-        _: *mut ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
 
     pub(crate) fn __cmsg_nxthdr(__mhdr: *mut msghdr, __cmsg: *mut cmsghdr) -> *mut cmsghdr;
     pub(crate) fn __ctype_b_loc() -> *mut *const ::core::ffi::c_ushort;
@@ -1345,7 +1267,6 @@ unsafe extern "C" {
     pub(crate) fn __xpg_basename(__path: *mut ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     pub(crate) fn _exit(__status: ::core::ffi::c_int) -> !;
     pub(crate) fn abort() -> !;
-    pub(crate) fn abs(__x: ::core::ffi::c_int) -> ::core::ffi::c_int;
     pub(crate) fn accept(
         __fd: ::core::ffi::c_int,
         __addr: __SOCKADDR_ARG,
@@ -1529,7 +1450,6 @@ unsafe extern "C" {
     pub(crate) fn kill(__pid: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
     pub(crate) fn killpg(__pgrp: __pid_t, __sig: ::core::ffi::c_int) -> ::core::ffi::c_int;
     pub(crate) fn listen(__fd: ::core::ffi::c_int, __n: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    pub(crate) fn llabs(__x: ::core::ffi::c_longlong) -> ::core::ffi::c_longlong;
     pub(crate) fn localtime(__timer: *const time_t) -> *mut tm;
     pub(crate) fn localtime_r(__timer: *const time_t, __tp: *mut tm) -> *mut tm;
     pub(crate) fn lstat(__file: *const ::core::ffi::c_char, __buf: *mut stat)
@@ -1858,4 +1778,326 @@ unsafe extern "C" {
         __iovec: *const iovec,
         __count: ::core::ffi::c_int,
     ) -> ssize_t;
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+
+    use crate::platform::libc_bindings::{
+        __sighandler_t, FILE, S_IFCHR, S_IFREG, bitstr_t, cc_t, cmsghdr, gid_t, glob_t, group,
+        in_addr, in6_addr, intptr_t, iovec, msghdr, passwd, pollfd, regex_t, regmatch_t, sigaction,
+        siginfo_t, sigset_t, size_t, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage,
+        sockaddr_un, socklen_t, speed_t, stat, tcflag_t, timespec, timeval, tm, ucred, uid_t,
+        utsname, winsize,
+    };
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::mem::{align_of, offset_of, size_of};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+    const KILL_GRACE: Duration = Duration::from_millis(500);
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+    static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct ProbeDir {
+        path: PathBuf,
+    }
+
+    impl ProbeDir {
+        fn create() -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
+            fs::create_dir_all(&root).expect("failed to create _ref/tmp for the libc ABI probe");
+
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock is before the Unix epoch")
+                .as_nanos();
+            let run_id = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!(
+                "soma-libc-abi-{}-{timestamp}-{run_id}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).expect("failed to create the owned libc ABI probe directory");
+
+            Self { path }
+        }
+    }
+
+    impl Drop for ProbeDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn run_bounded(mut command: Command, description: &str) -> Output {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .unwrap_or_else(|error| panic!("failed to start {description}: {error}"));
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    return child.wait_with_output().unwrap_or_else(|error| {
+                        panic!("failed to collect {description} output: {error}")
+                    });
+                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
+                Ok(None) => break,
+                Err(error) => panic!("failed while waiting for {description}: {error}"),
+            }
+        }
+
+        let _ = child.kill();
+        let kill_deadline = Instant::now() + KILL_GRACE;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    let output = child.wait_with_output().unwrap_or_else(|error| {
+                        panic!("failed to collect timed-out {description} output: {error}")
+                    });
+                    panic!(
+                        "{description} exceeded {COMMAND_TIMEOUT:?}\nstdout:\n{}\nstderr:\n{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                Ok(None) if Instant::now() < kill_deadline => thread::sleep(POLL_INTERVAL),
+                Ok(None) => panic!("{description} did not exit within {KILL_GRACE:?} after kill"),
+                Err(error) => panic!("failed to reap timed-out {description}: {error}"),
+            }
+        }
+    }
+
+    fn assert_success(output: &Output, description: &str) {
+        assert!(
+            output.status.success(),
+            "{description} failed with {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    macro_rules! abi_line {
+        ($output:ident, $name:literal, $type:ty $(, $field:ident)* $(,)?) => {{
+            write!(
+                &mut $output,
+                "{} {} {}",
+                $name,
+                size_of::<$type>(),
+                align_of::<$type>()
+            )
+            .unwrap();
+            $(write!(&mut $output, " {}", offset_of!($type, $field)).unwrap();)*
+            $output.push('\n');
+        }};
+    }
+
+    fn rust_abi() -> String {
+        let mut output = String::new();
+
+        abi_line!(output, "timeval", timeval, tv_sec, tv_usec);
+        abi_line!(output, "timespec", timespec, tv_sec, tv_nsec);
+        abi_line!(
+            output, "tm", tm, tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday,
+            tm_isdst, tm_gmtoff, tm_zone,
+        );
+        abi_line!(
+            output,
+            "termios",
+            crate::platform::libc_bindings::termios,
+            c_iflag,
+            c_oflag,
+            c_cflag,
+            c_lflag,
+            c_line,
+            c_cc,
+            c2rust_unnamed,
+            c2rust_unnamed_0,
+        );
+        abi_line!(
+            output, "winsize", winsize, ws_row, ws_col, ws_xpixel, ws_ypixel
+        );
+        abi_line!(
+            output, "stat", stat, st_dev, st_ino, st_nlink, st_mode, st_uid, st_gid, st_rdev,
+            st_size, st_blksize, st_blocks, st_atim, st_mtim, st_ctim,
+        );
+        abi_line!(
+            output, "passwd", passwd, pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir,
+            pw_shell,
+        );
+        abi_line!(output, "group", group, gr_name, gr_passwd, gr_gid, gr_mem);
+        abi_line!(
+            output, "utsname", utsname, sysname, nodename, release, version, machine, domainname,
+        );
+        abi_line!(output, "iovec", iovec, iov_base, iov_len);
+        abi_line!(
+            output,
+            "msghdr",
+            msghdr,
+            msg_name,
+            msg_namelen,
+            msg_iov,
+            msg_iovlen,
+            msg_control,
+            msg_controllen,
+            msg_flags,
+        );
+        abi_line!(output, "cmsghdr", cmsghdr, cmsg_len, cmsg_level, cmsg_type);
+        abi_line!(output, "pollfd", pollfd, fd, events, revents);
+        abi_line!(output, "ucred", ucred, pid, uid, gid);
+        abi_line!(output, "sockaddr", sockaddr, sa_family, sa_data);
+        abi_line!(
+            output,
+            "sockaddr_storage",
+            sockaddr_storage,
+            ss_family,
+            __ss_padding,
+            __ss_align,
+        );
+        abi_line!(output, "sockaddr_un", sockaddr_un, sun_family, sun_path);
+        abi_line!(output, "in_addr", in_addr, s_addr);
+        abi_line!(output, "in6_addr", in6_addr, __in6_u);
+        abi_line!(
+            output,
+            "sockaddr_in",
+            sockaddr_in,
+            sin_family,
+            sin_port,
+            sin_addr,
+            sin_zero,
+        );
+        abi_line!(
+            output,
+            "sockaddr_in6",
+            sockaddr_in6,
+            sin6_family,
+            sin6_port,
+            sin6_flowinfo,
+            sin6_addr,
+            sin6_scope_id,
+        );
+        abi_line!(output, "sigset_t", sigset_t);
+        abi_line!(
+            output,
+            "sigaction",
+            sigaction,
+            sa_mask,
+            sa_flags,
+            sa_restorer
+        );
+        abi_line!(output, "siginfo_t", siginfo_t, si_signo, si_errno, si_code);
+        abi_line!(
+            output,
+            "FILE",
+            FILE,
+            _flags,
+            _IO_read_ptr,
+            _IO_write_ptr,
+            _chain,
+            _fileno,
+            _old_offset,
+            _lock,
+            _offset,
+            _mode,
+        );
+        abi_line!(
+            output, "regex_t", regex_t, buffer, allocated, used, syntax, fastmap, translate,
+            re_nsub,
+        );
+        abi_line!(output, "regmatch_t", regmatch_t, rm_so, rm_eo);
+        abi_line!(
+            output,
+            "glob_t",
+            glob_t,
+            gl_pathc,
+            gl_pathv,
+            gl_offs,
+            gl_flags,
+            gl_closedir,
+            gl_readdir,
+            gl_opendir,
+            gl_lstat,
+            gl_stat,
+        );
+        abi_line!(output, "cc_t", cc_t);
+        abi_line!(output, "speed_t", speed_t);
+        abi_line!(output, "tcflag_t", tcflag_t);
+        abi_line!(output, "size_t", size_t);
+        abi_line!(output, "socklen_t", socklen_t);
+        abi_line!(output, "uid_t", uid_t);
+        abi_line!(output, "gid_t", gid_t);
+        abi_line!(output, "bitstr_t", bitstr_t);
+        writeln!(
+            &mut output,
+            "poll_write_flags {} {}",
+            crate::platform::libc_bindings::POLLOUT,
+            crate::platform::libc_bindings::POLLNVAL,
+        )
+        .unwrap();
+        writeln!(
+            &mut output,
+            "intptr_t {} {} {}",
+            size_of::<intptr_t>(),
+            align_of::<intptr_t>(),
+            (intptr_t::MIN < 0) as u8,
+        )
+        .unwrap();
+        let ignore_handler =
+            unsafe { std::mem::transmute::<intptr_t, __sighandler_t>(1 as intptr_t) };
+        let ignore_representation =
+            unsafe { std::mem::transmute::<__sighandler_t, intptr_t>(ignore_handler) };
+        writeln!(&mut output, "SIG_IGN {ignore_representation}").unwrap();
+        writeln!(
+            &mut output,
+            "runtime_descriptor_extensions {S_IFCHR} {S_IFREG}",
+        )
+        .unwrap();
+
+        output
+    }
+
+    #[test]
+    fn generated_libc_layouts_match_system_glibc_headers() {
+        let probe_dir = ProbeDir::create();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libc_abi.c");
+        let binary = probe_dir.path.join("libc-abi-probe");
+
+        let mut compile = Command::new("cc");
+        compile
+            .arg("-std=c11")
+            .arg("-Wall")
+            .arg("-Wextra")
+            .arg("-Werror")
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .env("TMPDIR", &probe_dir.path);
+        let compile_output = run_bounded(compile, "system C compiler");
+        assert_success(&compile_output, "system C compiler");
+
+        let mut probe = Command::new(&binary);
+        probe
+            .current_dir(&probe_dir.path)
+            .env("LC_ALL", "C")
+            .env("LANG", "C");
+        let probe_output = run_bounded(probe, "C ABI probe");
+        assert_success(&probe_output, "C ABI probe");
+        assert_eq!(probe_output.stderr, b"", "C ABI probe wrote to stderr");
+
+        let c_abi =
+            String::from_utf8(probe_output.stdout).expect("C ABI probe output was not UTF-8");
+        assert_eq!(c_abi, rust_abi());
+    }
 }
