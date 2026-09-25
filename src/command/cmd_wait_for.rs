@@ -1,7 +1,7 @@
 use crate::app::log::log_debug;
 pub use crate::app::server_client::client;
+use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::{free, strcmp};
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub use crate::command::arguments::args;
@@ -120,30 +120,7 @@ static mut wait_event_items: C2Rust_Unnamed_40 = C2Rust_Unnamed_40 {
     tqh_last: ::core::ptr::null_mut::<*mut wait_event_item>(),
 };
 
-#[derive(Clone, Copy)]
-struct WaitName(*const ::core::ffi::c_char);
-
-impl PartialEq for WaitName {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-
-impl Eq for WaitName {}
-
-impl Ord for WaitName {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-
-impl PartialOrd for WaitName {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-static mut WAIT_CHANNELS: BTreeMap<WaitName, *mut wait_channel> = BTreeMap::new();
+static mut WAIT_CHANNELS: BTreeMap<CStrKey, *mut wait_channel> = BTreeMap::new();
 unsafe extern "C" fn cmd_wait_for_add(mut name: *const ::core::ffi::c_char) -> *mut wait_channel {
     let mut wc: *mut wait_channel = ::core::ptr::null_mut::<wait_channel>();
     wc = xmalloc(::core::mem::size_of::<wait_channel>()) as *mut wait_channel;
@@ -154,7 +131,7 @@ unsafe extern "C" fn cmd_wait_for_add(mut name: *const ::core::ffi::c_char) -> *
     (*wc).waiters.tqh_last = &raw mut (*wc).waiters.tqh_first;
     (*wc).lockers.tqh_first = ::core::ptr::null_mut::<wait_item>();
     (*wc).lockers.tqh_last = &raw mut (*wc).lockers.tqh_first;
-    let _ = (*(&raw mut WAIT_CHANNELS)).insert(WaitName((*wc).name), wc);
+    let _ = (*(&raw mut WAIT_CHANNELS)).insert(CStrKey((*wc).name), wc);
     log_debug(
         b"add wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
@@ -172,7 +149,7 @@ unsafe extern "C" fn cmd_wait_for_remove(mut wc: *mut wait_channel) {
         b"remove wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
     );
-    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&WaitName((*wc).name));
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&CStrKey((*wc).name));
     free((*wc).name as *mut ::core::ffi::c_void);
     free(wc as *mut ::core::ffi::c_void);
 }
@@ -187,7 +164,7 @@ unsafe extern "C" fn cmd_wait_for_remove_empty(mut wc: *mut wait_channel) {
         b"remove empty wait channel %s\0".as_ptr() as *const ::core::ffi::c_char,
         (*wc).name,
     );
-    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&WaitName((*wc).name));
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&CStrKey((*wc).name));
     free((*wc).name as *mut ::core::ffi::c_void);
     free(wc as *mut ::core::ffi::c_void);
 }
@@ -217,7 +194,7 @@ unsafe extern "C" fn cmd_wait_for_exec(
         return cmd_wait_for_event(item, name, args, io);
     }
     wc = (*(&raw mut WAIT_CHANNELS))
-        .get(&WaitName(name))
+        .get(&CStrKey(name))
         .copied()
         .unwrap_or(::core::ptr::null_mut::<wait_channel>());
     if args_has(args, 'l' as u_char) != 0 {

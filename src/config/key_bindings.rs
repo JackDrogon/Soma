@@ -12,8 +12,8 @@ use crate::command::cmd_queue::{
     cmdq_new_state,
 };
 pub use crate::config::key_string::key_code;
-use crate::platform::libc_bindings::{free, strcmp};
-use std::cmp::Ordering;
+use crate::platform::cstr_key::CStrKey;
+use crate::platform::libc_bindings::free;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -212,26 +212,6 @@ unsafe extern "C" fn key_tables_RB_MINMAX(
 static mut key_tables: key_tables = key_tables {
     rbh_root: ::core::ptr::null_mut::<key_table>(),
 };
-
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 static mut KEY_TABLES: BTreeMap<CStrKey, *mut key_table> = BTreeMap::new();
 static mut KEY_BINDING_TREES: BTreeMap<usize, BTreeMap<key_code, *mut key_binding>> =

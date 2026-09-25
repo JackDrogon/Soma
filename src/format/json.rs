@@ -1,7 +1,5 @@
-use crate::platform::libc_bindings::{
-    __ctype_b_loc, __errno_location, free, strcmp, strncmp, strtoll,
-};
-use std::cmp::Ordering;
+use crate::platform::cstr_key::CStrKey;
+use crate::platform::libc_bindings::{__ctype_b_loc, __errno_location, free, strncmp, strtoll};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::ops::Bound;
@@ -116,25 +114,6 @@ pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const ERROR_CTX_LEN: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PARSE_DEPTH_MAX: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
-
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 static mut JSON_FIELD_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut json_node>> = BTreeMap::new();
 static mut JSON_FIELD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();

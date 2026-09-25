@@ -13,6 +13,7 @@ use crate::mux::window::{
     winlink_next, winlink_previous, winlink_remove, winlink_set_window, winlink_stack_push,
     winlink_stack_remove, winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
 };
+use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::strtonum;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::grid::grid;
@@ -49,7 +50,6 @@ unsafe extern "C" {
 }
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
 pub use crate::platform::libc_bindings::{size_t, termios, timeval, u_int};
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::time::Duration;
@@ -200,26 +200,6 @@ pub static mut next_session_id: u_int = 0;
 pub static mut session_groups: session_groups = session_groups {
     rbh_root: ::core::ptr::null_mut::<session_group>(),
 };
-
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 static mut SESSIONS: BTreeMap<CStrKey, *mut session> = BTreeMap::new();
 static mut SESSION_GROUPS: BTreeMap<CStrKey, *mut session_group> = BTreeMap::new();

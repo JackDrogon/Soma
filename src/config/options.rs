@@ -5,6 +5,7 @@ pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::config::key_string::key_code;
 use crate::config::key_string::key_code_special;
 use crate::platform::bytes::{build_c_string_or_fatal, try_build_c_string};
+use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::strtonum;
 
 use crate::app::server::clients as server_clients;
@@ -275,25 +276,6 @@ unsafe extern "C" fn options_array_correct_key(
         return out;
     }
     return xstrdup(key);
-}
-
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 #[derive(Clone, Copy)]

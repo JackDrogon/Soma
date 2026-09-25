@@ -26,9 +26,10 @@ unsafe extern "C" {
     ) -> size_t;
 }
 use crate::app::log::{fatal, fatalx};
-use crate::platform::libc_bindings::{free, strcmp, time};
+use crate::platform::cstr_key::CStrKey;
+use crate::platform::libc_bindings::{free, time};
 pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::ops::Bound;
@@ -84,25 +85,6 @@ static mut paste_by_name: paste_name_tree = paste_name_tree {
 static mut paste_by_time: paste_time_tree = paste_time_tree {
     rbh_root: ::core::ptr::null_mut::<paste_buffer>(),
 };
-
-#[derive(Clone, Copy)]
-struct CStrKey(*const ::core::ffi::c_char);
-impl PartialEq for CStrKey {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { strcmp(self.0, other.0) == 0 }
-    }
-}
-impl Eq for CStrKey {}
-impl Ord for CStrKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe { strcmp(self.0, other.0) }.cmp(&0)
-    }
-}
-impl PartialOrd for CStrKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 static mut PASTE_BY_NAME: BTreeMap<CStrKey, *mut paste_buffer> = BTreeMap::new();
 static mut PASTE_BY_TIME: BTreeMap<Reverse<u_int>, *mut paste_buffer> = BTreeMap::new();
