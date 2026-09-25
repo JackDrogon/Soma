@@ -708,9 +708,6 @@ impl tty_code_code {
     pub const TTYC_XT: Self = Self(233);
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const EV_PERSIST: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_MOUSE_STANDARD: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const MODE_MOUSE_BUTTON: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;

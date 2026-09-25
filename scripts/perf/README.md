@@ -95,9 +95,11 @@ collector 才能采集：
 | `pane-output-consumed` | `slot: u32, generation: u32, epoch: u64` |
 
 `transport-poll-*` 包围 `JobTransport::drive()` future 的每次实际 poll，沿用 executor 提供的
-waker，不增加额外 poll 或 yield；poll 序号由 BPF collector 维护。`pane-output-consumed` 位于
-匹配 pane owner 的 `Output` event 已被 endpoint 观察之后、pane read turn 之前，表示 core ingestion，
-不表示 parser 已完成。三项只传 resource identity/epoch 与 readiness 标量，不传 fd、字节、argv、
+waker，不增加额外 poll 或 yield；poll 序号由 BPF collector 维护。热 I/O 融合之后，只有 job 类
+传输（`run-shell`、`if-shell`、popup 等）仍是 `JobTransport` 任务；pane PTY、pipe-pane、control
+stdio 与 IPC peer socket 由角色 core 在同步派发里直接服务，**不再经过**这组 probe，因此它们不能
+再用来关联 pane PTY 的读取。`pane-output-consumed` 位于匹配 pane owner 的 `Output` event 已被
+endpoint 观察之后、pane read turn 之前，表示 core ingestion，不表示 parser 已完成。三项只传 resource identity/epoch 与 readiness 标量，不传 fd、字节、argv、
 字符串或其他 payload。普通 feature-off 构建不包含这些调用路径；增加可选 location 不要求为未变的
 六项 collector v2 子集改 contract version 或加入兼容 shim。
 

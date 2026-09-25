@@ -93,7 +93,7 @@ fn resource_ownership_join_is_the_handoff_barrier() {
         assert!(stream.as_raw_fd() >= 0);
         assert_eq!(
             resources.lifecycle(resource).unwrap(),
-            ResourceLifecycle::HandedOff
+            ResourceLifecycle::Closed
         );
     }));
 }

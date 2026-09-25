@@ -41,8 +41,6 @@ use crate::runtime::io::ModelLink;
 pub use crate::platform::libc_bindings::{
     __socket_type, AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, pid_t, sigset_t, u_char, u_int,
 };
-pub const EV_READ: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const EV_WRITE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]

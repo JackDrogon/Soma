@@ -62,7 +62,6 @@ pub(crate) enum ResourceLifecycle {
     Quiescing(QuiesceIntent),
     Suspended,
     Closed,
-    HandedOff,
     Faulted(ResourceFault),
 }
 
@@ -362,7 +361,8 @@ impl IoResources {
         if let Some(entry) = self.entries.get(resource) {
             return Ok(entry.lifecycle);
         }
-        // Only a close removes an entry, so a removed key is a closed resource.
+        // Only a close or a handoff removes an entry. Either way the table no
+        // longer holds the resource, which it reports as closed.
         if self.entries.is_removed(resource) {
             return Ok(ResourceLifecycle::Closed);
         }
@@ -800,8 +800,10 @@ impl IoResources {
                     .take()
                     .expect("active resource has no owned root");
                 match root.try_into_handoff() {
+                    // The endpoint now belongs to its new owner; the entry
+                    // holds nothing, so its slot is released like a close's.
                     Ok(endpoint) => {
-                        entry.lifecycle = ResourceLifecycle::HandedOff;
+                        drop(self.entries.take(resource));
                         Ok(QuiesceOutcome::HandedOff(endpoint))
                     }
                     Err(root) => {
@@ -1301,6 +1303,29 @@ mod closed_slot_tests {
             resources.lifecycle(reused).unwrap(),
             ResourceLifecycle::Active
         );
+    }
+
+    #[test]
+    fn a_handed_off_resource_releases_its_slot() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let mut resources = IoResources::default();
+
+        let handed_off = register_stream(&mut resources);
+        resources
+            .begin_quiesce(handed_off, QuiesceIntent::Handoff)
+            .expect("failed to begin handoff");
+        let Ok(QuiesceOutcome::HandedOff(endpoint)) = resources.finish_quiesce(handed_off) else {
+            panic!("unique stream handoff failed");
+        };
+        assert_eq!(
+            resources.lifecycle(handed_off).unwrap(),
+            ResourceLifecycle::Closed
+        );
+
+        let reused = register_stream(&mut resources);
+        assert_eq!(reused.slot(), handed_off.slot());
+        drop(endpoint);
     }
 }
 

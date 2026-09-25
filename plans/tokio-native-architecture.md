@@ -40,6 +40,33 @@ cmsg 这些内核结构由 typed crate 表达，不由应用结构体冒充。
 约束来源：[AGENTS.md](../AGENTS.md)、[开发指南](../docs/devguide.md)、
 [测试入口](../tests/README.md)、[用户差异](../DIFF.md)。
 
+### 范围修订与执行状态（2026-09-26）
+
+**范围修订（负责人 2026-09-22 决定）**：本计划收窄为 **Tokio native 化**，即 runtime/task、I/O/FD/
+背压、signal/deadline、join/cancel/shutdown 与之直接相关的实现和功能、资源、性能验收。
+下文把应用整体 Rust native 化列为完成前提的条目，不再是本计划的完成条件，移交给后续重写：
+§3.1 的 parent 闭包与领域 self-FFI、WP8 的 C 变参桥、`OwnedLine` 与 parent C allocation 迁移、
+WP9 与第 16 节第 7、9 条中的应用 C ABI/layout/self-FFI/malloc shell 归零。有具体运行时因果依赖的
+改动仍在本计划内。**性能门（任务 38）已暂停**，重写完成后再继续，现状与复盘见
+[性能优化复盘](../docs/perf-optimization-review.md)，压测工具见 [`tests/perf/`](../tests/perf/README.md)。
+
+| 阶段 / 任务 | 状态 |
+| --- | --- |
+| A–G（WP0–WP7，任务 1–31） | 完成：单驱动角色循环、`JoinSet` 监督、原生 peer/listener 与 owned `SCM_RIGHTS`、TTY 活动与恢复、job/file 与 exec 边界、pane/pipe/control 闭环 |
+| §2.7 热 I/O 融合 | endpoint 与 peer 融合完成；deadline 轮末合并无净收益已回退；全量扫描删除与 client 初始化/RSS 属性能工作，随性能门暂停 |
+| H（WP8，任务 32–35）运行时部分 | 完成：`EventHost`、`HostCore.ready`、`ACTIVE`、LegacyTail、`soma_event*`/`soma_bufferevent*`/`soma_evbuffer*`、`backend.rs`/`reactor.rs` 与 `layout_consistency_tests.rs` 已删除；残留的 `EV_*`/`EVLOOP_*` 常量已删除 |
+| H（WP8）应用部分 | 移交重写（见上） |
+| 任务 36 功能门 | PASS：`just verify --full`，上游 151/151，0 warning |
+| 任务 37 资源门 | PASS：冻结 probe 构建、30 条 production proof、隔离 probe、`native_resource_acceptance` |
+| 任务 38 性能门 | 暂停；对固定 C tmux 仍未全面领先 |
+| 任务 39 | `staticlib` crate 类型已删除（无消费者）；layout 守卫早已退休；应用导出符号随应用部分移交重写 |
+| 任务 40 | 本节即计划侧结清；USDT `transport-poll-*` 覆盖范围已在 `scripts/perf/README.md` 更新 |
+
+第 16 节判据在收窄范围下：1–5、8 成立；6 的功能与资源成立、性能暂停；9 的 shared window 由集中
+registry + typed link 保持，对象分配归重写；7 与 10 的应用 ABI 部分归重写，layout 测试与
+`staticlib` 已清理。逐次命令、结果与证据路径见
+[本主题记录](../_ref/progress/tokio-native-architecture/README.md)。
+
 ---
 
 ## 1. 执行基线：现在的状态和历史记载的差别

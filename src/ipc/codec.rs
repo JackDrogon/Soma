@@ -94,7 +94,7 @@ impl EncodeError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameProgressError;
 
-/// One message serialized for the wire, owned by the writing task alone.
+/// One message serialized for the wire, owned by its peer's write queue alone.
 ///
 /// Encoding consumes the message the role queued, so from here on nothing the
 /// census can walk to describes these bytes; the witness reports the unwritten

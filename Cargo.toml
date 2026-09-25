@@ -8,7 +8,7 @@ authors = ["JackDrogon"]
 autobins = false
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "tmux"

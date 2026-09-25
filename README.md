@@ -2,7 +2,7 @@
 
 Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为底座，其余生成模块仍保留 C 的结构、`unsafe` 与资源管理；不是 Rust 化重构，也不表示已完成 tmux 行为兼容性验收。
 
-事件基础设施已完成第二阶段的定向替换：事件循环、缓冲与信号由项目自有的 Rust facade 加 Tokio 承载，`src/runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生 libevent 链接均已删除，构建与运行不再有后端选择开关，也没有回退路径。本轮功能型迁移已通过独立门禁，适用范围及已知测试限制见下文；性能预算与原生 async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写为通过。
+事件基础设施已完成第二阶段的定向替换：事件循环、缓冲与信号由项目自有的 Rust facade 加 Tokio 承载，`src/runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生 libevent 链接均已删除，构建与运行不再有后端选择开关，也没有回退路径。本轮功能型迁移已通过独立门禁，适用范围及已知测试限制见下文；性能预算与原生 async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写为通过。其后的 Tokio native 化（单驱动角色循环、`JoinSet` 监督、热路径 I/O 由角色 core 直接服务）已通过功能与资源门，进度见 [计划](plans/tokio-native-architecture.md)；性能门暂停，现状见 [性能优化复盘](docs/perf-optimization-review.md)。
 
 ## 工程布局
 
@@ -16,7 +16,7 @@ src/main.rs                tmux 薄入口
 src/*.rs                   tmux 翻译模块，含已授权的事件与进程边界接线
 src/compat/*.rs            当前 C 配置选中的 compat 翻译模块
 src/libc_bindings.rs       从生成模块中集中提取的 C-runtime-family 声明、类型与常量
-src/runtime/*.rs           唯一的事件后端：Tokio reactor、缓冲、信号与 backend facade
+src/runtime/*.rs           唯一的事件后端：Tokio 资源表、流控、deadline、信号唤醒与缓冲
 src/terminfo.rs            client 侧 terminfo 数据库查找与 typed capability 查询
 src/terminfo/tparm.rs      保留固定 ncurses 展开语义的 Rust 参数解释器
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
@@ -119,7 +119,7 @@ trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，�
 
 - 仅覆盖同一份 Linux base C 配置；utempter、utf8proc、systemd、cgroups、sixel、jemalloc 关闭。
 - 包名保留 `soma`，迁移对照阶段的二进制名与版本输出仍为 `tmux` / `next-3.9`，不覆盖系统安装。
-- 事件后端只有 Tokio 一种，没有后端选择 feature、运行时 fallback 或 legacy 变体可选。固定平台上的功能型迁移已结项；release补充回归保留一项固定C共有的cursor采样竞态限制，不宣称完整tmux兼容或所有历史测试全绿。性能验收按授权延期；[Tokio 架构分析](docs/tokio-architecture-performance.md) 保留其时点的证据边界。验收结果及限制只查 [迁移主题记录](_ref/progress/tokio-migration/README.md)。
+- 事件后端只有 Tokio 一种，没有后端选择 feature、运行时 fallback 或 legacy 变体可选。固定平台上的功能型迁移已结项；release补充回归保留一项固定C共有的cursor采样竞态限制，不宣称完整tmux兼容或所有历史测试全绿。性能验收按授权延期，暂停时的现状见 [性能优化复盘](docs/perf-optimization-review.md)；[Tokio 架构分析](docs/tokio-architecture-performance.md) 保留其时点的证据边界。验收结果及限制只查 [迁移主题记录](_ref/progress/tokio-migration/README.md)。
 - 以下两条是**第一阶段翻译验收**的历史记录，描述的是当时的 libevent 构建，不代表当前后端的验收状态：
   - 步骤四与步骤五均已完成，并已通过一次独立只读 gate 复核（verdict APPROVE，无 blocker），结论见 [gate 复核](_ref/progress/tmux-rust-port/evidence/20260912T182626Z/final/review.md)。C/Rust CLI 输出逐字节一致；三次相互独立的真实 PTY 检查各 32/32 项通过。上游 `pane-ops.sh` 暴露的非 UTF-8 argv panic 已最小修复。
   - 固定 151 项上游回归三边均已完整遍历：debug 151/151 首次 PASS；release 首次 150 PASS，`screen-redraw-menus` 失败一次，其后两次原样重跑 PASS；C 基准首次 150 PASS，`cursor-test2` 失败一次，其后三次原样重跑 PASS。两处首次失败原样保留，重跑通过不抵消；这不等于完整 tmux 兼容。
