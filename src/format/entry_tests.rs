@@ -1,6 +1,6 @@
 //! Ownership and read order of the entries a caller adds to a format tree.
 //!
-//! These entries used to be `malloc` blocks in a red-black tree with C-owned
+//! These entries used to be `malloc` blocks in a btree with C-owned
 //! key and value strings; they are now owned by the tree itself. The checks
 //! here are the behaviour that had to survive that move: the raw byte order of
 //! the keys, which producer wins when a key is added twice, when a lazy

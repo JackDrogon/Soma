@@ -6,8 +6,11 @@ use crate::config::key_bindings::{
     key_bindings_next_table, key_table,
 };
 pub use crate::mux::session::session;
-use crate::mux::session::{sessions, sessions_RB_MINMAX, sessions_RB_NEXT};
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::session::{sessions_first, sessions_next};
+pub use crate::mux::window::{window, window_pane, winlink};
+use crate::mux::window::{
+    window_pane_index, window_pane_zindex, winlinks_first, winlinks_next,
+};
 
 unsafe extern "C" {
     unsafe fn xreallocarray(
@@ -15,10 +18,6 @@ unsafe extern "C" {
         _: size_t,
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
-    unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_zindex(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::{qsort, strcasecmp, strcmp};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
@@ -43,7 +42,6 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
     0xff0000000000 as ::core::ffi::c_ulonglong;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -638,7 +636,7 @@ pub unsafe extern "C" fn sort_get_sessions(
     static mut l: *mut *mut session = ::core::ptr::null_mut::<*mut session>();
     static mut lsz: u_int = 0 as u_int;
     i = 0 as u_int;
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if lsz <= i {
             lsz = lsz.wrapping_add(100 as u_int);
@@ -651,7 +649,7 @@ pub unsafe extern "C" fn sort_get_sessions(
         let c2rust_fresh2 = i;
         i = i.wrapping_add(1);
         *l.offset(c2rust_fresh2 as isize) = s;
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     sort_qsort(
         l as *mut ::core::ffi::c_void,
@@ -682,9 +680,9 @@ pub unsafe extern "C" fn sort_get_panes(
     static mut l: *mut *mut window_pane = ::core::ptr::null_mut::<*mut window_pane>();
     static mut lsz: u_int = 0 as u_int;
     i = 0 as u_int;
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             w = (*wl).window;
             wp = (*w).panes.tqh_first;
@@ -702,9 +700,9 @@ pub unsafe extern "C" fn sort_get_panes(
                 *l.offset(c2rust_fresh3 as isize) = wp;
                 wp = (*wp).entry.tqe_next;
             }
-            wl = winlinks_RB_NEXT(wl);
+            wl = winlinks_next(wl);
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     sort_qsort(
         l as *mut ::core::ffi::c_void,
@@ -735,7 +733,7 @@ pub unsafe extern "C" fn sort_get_panes_session(
     static mut l: *mut *mut window_pane = ::core::ptr::null_mut::<*mut window_pane>();
     static mut lsz: u_int = 0 as u_int;
     i = 0 as u_int;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         w = (*wl).window;
         wp = (*w).panes.tqh_first;
@@ -753,7 +751,7 @@ pub unsafe extern "C" fn sort_get_panes_session(
             *l.offset(c2rust_fresh4 as isize) = wp;
             wp = (*wp).entry.tqe_next;
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     sort_qsort(
         l as *mut ::core::ffi::c_void,
@@ -824,9 +822,9 @@ pub unsafe extern "C" fn sort_get_winlinks(
     static mut l: *mut *mut winlink = ::core::ptr::null_mut::<*mut winlink>();
     static mut lsz: u_int = 0 as u_int;
     i = 0 as u_int;
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             if lsz <= i {
                 lsz = lsz.wrapping_add(100 as u_int);
@@ -839,9 +837,9 @@ pub unsafe extern "C" fn sort_get_winlinks(
             let c2rust_fresh6 = i;
             i = i.wrapping_add(1);
             *l.offset(c2rust_fresh6 as isize) = wl;
-            wl = winlinks_RB_NEXT(wl);
+            wl = winlinks_next(wl);
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     sort_qsort(
         l as *mut ::core::ffi::c_void,
@@ -870,7 +868,7 @@ pub unsafe extern "C" fn sort_get_winlinks_session(
     static mut l: *mut *mut winlink = ::core::ptr::null_mut::<*mut winlink>();
     static mut lsz: u_int = 0 as u_int;
     i = 0 as u_int;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         if lsz <= i {
             lsz = lsz.wrapping_add(100 as u_int);
@@ -883,7 +881,7 @@ pub unsafe extern "C" fn sort_get_winlinks_session(
         let c2rust_fresh7 = i;
         i = i.wrapping_add(1);
         *l.offset(c2rust_fresh7 as isize) = wl;
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     sort_qsort(
         l as *mut ::core::ffi::c_void,

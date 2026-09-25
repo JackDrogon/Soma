@@ -26,7 +26,6 @@ pub struct json_node {
     pub key: *mut ::core::ffi::c_char,
     pub parent: *mut json_node,
     pub c2rust_unnamed: C2Rust_Unnamed_2,
-    pub oentry: C2Rust_Unnamed_1,
     pub aentry: C2Rust_Unnamed_0,
 }
 #[derive(Copy, Clone)]
@@ -34,14 +33,6 @@ pub struct json_node {
 pub struct C2Rust_Unnamed_0 {
     pub tqe_next: *mut json_node,
     pub tqe_prev: *mut *mut json_node,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_1 {
-    pub rbe_left: *mut json_node,
-    pub rbe_right: *mut json_node,
-    pub rbe_parent: *mut json_node,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -58,10 +49,12 @@ pub struct json_members {
     pub tqh_first: *mut json_node,
     pub tqh_last: *mut *mut json_node,
 }
+/// Identity-only head: entries live in `JSON_FIELD_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct json_fields {
-    pub rbh_root: *mut json_node,
+    pub anchor: u8,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -109,16 +102,13 @@ impl json_token_type {
     pub const TOK_EOF: Self = Self(8);
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const ERROR_CTX_LEN: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PARSE_DEPTH_MAX: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
 
 static mut JSON_FIELD_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut json_node>> = BTreeMap::new();
 static mut JSON_FIELD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
-unsafe extern "C" fn json_fields_RB_NEXT(mut elm: *mut json_node) -> *mut json_node {
+unsafe extern "C" fn json_fields_next(mut elm: *mut json_node) -> *mut json_node {
     let Some(head) = (*(&raw mut JSON_FIELD_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -131,7 +121,7 @@ unsafe extern "C" fn json_fields_RB_NEXT(mut elm: *mut json_node) -> *mut json_n
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_RB_INSERT(
+unsafe extern "C" fn json_fields_insert(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
@@ -145,24 +135,16 @@ unsafe extern "C" fn json_fields_RB_INSERT(
         }
     }
     (*(&raw mut JSON_FIELD_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<json_node>();
 }
-unsafe extern "C" fn json_fields_RB_MINMAX(
-    mut head: *mut json_fields,
-    mut val: ::core::ffi::c_int,
-) -> *mut json_node {
+unsafe extern "C" fn json_fields_first(mut head: *mut json_fields) -> *mut json_node {
     let Some(tree) = (*(&raw mut JSON_FIELD_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_RB_FIND(
+unsafe extern "C" fn json_fields_find(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
@@ -172,7 +154,7 @@ unsafe extern "C" fn json_fields_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_RB_REMOVE(
+unsafe extern "C" fn json_fields_remove(
     mut head: *mut json_fields,
     mut elm: *mut json_node,
 ) -> *mut json_node {
@@ -230,12 +212,6 @@ pub unsafe extern "C" fn json_find(
         c2rust_unnamed: C2Rust_Unnamed_2 {
             str: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         },
-        oentry: C2Rust_Unnamed_1 {
-            rbe_left: ::core::ptr::null_mut::<json_node>(),
-            rbe_right: ::core::ptr::null_mut::<json_node>(),
-            rbe_parent: ::core::ptr::null_mut::<json_node>(),
-            rbe_color: 0,
-        },
         aentry: C2Rust_Unnamed_0 {
             tqe_next: ::core::ptr::null_mut::<json_node>(),
             tqe_prev: ::core::ptr::null_mut::<*mut json_node>(),
@@ -245,7 +221,7 @@ pub unsafe extern "C" fn json_find(
         return ::core::ptr::null_mut::<json_node>();
     }
     tmp.key = key as *mut ::core::ffi::c_char;
-    return json_fields_RB_FIND(&raw mut (*node).c2rust_unnamed.fields, &raw mut tmp);
+    return json_fields_find(&raw mut (*node).c2rust_unnamed.fields, &raw mut tmp);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn json_array_first(mut jn: *mut json_node) -> *mut json_node {
@@ -720,7 +696,7 @@ unsafe extern "C" fn json_create_node(
     }
     (*node).r#type = r#type;
     if r#type.0 == json_node_type::NODE_OBJECT.0 {
-        (*node).c2rust_unnamed.fields.rbh_root = ::core::ptr::null_mut::<json_node>();
+        (*node).c2rust_unnamed.fields.anchor = 0;
     } else if r#type.0 == json_node_type::NODE_ARRAY.0 {
         (*node).c2rust_unnamed.members.tqh_first = ::core::ptr::null_mut::<json_node>();
         (*node).c2rust_unnamed.members.tqh_last = &raw mut (*node).c2rust_unnamed.members.tqh_first;
@@ -743,12 +719,12 @@ pub unsafe extern "C" fn json_destroy_node(mut node: *mut json_node) {
             free((*node).c2rust_unnamed.str as *mut ::core::ffi::c_void);
         }
         json_node_type::NODE_OBJECT => {
-            field = json_fields_RB_MINMAX(&raw mut (*node).c2rust_unnamed.fields, RB_NEGINF);
+            field = json_fields_first(&raw mut (*node).c2rust_unnamed.fields);
             while !field.is_null() && {
-                field1 = json_fields_RB_NEXT(field);
+                field1 = json_fields_next(field);
                 1 as ::core::ffi::c_int != 0
             } {
-                json_fields_RB_REMOVE(&raw mut (*node).c2rust_unnamed.fields, field);
+                json_fields_remove(&raw mut (*node).c2rust_unnamed.fields, field);
                 json_destroy_node(field);
                 field = field1;
             }
@@ -789,7 +765,7 @@ unsafe extern "C" fn json_assign_value(
             (*node).c2rust_unnamed.boolean = *(val as *mut ::core::ffi::c_int);
         }
         json_node_type::NODE_OBJECT => {
-            json_fields_RB_INSERT(&raw mut (*node).c2rust_unnamed.fields, child);
+            json_fields_insert(&raw mut (*node).c2rust_unnamed.fields, child);
         }
         json_node_type::NODE_ARRAY => {
             (*child).aentry.tqe_next = ::core::ptr::null_mut::<json_node>();
@@ -1197,7 +1173,7 @@ unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
         }
         json_node_type::NODE_OBJECT => {
             buffer.push(b'{');
-            field = json_fields_RB_MINMAX(&raw mut (*node).c2rust_unnamed.fields, RB_NEGINF);
+            field = json_fields_first(&raw mut (*node).c2rust_unnamed.fields);
             while !field.is_null() {
                 if comma != 0 {
                     buffer.push(b',');
@@ -1207,7 +1183,7 @@ unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
                 buffer.extend_from_slice(b"\":");
                 json_string_append(buffer, field);
                 comma = 1 as ::core::ffi::c_int;
-                field = json_fields_RB_NEXT(field);
+                field = json_fields_next(field);
             }
             buffer.push(b'}');
         }

@@ -20,12 +20,15 @@ use crate::events::hooks::hooks_monitor_free;
 use crate::format::format_expand;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-use crate::mux::session::{session_update_history, sessions, sessions_RB_MINMAX, sessions_RB_NEXT};
+use crate::mux::session::{session_update_history, sessions_first, sessions_next};
 pub use crate::mux::window::colour_palette;
+use crate::mux::layout::layout_fix_panes;
 use crate::mux::window::{
-    all_window_panes, window_pane_tree_RB_MINMAX, window_pane_tree_RB_NEXT, windows,
-    windows_RB_MINMAX, windows_RB_NEXT,
+    window_pane_default_cursor, window_pane_scrollbar_hide, window_pane_tree_first,
+    window_pane_tree_next, windows_first, windows_next,
 };
+use crate::ui::status::status_update_cache;
+use crate::ui::window_border::window_set_fill_cells;
 pub use crate::mux::window::{window, window_pane, winlink};
 pub use crate::terminal::grid::{grid_cell, utf8_data};
 use crate::terminal::style::style_set_scrollbar_style_from_option;
@@ -69,7 +72,6 @@ unsafe extern "C" {
     unsafe fn alerts_reset_all();
     static mut current_time: time_t;
     unsafe fn status_timer_start_all();
-    unsafe fn status_update_cache(_: *mut session);
     unsafe fn recalculate_sizes();
     unsafe fn input_set_buffer_size(_: size_t);
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
@@ -77,10 +79,6 @@ unsafe extern "C" {
     unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
     static grid_default_cell: grid_cell;
     unsafe fn redraw_invalidate_all_scenes();
-    unsafe fn window_pane_default_cursor(_: *mut window_pane);
-    unsafe fn window_pane_scrollbar_hide(_: *mut window_pane);
-    unsafe fn window_set_fill_cells(_: *mut window);
-    unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
     unsafe fn utf8_update_width_cache();
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
@@ -111,10 +109,12 @@ pub struct options {
     pub tree: options_tree,
     pub parent: *mut options,
 }
+/// Identity-only head: entries live in `OPTIONS_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct options_tree {
-    pub rbh_root: *mut options_entry,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -128,15 +128,6 @@ pub struct options_entry {
     pub monitor_data: *mut ::core::ffi::c_void,
     pub fire_count: u_int,
     pub fire_time: time_t,
-    pub entry: C2Rust_Unnamed_17,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_17 {
-    pub rbe_left: *mut options_entry,
-    pub rbe_right: *mut options_entry,
-    pub rbe_parent: *mut options_entry,
-    pub rbe_color: ::core::ffi::c_int,
 }
 
 #[derive(Copy, Clone)]
@@ -148,25 +139,18 @@ union options_value {
     pub array: options_array,
     pub cmdlist: *mut cmd_list,
 }
+/// Identity-only head: entries live in `OPTIONS_ARRAY_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct options_array {
-    pub rbh_root: *mut options_array_item,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct options_array_item {
     pub key: *mut ::core::ffi::c_char,
     value: options_value,
-    pub entry: C2Rust_Unnamed_18,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_18 {
-    pub rbe_left: *mut options_array_item,
-    pub rbe_right: *mut options_array_item,
-    pub rbe_parent: *mut options_array_item,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -207,9 +191,6 @@ pub struct options_name_map {
     pub to: *const ::core::ffi::c_char,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
@@ -320,7 +301,7 @@ static mut OPTIONS_ARRAY_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 static mut OPTIONS_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut options_entry>> = BTreeMap::new();
 static mut OPTIONS_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
-unsafe extern "C" fn options_array_RB_NEXT(
+unsafe extern "C" fn options_array_tree_next(
     mut elm: *mut options_array_item,
 ) -> *mut options_array_item {
     let Some(head) = (*(&raw mut OPTIONS_ARRAY_OWNER))
@@ -341,21 +322,16 @@ unsafe extern "C" fn options_array_RB_NEXT(
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_array_RB_MINMAX(
+unsafe extern "C" fn options_array_tree_first(
     mut head: *mut options_array,
-    mut val: ::core::ffi::c_int,
 ) -> *mut options_array_item {
     let Some(tree) = (*(&raw mut OPTIONS_ARRAY_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_array_RB_INSERT(
+unsafe extern "C" fn options_array_tree_insert(
     mut head: *mut options_array,
     mut elm: *mut options_array_item,
 ) -> *mut options_array_item {
@@ -369,10 +345,9 @@ unsafe extern "C" fn options_array_RB_INSERT(
         }
     }
     (*(&raw mut OPTIONS_ARRAY_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<options_array_item>();
 }
-unsafe extern "C" fn options_array_RB_FIND(
+unsafe extern "C" fn options_array_tree_find(
     mut head: *mut options_array,
     mut elm: *mut options_array_item,
 ) -> *mut options_array_item {
@@ -382,7 +357,7 @@ unsafe extern "C" fn options_array_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_array_RB_REMOVE(
+unsafe extern "C" fn options_array_tree_remove(
     mut head: *mut options_array,
     mut elm: *mut options_array_item,
 ) -> *mut options_array_item {
@@ -399,7 +374,7 @@ unsafe extern "C" fn options_array_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn options_tree_RB_FIND(
+unsafe extern "C" fn options_tree_find(
     mut head: *mut options_tree,
     mut elm: *mut options_entry,
 ) -> *mut options_entry {
@@ -409,7 +384,7 @@ unsafe extern "C" fn options_tree_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_tree_RB_NEXT(mut elm: *mut options_entry) -> *mut options_entry {
+unsafe extern "C" fn options_tree_next(mut elm: *mut options_entry) -> *mut options_entry {
     let Some(head) = (*(&raw mut OPTIONS_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -422,21 +397,14 @@ unsafe extern "C" fn options_tree_RB_NEXT(mut elm: *mut options_entry) -> *mut o
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_tree_RB_MINMAX(
-    mut head: *mut options_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut options_entry {
+unsafe extern "C" fn options_tree_first(mut head: *mut options_tree) -> *mut options_entry {
     let Some(tree) = (*(&raw mut OPTIONS_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn options_tree_RB_INSERT(
+unsafe extern "C" fn options_tree_insert(
     mut head: *mut options_tree,
     mut elm: *mut options_entry,
 ) -> *mut options_entry {
@@ -450,10 +418,9 @@ unsafe extern "C" fn options_tree_RB_INSERT(
         }
     }
     (*(&raw mut OPTIONS_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<options_entry>();
 }
-unsafe extern "C" fn options_tree_RB_REMOVE(
+unsafe extern "C" fn options_tree_remove(
     mut head: *mut options_tree,
     mut elm: *mut options_entry,
 ) -> *mut options_entry {
@@ -614,7 +581,7 @@ unsafe fn options_value_to_string(
 pub unsafe extern "C" fn options_create(mut parent: *mut options) -> *mut options {
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
     oo = xcalloc(1 as size_t, ::core::mem::size_of::<options>()) as *mut options;
-    (*oo).tree.rbh_root = ::core::ptr::null_mut::<options_entry>();
+    (*oo).tree.anchor = 0;
     (*oo).parent = parent;
     return oo;
 }
@@ -622,9 +589,9 @@ pub unsafe extern "C" fn options_create(mut parent: *mut options) -> *mut option
 pub unsafe extern "C" fn options_free(mut oo: *mut options) {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut tmp: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    o = options_tree_RB_MINMAX(&raw mut (*oo).tree, RB_NEGINF);
+    o = options_tree_first(&raw mut (*oo).tree);
     while !o.is_null() && {
-        tmp = options_tree_RB_NEXT(o);
+        tmp = options_tree_next(o);
         1 as ::core::ffi::c_int != 0
     } {
         options_remove(o);
@@ -642,11 +609,11 @@ pub unsafe extern "C" fn options_set_parent(mut oo: *mut options, mut parent: *m
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_first(mut oo: *mut options) -> *mut options_entry {
-    return options_tree_RB_MINMAX(&raw mut (*oo).tree, RB_NEGINF);
+    return options_tree_first(&raw mut (*oo).tree);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_next(mut o: *mut options_entry) -> *mut options_entry {
-    return options_tree_RB_NEXT(o);
+    return options_tree_next(o);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_get_only(
@@ -693,18 +660,12 @@ pub unsafe extern "C" fn options_get_only(
         monitor_data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         fire_count: 0,
         fire_time: 0,
-        entry: C2Rust_Unnamed_17 {
-            rbe_left: ::core::ptr::null_mut::<options_entry>(),
-            rbe_right: ::core::ptr::null_mut::<options_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<options_entry>(),
-            rbe_color: 0,
-        },
     };
     let mut found: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    found = options_tree_RB_FIND(&raw mut (*oo).tree, &raw mut o);
+    found = options_tree_find(&raw mut (*oo).tree, &raw mut o);
     if found.is_null() {
         o.name = options_map_name(name);
-        return options_tree_RB_FIND(&raw mut (*oo).tree, &raw mut o);
+        return options_tree_find(&raw mut (*oo).tree, &raw mut o);
     }
     return found;
 }
@@ -733,7 +694,7 @@ pub unsafe extern "C" fn options_empty(
     o = options_add(oo, (*oe).name);
     (*o).tableentry = oe;
     if (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
-        (*o).value.array.rbh_root = ::core::ptr::null_mut::<options_array_item>();
+        (*o).value.array.anchor = 0;
     }
     return o;
 }
@@ -846,7 +807,7 @@ unsafe extern "C" fn options_add(
     o = xcalloc(1 as size_t, ::core::mem::size_of::<options_entry>()) as *mut options_entry;
     (*o).owner = oo as *mut options;
     (*o).name = xstrdup(name);
-    options_tree_RB_INSERT(&raw mut (*oo).tree, o);
+    options_tree_insert(&raw mut (*oo).tree, o);
     return o;
 }
 unsafe extern "C" fn options_remove(mut o: *mut options_entry) {
@@ -859,7 +820,7 @@ unsafe extern "C" fn options_remove(mut o: *mut options_entry) {
     if !(*o).monitor_data.is_null() {
         hooks_monitor_free((*o).monitor_data);
     }
-    options_tree_RB_REMOVE(&raw mut (*oo).tree, o);
+    options_tree_remove(&raw mut (*oo).tree, o);
     free((*o).name as *mut ::core::ffi::c_void);
     free(o as *mut ::core::ffi::c_void);
 }
@@ -912,15 +873,9 @@ unsafe extern "C" fn options_array_item(
         value: options_value {
             string: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         },
-        entry: C2Rust_Unnamed_18 {
-            rbe_left: ::core::ptr::null_mut::<options_array_item>(),
-            rbe_right: ::core::ptr::null_mut::<options_array_item>(),
-            rbe_parent: ::core::ptr::null_mut::<options_array_item>(),
-            rbe_color: 0,
-        },
     };
     a.key = key as *mut ::core::ffi::c_char;
-    return options_array_RB_FIND(&raw mut (*o).value.array, &raw mut a);
+    return options_array_tree_find(&raw mut (*o).value.array, &raw mut a);
 }
 unsafe extern "C" fn options_array_new(
     mut o: *mut options_entry,
@@ -930,12 +885,12 @@ unsafe extern "C" fn options_array_new(
     a = xcalloc(1 as size_t, ::core::mem::size_of::<options_array_item>())
         as *mut options_array_item;
     (*a).key = xstrdup(key);
-    options_array_RB_INSERT(&raw mut (*o).value.array, a);
+    options_array_tree_insert(&raw mut (*o).value.array, a);
     return a;
 }
 unsafe extern "C" fn options_array_free(mut o: *mut options_entry, mut a: *mut options_array_item) {
     options_value_free(o, &raw mut (*a).value);
-    options_array_RB_REMOVE(&raw mut (*o).value.array, a);
+    options_array_tree_remove(&raw mut (*o).value.array, a);
     free((*a).key as *mut ::core::ffi::c_void);
     free(a as *mut ::core::ffi::c_void);
 }
@@ -946,9 +901,9 @@ pub unsafe extern "C" fn options_array_clear(mut o: *mut options_entry) {
     if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         return;
     }
-    a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
+    a = options_array_tree_first(&raw mut (*o).value.array);
     while !a.is_null() && {
-        a1 = options_array_RB_NEXT(a);
+        a1 = options_array_tree_next(a);
         1 as ::core::ffi::c_int != 0
     } {
         options_array_free(o, a);
@@ -1191,13 +1146,13 @@ pub unsafe extern "C" fn options_array_first(mut o: *mut options_entry) -> *mut 
     if !(!(*o).tableentry.is_null() && (*(*o).tableentry).flags & OPTIONS_TABLE_IS_ARRAY != 0) {
         return ::core::ptr::null_mut::<options_array_item>();
     }
-    return options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
+    return options_array_tree_first(&raw mut (*o).value.array);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_array_next(
     mut a: *mut options_array_item,
 ) -> *mut options_array_item {
-    return options_array_RB_NEXT(a);
+    return options_array_tree_next(a);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn options_array_item_key(
@@ -1248,7 +1203,7 @@ pub(crate) unsafe fn options_to_string(
         if key.is_null() {
             return options_owned_string(
                 try_build_c_string(|message| {
-                    let mut a = options_array_RB_MINMAX(&raw mut (*o).value.array, RB_NEGINF);
+                    let mut a = options_array_tree_first(&raw mut (*o).value.array);
                     let mut separate = false;
                     while !a.is_null() {
                         if separate {
@@ -1258,7 +1213,7 @@ pub(crate) unsafe fn options_to_string(
                         message.bytes(
                             options_value_to_string(o, &raw mut (*a).value, numeric).as_bytes(),
                         );
-                        a = options_array_RB_NEXT(a);
+                        a = options_array_tree_next(a);
                     }
                 }),
                 c"xvasprintf",
@@ -2229,14 +2184,14 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+        w = windows_first();
         while !w.is_null() {
             if !(*w).active.is_null() {
                 if options_get_number((*w).options, name) != 0 {
                     (*(*w).active).flags |= PANE_CHANGED;
                 }
             }
-            w = windows_RB_NEXT(w);
+            w = windows_next(w);
         }
     }
     if strcmp(
@@ -2244,10 +2199,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"cursor-colour\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             window_pane_default_cursor(wp);
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if strcmp(
@@ -2255,10 +2210,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             window_pane_default_cursor(wp);
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if strcmp(
@@ -2266,10 +2221,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"fill-character\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+        w = windows_first();
         while !w.is_null() {
             window_set_fill_cells(w);
-            w = windows_RB_NEXT(w);
+            w = windows_next(w);
         }
     }
     if strcmp(name, b"key-table\0".as_ptr() as *const ::core::ffi::c_char)
@@ -2352,17 +2307,17 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED;
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if strcmp(
@@ -2370,10 +2325,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"pane-colours\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             colour_palette_from_option(&raw mut (*wp).palette, (*wp).options);
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if strcmp(
@@ -2389,7 +2344,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
             b"pane-scrollbars-position\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
     {
-        w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+        w = windows_first();
         while !w.is_null() {
             (*w).sb = options_get_number(
                 (*w).options,
@@ -2400,7 +2355,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
                 b"pane-scrollbars-position\0".as_ptr() as *const ::core::ffi::c_char,
             ) as ::core::ffi::c_int;
             layout_fix_panes(w, ::core::ptr::null_mut::<window_pane>());
-            w = windows_RB_NEXT(w);
+            w = windows_next(w);
         }
     }
     if strcmp(
@@ -2408,10 +2363,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"pane-scrollbars\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             window_pane_scrollbar_hide(wp);
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
     }
     if strcmp(
@@ -2419,7 +2374,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+        wp = window_pane_tree_first();
         while !wp.is_null() {
             style_set_scrollbar_style_from_option(
                 (*wp)
@@ -2428,12 +2383,12 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
                 &raw mut (*wp).scrollbar_style,
                 (*wp).options,
             );
-            wp = window_pane_tree_RB_NEXT(wp);
+            wp = window_pane_tree_next(wp);
         }
-        w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+        w = windows_first();
         while !w.is_null() {
             layout_fix_panes(w, ::core::ptr::null_mut::<window_pane>());
-            w = windows_RB_NEXT(w);
+            w = windows_next(w);
         }
     }
     if strcmp(
@@ -2455,16 +2410,16 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
         b"history-limit\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0 as ::core::ffi::c_int
     {
-        s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+        s = sessions_first();
         while !s.is_null() {
             session_update_history(s);
-            s = sessions_RB_NEXT(s);
+            s = sessions_next(s);
         }
     }
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         status_update_cache(s);
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     recalculate_sizes();
     r#loop = server_clients.tqh_first;

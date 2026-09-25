@@ -13,9 +13,10 @@ pub use crate::format::format_tree;
 use crate::format::{
     format_add, format_create, format_defaults, format_expand, format_free, format_true,
 };
-pub use crate::mux::session::{session, sessions, sessions_RB_MINMAX, sessions_RB_NEXT};
+pub use crate::mux::session::session;
+use crate::mux::session::{sessions_first, sessions_next};
 pub use crate::mux::window::{window_pane, winlink};
-use crate::mux::window::{winlinks_RB_MINMAX, winlinks_RB_NEXT};
+use crate::mux::window::{winlinks_first, winlinks_next};
 pub use crate::platform::libc_bindings::{u_char, u_int};
 use crate::ui::sort::{sort_criteria, sort_get_panes_window, sort_order, sort_order_from_string};
 
@@ -24,7 +25,6 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
 use crate::platform::libc_bindings::free;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
@@ -96,10 +96,10 @@ unsafe extern "C" fn cmd_list_panes_server(
     mut item: *mut cmdq_item,
 ) {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         cmd_list_panes_session(core, self_0, s, item, 2 as ::core::ffi::c_int);
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
 }
 unsafe extern "C" fn cmd_list_panes_session(
@@ -110,10 +110,10 @@ unsafe extern "C" fn cmd_list_panes_session(
     mut r#type: ::core::ffi::c_int,
 ) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         cmd_list_panes_window(core, self_0, s, wl, item, r#type);
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
 }
 unsafe extern "C" fn cmd_list_panes_window(

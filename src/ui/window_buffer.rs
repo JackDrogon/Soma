@@ -2,6 +2,7 @@ pub use crate::app::paste::paste_buffer;
 pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 use crate::format::{
@@ -12,12 +13,15 @@ use crate::mux::PaneId;
 pub use crate::mux::session::session;
 pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
-use crate::mux::window::window_pane_find_by_id;
+use crate::mux::window::{window_pane_find_by_id, window_pane_reset_mode};
 pub use crate::mux::window::{window_mode, window_mode_entry, window_pane, winlink};
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::screen_write_nputs;
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
+    screen_write_start, screen_write_stop,
+};
 use crate::ui::menu::box_lines;
 pub use crate::ui::menu::menu_item;
 use crate::ui::mode_tree::{
@@ -60,28 +64,8 @@ unsafe extern "C" {
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_count(_: *mut args) -> u_int;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
     unsafe fn utf8_strvis(
         _: *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,

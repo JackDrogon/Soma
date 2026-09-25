@@ -1,6 +1,11 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::{client, key_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{
+    cmd_find_clear_state, cmd_find_copy_state, cmd_find_empty_state, cmd_find_from_nothing,
+    cmd_find_from_pane, cmd_find_from_session, cmd_find_from_winlink, cmd_find_from_winlink_pane,
+    cmd_find_valid_state,
+};
 use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_result, cmd_parse_status};
 use crate::command::cmd_queue::{
     cmdq_add_formats, cmdq_append, cmdq_error_fmt, cmdq_free_state, cmdq_get_client,
@@ -60,27 +65,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_s_options: *mut options;
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_empty_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
-    unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_from_winlink(_: *mut cmd_find_state, _: *mut winlink, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_from_winlink_pane(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn cmd_find_from_pane(
-        _: *mut cmd_find_state,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_nothing(
-        _: *mut cmd_find_state,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
     -> *mut ::core::ffi::c_char;
     unsafe fn cmd_parse_from_string(

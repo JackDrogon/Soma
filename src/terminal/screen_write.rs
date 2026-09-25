@@ -3,9 +3,14 @@ pub use crate::config::options::options;
 use crate::config::options::options_get_number;
 use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
-pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
-use crate::mux::window::window_pane_clear_resizes;
+use crate::app::server_fn::server_redraw_window_borders;
+use crate::mux::layout::layout_fix_panes;
+use crate::mux::session::session_has;
+use crate::mux::window::{
+    window_pane_clear_resizes, window_pane_is_floating, window_pane_scrollbar_overlay_visible,
+    window_pane_scrollbar_redraw, window_pane_send_resize,
+};
 pub use crate::mux::window::{
     visible_range, visible_ranges, window, window_pane, window_pane_resize, window_panes,
 };
@@ -21,7 +26,7 @@ pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::screen::screen;
 use crate::terminal::tty::C2Rust_Unnamed_35 as C2Rust_Unnamed_38;
 pub use crate::terminal::tty::tty;
-use crate::terminal::tty::tty_window_offset;
+use crate::terminal::tty::{tty_default_colours, tty_update_window_offset, tty_window_offset};
 use crate::terminal::tty::{
     tty_cmd_alignmenttest, tty_cmd_cell, tty_cmd_cells, tty_cmd_clearcharacter,
     tty_cmd_clearendofscreen, tty_cmd_clearscreen, tty_cmd_clearstartofscreen,
@@ -42,12 +47,9 @@ unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
     static mut global_options: *mut options;
-    unsafe fn tty_update_window_offset(_: *mut window);
-    unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_acs_double_borders(_: ::core::ffi::c_int) -> *const utf8_data;
     unsafe fn tty_acs_heavy_borders(_: ::core::ffi::c_int) -> *const utf8_data;
     unsafe fn tty_acs_rounded_borders(_: ::core::ffi::c_int) -> *const utf8_data;
-    unsafe fn server_redraw_window_borders(_: *mut window);
     static grid_default_cell: grid_cell;
     unsafe fn grid_cells_equal(_: *const grid_cell, _: *const grid_cell) -> ::core::ffi::c_int;
     unsafe fn grid_clear_history(_: *mut grid);
@@ -92,12 +94,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
     unsafe fn screen_mode_to_string(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn window_pane_send_resize(_: *mut window_pane, _: u_int, _: u_int);
-    unsafe fn window_pane_scrollbar_overlay_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_redraw(_: *mut window_pane);
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
-    unsafe fn session_has(_: *mut session, _: *mut window) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
     unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;

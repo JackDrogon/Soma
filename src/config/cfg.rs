@@ -26,7 +26,7 @@ pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::session::session;
-use crate::mux::session::{sessions, sessions_RB_MINMAX};
+use crate::mux::session::sessions_first;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::{window, window_pane, winlink};
 
@@ -38,7 +38,6 @@ unsafe extern "C" {
 }
 pub use crate::platform::libc_bindings::ENOENT;
 pub use crate::platform::libc_bindings::{FILE, size_t, u_int, uint64_t};
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
@@ -390,7 +389,7 @@ pub unsafe extern "C" fn cfg_show_causes(mut s: *mut session) {
         if !c.is_null() && !(*c).session.is_null() {
             s = (*c).session;
         } else {
-            s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+            s = sessions_first();
         }
     }
     if s.is_null() || (*s).attached == 0 as u_int {

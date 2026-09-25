@@ -4,7 +4,10 @@ pub use crate::command::cmd_find::cmd_find_state;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::screen_write_puts;
+use crate::terminal::screen_write::{
+    screen_write_clearscreen, screen_write_cursormove, screen_write_putc, screen_write_puts,
+    screen_write_start, screen_write_stop,
+};
 
 pub use crate::command::arguments::args;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -13,6 +16,7 @@ pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
+use crate::mux::window::window_pane_reset_mode;
 use crate::terminal::grid::{grid_cell, utf8_data};
 use crate::terminal::style::style_apply;
 
@@ -21,20 +25,9 @@ pub use crate::terminal::screen_write::screen_write_citem;
 unsafe extern "C" {
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
 }
 pub use crate::config::key_string::key_code;
 pub use crate::platform::libc_bindings::{

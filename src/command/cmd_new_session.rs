@@ -12,7 +12,7 @@ pub use crate::mux::session::{
     session_group_add, session_group_contains, session_group_find, session_group_new,
     session_group_synchronize_to, session_select,
 };
-use crate::mux::window::winlinks_RB_MINMAX;
+use crate::mux::window::winlinks_first;
 pub use crate::mux::window::{layout_cell, window, window_pane, winlink};
 use crate::platform::libc_bindings::{free, sscanf, strcmp, strtonum, tcgetattr};
 pub use crate::process::proc::msgtype;
@@ -51,7 +51,6 @@ pub use crate::platform::libc_bindings::{
     termios_output_speed as C2Rust_Unnamed, u_char, u_int, uint64_t,
 };
 use crate::platform::xmalloc::xstrdup;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
@@ -509,7 +508,7 @@ unsafe extern "C" fn cmd_new_session_exec(
                     session_group_synchronize_to(s);
                     session_select(
                         s,
-                        (*winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF)).idx,
+                        (*winlinks_first(&raw mut (*s).windows)).idx,
                     );
                 }
                 events_fire_session(

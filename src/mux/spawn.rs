@@ -3,21 +3,30 @@ use std::ffi::{CStr, CString};
 
 use crate::app::driver::IoContext;
 use crate::app::server_client::{server_client_get_cwd, server_client_remove_pane};
+use crate::app::server_fn::{
+    server_redraw_window, server_redraw_window_borders, server_status_window,
+};
 use crate::command::cmd::{cmd_log_argv, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_from_winlink_pane;
 use crate::command::cmd_queue::cmdq_complete_pending;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target};
 pub use crate::config::options::options;
-use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::environment::{self as environment, EnvironmentValue, environ, environ_for_session};
 use crate::format::format_single;
-use crate::mux::layout::layout_floating_pane;
+use crate::mux::layout::{
+    layout_assign_pane, layout_close_pane, layout_floating_pane, layout_free, layout_init,
+};
 use crate::mux::model::{ModelHandle, PaneKey, SessionKey, WindowKey};
 pub use crate::mux::session::session;
-use crate::mux::session::{session_add_ref, session_remove_ref};
+use crate::mux::names::default_window_name;
+use crate::mux::session::{
+    session_add_ref, session_group_synchronize_from, session_remove_ref, session_select,
+};
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_geometry;
-pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
+pub use crate::mux::window::{window, window_pane, winlink};
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::pane::{PaneSpawnData, pane_child_exec};
 use crate::process::{
@@ -40,7 +49,14 @@ use crate::events::payload::{
 use crate::events::{events_fire, events_fire_window, events_fire_winlink};
 use crate::mux::resize::default_window_size;
 
-use crate::mux::window::{window_add_ref, window_create, window_remove_ref};
+use crate::mux::window::{
+    window_add_pane, window_add_ref, window_create, window_destroy_panes, window_pane_index,
+    window_pane_reset_mode_all, window_pane_resize, window_pane_set_event, window_pop_zoom,
+    window_push_zoom, window_redraw_active_switch, window_remove_pane, window_remove_ref,
+    window_set_active_pane, winlink_add, winlink_find_by_index, winlink_remove, winlink_set_window,
+    winlink_stack_remove,
+};
+use crate::ui::window_border::window_set_fill_cells;
 
 unsafe extern "C" {
     unsafe fn fdforkpty(
@@ -67,13 +83,6 @@ unsafe extern "C" {
     static mut ptm_fd: ::core::ffi::c_int;
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn environ_for_session(_: *mut session, _: ::core::ffi::c_int) -> *mut environ;
-    unsafe fn cmd_find_from_winlink_pane(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
     unsafe fn cmd_copy_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
@@ -84,46 +93,6 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
     unsafe fn screen_reinit(_: *mut screen, _: ::core::ffi::c_int);
-    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn winlink_add(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn winlink_set_window(_: *mut winlink, _: *mut window);
-    unsafe fn winlink_remove(_: *mut winlinks, _: *mut winlink);
-    unsafe fn winlink_stack_remove(_: *mut winlink_stack, _: *mut winlink);
-    unsafe fn window_pane_set_event(_: *mut window_pane);
-    unsafe fn window_set_active_pane(
-        _: *mut window,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_redraw_active_switch(_: *mut window, _: *mut window_pane);
-    unsafe fn window_add_pane(
-        _: *mut window,
-        _: *mut window_pane,
-        _: u_int,
-        _: ::core::ffi::c_int,
-    ) -> *mut window_pane;
-    unsafe fn window_push_zoom(
-        _: *mut window,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pop_zoom(_: *mut window) -> ::core::ffi::c_int;
-    unsafe fn window_remove_pane(_: *mut window, _: *mut window_pane);
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_destroy_panes(_: *mut window);
-    unsafe fn window_pane_resize(_: *mut window_pane, _: u_int, _: u_int);
-    unsafe fn window_pane_reset_mode_all(_: *mut window_pane);
-    unsafe fn window_set_fill_cells(_: *mut window);
-    unsafe fn layout_init(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_free(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn layout_assign_pane(_: *mut layout_cell, _: *mut window_pane, _: ::core::ffi::c_int);
-    unsafe fn layout_close_pane(_: *mut window_pane);
-    unsafe fn default_window_name(_: *mut window) -> *mut ::core::ffi::c_char;
-    unsafe fn session_select(_: *mut session, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn session_group_synchronize_from(_: *mut session);
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::config::key_string::key_code;

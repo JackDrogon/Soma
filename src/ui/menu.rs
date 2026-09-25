@@ -1,6 +1,8 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_fn::{server_redraw_window, server_redraw_window_menu};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_copy_state, cmd_find_from_window};
 use crate::command::cmd_parse::cmd_parse_and_append;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
 use crate::command::cmd_queue::{
@@ -14,13 +16,19 @@ pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single, format_single_from_state};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
+use crate::mux::window::window_update_focus;
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearscreen, screen_write_menu, screen_write_start,
+    screen_write_stop,
+};
 pub use crate::terminal::style::{
     style, style_align, style_default_type, style_list, style_range_type,
 };
 use crate::terminal::style::{style_apply, style_parse, style_set};
+use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -37,44 +45,13 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
-    unsafe fn cmd_find_from_window(
-        _: *mut cmd_find_state,
-        _: *mut window,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn server_redraw_window_menu(_: *mut window);
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_menu(
-        _: *mut screen_write_ctx,
-        _: *mut menu,
-        _: ::core::ffi::c_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const grid_cell,
-        _: *const grid_cell,
-    );
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn redraw_invalidate_scene(_: *mut window);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
-    unsafe fn window_update_focus(_: *mut window);
 }
 use crate::config::key_string::key_code_special;
 pub use crate::config::key_string::{key_code, key_code_type};

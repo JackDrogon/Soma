@@ -6,7 +6,7 @@ use crate::command::cmd::{
     cmd_list, cmd_list_append, cmd_list_append_all, cmd_list_free, cmd_list_move, cmd_list_new,
     cmd_list_print, cmd_parse,
 };
-use crate::command::cmd_find::cmd_find_from_client;
+use crate::command::cmd_find::{cmd_find_from_client, cmd_find_valid_state};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_print_fmt};
@@ -47,7 +47,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_environ: *mut environ;
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_get_alias(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);

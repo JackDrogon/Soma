@@ -1,6 +1,6 @@
 //! What the monitor registries own, and the order they hand it back in.
 //!
-//! Upstream got these rules from three RB trees: one keyed on `strcmp` of a
+//! Upstream got these rules from three btrees: one keyed on `strcmp` of a
 //! subscription name, two keyed on a numeric `(id, idx)` pair. Nothing else in
 //! `monitor.rs` re-establishes them, so the walks, the sweep and the teardown
 //! all read them out of the registries directly.

@@ -11,7 +11,10 @@ use crate::platform::libc_bindings::strtonum;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
-    screen_write_nputs, screen_write_nputs_bytes, screen_write_strlen,
+    screen_write_carriagereturn, screen_write_cell, screen_write_cursormove,
+    screen_write_deleteline, screen_write_insertline, screen_write_linefeed, screen_write_nputs,
+    screen_write_nputs_bytes, screen_write_putc, screen_write_setselection, screen_write_start,
+    screen_write_start_pane, screen_write_stop, screen_write_strlen,
 };
 use crate::terminal::style::style_apply;
 use crate::terminal::tty::tty_window_offset;
@@ -24,7 +27,7 @@ use tokio::time::Instant;
 
 pub use crate::command::arguments::{args, args_parse};
 use crate::command::arguments::{args_count, args_free, args_has, args_string, args_values};
-use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{cmd_mouse_at, cmd_mouse_pane, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_callback1};
 pub use crate::config::options::options;
@@ -39,6 +42,10 @@ use crate::format::{
 pub use crate::mux::session::session;
 pub use crate::mux::window::{
     colour_palette, window, window_mode, window_mode_entry, window_pane, winlink,
+};
+use crate::mux::window::{
+    window_pane_reset_mode, window_pane_scrollbar_overlay_visible, window_pane_scrollbar_redraw,
+    window_pane_scrollbar_show, window_set_active_pane,
 };
 use crate::terminal::grid::{grid, grid_cell, grid_cell_entry, grid_line, utf8_char, utf8_data};
 pub use crate::terminal::grid_reader::grid_reader;
@@ -84,18 +91,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_mouse_pane(
-        _: *mut mouse_event,
-        _: *mut *mut session,
-        _: *mut *mut winlink,
-    ) -> *mut window_pane;
     static grid_default_cell: grid_cell;
     unsafe fn grid_free_lines(_: *mut grid, _: u_int, _: u_int);
     unsafe fn grid_line_time(_: *const grid_line) -> time_t;
@@ -113,31 +108,6 @@ unsafe extern "C" {
         _: u_int,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn screen_write_start_pane(
-        _: *mut screen_write_ctx,
-        _: *mut window_pane,
-        _: *mut screen,
-    );
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
-    unsafe fn screen_write_insertline(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_deleteline(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_linefeed(_: *mut screen_write_ctx, _: ::core::ffi::c_int, _: u_int);
-    unsafe fn screen_write_carriagereturn(_: *mut screen_write_ctx);
-    unsafe fn screen_write_cell(_: *mut screen_write_ctx, _: *const grid_cell);
-    unsafe fn screen_write_setselection(
-        _: *mut screen_write_ctx,
-        _: *const ::core::ffi::c_char,
-        _: *mut u_char,
-        _: u_int,
-    );
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_set_default_cursor(_: *mut screen, _: *mut options);
@@ -164,15 +134,6 @@ unsafe extern "C" {
     unsafe fn screen_clear_selection(_: *mut screen);
     unsafe fn screen_hide_selection(_: *mut screen);
     unsafe fn screen_check_selection(_: *mut screen, _: u_int, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn window_set_active_pane(
-        _: *mut window,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
-    unsafe fn window_pane_scrollbar_overlay_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_show(_: *mut window_pane, _: ::core::ffi::c_int);
-    unsafe fn window_pane_scrollbar_redraw(_: *mut window_pane);
     unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);

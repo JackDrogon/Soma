@@ -1,9 +1,12 @@
 use crate::app::server::clients as server_clients;
+use crate::app::server_fn::server_status_session;
 pub use crate::app::server_client::client;
 use crate::config::options::options_get_number;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, winlink, winlinks};
-use crate::mux::window::{windows, windows_RB_MINMAX, windows_RB_NEXT};
+pub use crate::mux::window::{window, winlink};
+use crate::mux::window::{
+    window_add_ref, window_remove_ref, windows_first, windows_next, winlinks_first, winlinks_next,
+};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::tty::tty_code_code;
 use crate::terminal::tty::tty_putcode;
@@ -14,11 +17,6 @@ use tokio::time::Instant;
 use crate::events::events_fire_winlink;
 
 unsafe extern "C" {
-    unsafe fn server_status_session(_: *mut session);
-    unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
-    unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
@@ -29,7 +27,6 @@ pub struct C2Rust_Unnamed_35 {
     pub tqh_first: *mut window,
     pub tqh_last: *mut *mut window,
 }
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const ALERT_ANY: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const ALERT_CURRENT: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const ALERT_OTHER: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -123,10 +120,10 @@ unsafe extern "C" fn alerts_check_all(mut w: *mut window) -> ::core::ffi::c_int 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alerts_check_session(mut s: *mut session) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         alerts_check_all((*wl).window);
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
 }
 unsafe extern "C" fn alerts_enabled(
@@ -165,10 +162,10 @@ unsafe extern "C" fn alerts_enabled(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alerts_reset_all() {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         alerts_reset(w);
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
 }
 unsafe extern "C" fn alerts_reset(mut w: *mut window) {

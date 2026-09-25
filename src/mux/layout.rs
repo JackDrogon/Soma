@@ -9,7 +9,12 @@ pub use crate::mux::window::layout_geometry;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::pane_lines;
 use crate::mux::window::window_pane_get_pane_lines;
+use crate::mux::window::{
+    window_active_pane_is_over_zoom, window_get_pane_status, window_pane_get_pane_status,
+    window_pane_is_floating, window_pane_resize, window_pane_scrollbar_reserve, window_push_zoom,
+};
 pub use crate::mux::window::{window, window_pane};
+use crate::ui::screen_redraw::redraw_invalidate_scene;
 pub use crate::terminal::style::style;
 
 use crate::events::events_fire_window;
@@ -23,18 +28,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn redraw_invalidate_scene(_: *mut window);
-    unsafe fn window_active_pane_is_over_zoom(_: *mut window) -> ::core::ffi::c_int;
-    unsafe fn window_push_zoom(
-        _: *mut window,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pane_resize(_: *mut window_pane, _: u_int, _: u_int);
-    unsafe fn window_pane_scrollbar_reserve(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_get_pane_status(_: *mut window) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_pane_status(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }

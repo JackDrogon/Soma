@@ -6,6 +6,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::app::core::CoreHandle;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_from_pane;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::{
     __b64_ntop, __b64_pton, __errno_location, ENOMEM, bsearch, free, memcpy, memset, strchr,
@@ -18,18 +19,40 @@ use crate::runtime::deadline::{
     InputDeadlineOwner,
 };
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_alignmenttest, screen_write_alternateoff, screen_write_alternateon,
+    screen_write_backspace, screen_write_carriagereturn, screen_write_clearcharacter,
+    screen_write_clearendofline, screen_write_clearendofscreen, screen_write_clearhistory,
+    screen_write_clearline, screen_write_clearscreen, screen_write_clearstartofline,
+    screen_write_clearstartofscreen, screen_write_collect_add, screen_write_collect_end,
+    screen_write_cursordown, screen_write_cursorleft, screen_write_cursormove,
+    screen_write_cursorright, screen_write_cursorup, screen_write_deletecharacter,
+    screen_write_deleteline, screen_write_end_sync, screen_write_fullredraw,
+    screen_write_insertcharacter, screen_write_insertline, screen_write_linefeed,
+    screen_write_mode_clear, screen_write_mode_set, screen_write_rawstring, screen_write_reset,
+    screen_write_reverseindex, screen_write_scrolldown, screen_write_scrollregion,
+    screen_write_scrollup, screen_write_setselection, screen_write_start,
+    screen_write_start_callback, screen_write_start_pane, screen_write_start_sync,
+    screen_write_stop, screen_write_stop_sync,
+};
 pub use crate::terminal::tty::tty_code_code;
 pub use crate::terminal::tty::tty_ctx;
-use crate::terminal::tty::{tty_putcode_ss, tty_puts, tty_set_selection};
+use crate::terminal::tty::{tty_default_colours, tty_putcode_ss, tty_puts, tty_set_selection};
 
 pub use crate::app::paste::paste_buffer;
 use crate::app::paste::{paste_add, paste_buffer_data, paste_get_top};
 pub use crate::app::server_client::client_theme;
 pub use crate::app::server_client::input_requests;
 pub use crate::config::options::options;
+use crate::mux::alerts::alerts_queue;
 pub use crate::mux::session::session;
-pub use crate::mux::window::window_pane_offset;
+use crate::mux::session::session_has;
 pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
+use crate::mux::window::{
+    window_pane_get_bg, window_pane_get_fg, window_pane_get_fg_control_client,
+    window_pane_get_new_data, window_pane_get_theme, window_pane_update_used_data, window_set_name,
+    window_update_activity,
+};
 pub use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
 use crate::terminal::screen::screen_set_progress_bar;
@@ -41,6 +64,7 @@ pub use crate::config::options::options_entry;
 pub use crate::terminal::screen_write::screen_write_citem;
 
 use crate::app::server::clients as server_clients;
+use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_session,
@@ -82,15 +106,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_int;
-    unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
-    unsafe fn cmd_find_from_pane(
-        _: *mut cmd_find_state,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn alerts_queue(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
     unsafe fn colour_join_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
     unsafe fn colour_split_rgb(
         _: ::core::ffi::c_int,
@@ -116,80 +131,6 @@ unsafe extern "C" {
     -> ::core::ffi::c_int;
     unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn screen_write_start_pane(
-        _: *mut screen_write_ctx,
-        _: *mut window_pane,
-        _: *mut screen,
-    );
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_start_callback(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: screen_write_init_ctx_cb,
-        _: *mut ::core::ffi::c_void,
-    );
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_reset(_: *mut screen_write_ctx);
-    unsafe fn screen_write_backspace(_: *mut screen_write_ctx);
-    unsafe fn screen_write_mode_set(_: *mut screen_write_ctx, _: ::core::ffi::c_int);
-    unsafe fn screen_write_mode_clear(_: *mut screen_write_ctx, _: ::core::ffi::c_int);
-    unsafe fn screen_write_start_sync(_: *mut window_pane);
-    unsafe fn screen_write_stop_sync(_: *mut window_pane);
-    unsafe fn screen_write_end_sync(_: *mut screen_write_ctx);
-    unsafe fn screen_write_cursorup(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursordown(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursorright(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursorleft(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_alignmenttest(_: *mut screen_write_ctx);
-    unsafe fn screen_write_insertcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_deletecharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_insertline(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_deleteline(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_clearline(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_clearendofline(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_clearstartofline(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_reverseindex(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_scrollregion(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_linefeed(_: *mut screen_write_ctx, _: ::core::ffi::c_int, _: u_int);
-    unsafe fn screen_write_scrollup(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_scrolldown(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_carriagereturn(_: *mut screen_write_ctx);
-    unsafe fn screen_write_clearendofscreen(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_clearstartofscreen(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_clearhistory(_: *mut screen_write_ctx);
-    unsafe fn screen_write_fullredraw(_: *mut screen_write_ctx);
-    unsafe fn screen_write_collect_end(_: *mut screen_write_ctx);
-    unsafe fn screen_write_collect_add(_: *mut screen_write_ctx, _: *const grid_cell);
-    unsafe fn screen_write_setselection(
-        _: *mut screen_write_ctx,
-        _: *const ::core::ffi::c_char,
-        _: *mut u_char,
-        _: u_int,
-    );
-    unsafe fn screen_write_rawstring(
-        _: *mut screen_write_ctx,
-        _: *mut u_char,
-        _: u_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_alternateon(
-        _: *mut screen_write_ctx,
-        _: *mut grid_cell,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_alternateoff(
-        _: *mut screen_write_ctx,
-        _: *mut grid_cell,
-        _: ::core::ffi::c_int,
-    );
     unsafe fn screen_set_cursor_style(
         _: u_int,
         _: *mut screen_cursor_style,
@@ -208,23 +149,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     unsafe fn screen_push_title(_: *mut screen);
     unsafe fn screen_pop_title(_: *mut screen);
-    unsafe fn window_update_activity(_: *mut window);
-    unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
-    unsafe fn window_pane_get_new_data(
-        _: *mut window_pane,
-        _: *mut window_pane_offset,
-        _: *mut size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn window_pane_update_used_data(
-        _: *mut window_pane,
-        _: *mut window_pane_offset,
-        _: size_t,
-    );
-    unsafe fn window_pane_get_bg(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_fg(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_fg_control_client(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_theme(_: *mut window_pane) -> client_theme;
-    unsafe fn session_has(_: *mut session, _: *mut window) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
     unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;

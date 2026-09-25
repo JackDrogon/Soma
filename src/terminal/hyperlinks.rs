@@ -25,10 +25,12 @@ pub struct hyperlinks {
     pub by_uri: hyperlinks_by_uri_tree,
     pub references: u_int,
 }
+/// Identity-only head: entries live in `HYPERLINK_URI_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hyperlinks_by_uri_tree {
-    pub rbh_root: *mut hyperlinks_uri,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -39,24 +41,6 @@ pub struct hyperlinks_uri {
     pub external_id: *const ::core::ffi::c_char,
     pub uri: *const ::core::ffi::c_char,
     pub list_entry: C2Rust_Unnamed_1,
-    pub by_inner_entry: C2Rust_Unnamed_0,
-    pub by_uri_entry: C2Rust_Unnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed {
-    pub rbe_left: *mut hyperlinks_uri,
-    pub rbe_right: *mut hyperlinks_uri,
-    pub rbe_parent: *mut hyperlinks_uri,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_0 {
-    pub rbe_left: *mut hyperlinks_uri,
-    pub rbe_right: *mut hyperlinks_uri,
-    pub rbe_parent: *mut hyperlinks_uri,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -64,10 +48,12 @@ pub struct C2Rust_Unnamed_1 {
     pub tqe_next: *mut hyperlinks_uri,
     pub tqe_prev: *mut *mut hyperlinks_uri,
 }
+/// Identity-only head: entries live in `HYPERLINK_INNER_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct hyperlinks_by_inner_tree {
-    pub rbh_root: *mut hyperlinks_uri,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -75,9 +61,6 @@ pub struct hyperlinks_list {
     pub tqh_first: *mut hyperlinks_uri,
     pub tqh_last: *mut *mut hyperlinks_uri,
 }
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
 pub const MAX_HYPERLINKS: ::core::ffi::c_int = 5000 as ::core::ffi::c_int;
 pub const MAX_HYPERLINK_URI: ::core::ffi::c_int = 1024 as ::core::ffi::c_int;
@@ -142,7 +125,7 @@ static mut HYPERLINK_INNER_TREES: BTreeMap<usize, BTreeMap<u_int, *mut hyperlink
     BTreeMap::new();
 static mut HYPERLINK_INNER_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
-unsafe extern "C" fn hyperlinks_by_uri_tree_RB_FIND(
+unsafe extern "C" fn hyperlinks_by_uri_tree_find(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -152,7 +135,7 @@ unsafe extern "C" fn hyperlinks_by_uri_tree_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn hyperlinks_by_uri_tree_RB_REMOVE(
+unsafe extern "C" fn hyperlinks_by_uri_tree_remove(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -169,7 +152,7 @@ unsafe extern "C" fn hyperlinks_by_uri_tree_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn hyperlinks_by_uri_tree_RB_INSERT(
+unsafe extern "C" fn hyperlinks_by_uri_tree_insert(
     mut head: *mut hyperlinks_by_uri_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -183,10 +166,9 @@ unsafe extern "C" fn hyperlinks_by_uri_tree_RB_INSERT(
         }
     }
     (*(&raw mut HYPERLINK_URI_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<hyperlinks_uri>();
 }
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_REMOVE(
+unsafe extern "C" fn hyperlinks_by_inner_tree_remove(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -203,7 +185,7 @@ unsafe extern "C" fn hyperlinks_by_inner_tree_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_INSERT(
+unsafe extern "C" fn hyperlinks_by_inner_tree_insert(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -217,10 +199,9 @@ unsafe extern "C" fn hyperlinks_by_inner_tree_RB_INSERT(
         }
     }
     (*(&raw mut HYPERLINK_INNER_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<hyperlinks_uri>();
 }
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_FIND(
+unsafe extern "C" fn hyperlinks_by_inner_tree_find(
     mut head: *mut hyperlinks_by_inner_tree,
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
@@ -230,7 +211,7 @@ unsafe extern "C" fn hyperlinks_by_inner_tree_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_NEXT(
+unsafe extern "C" fn hyperlinks_by_inner_tree_next(
     mut elm: *mut hyperlinks_uri,
 ) -> *mut hyperlinks_uri {
     let Some(head) = (*(&raw mut HYPERLINK_INNER_OWNER))
@@ -248,18 +229,13 @@ unsafe extern "C" fn hyperlinks_by_inner_tree_RB_NEXT(
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn hyperlinks_by_inner_tree_RB_MINMAX(
+unsafe extern "C" fn hyperlinks_by_inner_tree_first(
     mut head: *mut hyperlinks_by_inner_tree,
-    mut val: ::core::ffi::c_int,
 ) -> *mut hyperlinks_uri {
     let Some(tree) = (*(&raw mut HYPERLINK_INNER_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn hyperlinks_remove(mut hlu: *mut hyperlinks_uri) {
@@ -271,8 +247,8 @@ unsafe extern "C" fn hyperlinks_remove(mut hlu: *mut hyperlinks_uri) {
     }
     *(*hlu).list_entry.tqe_prev = (*hlu).list_entry.tqe_next;
     global_hyperlinks_count = global_hyperlinks_count.wrapping_sub(1);
-    hyperlinks_by_inner_tree_RB_REMOVE(&raw mut (*hl).by_inner, hlu);
-    hyperlinks_by_uri_tree_RB_REMOVE(&raw mut (*hl).by_uri, hlu);
+    hyperlinks_by_inner_tree_remove(&raw mut (*hl).by_inner, hlu);
+    hyperlinks_by_uri_tree_remove(&raw mut (*hl).by_uri, hlu);
     free((*hlu).internal_id as *mut ::core::ffi::c_void);
     free((*hlu).external_id as *mut ::core::ffi::c_void);
     free((*hlu).uri as *mut ::core::ffi::c_void);
@@ -294,18 +270,6 @@ pub unsafe extern "C" fn hyperlinks_put(
             tqe_next: ::core::ptr::null_mut::<hyperlinks_uri>(),
             tqe_prev: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
         },
-        by_inner_entry: C2Rust_Unnamed_0 {
-            rbe_left: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_right: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_parent: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_color: 0,
-        },
-        by_uri_entry: C2Rust_Unnamed {
-            rbe_left: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_right: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_parent: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_color: 0,
-        },
     };
     let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
     let mut uri: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -323,7 +287,7 @@ pub unsafe extern "C" fn hyperlinks_put(
     if *internal_id as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         find.uri = uri;
         find.internal_id = internal_id;
-        hlu = hyperlinks_by_uri_tree_RB_FIND(&raw mut (*hl).by_uri, &raw mut find);
+        hlu = hyperlinks_by_uri_tree_find(&raw mut (*hl).by_uri, &raw mut find);
         if !hlu.is_null() {
             free(uri as *mut ::core::ffi::c_void);
             free(internal_id as *mut ::core::ffi::c_void);
@@ -345,8 +309,8 @@ pub unsafe extern "C" fn hyperlinks_put(
     (*hlu).external_id = external_id;
     (*hlu).uri = uri;
     (*hlu).tree = hl as *mut hyperlinks;
-    hyperlinks_by_uri_tree_RB_INSERT(&raw mut (*hl).by_uri, hlu);
-    hyperlinks_by_inner_tree_RB_INSERT(&raw mut (*hl).by_inner, hlu);
+    hyperlinks_by_uri_tree_insert(&raw mut (*hl).by_uri, hlu);
+    hyperlinks_by_inner_tree_insert(&raw mut (*hl).by_inner, hlu);
     (*hlu).list_entry.tqe_next = ::core::ptr::null_mut::<hyperlinks_uri>();
     (*hlu).list_entry.tqe_prev = global_hyperlinks.tqh_last;
     *global_hyperlinks.tqh_last = hlu;
@@ -375,22 +339,10 @@ pub unsafe extern "C" fn hyperlinks_get(
             tqe_next: ::core::ptr::null_mut::<hyperlinks_uri>(),
             tqe_prev: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
         },
-        by_inner_entry: C2Rust_Unnamed_0 {
-            rbe_left: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_right: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_parent: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_color: 0,
-        },
-        by_uri_entry: C2Rust_Unnamed {
-            rbe_left: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_right: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_parent: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            rbe_color: 0,
-        },
     };
     let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
     find.inner = inner;
-    hlu = hyperlinks_by_inner_tree_RB_FIND(&raw mut (*hl).by_inner, &raw mut find);
+    hlu = hyperlinks_by_inner_tree_find(&raw mut (*hl).by_inner, &raw mut find);
     if hlu.is_null() {
         return 0 as ::core::ffi::c_int;
     }
@@ -408,8 +360,8 @@ pub unsafe extern "C" fn hyperlinks_init() -> *mut hyperlinks {
     let mut hl: *mut hyperlinks = ::core::ptr::null_mut::<hyperlinks>();
     hl = xcalloc(1 as size_t, ::core::mem::size_of::<hyperlinks>()) as *mut hyperlinks;
     (*hl).next_inner = 1 as u_int;
-    (*hl).by_uri.rbh_root = ::core::ptr::null_mut::<hyperlinks_uri>();
-    (*hl).by_inner.rbh_root = ::core::ptr::null_mut::<hyperlinks_uri>();
+    (*hl).by_uri.anchor = 0;
+    (*hl).by_inner.anchor = 0;
     (*hl).references = 1 as u_int;
     return hl;
 }
@@ -422,9 +374,9 @@ pub unsafe extern "C" fn hyperlinks_copy(mut hl: *mut hyperlinks) -> *mut hyperl
 pub unsafe extern "C" fn hyperlinks_reset(mut hl: *mut hyperlinks) {
     let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
     let mut hlu1: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    hlu = hyperlinks_by_inner_tree_RB_MINMAX(&raw mut (*hl).by_inner, RB_NEGINF);
+    hlu = hyperlinks_by_inner_tree_first(&raw mut (*hl).by_inner);
     while !hlu.is_null() && {
-        hlu1 = hyperlinks_by_inner_tree_RB_NEXT(hlu);
+        hlu1 = hyperlinks_by_inner_tree_next(hlu);
         1 as ::core::ffi::c_int != 0
     } {
         hyperlinks_remove(hlu);

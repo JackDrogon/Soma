@@ -1,20 +1,23 @@
 use crate::app::server_acl::server_acl_join;
 use crate::app::server_client::server_client_create;
+use crate::app::server_fn::server_destroy_pane;
 pub use crate::app::server_client::{CLIENT_DEAD, client};
 use crate::app::server_client::{
     server_client_create_connection, server_client_dispatch_tty, server_client_loop,
     server_client_lost,
 };
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_valid_state};
 use crate::command::cmd_queue::cmdq_next;
 pub use crate::config::options::options;
 pub use crate::mux::session::session;
 use crate::mux::session::{
-    session_destroy, sessions, sessions_RB_MINMAX, sessions_RB_NEXT, sessions_clear, sessions_empty,
+    session_destroy, sessions_first, sessions_next, sessions_clear, sessions_empty,
 };
+use crate::mux::spawn::spawn_editor_finish;
 use crate::mux::window::{
-    all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows,
-    windows_RB_MINMAX, windows_RB_NEXT, windows_clear,
+    all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows_first,
+    windows_next, windows_clear,
 };
 pub use crate::mux::window::{window, window_pane, winlink};
 use std::collections::VecDeque;
@@ -60,11 +63,8 @@ unsafe extern "C" {
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     unsafe fn get_timer() -> uint64_t;
     unsafe fn tty_create_log();
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
     unsafe fn cmd_wait_for_flush();
     unsafe fn key_bindings_init();
-    unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn prompt_save_history();
     unsafe fn input_key_build();
     unsafe fn control_build_events();
@@ -72,7 +72,6 @@ unsafe extern "C" {
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn spawn_editor_finish(_: *mut window_pane);
     unsafe fn server_acl_init();
 }
 pub use crate::platform::libc_bindings::{
@@ -105,7 +104,6 @@ pub struct clients {
 }
 pub use crate::platform::libc_bindings::ACCESSPERMS;
 pub use crate::platform::libc_bindings::NULL;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const PANE_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -687,9 +685,9 @@ unsafe extern "C" fn server_send_exit() {
         (*c).session = ::core::ptr::null_mut::<session>();
         c = c1;
     }
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() && {
-        s1 = sessions_RB_NEXT(s);
+        s1 = sessions_next(s);
         1 as ::core::ffi::c_int != 0
     } {
         session_destroy(
@@ -733,13 +731,13 @@ pub unsafe extern "C" fn server_update_socket() {
         __glibc_reserved: [0; 3],
     };
     n = 0 as ::core::ffi::c_int;
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if (*s).attached != 0 as u_int {
             n += 1;
             break;
         } else {
-            s = sessions_RB_NEXT(s);
+            s = sessions_next(s);
         }
     }
     if n != last {
@@ -822,9 +820,9 @@ unsafe fn server_child_exited(
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut w1: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() && {
-        w1 = windows_RB_NEXT(w);
+        w1 = windows_next(w);
         1 as ::core::ffi::c_int != 0
     } {
         wp = (*w).panes.tqh_first;
@@ -863,7 +861,7 @@ unsafe fn server_child_stopped(
     {
         return;
     }
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         wp = (*w).panes.tqh_first;
         while !wp.is_null() {
@@ -874,7 +872,7 @@ unsafe fn server_child_stopped(
             }
             wp = (*wp).entry.tqe_next;
         }
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
     job_check_died(io, pid, status);
 }

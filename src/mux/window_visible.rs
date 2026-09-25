@@ -4,12 +4,12 @@ pub use crate::mux::window::visible_ranges;
 pub use crate::mux::window::window_pane_get_pane_lines;
 pub use crate::mux::window::window_panes_zindex;
 pub use crate::mux::window::{pane_lines, window, window_pane};
+use crate::mux::window::{
+    window_pane_is_floating, window_pane_is_visible, window_pane_scrollbar_reserve,
+};
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_reserve(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
 }
 use crate::platform::libc_bindings::memcpy;
 pub use crate::platform::libc_bindings::{size_t, u_int};

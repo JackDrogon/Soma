@@ -6,10 +6,14 @@ use crate::app::endpoint::{
     poll_close_set,
 };
 use crate::app::file::{file_cancel, file_read};
-use crate::app::server::clients as server_clients;
+use crate::app::server::{clients as server_clients, marked_pane};
 use crate::app::server_client::server_client_unref;
+use crate::app::server_fn::{
+    server_destroy_pane, server_kill_pane, server_redraw_window, server_redraw_window_borders,
+    server_status_session, server_status_window,
+};
 pub use crate::app::server_client::{client, client_theme, mouse_event, prompt};
-use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{cmd_mouse_at, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_window};
 use crate::command::cmd_pipe_pane::{
@@ -18,10 +22,17 @@ use crate::command::cmd_pipe_pane::{
 };
 use crate::command::cmd_queue::cmdq_get_client;
 use crate::config::options::{options_create, options_free, options_get_number};
+use crate::mux::alerts::alerts_queue;
+use crate::mux::layout::{
+    layout_assign_pane, layout_fix_panes, layout_floating_pane, layout_free, layout_free_cell,
+    layout_init,
+};
 use crate::mux::model::{ClientFileKey, ModelHandle, PaneKey, WindowKey};
 use crate::mux::session::session_has;
 pub use crate::mux::session::{options, session};
-use crate::mux::spawn::{OwnedRespawnRequest, cancel_respawn_request, commit_respawn_request};
+use crate::mux::spawn::{
+    OwnedRespawnRequest, cancel_respawn_request, commit_respawn_request, spawn_editor_finish,
+};
 use crate::mux::{PaneId, WindowId};
 use crate::platform::libc_bindings::strtonum;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
@@ -55,11 +66,19 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::spawn::spawn_editor_state;
 pub use crate::terminal::input::input_ctx;
 use crate::terminal::input::{input_free, input_init, input_parse_buffer, input_parse_pane};
+use crate::terminal::input_keys::input_key_pane;
+use crate::terminal::screen_write::{screen_write_clear_dirty, screen_write_stop_sync};
 pub use crate::ui::menu::menu_data;
+use crate::ui::menu::{menu_destroy, menu_resize};
 pub use crate::ui::prompt::{
     prompt_create_data, prompt_free_cb, prompt_input_cb, prompt_key_result, prompt_result,
     prompt_type,
 };
+use crate::ui::prompt::{
+    prompt_closed, prompt_create, prompt_free, prompt_incremental_start, prompt_key, prompt_mouse,
+    prompt_set_options, prompt_update,
+};
+use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 use crate::control::control_write_output;
 pub use crate::events::payload::event_payload;
@@ -92,52 +111,10 @@ unsafe extern "C" {
     ) -> *mut ::core::ffi::c_char;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmdq_continue(_: *mut cmdq_item);
-    unsafe fn alerts_queue(_: *mut window, _: ::core::ffi::c_int);
-    static mut marked_pane: cmd_find_state;
     unsafe fn server_clear_marked();
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
-    unsafe fn server_status_session(_: *mut session);
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
-    unsafe fn server_kill_pane(_: *mut window_pane);
-    unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
-    unsafe fn prompt_set_options(_: *mut prompt_create_data, _: *mut session);
-    unsafe fn prompt_create(_: *const prompt_create_data) -> *mut prompt;
-    unsafe fn prompt_free(_: *mut prompt);
-    unsafe fn prompt_incremental_start(_: *mut prompt);
-    unsafe fn prompt_key(
-        _: *mut prompt,
-        _: key_code,
-        _: *mut ::core::ffi::c_int,
-    ) -> prompt_key_result;
-    unsafe fn prompt_mouse(
-        _: *mut prompt,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: *mut ::core::ffi::c_int,
-    ) -> prompt_key_result;
-    unsafe fn prompt_update(
-        _: *mut prompt,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn prompt_closed(_: *mut prompt) -> ::core::ffi::c_int;
     unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
-    unsafe fn input_key_pane(
-        _: *mut window_pane,
-        _: key_code,
-        _: *mut mouse_event,
-    ) -> ::core::ffi::c_int;
     unsafe fn colour_totheme(_: ::core::ffi::c_int) -> client_theme;
     unsafe fn colour_palette_init(_: *mut colour_palette);
     unsafe fn colour_palette_free(_: *mut colour_palette);
@@ -152,27 +129,11 @@ unsafe extern "C" {
         _: u_int,
         _: u_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn screen_write_stop_sync(_: *mut window_pane);
-    unsafe fn screen_write_clear_dirty(_: *mut window_pane);
-    unsafe fn redraw_invalidate_scene(_: *mut window);
-    unsafe fn layout_free_cell(_: *mut layout_cell, _: ::core::ffi::c_int);
-    unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_init(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_free(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn layout_assign_pane(_: *mut layout_cell, _: *mut window_pane, _: ::core::ffi::c_int);
-    unsafe fn layout_floating_pane(
-        _: *mut window,
-        _: *mut window_pane,
-        _: *mut layout_geometry,
-    ) -> *mut layout_cell;
     static window_copy_mode: window_mode;
     static window_view_mode: window_mode;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn menu_destroy(_: *mut window);
-    unsafe fn menu_resize(_: *mut menu_data, _: *mut window);
-    unsafe fn spawn_editor_finish(_: *mut window_pane);
 }
 
 unsafe fn allocate_owner_deadline_order(model: ModelHandle) -> DeadlineDispatchOrder {
@@ -205,10 +166,12 @@ pub struct visible_range {
     pub px: u_int,
     pub nx: u_int,
 }
+/// Identity-only head: entries live in `WINLINK_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct winlinks {
-    pub rbh_root: *mut winlink,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -218,7 +181,6 @@ pub struct winlink {
     pub(crate) window_key: Option<WindowKey>,
     pub window: *mut window,
     pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_19,
     pub wentry: C2Rust_Unnamed_18,
     pub sentry: C2Rust_Unnamed_17,
 }
@@ -233,14 +195,6 @@ pub struct C2Rust_Unnamed_17 {
 pub struct C2Rust_Unnamed_18 {
     pub tqe_next: *mut winlink,
     pub tqe_prev: *mut *mut winlink,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_19 {
-    pub rbe_left: *mut winlink,
-    pub rbe_right: *mut winlink,
-    pub rbe_parent: *mut winlink,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -293,15 +247,6 @@ pub struct window {
     pub alerts_entry: C2Rust_Unnamed_22,
     pub options: *mut options,
     pub winlinks: C2Rust_Unnamed_21,
-    pub entry: C2Rust_Unnamed_20,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_20 {
-    pub rbe_left: *mut window,
-    pub rbe_right: *mut window,
-    pub rbe_parent: *mut window,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -420,7 +365,6 @@ pub struct window_pane {
     pub entry: C2Rust_Unnamed_27,
     pub sentry: C2Rust_Unnamed_26,
     pub zentry: C2Rust_Unnamed_25,
-    pub tree_entry: C2Rust_Unnamed_24,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,14 +493,6 @@ unsafe fn window_clear_pending_lifecycle(w: *mut window) {
             b"window lifecycle\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_24 {
-    pub rbe_left: *mut window_pane,
-    pub rbe_right: *mut window_pane,
-    pub rbe_parent: *mut window_pane,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -737,24 +673,12 @@ pub struct window_panes_zindex {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct window_pane_tree {
-    pub rbh_root: *mut window_pane,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct windows {
-    pub rbh_root: *mut window,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct window_pane_input_data {
     pub item: *mut cmdq_item,
     pub wp: u_int,
     pub file: Option<ClientFileKey>,
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const DEFAULT_XPIXEL: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const DEFAULT_YPIXEL: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
@@ -819,15 +743,6 @@ pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSP
 pub const SPAWN_BEFORE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const SPAWN_FULLSIZE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const SPAWN_FLOATING: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut windows: windows = windows {
-    rbh_root: ::core::ptr::null_mut::<window>(),
-};
-#[unsafe(no_mangle)]
-pub static mut all_window_panes: window_pane_tree = window_pane_tree {
-    rbh_root: ::core::ptr::null_mut::<window_pane>(),
-};
-
 static mut WINDOWS: BTreeMap<WindowId, *mut window> = BTreeMap::new();
 static mut ALL_WINDOW_PANES: BTreeMap<PaneId, *mut window_pane> = BTreeMap::new();
 static mut WINLINK_TREES: BTreeMap<usize, BTreeMap<::core::ffi::c_int, *mut winlink>> =
@@ -868,90 +783,37 @@ pub unsafe extern "C" fn all_window_panes_clear() {
 static mut next_window_pane_id: u_int = 0;
 static mut next_window_id: u_int = 0;
 static mut next_active_point: u_int = 0;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_REMOVE(
-    mut head: *mut windows,
-    mut elm: *mut window,
-) -> *mut window {
+pub unsafe extern "C" fn windows_remove(mut elm: *mut window) -> *mut window {
     let _ = (*(&raw mut WINDOWS)).remove(&(*elm).id);
-    let _ = head;
     return elm;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_PREV(mut elm: *mut window) -> *mut window {
-    return (*(&raw mut WINDOWS))
-        .range(..(*elm).id)
-        .next_back()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_MINMAX(
-    mut _head: *mut windows,
-    mut val: ::core::ffi::c_int,
-) -> *mut window {
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        (*(&raw mut WINDOWS)).values().next()
-    } else {
-        (*(&raw mut WINDOWS)).values().next_back()
-    };
+pub unsafe extern "C" fn windows_first() -> *mut window {
+    let ptr = (*(&raw mut WINDOWS)).values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_NEXT(mut elm: *mut window) -> *mut window {
+pub unsafe extern "C" fn windows_next(mut elm: *mut window) -> *mut window {
     return (*(&raw mut WINDOWS))
         .range((Bound::Excluded((*elm).id), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_NFIND(
-    mut _head: *mut windows,
-    mut elm: *mut window,
-) -> *mut window {
-    return (*(&raw mut WINDOWS))
-        .range((*elm).id..)
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_FIND(
-    mut _head: *mut windows,
-    mut elm: *mut window,
-) -> *mut window {
+pub unsafe extern "C" fn windows_find(mut elm: *mut window) -> *mut window {
     return (*(&raw mut WINDOWS))
         .get(&(*elm).id)
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn windows_RB_INSERT(
-    mut head: *mut windows,
-    mut elm: *mut window,
-) -> *mut window {
+pub unsafe extern "C" fn windows_insert(mut elm: *mut window) -> *mut window {
     match (*(&raw mut WINDOWS)).entry((*elm).id) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<window>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_NFIND(
-    mut head: *mut winlinks,
-    mut elm: *mut winlink,
-) -> *mut winlink {
-    return (*(&raw mut WINLINK_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.range((*elm).idx..).next().map(|(_, ptr)| *ptr))
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_NEXT(mut elm: *mut winlink) -> *mut winlink {
+pub unsafe extern "C" fn winlinks_next(mut elm: *mut winlink) -> *mut winlink {
     let Some(head) = (*(&raw mut WINLINK_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -964,8 +826,7 @@ pub unsafe extern "C" fn winlinks_RB_NEXT(mut elm: *mut winlink) -> *mut winlink
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_PREV(mut elm: *mut winlink) -> *mut winlink {
+pub unsafe extern "C" fn winlinks_prev(mut elm: *mut winlink) -> *mut winlink {
     let Some(head) = (*(&raw mut WINLINK_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -978,23 +839,21 @@ pub unsafe extern "C" fn winlinks_RB_PREV(mut elm: *mut winlink) -> *mut winlink
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_MINMAX(
-    mut head: *mut winlinks,
-    mut val: ::core::ffi::c_int,
-) -> *mut winlink {
+pub unsafe extern "C" fn winlinks_first(mut head: *mut winlinks) -> *mut winlink {
     let Some(tree) = (*(&raw mut WINLINK_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_REMOVE(
+pub unsafe extern "C" fn winlinks_last(mut head: *mut winlinks) -> *mut winlink {
+    let Some(tree) = (*(&raw mut WINLINK_TREES)).get(&(head as usize)) else {
+        return ::core::ptr::null_mut();
+    };
+    let ptr = tree.values().next_back();
+    return ptr.copied().unwrap_or(::core::ptr::null_mut());
+}
+pub unsafe extern "C" fn winlinks_remove(
     mut head: *mut winlinks,
     mut elm: *mut winlink,
 ) -> *mut winlink {
@@ -1011,8 +870,7 @@ pub unsafe extern "C" fn winlinks_RB_REMOVE(
     }
     return elm;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_FIND(
+pub unsafe extern "C" fn winlinks_find(
     mut head: *mut winlinks,
     mut elm: *mut winlink,
 ) -> *mut winlink {
@@ -1022,8 +880,7 @@ pub unsafe extern "C" fn winlinks_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn winlinks_RB_INSERT(
+pub unsafe extern "C" fn winlinks_insert(
     mut head: *mut winlinks,
     mut elm: *mut winlink,
 ) -> *mut winlink {
@@ -1037,75 +894,32 @@ pub unsafe extern "C" fn winlinks_RB_INSERT(
         }
     }
     (*(&raw mut WINLINK_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<winlink>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_REMOVE(
-    mut head: *mut window_pane_tree,
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_remove(mut elm: *mut window_pane) -> *mut window_pane {
     let _ = (*(&raw mut ALL_WINDOW_PANES)).remove(&(*elm).id);
-    let _ = head;
     return elm;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_INSERT(
-    mut head: *mut window_pane_tree,
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_insert(mut elm: *mut window_pane) -> *mut window_pane {
     match (*(&raw mut ALL_WINDOW_PANES)).entry((*elm).id) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<window_pane>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_FIND(
-    mut _head: *mut window_pane_tree,
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_find(mut elm: *mut window_pane) -> *mut window_pane {
     return (*(&raw mut ALL_WINDOW_PANES))
         .get(&(*elm).id)
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_NFIND(
-    mut _head: *mut window_pane_tree,
-    mut elm: *mut window_pane,
-) -> *mut window_pane {
-    return (*(&raw mut ALL_WINDOW_PANES))
-        .range((*elm).id..)
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_MINMAX(
-    mut _head: *mut window_pane_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut window_pane {
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        (*(&raw mut ALL_WINDOW_PANES)).values().next()
-    } else {
-        (*(&raw mut ALL_WINDOW_PANES)).values().next_back()
-    };
+pub unsafe extern "C" fn window_pane_tree_first() -> *mut window_pane {
+    let ptr = (*(&raw mut ALL_WINDOW_PANES)).values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_PREV(mut elm: *mut window_pane) -> *mut window_pane {
-    return (*(&raw mut ALL_WINDOW_PANES))
-        .range(..(*elm).id)
-        .next_back()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_tree_RB_NEXT(mut elm: *mut window_pane) -> *mut window_pane {
+pub unsafe extern "C" fn window_pane_tree_next(mut elm: *mut window_pane) -> *mut window_pane {
     return (*(&raw mut ALL_WINDOW_PANES))
         .range((Bound::Excluded((*elm).id), Bound::Unbounded))
         .next()
@@ -1324,12 +1138,12 @@ pub unsafe extern "C" fn winlink_find_by_window(
     mut w: *mut window,
 ) -> *mut winlink {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    wl = winlinks_RB_MINMAX(wwl, RB_NEGINF);
+    wl = winlinks_first(wwl);
     while !wl.is_null() {
         if (*wl).window == w {
             return wl;
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     return ::core::ptr::null_mut::<winlink>();
 }
@@ -1344,12 +1158,6 @@ pub unsafe extern "C" fn winlink_find_by_index(
         window_key: None,
         window: ::core::ptr::null_mut::<window>(),
         flags: 0,
-        entry: C2Rust_Unnamed_19 {
-            rbe_left: ::core::ptr::null_mut::<winlink>(),
-            rbe_right: ::core::ptr::null_mut::<winlink>(),
-            rbe_parent: ::core::ptr::null_mut::<winlink>(),
-            rbe_color: 0,
-        },
         wentry: C2Rust_Unnamed_18 {
             tqe_next: ::core::ptr::null_mut::<winlink>(),
             tqe_prev: ::core::ptr::null_mut::<*mut winlink>(),
@@ -1363,16 +1171,16 @@ pub unsafe extern "C" fn winlink_find_by_index(
         fatalx(b"bad index\0".as_ptr() as *const ::core::ffi::c_char);
     }
     wl.idx = idx;
-    return winlinks_RB_FIND(wwl, &raw mut wl);
+    return winlinks_find(wwl, &raw mut wl);
 }
 pub unsafe fn winlink_find_by_window_id(mut wwl: *mut winlinks, id: WindowId) -> *mut winlink {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    wl = winlinks_RB_MINMAX(wwl, RB_NEGINF);
+    wl = winlinks_first(wwl);
     while !wl.is_null() {
         if (*(*wl).window).id == id {
             return wl;
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     return ::core::ptr::null_mut::<winlink>();
 }
@@ -1402,10 +1210,10 @@ pub unsafe extern "C" fn winlink_count(mut wwl: *mut winlinks) -> u_int {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut n: u_int = 0;
     n = 0 as u_int;
-    wl = winlinks_RB_MINMAX(wwl, RB_NEGINF);
+    wl = winlinks_first(wwl);
     while !wl.is_null() {
         n = n.wrapping_add(1);
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     return n;
 }
@@ -1425,7 +1233,7 @@ pub unsafe extern "C" fn winlink_add(
     }
     wl = Box::into_raw(Box::new(::core::mem::zeroed::<winlink>()));
     (*wl).idx = idx;
-    winlinks_RB_INSERT(wwl, wl);
+    winlinks_insert(wwl, wl);
     return wl;
 }
 
@@ -1539,16 +1347,16 @@ pub unsafe extern "C" fn winlink_remove(mut wwl: *mut winlinks, mut wl: *mut win
             b"winlink_remove\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    winlinks_RB_REMOVE(wwl, wl);
+    winlinks_remove(wwl, wl);
     drop(Box::from_raw(wl));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_next(mut wl: *mut winlink) -> *mut winlink {
-    return winlinks_RB_NEXT(wl);
+    return winlinks_next(wl);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_previous(mut wl: *mut winlink) -> *mut winlink {
-    return winlinks_RB_PREV(wl);
+    return winlinks_prev(wl);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn winlink_next_by_number(
@@ -1557,9 +1365,9 @@ pub unsafe extern "C" fn winlink_next_by_number(
     mut n: ::core::ffi::c_int,
 ) -> *mut winlink {
     while n > 0 as ::core::ffi::c_int {
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
         if wl.is_null() {
-            wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+            wl = winlinks_first(&raw mut (*s).windows);
         }
         n -= 1;
     }
@@ -1572,9 +1380,9 @@ pub unsafe extern "C" fn winlink_previous_by_number(
     mut n: ::core::ffi::c_int,
 ) -> *mut winlink {
     while n > 0 as ::core::ffi::c_int {
-        wl = winlinks_RB_PREV(wl);
+        wl = winlinks_prev(wl);
         if wl.is_null() {
-            wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_INF);
+            wl = winlinks_last(&raw mut (*s).windows);
         }
         n -= 1;
     }
@@ -1726,15 +1534,9 @@ pub unsafe fn window_find_by_id(id: WindowId) -> *mut window {
             tqh_first: ::core::ptr::null_mut::<winlink>(),
             tqh_last: ::core::ptr::null_mut::<*mut winlink>(),
         },
-        entry: C2Rust_Unnamed_20 {
-            rbe_left: ::core::ptr::null_mut::<window>(),
-            rbe_right: ::core::ptr::null_mut::<window>(),
-            rbe_parent: ::core::ptr::null_mut::<window>(),
-            rbe_color: 0,
-        },
     };
     w.id = id;
-    return windows_RB_FIND(&raw mut windows, &raw mut w);
+    return windows_find(&raw mut w);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_update_activity(mut w: *mut window) {
@@ -1800,7 +1602,7 @@ pub unsafe fn window_create(
     ) as ::core::ffi::c_int;
     (*w).winlinks.tqh_first = ::core::ptr::null_mut::<winlink>();
     (*w).winlinks.tqh_last = &raw mut (*w).winlinks.tqh_first;
-    windows_RB_INSERT(&raw mut windows, w);
+    windows_insert(w);
     if gettimeofday(&raw mut (*w).creation_time, NULL) != 0 as ::core::ffi::c_int {
         fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1834,7 +1636,7 @@ unsafe extern "C" fn window_destroy(mut w: *mut window) {
         window_reference_count(w),
     );
     window_unzoom(w, 0 as ::core::ffi::c_int);
-    windows_RB_REMOVE(&raw mut windows, w);
+    windows_remove(w);
     layout_free_cell((*w).layout_root, 0 as ::core::ffi::c_int);
     layout_free_cell((*w).saved_layout_root, 0 as ::core::ffi::c_int);
     free((*w).old_layout as *mut ::core::ffi::c_void);
@@ -3441,15 +3243,9 @@ pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
             tqe_next: ::core::ptr::null_mut::<window_pane>(),
             tqe_prev: ::core::ptr::null_mut::<*mut window_pane>(),
         },
-        tree_entry: C2Rust_Unnamed_24 {
-            rbe_left: ::core::ptr::null_mut::<window_pane>(),
-            rbe_right: ::core::ptr::null_mut::<window_pane>(),
-            rbe_parent: ::core::ptr::null_mut::<window_pane>(),
-            rbe_color: 0,
-        },
     };
     wp.id = id;
-    return window_pane_tree_RB_FIND(&raw mut all_window_panes, &raw mut wp);
+    return window_pane_tree_find(&raw mut wp);
 }
 unsafe extern "C" fn window_pane_create(
     mut w: *mut window,
@@ -3480,7 +3276,7 @@ unsafe extern "C" fn window_pane_create(
     (*wp).resize_deadline_order = Some(allocate_owner_deadline_order(model));
     (*wp).sync_deadline_order = Some(allocate_owner_deadline_order(model));
     (*wp).scrollbar_deadline_order = Some(allocate_owner_deadline_order(model));
-    window_pane_tree_RB_INSERT(&raw mut all_window_panes, wp);
+    window_pane_tree_insert(wp);
     (*wp).options = options_create((*w).options);
     (*wp).flags = PANE_STYLECHANGED;
     (*wp).cmd_status = -1 as ::core::ffi::c_int;
@@ -3603,7 +3399,7 @@ unsafe extern "C" fn window_pane_scrollbar_redraw_visibility(mut wp: *mut window
 unsafe extern "C" fn window_pane_destroy(mut wp: *mut window_pane) {
     window_pane_wait_finish(wp);
     spawn_editor_finish(wp);
-    window_pane_tree_RB_REMOVE(&raw mut all_window_panes, wp);
+    window_pane_tree_remove(wp);
     (*wp).flags |= PANE_DESTROYED;
     // Parent-facing callbacks and timers must finish while the window is alive.
     window_pane_prepare_destroy(wp);
@@ -5455,9 +5251,9 @@ pub unsafe extern "C" fn winlink_shuffle_up(
     }
     while last > idx {
         wl = winlink_find_by_index(&raw mut (*s).windows, last - 1 as ::core::ffi::c_int);
-        winlinks_RB_REMOVE(&raw mut (*s).windows, wl);
+        winlinks_remove(&raw mut (*s).windows, wl);
         (*wl).idx += 1;
-        winlinks_RB_INSERT(&raw mut (*s).windows, wl);
+        winlinks_insert(&raw mut (*s).windows, wl);
         last -= 1;
     }
     return idx;

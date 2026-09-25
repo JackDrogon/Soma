@@ -1,6 +1,7 @@
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_from_pane;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::{options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
@@ -9,9 +10,9 @@ pub use crate::mux::session::session;
 use crate::mux::session::{
     session_attach, session_destroy, session_detach, session_group, session_group_contains,
     session_group_count, session_has, session_next_session, session_previous_session,
-    session_renumber_windows, session_select, sessions, sessions_RB_MINMAX, sessions_RB_NEXT,
+    session_renumber_windows, session_select, sessions_first, sessions_next,
 };
-pub use crate::mux::window::{window, window_pane, winlink, winlink_stack, winlinks};
+pub use crate::mux::window::{window, window_pane, winlink};
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
@@ -21,7 +22,8 @@ use std::ffi::CStr;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-use crate::app::server::clients as server_clients;
+use crate::app::server::{clients as server_clients, marked_pane};
+use crate::mux::layout::layout_close_pane;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_string,
@@ -29,7 +31,15 @@ use crate::events::payload::{
 };
 use crate::events::{events_fire, events_fire_winlink};
 
-use crate::mux::window::{PaneLifecycleResult, window_pane_request_server_destroy};
+use crate::mux::window::{
+    PaneLifecycleResult, window_add_ref, window_count_panes, window_pane_request_server_destroy,
+    window_pop_zoom, window_push_zoom, window_remove_pane, window_remove_ref, window_unzoom,
+    winlink_find_by_index, winlink_find_by_window, winlink_remove, winlink_stack_remove,
+};
+use crate::terminal::screen_write::{
+    screen_write_cursormove, screen_write_linefeed, screen_write_scrollregion,
+    screen_write_start_pane, screen_write_stop,
+};
 
 unsafe extern "C" {
     unsafe fn xasprintf(
@@ -38,50 +48,13 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn sig2name(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_from_pane(
-        _: *mut cmd_find_state,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    static mut marked_pane: cmd_find_state;
     unsafe fn recalculate_sizes();
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start_pane(
-        _: *mut screen_write_ctx,
-        _: *mut window_pane,
-        _: *mut screen,
-    );
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_scrollregion(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_linefeed(_: *mut screen_write_ctx, _: ::core::ffi::c_int, _: u_int);
-    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn winlink_remove(_: *mut winlinks, _: *mut winlink);
-    unsafe fn winlink_stack_remove(_: *mut winlink_stack, _: *mut winlink);
-    unsafe fn window_unzoom(_: *mut window, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn window_push_zoom(
-        _: *mut window,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_pop_zoom(_: *mut window) -> ::core::ffi::c_int;
-    unsafe fn window_remove_pane(_: *mut window, _: *mut window_pane);
-    unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
-    unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
-    unsafe fn layout_close_pane(_: *mut window_pane);
 }
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 pub use crate::platform::libc_bindings::NULL;
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strlen};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
@@ -264,12 +237,12 @@ pub unsafe extern "C" fn server_redraw_window_borders(mut w: *mut window) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_status_window(mut w: *mut window) {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if session_has(s, w) != 0 {
             server_status_session(s);
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
 }
 #[unsafe(no_mangle)]
@@ -340,9 +313,9 @@ pub unsafe extern "C" fn server_kill_window(mut w: *mut window, mut renumber: ::
         w,
         b"server_kill_window\0".as_ptr() as *const ::core::ffi::c_char,
     );
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() && {
-        s1 = sessions_RB_NEXT(s);
+        s1 = sessions_next(s);
         1 as ::core::ffi::c_int != 0
     } {
         if session_has(s, w) != 0 {
@@ -394,10 +367,10 @@ pub unsafe extern "C" fn server_renumber_session(mut s: *mut session) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_renumber_all() {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         server_renumber_session(s);
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
 }
 #[unsafe(no_mangle)]
@@ -644,12 +617,12 @@ unsafe extern "C" fn server_find_session(
 ) -> *mut session {
     let mut s_loop: *mut session = ::core::ptr::null_mut::<session>();
     let mut s_out: *mut session = ::core::ptr::null_mut::<session>();
-    s_loop = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s_loop = sessions_first();
     while !s_loop.is_null() {
         if s_loop != s && f.expect("non-null function pointer")(s_loop, s_out) != 0 {
             s_out = s_loop;
         }
-        s_loop = sessions_RB_NEXT(s_loop);
+        s_loop = sessions_next(s_loop);
     }
     return s_out;
 }
@@ -751,7 +724,7 @@ pub unsafe extern "C" fn server_destroy_session(mut s: *mut session) {
 pub unsafe extern "C" fn server_check_unattached() {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         's_8: {
             if (*s).attached == 0 as u_int {
@@ -784,7 +757,7 @@ pub unsafe extern "C" fn server_check_unattached() {
                 );
             }
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
 }
 #[unsafe(no_mangle)]

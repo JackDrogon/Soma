@@ -33,10 +33,9 @@ use crate::mux::session::session_set_current;
 use crate::mux::spawn::spawn_context;
 use crate::mux::spawn::spawn_window;
 use crate::mux::window::{
-    winlink_find_by_index, winlink_shuffle_up, winlinks_RB_MINMAX, winlinks_RB_NEXT,
+    winlink_find_by_index, winlink_shuffle_up, winlinks_first, winlinks_next,
 };
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const CMD_FIND_WINDOW_INDEX: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const SPAWN_KILL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const SPAWN_DETACHED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -163,7 +162,7 @@ unsafe extern "C" fn cmd_new_window_exec(
                 ::core::ptr::null_mut::<winlink>(),
                 ::core::ptr::null_mut::<window_pane>(),
             );
-            wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+            wl = winlinks_first(&raw mut (*s).windows);
             while !wl.is_null() {
                 if strcmp((*(*wl).window).name, expanded) == 0 as ::core::ffi::c_int {
                     if new_wl.is_null() {
@@ -178,7 +177,7 @@ unsafe extern "C" fn cmd_new_window_exec(
                         return cmd_retval::CMD_RETURN_ERROR;
                     }
                 }
-                wl = winlinks_RB_NEXT(wl);
+                wl = winlinks_next(wl);
             }
             free(expanded as *mut ::core::ffi::c_void);
         }

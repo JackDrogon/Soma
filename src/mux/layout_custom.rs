@@ -11,6 +11,16 @@ pub use crate::mux::window::layout_type;
 pub use crate::mux::window::{window, window_pane};
 
 use crate::events::events_fire_window;
+use crate::mux::layout::{
+    layout_cell_has_tiled_child, layout_cell_is_tiled, layout_count_cells, layout_create_cell,
+    layout_destroy_cell, layout_fix_offsets, layout_fix_panes, layout_free_cell, layout_make_leaf,
+    layout_print_cell, layout_replace_with_node, layout_set_size,
+};
+use crate::mux::window::{
+    window_count_panes, window_pane_index, window_pane_is_floating, window_pane_last_index,
+    window_pane_stack_push, window_pane_stack_remove, window_pane_zindex, window_resize,
+    window_set_active_pane,
+};
 
 unsafe extern "C" {
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
@@ -28,50 +38,6 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     unsafe fn recalculate_sizes();
-    unsafe fn window_set_active_pane(
-        _: *mut window,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn window_resize(
-        _: *mut window,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_zindex(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_last_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_pane_stack_push(_: *mut crate::mux::window::window_panes, _: *mut window_pane);
-    unsafe fn window_pane_stack_remove(
-        _: *mut crate::mux::window::window_panes,
-        _: *mut window_pane,
-    );
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn layout_count_cells(_: *mut layout_cell, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn layout_create_cell(_: *mut layout_cell) -> *mut layout_cell;
-    unsafe fn layout_free_cell(_: *mut layout_cell, _: ::core::ffi::c_int);
-    unsafe fn layout_print_cell(_: *mut layout_cell, _: *const ::core::ffi::c_char, _: u_int);
-    unsafe fn layout_destroy_cell(_: *mut window, _: *mut layout_cell, _: *mut *mut layout_cell);
-    unsafe fn layout_set_size(
-        _: *mut layout_cell,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn layout_make_leaf(_: *mut layout_cell, _: *mut window_pane);
-    unsafe fn layout_cell_is_tiled(_: *mut layout_cell) -> ::core::ffi::c_int;
-    unsafe fn layout_cell_has_tiled_child(_: *mut layout_cell) -> ::core::ffi::c_int;
-    unsafe fn layout_fix_offsets(_: *mut window);
-    unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_replace_with_node(
-        _: *mut window,
-        _: *mut layout_cell,
-        _: layout_type,
-    ) -> *mut layout_cell;
     unsafe fn json_parse(
         _: *const ::core::ffi::c_char,
         _: *mut *mut ::core::ffi::c_char,

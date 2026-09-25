@@ -17,7 +17,7 @@ pub use crate::command::arguments::args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::session::session;
-use crate::mux::session::{session_find, sessions, sessions_RB_INSERT, sessions_RB_REMOVE};
+use crate::mux::session::{session_find, sessions_insert, sessions_remove};
 pub use crate::mux::window::{window, window_pane, winlink};
 
 pub use crate::events::payload::event_payload;
@@ -108,10 +108,10 @@ unsafe extern "C" fn cmd_rename_session_exec(
     event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
     event_payload_set_string(ep, c"old_name".as_ptr(), |value| value.c_str((*s).name));
     event_payload_set_string(ep, c"new_name".as_ptr(), |value| value.c_str(newname));
-    sessions_RB_REMOVE(&raw mut sessions, s);
+    sessions_remove(s);
     free((*s).name as *mut ::core::ffi::c_void);
     (*s).name = newname;
-    sessions_RB_INSERT(&raw mut sessions, s);
+    sessions_insert(s);
     server_status_session(s);
     events_fire(
         b"session-renamed\0".as_ptr() as *const ::core::ffi::c_char,

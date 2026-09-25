@@ -15,8 +15,8 @@ use crate::terminal::utf8::utf8_state;
 use crate::config::key_string::{c0_control, key_code_special};
 pub use crate::config::key_string::{key_code, key_code_type};
 pub use crate::config::options::options;
-pub use crate::mux::session::session;
-pub use crate::mux::window::window;
+use crate::mux::session::session_theme_changed;
+use crate::mux::window::window_update_focus;
 use crate::terminal::input::input_request_reply;
 pub use crate::terminal::input::{
     input_request_clipboard_data, input_request_palette_data, input_request_type,
@@ -39,8 +39,6 @@ unsafe extern "C" {
     ) -> *const ::core::ffi::c_char;
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn colour_parseX11(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn window_update_focus(_: *mut window);
-    unsafe fn session_theme_changed(_: *mut session);
     unsafe fn utf8_fromwc(wc: wchar_t, _: *mut utf8_data) -> utf8_state;
     unsafe fn utf8_from_data(_: *const utf8_data, _: *mut utf8_char) -> utf8_state;
     unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;

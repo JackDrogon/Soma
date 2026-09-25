@@ -19,8 +19,11 @@ pub use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::mux::PaneId;
 pub use crate::mux::session::session;
-use crate::mux::window::window_pane_find_by_id;
-pub use crate::mux::window::{window, window_pane, window_pane_offset, winlink, winlinks};
+use crate::mux::window::{
+    window_pane_find_by_id, window_pane_get_new_data, window_pane_update_used_data,
+    winlink_find_by_window,
+};
+pub use crate::mux::window::{window, window_pane, window_pane_offset, winlink};
 
 use crate::app::core::CoreHandle;
 pub use crate::command::cmd_queue::cmdq_state;
@@ -48,17 +51,6 @@ unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn get_timer() -> uint64_t;
     unsafe fn cmdq_guard(_: *mut cmdq_item, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
-    unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_pane_get_new_data(
-        _: *mut window_pane,
-        _: *mut window_pane_offset,
-        _: *mut size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn window_pane_update_used_data(
-        _: *mut window_pane,
-        _: *mut window_pane_offset,
-        _: size_t,
-    );
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }

@@ -12,11 +12,10 @@ pub use crate::format::format_tree;
 use crate::format::{format_create, format_defaults, format_expand, format_free, format_true};
 pub use crate::mux::session::session;
 use crate::mux::session::{
-    session_destroy, session_group, session_group_contains, sessions, sessions_RB_MINMAX,
-    sessions_RB_NEXT,
+    session_destroy, session_group, session_group_contains, sessions_first, sessions_next,
 };
 pub use crate::mux::window::{window_pane, winlink};
-use crate::mux::window::{winlinks_RB_MINMAX, winlinks_RB_NEXT};
+use crate::mux::window::{winlinks_first, winlinks_next};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -24,7 +23,6 @@ pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::u_char;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const WINDOW_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINDOW_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -86,11 +84,11 @@ unsafe extern "C" fn cmd_kill_session_exec(
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if args_has(args, 'C' as u_char) != 0 {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             (*(*wl).window).flags &= !WINDOW_ALERTFLAGS;
             (*wl).flags &= !WINLINK_ALERTFLAGS;
-            wl = winlinks_RB_NEXT(wl);
+            wl = winlinks_next(wl);
         }
         server_redraw_session(s);
     } else if args_has(args, 'a' as u_char) != 0 {
@@ -130,9 +128,9 @@ unsafe extern "C" fn cmd_kill_session_all(
     let mut s: *mut session = (*cmdq_get_target(item)).s;
     let mut sloop: *mut session = ::core::ptr::null_mut::<session>();
     let mut stmp: *mut session = ::core::ptr::null_mut::<session>();
-    sloop = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    sloop = sessions_first();
     while !sloop.is_null() && {
-        stmp = sessions_RB_NEXT(sloop);
+        stmp = sessions_next(sloop);
         1 as ::core::ffi::c_int != 0
     } {
         if sloop != s {

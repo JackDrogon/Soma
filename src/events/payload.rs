@@ -1,6 +1,6 @@
 //! One event's named values, owned by the payload that carries them.
 //!
-//! tmux kept these in a red-black tree of `xcalloc`ed items whose names came
+//! tmux kept these in a btree of `xcalloc`ed items whose names came
 //! from `xstrdup` and whose string values came from `xvasprintf`, and handed
 //! consumers raw item pointers to walk. The payload now owns its items
 //! outright: a sorted vector of native items, each holding the one value it is
@@ -22,6 +22,11 @@ use crate::app::log::fatal;
 use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{
+    cmd_find_clear_state, cmd_find_from_nothing, cmd_find_from_pane, cmd_find_from_session,
+    cmd_find_from_session_window, cmd_find_from_winlink, cmd_find_from_winlink_pane,
+    cmd_find_valid_state,
+};
 use crate::platform::bytes::{
     ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
 };
@@ -33,43 +38,14 @@ use super::{events_out_of_memory, events_own_c_string};
 pub use crate::format::format_tree;
 use crate::format::{format_add, format_add_owned};
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::session::{session_add_ref, session_alive, session_remove_ref};
+pub use crate::mux::window::{window, window_pane, winlink};
+use crate::mux::window::{
+    window_add_ref, window_has_pane, window_pane_add_ref, window_pane_remove_ref, window_remove_ref,
+    winlink_find_by_index,
+};
 
 unsafe extern "C" {
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_session(_: *mut cmd_find_state, _: *mut session, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_from_winlink(_: *mut cmd_find_state, _: *mut winlink, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_from_session_window(
-        _: *mut cmd_find_state,
-        _: *mut session,
-        _: *mut window,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_winlink_pane(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn cmd_find_from_pane(
-        _: *mut cmd_find_state,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_from_nothing(
-        _: *mut cmd_find_state,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_add_ref(_: *mut window, _: *const ::core::ffi::c_char);
-    unsafe fn window_remove_ref(_: *mut window, _: *const ::core::ffi::c_char);
-    unsafe fn window_pane_add_ref(_: *mut window_pane, _: *const ::core::ffi::c_char);
-    unsafe fn window_pane_remove_ref(_: *mut window_pane, _: *const ::core::ffi::c_char);
-    unsafe fn session_alive(_: *mut session) -> ::core::ffi::c_int;
-    unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
-    unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::platform::libc_bindings::NULL;

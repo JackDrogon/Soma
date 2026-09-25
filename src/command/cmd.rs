@@ -7,8 +7,10 @@ pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
-use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+pub use crate::mux::window::{window, window_pane, winlink};
+use crate::mux::window::{
+    window_find_by_id, window_has_pane, window_pane_find_by_id, winlink_find_by_window,
+};
 use crate::mux::{PaneId, SessionId, WindowId};
 
 pub use crate::config::options::options_entry;
@@ -46,8 +48,6 @@ unsafe extern "C" {
     unsafe fn args_free(_: *mut args);
     unsafe fn args_print(_: *mut args) -> *mut ::core::ffi::c_char;
     unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
     static cmd_attach_session_entry: cmd_entry;

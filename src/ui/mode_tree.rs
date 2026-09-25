@@ -1,6 +1,8 @@
 pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmd_retval;
+use crate::command::cmd::cmd_mouse_at;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::cmd_parse_and_append;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
@@ -14,12 +16,17 @@ use crate::format::draw::style_ranges;
 pub use crate::format::format_tree;
 use crate::format::{format_add, format_create_defaults, format_expand, format_free};
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{window_pane, winlink};
+use crate::mux::window::window_zoom;
 pub use crate::terminal::colour::colour_theme;
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::{screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::screen_write_puts;
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearcharacter, screen_write_clearendofline,
+    screen_write_clearscreen, screen_write_cursormove, screen_write_puts, screen_write_start,
+    screen_write_stop,
+};
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu, menu_item};
 use crate::ui::menu::{menu_add_items, menu_create, menu_display, menu_free};
@@ -56,13 +63,6 @@ unsafe extern "C" {
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmd_template_replace(
         _: *const ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -72,32 +72,10 @@ unsafe extern "C" {
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn server_unzoom_window(_: *mut window);
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_clearendofline(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 use crate::config::key_string::key_code_special;

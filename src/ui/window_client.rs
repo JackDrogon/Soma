@@ -13,10 +13,15 @@ use crate::format::{
 };
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
+use crate::mux::window::window_pane_reset_mode;
 pub use crate::process::proc::msgtype;
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_cursormove, screen_write_fast_copy, screen_write_hline, screen_write_preview,
+    screen_write_vline,
+};
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu_item};
 use crate::ui::mode_tree::{
@@ -46,37 +51,6 @@ unsafe extern "C" {
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_fast_copy(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    );
-    unsafe fn screen_write_hline(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: box_lines,
-        _: *const grid_cell,
-    );
-    unsafe fn screen_write_vline(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: *const grid_cell,
-    );
-    unsafe fn screen_write_preview(_: *mut screen_write_ctx, _: *mut screen, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
 }
 pub use crate::config::key_string::key_code;
 use crate::config::key_string::key_code_special;

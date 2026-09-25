@@ -24,6 +24,10 @@ pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
+    screen_write_start, screen_write_stop,
+};
 pub use crate::terminal::style::{
     style, style_align, style_default_type, style_list, style_range_type,
 };
@@ -61,31 +65,6 @@ unsafe extern "C" {
     unsafe fn colour_palette_free(_: *mut colour_palette);
     unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_fast_copy(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    );
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_set_default_cursor(_: *mut screen, _: *mut options);

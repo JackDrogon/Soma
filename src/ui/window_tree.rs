@@ -1,7 +1,12 @@
 pub use crate::app::server_client::{client, mouse_event};
+use crate::app::server::server_set_marked;
+use crate::app::server_fn::{
+    server_destroy_session, server_kill_pane, server_kill_window, server_redraw_session_group,
+};
 pub use crate::command::arguments::args;
 pub use crate::command::cmd::cmd_retval;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_from_winlink_pane};
 use crate::command::cmd_queue::cmdq_append;
 use crate::command::cmd_queue::cmdq_get_callback1;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -15,9 +20,13 @@ use crate::format::{
 };
 pub use crate::mux::session::session;
 use crate::mux::session::{
-    session_find_by_id, session_group, session_group_contains, session_group_synchronize_from,
+    session_destroy, session_find_by_id, session_group, session_group_contains,
+    session_group_synchronize_from, session_set_current,
 };
-use crate::mux::window::window_pane_find_by_id;
+use crate::mux::window::{
+    window_count_panes, window_has_pane, window_pane_find_by_id, window_pane_index,
+    window_pane_reset_mode, winlink_find_by_index, winlinks_first, winlinks_next,
+};
 pub use crate::mux::window::{
     window, window_mode, window_mode_entry, window_pane, winlink, winlinks,
 };
@@ -25,7 +34,10 @@ use crate::mux::{PaneId, SessionId};
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::screen_write_puts;
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_hline,
+    screen_write_preview, screen_write_putc, screen_write_puts, screen_write_vline,
+};
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu_item};
 pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
@@ -39,8 +51,10 @@ pub use crate::ui::mode_tree::mode_tree_data;
 
 pub use crate::ui::mode_tree::mode_tree_item;
 use crate::ui::mode_tree::{
-    mode_tree_each_tagged, mode_tree_key, mode_tree_run_command, mode_tree_set_prompt,
-    mode_tree_start,
+    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw, mode_tree_each_tagged,
+    mode_tree_expand, mode_tree_expand_current, mode_tree_free, mode_tree_get_current,
+    mode_tree_key, mode_tree_remove, mode_tree_resize, mode_tree_run_command, mode_tree_set_current,
+    mode_tree_set_prompt, mode_tree_start, mode_tree_view_name, mode_tree_zoom,
 };
 
 unsafe extern "C" {
@@ -63,91 +77,13 @@ unsafe extern "C" {
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
     unsafe fn args_count(_: *mut args) -> u_int;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_from_winlink_pane(
-        _: *mut cmd_find_state,
-        _: *mut winlink,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    );
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    unsafe fn server_set_marked(_: *mut session, _: *mut winlink, _: *mut window_pane);
     unsafe fn server_clear_marked();
-    unsafe fn server_redraw_session_group(_: *mut session);
-    unsafe fn server_kill_pane(_: *mut window_pane);
-    unsafe fn server_kill_window(_: *mut window, _: ::core::ffi::c_int);
     unsafe fn server_renumber_all();
-    unsafe fn server_destroy_session(_: *mut session);
     unsafe fn recalculate_sizes();
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
-    unsafe fn screen_write_hline(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: box_lines,
-        _: *const grid_cell,
-    );
-    unsafe fn screen_write_vline(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: *const grid_cell,
-    );
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_preview(_: *mut screen_write_ctx, _: *mut screen, _: u_int, _: u_int);
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn winlink_find_by_index(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
     unsafe fn winlink_count(_: *mut winlinks) -> u_int;
-    unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
-    unsafe fn mode_tree_count_tagged(_: *mut mode_tree_data) -> u_int;
-    unsafe fn mode_tree_get_current(_: *mut mode_tree_data) -> *mut ::core::ffi::c_void;
-    unsafe fn mode_tree_expand_current(_: *mut mode_tree_data);
-    unsafe fn mode_tree_expand(_: *mut mode_tree_data, _: uint64_t);
-    unsafe fn mode_tree_set_current(_: *mut mode_tree_data, _: uint64_t) -> ::core::ffi::c_int;
-    unsafe fn mode_tree_zoom(_: *mut mode_tree_data, _: *mut args);
-    unsafe fn mode_tree_build(_: *mut mode_tree_data);
-    unsafe fn mode_tree_free(_: *mut mode_tree_data);
-    unsafe fn mode_tree_resize(_: *mut mode_tree_data, _: u_int, _: u_int);
-    unsafe fn mode_tree_add(
-        _: *mut mode_tree_data,
-        _: *mut mode_tree_item,
-        _: *mut ::core::ffi::c_void,
-        _: uint64_t,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut mode_tree_item;
-    unsafe fn mode_tree_view_name(_: *mut mode_tree_data, _: *const ::core::ffi::c_char);
     unsafe fn mode_tree_align(_: *mut mode_tree_item, _: ::core::ffi::c_int);
-    unsafe fn mode_tree_remove(_: *mut mode_tree_data, _: *mut mode_tree_item);
-    unsafe fn mode_tree_draw(_: *mut mode_tree_data);
-    unsafe fn session_destroy(
-        _: *mut session,
-        _: ::core::ffi::c_int,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn session_set_current(_: *mut session, _: *mut winlink) -> ::core::ffi::c_int;
     unsafe fn osdep_get_name(
         _: ::core::ffi::c_int,
         _: *mut ::core::ffi::c_char,
@@ -200,7 +136,6 @@ pub struct window_tree_itemdata {
     pub winlink: ::core::ffi::c_int,
     pub pane: ::core::ffi::c_int,
 }
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
 pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
@@ -899,13 +834,13 @@ unsafe extern "C" fn window_tree_draw_session(
         visible = total;
     }
     current = 0 as u_int;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         if wl == (*s).curw {
             break;
         }
         current = current.wrapping_add(1);
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     if current < visible {
         start = 0 as u_int;
@@ -1009,7 +944,7 @@ unsafe extern "C" fn window_tree_draw_session(
     (*data).each = each;
     r#loop = 0 as u_int;
     i = r#loop;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         if r#loop == end {
             break;
@@ -1104,7 +1039,7 @@ unsafe extern "C" fn window_tree_draw_session(
             r#loop = r#loop.wrapping_add(1);
             i = i.wrapping_add(1);
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
 }
 unsafe extern "C" fn window_tree_draw_window(
@@ -2300,13 +2235,13 @@ unsafe extern "C" fn window_tree_mouse(
         }
         mode_tree_expand_current((*data).data);
         r#loop = 0 as u_int;
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             if r#loop == (*data).start.wrapping_add(x) {
                 break;
             }
             r#loop = r#loop.wrapping_add(1);
-            wl = winlinks_RB_NEXT(wl);
+            wl = winlinks_next(wl);
         }
         if !wl.is_null() {
             mode_tree_set_current((*data).data, wl.expose_provenance() as uint64_t);

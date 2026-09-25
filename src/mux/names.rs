@@ -5,7 +5,9 @@ pub use crate::format::format_tree;
 use crate::format::{
     format_create, format_defaults_pane, format_defaults_window, format_expand, format_free,
 };
+use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
 pub use crate::mux::window::window;
+use crate::mux::window::window_set_name;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -20,9 +22,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
-    unsafe fn window_set_name(_: *mut window, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }

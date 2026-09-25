@@ -7,19 +7,15 @@ use crate::format::{
 };
 use crate::mux::model::MonitorKey;
 pub use crate::mux::session::session;
-use crate::mux::session::{session_find_by_id, sessions, sessions_RB_MINMAX};
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
-use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+use crate::mux::session::{session_add_ref, session_find_by_id, session_remove_ref, sessions_first};
+pub use crate::mux::window::{window, window_pane, winlink};
+use crate::mux::window::{window_find_by_id, window_pane_find_by_id, winlinks_first, winlinks_next};
 use crate::mux::{PaneId, WindowId};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 
 unsafe extern "C" {
     unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     static mut current_time: time_t;
-    unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn session_add_ref(_: *mut session, _: *const ::core::ffi::c_char);
-    unsafe fn session_remove_ref(_: *mut session, _: *const ::core::ffi::c_char);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
 }
@@ -123,7 +119,6 @@ struct MonitorTarget {
     generation: u_int,
 }
 
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const MONITOR_NOTIFY_INITIAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MONITOR_NOTIFY_TRUE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -134,7 +129,7 @@ unsafe fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
     }
     s = (*ms).session;
     if s.is_null() {
-        return sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+        return sessions_first();
     }
     if session_find_by_id((*s).id) != s {
         return ::core::ptr::null_mut::<session>();
@@ -159,7 +154,7 @@ unsafe fn monitor_create_formats(
 }
 /// The targets one subscription is observing, in `(id, idx)` order.
 ///
-/// That order is the one upstream's RB tree gave the sweep and teardown walks,
+/// That order is the one upstream's btree gave the sweep and teardown walks,
 /// and keeping the entries sorted also keeps a lookup logarithmic. Each target
 /// is boxed so the `last` slot handed to [`monitor_check_value`] keeps its
 /// address while the report callback runs.
@@ -208,7 +203,7 @@ impl MonitorTargets {
 
 /// The subscriptions one monitor set owns, in name order.
 ///
-/// Upstream keyed the RB tree on `strcmp` of the name, so the order is
+/// Upstream keyed the btree on `strcmp` of the name, so the order is
 /// bytewise and every walk in this file reads it. Each subscription is boxed so
 /// the `*mut MonitorItem` a walk hands on keeps its address for as long as the
 /// registry holds it.
@@ -236,8 +231,8 @@ impl MonitorItems {
     /// The subscription in `index` position, in name order.
     ///
     /// Walking by position rather than by borrow leaves the registry free
-    /// while a check runs, which is what upstream bought with the successor
-    /// `RB_FOREACH_SAFE` precomputed.
+    /// while a check runs, which is what upstream bought by precomputing the
+    /// successor in its safe btree walk.
     fn nth(&mut self, index: usize) -> Option<*mut MonitorItem> {
         self.entries.get_mut(index).map(|item| &raw mut **item)
     }
@@ -548,7 +543,7 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let generation = monitor_next_generation(ms);
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         wp = (*(*wl).window).panes.tqh_first;
         while !wp.is_null() {
@@ -561,7 +556,7 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
             format_free(ft);
             wp = (*wp).entry.tqe_next;
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
@@ -575,7 +570,7 @@ unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let generation = monitor_next_generation(ms);
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
         monitor_for_each_item(ms, |me| unsafe {
@@ -584,7 +579,7 @@ unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
             }
         });
         format_free(ft);
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {

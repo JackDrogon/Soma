@@ -1,6 +1,10 @@
 use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_cell, screen_write_clearendofline, screen_write_cursormove,
+    screen_write_fast_copy, screen_write_putc, screen_write_start, screen_write_stop,
+};
 
 pub use crate::mux::window::window_pane;
 pub use crate::terminal::grid::{grid_cell, utf8_data};
@@ -26,25 +30,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
     ) -> *const ::core::ffi::c_char;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
-    unsafe fn screen_write_fast_copy(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    );
-    unsafe fn screen_write_clearendofline(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_cell(_: *mut screen_write_ctx, _: *const grid_cell);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);

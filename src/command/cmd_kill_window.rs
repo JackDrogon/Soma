@@ -14,7 +14,7 @@ use crate::mux::resize::recalculate_sizes;
 pub use crate::mux::session::session;
 use crate::mux::session::session_is_linked;
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_RB_PREV};
+use crate::mux::window::{winlinks_first, winlinks_next, winlinks_prev};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -22,7 +22,6 @@ pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut cmd_kill_window_entry: cmd_entry = cmd_entry {
@@ -129,12 +128,12 @@ unsafe extern "C" fn cmd_kill_window_all(
     let mut r#loop: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut found: u_int = 0;
     let mut kill_current: u_int = 0;
-    if winlinks_RB_PREV(wl).is_null() && winlinks_RB_NEXT(wl).is_null() {
+    if winlinks_prev(wl).is_null() && winlinks_next(wl).is_null() {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     loop {
         found = 0 as u_int;
-        r#loop = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        r#loop = winlinks_first(&raw mut (*s).windows);
         while !r#loop.is_null() {
             if (*r#loop).window != (*wl).window
                 && cmd_kill_window_filter(io.core_handle(), item, s, r#loop, filter) != 0
@@ -143,7 +142,7 @@ unsafe extern "C" fn cmd_kill_window_all(
                 found = found.wrapping_add(1);
                 break;
             } else {
-                r#loop = winlinks_RB_NEXT(r#loop);
+                r#loop = winlinks_next(r#loop);
             }
         }
         if found == 0 as u_int {
@@ -152,7 +151,7 @@ unsafe extern "C" fn cmd_kill_window_all(
     }
     kill_current = 0 as u_int;
     found = kill_current;
-    r#loop = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    r#loop = winlinks_first(&raw mut (*s).windows);
     while !r#loop.is_null() {
         if (*r#loop).window == (*wl).window {
             found = found.wrapping_add(1);
@@ -160,7 +159,7 @@ unsafe extern "C" fn cmd_kill_window_all(
                 kill_current = 1 as u_int;
             }
         }
-        r#loop = winlinks_RB_NEXT(r#loop);
+        r#loop = winlinks_next(r#loop);
     }
     if kill_current != 0 && found > 1 as u_int {
         server_kill_window((*wl).window, 0 as ::core::ffi::c_int);

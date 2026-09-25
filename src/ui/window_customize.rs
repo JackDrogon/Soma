@@ -1,5 +1,6 @@
 pub use crate::app::server_client::{client, mouse_event};
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_from_pane, cmd_find_valid_state};
 use crate::environment::{self as environment, EnvironmentValue, environ};
 use crate::events::hooks::{
     hooks_add_event, hooks_is_event, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time,
@@ -7,7 +8,10 @@ use crate::events::hooks::{
 };
 use crate::platform::bytes::ByteWriter;
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::{screen_write_nputs, screen_write_text};
+use crate::terminal::screen_write::{
+    screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
+    screen_write_start, screen_write_stop, screen_write_text,
+};
 
 pub use crate::command::arguments::args;
 use crate::command::cmd::{cmd_list_free, cmd_list_print};
@@ -24,14 +28,19 @@ use crate::mux::PaneId;
 pub use crate::mux::session::session;
 pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
-use crate::mux::window::window_pane_find_by_id;
+use crate::mux::window::{window_pane_find_by_id, window_pane_index, window_pane_reset_mode};
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 pub use crate::terminal::colour::colour_theme;
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu_item};
-use crate::ui::mode_tree::{mode_tree_each_tagged, mode_tree_key, mode_tree_set_prompt};
+use crate::ui::mode_tree::{
+    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw, mode_tree_each_tagged,
+    mode_tree_free, mode_tree_get_current, mode_tree_get_current_name, mode_tree_key,
+    mode_tree_remove, mode_tree_resize, mode_tree_set_prompt, mode_tree_start, mode_tree_up,
+    mode_tree_zoom,
+};
 pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::ui::sort::sort_criteria;
 use crate::ui::status::status_message_set;
@@ -63,11 +72,6 @@ pub use crate::ui::mode_tree::mode_tree_data;
 
 pub use crate::ui::mode_tree::mode_tree_item;
 
-pub use crate::ui::mode_tree::{
-    mode_tree_build_cb, mode_tree_draw_cb, mode_tree_height_cb, mode_tree_help_cb,
-    mode_tree_key_cb, mode_tree_menu_cb, mode_tree_search_cb, mode_tree_sort_cb, mode_tree_swap_cb,
-};
-
 unsafe extern "C" {
     unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -95,75 +99,14 @@ unsafe extern "C" {
     static mut global_environ: *mut environ;
     unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
     unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
-    unsafe fn cmd_find_from_pane(
-        _: *mut cmd_find_state,
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_box(
-        _: *mut screen_write_ctx,
-        _: u_int,
-        _: u_int,
-        _: box_lines,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
-    unsafe fn mode_tree_count_tagged(_: *mut mode_tree_data) -> u_int;
-    unsafe fn mode_tree_get_current(_: *mut mode_tree_data) -> *mut ::core::ffi::c_void;
-    unsafe fn mode_tree_get_current_name(_: *mut mode_tree_data) -> *const ::core::ffi::c_char;
-    unsafe fn mode_tree_up(_: *mut mode_tree_data, _: ::core::ffi::c_int);
-    unsafe fn mode_tree_start(
-        _: *mut window_pane,
-        _: *mut args,
-        _: mode_tree_build_cb,
-        _: mode_tree_draw_cb,
-        _: mode_tree_search_cb,
-        _: mode_tree_menu_cb,
-        _: mode_tree_height_cb,
-        _: mode_tree_key_cb,
-        _: mode_tree_swap_cb,
-        _: mode_tree_sort_cb,
-        _: mode_tree_help_cb,
-        _: *mut ::core::ffi::c_void,
-        _: *const menu_item,
-        _: *mut *mut screen,
-    ) -> *mut mode_tree_data;
-    unsafe fn mode_tree_zoom(_: *mut mode_tree_data, _: *mut args);
-    unsafe fn mode_tree_build(_: *mut mode_tree_data);
-    unsafe fn mode_tree_free(_: *mut mode_tree_data);
-    unsafe fn mode_tree_resize(_: *mut mode_tree_data, _: u_int, _: u_int);
-    unsafe fn mode_tree_add(
-        _: *mut mode_tree_data,
-        _: *mut mode_tree_item,
-        _: *mut ::core::ffi::c_void,
-        _: uint64_t,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut mode_tree_item;
     unsafe fn mode_tree_draw_as_parent(_: *mut mode_tree_item);
     unsafe fn mode_tree_no_tag(_: *mut mode_tree_item);
-    unsafe fn mode_tree_remove(_: *mut mode_tree_data, _: *mut mode_tree_item);
-    unsafe fn mode_tree_draw(_: *mut mode_tree_data);
 }
 pub use crate::config::key_string::key_code;
 use crate::config::key_string::key_code_special;

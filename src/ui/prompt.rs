@@ -3,6 +3,7 @@ pub use crate::app::paste::paste_buffer;
 use crate::app::paste::{paste_buffer_data, paste_get_top};
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_copy_state, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 use crate::format::draw::format_draw;
@@ -16,6 +17,9 @@ pub use crate::mux::window::{window_pane, winlink};
 use crate::terminal::grid::{grid_cell, utf8_char, utf8_data};
 pub use crate::terminal::screen::{screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_cell, screen_write_clearcharacter, screen_write_cursormove,
+};
 pub use crate::terminal::style::{
     style, style_align, style_default_type, style_list, style_range_type,
 };
@@ -51,23 +55,12 @@ unsafe extern "C" {
     static mut global_options: *mut options;
     static mut global_s_options: *mut options;
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
     static mut cmd_table: [*const cmd_entry; 0];
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_clearcharacter(_: *mut screen_write_ctx, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_cell(_: *mut screen_write_ctx, _: *const grid_cell);
     unsafe fn screen_set_cursor_style(
         _: u_int,
         _: *mut screen_cursor_style,

@@ -2,7 +2,12 @@ use crate::platform::libc_bindings::{free, strcmp, strlen, strncmp};
 
 pub use crate::config::options::options;
 use crate::config::options::{options_get_number, options_get_string};
-use crate::mux::layout::{layout_make_node, layout_resize_adjust};
+use crate::app::server_fn::server_redraw_window;
+use crate::mux::layout::{
+    layout_cell_is_tiled, layout_create_cell, layout_fix_offsets, layout_fix_panes, layout_free,
+    layout_make_node, layout_print_cell, layout_resize_adjust, layout_set_size, layout_spread_cell,
+};
+use crate::mux::window::{window_count_panes, window_resize};
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_cells;
 pub use crate::mux::window::layout_type;
@@ -18,29 +23,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_longlong,
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn window_resize(
-        _: *mut window,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn layout_create_cell(_: *mut layout_cell) -> *mut layout_cell;
-    unsafe fn layout_print_cell(_: *mut layout_cell, _: *const ::core::ffi::c_char, _: u_int);
-    unsafe fn layout_set_size(
-        _: *mut layout_cell,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn layout_cell_is_tiled(_: *mut layout_cell) -> ::core::ffi::c_int;
-    unsafe fn layout_fix_offsets(_: *mut window);
-    unsafe fn layout_fix_panes(_: *mut window, _: *mut window_pane);
-    unsafe fn layout_free(_: *mut window, _: ::core::ffi::c_int);
-    unsafe fn layout_spread_cell(_: *mut window, _: *mut layout_cell) -> ::core::ffi::c_int;
 }
 pub use crate::platform::libc_bindings::u_int;
 #[derive(Copy, Clone)]

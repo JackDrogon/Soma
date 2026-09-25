@@ -10,7 +10,7 @@ use crate::app::driver::{
     PendingContinuationId,
 };
 use crate::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
-use crate::environment::{environ, environ_copy, environ_free};
+use crate::environment::{environ, environ_copy, environ_for_session, environ_free};
 #[cfg(feature = "usdt-probes")]
 use crate::platform::libc_bindings::__errno_location;
 use crate::platform::libc_bindings::{
@@ -51,7 +51,6 @@ unsafe extern "C" {
     unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
     static mut cfg_finished: ::core::ffi::c_int;
-    unsafe fn environ_for_session(_: *mut session, _: ::core::ffi::c_int) -> *mut environ;
     unsafe fn cmd_stringify_argv(
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,

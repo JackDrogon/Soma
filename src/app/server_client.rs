@@ -3,7 +3,7 @@ use crate::app::file::{
     file_fire_done, file_keys, file_pending_bytes, file_print_fmt, file_read_data, file_read_done,
     file_write_done, file_write_ready,
 };
-use crate::command::cmd_find::cmd_find_from_client;
+use crate::command::cmd_find::{cmd_find_from_client, cmd_find_from_mouse};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::command::cmd_queue::cmdq_get_command;
@@ -22,20 +22,21 @@ use crate::mux::model::{ClientKey, FileScope};
 pub use crate::mux::session::{options, session};
 use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
 use crate::mux::window::{
-    all_window_panes, window_get_active_at, window_pane_clear_resizes, window_pane_contains,
+    window_get_active_at, window_pane_clear_resizes, window_pane_contains,
     window_pane_drain_input, window_pane_find_by_id, window_pane_get_new_data,
     window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_has_prompt,
     window_pane_input_len, window_pane_is_floating, window_pane_is_visible, window_pane_key,
     window_pane_paste, window_pane_scrollbar_overlay, window_pane_scrollbar_overlay_visible,
     window_pane_scrollbar_reserve, window_pane_scrollbar_show, window_pane_scrollbar_start_timer,
     window_pane_scrollbar_visible, window_pane_send_resize, window_pane_send_theme_update,
-    window_pane_set_read_enabled, window_pane_status_get_range, window_pane_tree_RB_MINMAX,
-    window_pane_tree_RB_NEXT, window_redraw_active_switch, window_set_active_pane,
-    window_update_focus, windows_RB_MINMAX, windows_RB_NEXT, winlink_find_by_index,
+    window_pane_set_mode, window_pane_set_read_enabled, window_pane_status_get_range,
+    window_pane_tree_first,
+    window_pane_tree_next, window_redraw_active_switch, window_set_active_pane,
+    window_update_focus, windows_first, windows_next, winlink_find_by_index,
 };
 pub use crate::mux::window::{
-    menu_data, pane_lines, visible_range, visible_ranges, window, window_mode, window_mode_entry,
-    window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, windows, winlink,
+    pane_lines, visible_range, visible_ranges, window, window_mode, window_mode_entry,
+    window_pane, window_pane_offset, window_pane_resize, window_pane_resizes, winlink,
 };
 use crate::mux::{PaneId, SessionId};
 use crate::platform::opaque::{OpaqueBox, OpaqueCString};
@@ -92,7 +93,10 @@ use crate::config::options::{
 };
 
 use crate::app::server::clients as server_clients;
-use crate::app::server_fn::{server_redraw_client, server_status_client};
+use crate::app::server_fn::{
+    server_destroy_pane, server_kill_pane, server_redraw_client, server_redraw_window_borders,
+    server_status_client, server_status_window,
+};
 use crate::control::{
     control_all_done, control_discard, control_discard_all, control_pane_offset, control_ready,
     control_reset_offsets, control_start, control_stop, control_write_fmt,
@@ -106,7 +110,12 @@ use crate::events::payload::{
 use crate::events::{events_fire, events_fire_client};
 use crate::mux::window::window_pane_prompt_key;
 use crate::terminal::tty_term::tty_term_has;
-use crate::ui::menu::menu_key;
+use crate::mux::alerts::alerts_check_session;
+use crate::mux::names::check_window_name;
+use crate::mux::resize::{recalculate_size, resize_window};
+use crate::mux::window_visible::window_visible_ranges;
+use crate::ui::menu::{menu_close, menu_get_cursor, menu_key, menu_screen};
+use crate::ui::prompt::prompt_free;
 use crate::ui::screen_redraw::{
     redraw_free_scene, redraw_pane, redraw_pane_scrollbar, redraw_screen,
 };
@@ -150,11 +159,6 @@ unsafe extern "C" {
     unsafe fn start_cfg();
     unsafe fn tty_term_free_list(_: *mut *mut ::core::ffi::c_char, _: u_int);
     unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_from_mouse(
-        _: *mut cmd_find_state,
-        _: *mut mouse_event,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn cmd_unpack_argv(
         _: *mut ::core::ffi::c_char,
         _: size_t,
@@ -170,47 +174,17 @@ unsafe extern "C" {
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn alerts_check_session(_: *mut session);
     static mut server_proc: *mut tmuxproc;
     static mut current_time: time_t;
     unsafe fn server_update_socket();
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
-    unsafe fn server_kill_pane(_: *mut window_pane);
-    unsafe fn server_destroy_pane(_: *mut window_pane, _: ::core::ffi::c_int);
     unsafe fn server_check_unattached();
-    unsafe fn prompt_free(_: *mut prompt);
-    unsafe fn resize_window(
-        _: *mut window,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn recalculate_size(_: *mut window, _: ::core::ffi::c_int);
     unsafe fn recalculate_sizes();
     unsafe fn colour_totheme(_: ::core::ffi::c_int) -> client_theme;
     unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     unsafe fn colour_theme_option(_: u_int, _: client_theme) -> *const ::core::ffi::c_char;
     unsafe fn colour_theme_terminal_colour(_: u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_set_mode(
-        _: *mut window_pane,
-        _: *mut window_pane,
-        _: *const window_mode,
-        _: *mut cmdq_item,
-        _: *mut cmd_find_state,
-        _: *mut args,
-    ) -> ::core::ffi::c_int;
     unsafe fn window_position_is_visible(_: *mut visible_ranges, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn window_visible_ranges(
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: u_int,
-        _: *mut visible_ranges,
-    ) -> *mut visible_ranges;
     static window_view_mode: window_mode;
-    unsafe fn check_window_name(_: *mut window);
     unsafe fn utf8_stravisx(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -221,9 +195,6 @@ unsafe extern "C" {
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn menu_close(_: *mut window);
-    unsafe fn menu_screen(_: *mut menu_data) -> *mut screen;
-    unsafe fn menu_get_cursor(_: *mut menu_data, _: *mut u_int, _: *mut u_int);
 }
 pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int, uint32_t, uint64_t,
@@ -480,7 +451,6 @@ pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_TTY, X_OK};
 pub use crate::platform::libc_bindings::{
     EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
 pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
 pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
@@ -781,14 +751,14 @@ pub unsafe extern "C" fn server_client_check_nested(mut c: *mut client) -> ::cor
     if *value as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
-    wp = window_pane_tree_RB_MINMAX(&raw mut all_window_panes, RB_NEGINF);
+    wp = window_pane_tree_first();
     while !wp.is_null() {
         if strcmp(&raw mut (*wp).tty as *mut ::core::ffi::c_char, (*c).ttyname)
             == 0 as ::core::ffi::c_int
         {
             return 1 as ::core::ffi::c_int;
         }
-        wp = window_pane_tree_RB_NEXT(wp);
+        wp = window_pane_tree_next(wp);
     }
     return 0 as ::core::ffi::c_int;
 }
@@ -1007,7 +977,7 @@ unsafe extern "C" fn server_client_attached_lost(mut c: *mut client) {
         b"lost attached client %p\0".as_ptr() as *const ::core::ffi::c_char,
         c,
     );
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         if (*w).latest == c as *mut ::core::ffi::c_void {
             found = ::core::ptr::null_mut::<client>();
@@ -1033,7 +1003,7 @@ unsafe extern "C" fn server_client_attached_lost(mut c: *mut client) {
                 server_client_update_latest(found);
             }
         }
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
 }
 unsafe extern "C" fn server_client_fire_session_changed(mut c: *mut client, mut old: *mut session) {
@@ -3251,12 +3221,12 @@ pub(crate) unsafe fn server_client_loop(driver: &mut crate::app::driver::RoleDri
             _ => {}
         }
     });
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         server_client_check_window_resize(w);
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         wp = (*w).panes.tqh_first;
         while !wp.is_null() {
@@ -3270,7 +3240,7 @@ pub(crate) unsafe fn server_client_loop(driver: &mut crate::app::driver::RoleDri
             }
             wp = (*wp).entry.tqe_next;
         }
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
@@ -3317,7 +3287,7 @@ pub(crate) unsafe fn server_client_loop(driver: &mut crate::app::driver::RoleDri
         }
         c = next;
     }
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         wp = (*w).panes.tqh_first;
         while !wp.is_null() {
@@ -3329,16 +3299,16 @@ pub(crate) unsafe fn server_client_loop(driver: &mut crate::app::driver::RoleDri
             wp = (*wp).entry.tqe_next;
         }
         check_window_name(w);
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         wp = (*w).panes.tqh_first;
         while !wp.is_null() {
             window_pane_send_theme_update(wp);
             wp = (*wp).entry.tqe_next;
         }
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
 }
 unsafe extern "C" fn server_client_check_window_resize(mut w: *mut window) {

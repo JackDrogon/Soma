@@ -1,13 +1,21 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::{client, mouse_event};
+use crate::app::server_fn::{
+    server_redraw_window, server_redraw_window_borders, server_status_window, server_unzoom_window,
+};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::screen_write_puts;
+use crate::terminal::screen_write::{
+    screen_write_cell, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
+    screen_write_preview, screen_write_putc, screen_write_puts, screen_write_start,
+    screen_write_stop,
+};
 
 pub use crate::command::arguments::args;
 use crate::command::arguments::args_make_commands_prepare;
 pub use crate::command::cmd::cmd;
+use crate::command::cmd::cmd_mouse_at;
 pub use crate::command::cmd_queue::cmd_list;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
@@ -21,11 +29,16 @@ pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single};
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
+use crate::mux::layout::layout_add_horizontal_border;
 pub use crate::mux::window::{layout_cell, layout_type};
 pub use crate::mux::window::{
-    window, window_mode, window_mode_entry, window_pane, window_panes_zindex, winlink, winlinks,
+    window, window_mode, window_mode_entry, window_pane, window_panes_zindex, winlink,
 };
-use crate::mux::window::{window_find_by_id, window_pane_find_by_id};
+use crate::mux::window::{
+    window_find_by_id, window_get_pane_status, window_pane_at_index, window_pane_find_by_id,
+    window_pane_index, window_pane_is_visible, window_pane_reset_mode, window_unzoom, window_zoom,
+    winlink_find_by_window,
+};
 use crate::mux::{PaneId, SessionId, WindowId};
 use crate::terminal::grid::{grid_cell, utf8_data};
 pub use crate::terminal::screen::screen;
@@ -72,55 +85,11 @@ unsafe extern "C" {
         _: *mut *mut ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
     unsafe fn cmd_list_free(_: *mut cmd_list);
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn server_redraw_window_borders(_: *mut window);
-    unsafe fn server_status_window(_: *mut window);
-    unsafe fn server_unzoom_window(_: *mut window);
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_putc(_: *mut screen_write_ctx, _: *const grid_cell, _: u_char);
-    unsafe fn screen_write_fast_copy(
-        _: *mut screen_write_ctx,
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    );
-    unsafe fn screen_write_preview(_: *mut screen_write_ctx, _: *mut screen, _: u_int, _: u_int);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_clearscreen(_: *mut screen_write_ctx, _: u_int);
-    unsafe fn screen_write_cell(_: *mut screen_write_ctx, _: *const grid_cell);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
     unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
-    unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_unzoom(_: *mut window, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_at_index(_: *mut window, _: u_int) -> *mut window_pane;
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_reset_mode(_: *mut window_pane);
-    unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_get_pane_status(_: *mut window) -> ::core::ffi::c_int;
     unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn layout_add_horizontal_border(
-        _: *mut layout_cell,
-        _: *mut layout_cell,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     static window_clock_table: [[[::core::ffi::c_char; 5]; 5]; 14];
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
 }

@@ -1,4 +1,6 @@
 use crate::app::core::{CoreHandle, DeferredFree};
+use crate::app::server::marked_pane;
+use crate::app::server_fn::server_lock_session;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_from_winlink};
 pub use crate::config::options::options;
@@ -11,7 +13,8 @@ use crate::mux::window::{
     window_reference_count, window_update_activity, window_update_focus, winlink_add,
     winlink_clear_flags, winlink_find_by_index, winlink_find_by_window, winlink_find_by_window_id,
     winlink_next, winlink_previous, winlink_remove, winlink_set_window, winlink_stack_push,
-    winlink_stack_remove, winlinks_RB_MINMAX, winlinks_RB_NEXT, winlinks_empty, winlinks_move,
+    winlink_stack_remove, winlinks_empty, winlinks_first, winlinks_last, winlinks_move,
+    winlinks_next,
 };
 use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::strtonum;
@@ -40,9 +43,7 @@ unsafe extern "C" {
         ...
     ) -> ::core::ffi::c_int;
     static mut global_options: *mut options;
-    static mut marked_pane: cmd_find_state;
     unsafe fn server_clear_marked();
-    unsafe fn server_lock_session(_: *mut session);
     unsafe fn recalculate_sizes();
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
     unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
@@ -79,7 +80,6 @@ pub struct session {
     pub environ: *mut environ,
     pub references: ::core::ffi::c_int,
     pub gentry: C2Rust_Unnamed_15,
-    pub entry: C2Rust_Unnamed_14,
 }
 
 fn zeroed_session() -> session {
@@ -112,7 +112,7 @@ fn zeroed_session() -> session {
             tqh_last: ::core::ptr::null_mut(),
         },
         windows: winlinks {
-            rbh_root: ::core::ptr::null_mut(),
+            anchor: 0,
         },
         statusat: 0,
         statuslines: 0,
@@ -126,21 +126,7 @@ fn zeroed_session() -> session {
             tqe_next: ::core::ptr::null_mut(),
             tqe_prev: ::core::ptr::null_mut(),
         },
-        entry: C2Rust_Unnamed_14 {
-            rbe_left: ::core::ptr::null_mut(),
-            rbe_right: ::core::ptr::null_mut(),
-            rbe_parent: ::core::ptr::null_mut(),
-            rbe_color: 0,
-        },
     }
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_14 {
-    pub rbe_left: *mut session,
-    pub rbe_right: *mut session,
-    pub rbe_parent: *mut session,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -153,15 +139,6 @@ pub struct C2Rust_Unnamed_15 {
 pub struct session_group {
     pub name: *const ::core::ffi::c_char,
     pub sessions: C2Rust_Unnamed_36,
-    pub entry: C2Rust_Unnamed_35,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub rbe_left: *mut session_group,
-    pub rbe_right: *mut session_group,
-    pub rbe_parent: *mut session_group,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -169,20 +146,8 @@ pub struct C2Rust_Unnamed_36 {
     pub tqh_first: *mut session,
     pub tqh_last: *mut *mut session,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct session_groups {
-    pub rbh_root: *mut session_group,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct sessions {
-    pub rbh_root: *mut session,
-}
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -191,15 +156,7 @@ pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
     WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const WINLINK_VISITED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
-pub static mut sessions: sessions = sessions {
-    rbh_root: ::core::ptr::null_mut::<session>(),
-};
-#[unsafe(no_mangle)]
 pub static mut next_session_id: u_int = 0;
-#[unsafe(no_mangle)]
-pub static mut session_groups: session_groups = session_groups {
-    rbh_root: ::core::ptr::null_mut::<session_group>(),
-};
 
 static mut SESSIONS: BTreeMap<CStrKey, *mut session> = BTreeMap::new();
 static mut SESSION_GROUPS: BTreeMap<CStrKey, *mut session_group> = BTreeMap::new();
@@ -221,76 +178,34 @@ pub unsafe extern "C" fn session_cmp(
 ) -> ::core::ffi::c_int {
     return strcmp((*s1).name, (*s2).name);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_INSERT(
-    mut head: *mut sessions,
-    mut elm: *mut session,
-) -> *mut session {
+pub unsafe extern "C" fn sessions_insert(mut elm: *mut session) -> *mut session {
     match (*(&raw mut SESSIONS)).entry(CStrKey((*elm).name)) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<session>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_FIND(
-    mut _head: *mut sessions,
-    mut elm: *mut session,
-) -> *mut session {
+pub unsafe extern "C" fn sessions_find(mut elm: *mut session) -> *mut session {
     return (*(&raw mut SESSIONS))
         .get(&CStrKey((*elm).name))
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_NFIND(
-    mut _head: *mut sessions,
-    mut elm: *mut session,
-) -> *mut session {
-    return (*(&raw mut SESSIONS))
-        .range(CStrKey((*elm).name)..)
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_REMOVE(
-    mut head: *mut sessions,
-    mut elm: *mut session,
-) -> *mut session {
+pub unsafe extern "C" fn sessions_remove(mut elm: *mut session) -> *mut session {
     let _ = (*(&raw mut SESSIONS)).remove(&CStrKey((*elm).name));
-    let _ = head;
     return elm;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_NEXT(mut elm: *mut session) -> *mut session {
+pub unsafe extern "C" fn sessions_next(mut elm: *mut session) -> *mut session {
     return (*(&raw mut SESSIONS))
         .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_PREV(mut elm: *mut session) -> *mut session {
-    return (*(&raw mut SESSIONS))
-        .range(..CStrKey((*elm).name))
-        .next_back()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sessions_RB_MINMAX(
-    mut _head: *mut sessions,
-    mut val: ::core::ffi::c_int,
-) -> *mut session {
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        (*(&raw mut SESSIONS)).values().next()
-    } else {
-        (*(&raw mut SESSIONS)).values().next_back()
-    };
+pub unsafe extern "C" fn sessions_first() -> *mut session {
+    let ptr = (*(&raw mut SESSIONS)).values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
@@ -300,87 +215,45 @@ pub unsafe extern "C" fn session_group_cmp(
 ) -> ::core::ffi::c_int {
     return strcmp((*s1).name, (*s2).name);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_NEXT(mut elm: *mut session_group) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_next(mut elm: *mut session_group) -> *mut session_group {
     return (*(&raw mut SESSION_GROUPS))
         .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_NFIND(
-    mut _head: *mut session_groups,
-    mut elm: *mut session_group,
-) -> *mut session_group {
-    return (*(&raw mut SESSION_GROUPS))
-        .range(CStrKey((*elm).name)..)
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_MINMAX(
-    mut _head: *mut session_groups,
-    mut val: ::core::ffi::c_int,
-) -> *mut session_group {
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        (*(&raw mut SESSION_GROUPS)).values().next()
-    } else {
-        (*(&raw mut SESSION_GROUPS)).values().next_back()
-    };
+pub unsafe extern "C" fn session_groups_first() -> *mut session_group {
+    let ptr = (*(&raw mut SESSION_GROUPS)).values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_REMOVE(
-    mut head: *mut session_groups,
-    mut elm: *mut session_group,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_remove(mut elm: *mut session_group) -> *mut session_group {
     let _ = (*(&raw mut SESSION_GROUPS)).remove(&CStrKey((*elm).name));
-    let _ = head;
     return elm;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_INSERT(
-    mut head: *mut session_groups,
-    mut elm: *mut session_group,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_insert(mut elm: *mut session_group) -> *mut session_group {
     match (*(&raw mut SESSION_GROUPS)).entry(CStrKey((*elm).name)) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<session_group>();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_FIND(
-    mut _head: *mut session_groups,
-    mut elm: *mut session_group,
-) -> *mut session_group {
+pub unsafe extern "C" fn session_groups_find(mut elm: *mut session_group) -> *mut session_group {
     return (*(&raw mut SESSION_GROUPS))
         .get(&CStrKey((*elm).name))
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn session_groups_RB_PREV(mut elm: *mut session_group) -> *mut session_group {
-    return (*(&raw mut SESSION_GROUPS))
-        .range(..CStrKey((*elm).name))
-        .next_back()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_alive(mut s: *mut session) -> ::core::ffi::c_int {
     let mut s_loop: *mut session = ::core::ptr::null_mut::<session>();
-    s_loop = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s_loop = sessions_first();
     while !s_loop.is_null() {
         if s_loop == s {
             return 1 as ::core::ffi::c_int;
         }
-        s_loop = sessions_RB_NEXT(s_loop);
+        s_loop = sessions_next(s_loop);
     }
     return 0 as ::core::ffi::c_int;
 }
@@ -388,7 +261,7 @@ pub unsafe extern "C" fn session_alive(mut s: *mut session) -> ::core::ffi::c_in
 pub unsafe extern "C" fn session_find(mut name: *const ::core::ffi::c_char) -> *mut session {
     let mut s = zeroed_session();
     s.name = name as *mut ::core::ffi::c_char;
-    return sessions_RB_FIND(&raw mut sessions, &raw mut s);
+    return sessions_find(&raw mut s);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_find_by_id_str(mut s: *const ::core::ffi::c_char) -> *mut session {
@@ -410,12 +283,12 @@ pub unsafe extern "C" fn session_find_by_id_str(mut s: *const ::core::ffi::c_cha
 }
 pub unsafe fn session_find_by_id(id: SessionId) -> *mut session {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if (*s).id == id {
             return s;
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     return ::core::ptr::null_mut::<session>();
 }
@@ -441,7 +314,7 @@ pub unsafe fn session_create(
     (*s).cwd = xstrdup(cwd);
     (*s).lastw.tqh_first = ::core::ptr::null_mut::<winlink>();
     (*s).lastw.tqh_last = &raw mut (*s).lastw.tqh_first;
-    (*s).windows.rbh_root = ::core::ptr::null_mut::<winlink>();
+    (*s).windows.anchor = 0;
     (*s).environ = env;
     (*s).options = oo;
     status_update_cache(s);
@@ -479,7 +352,7 @@ pub unsafe fn session_create(
                     (*s).id.get(),
                 );
             }
-            if sessions_RB_FIND(&raw mut sessions, s).is_null() {
+            if sessions_find(s).is_null() {
                 break;
             }
         }
@@ -496,7 +369,7 @@ pub unsafe fn session_create(
     });
     debug_assert_eq!((*s).key, Some(key));
 
-    sessions_RB_INSERT(&raw mut sessions, s);
+    sessions_insert(s);
     log_debug(
         b"new session %s $%u\0".as_ptr() as *const ::core::ffi::c_char,
         (*s).name,
@@ -587,7 +460,7 @@ pub unsafe extern "C" fn session_destroy(
     }
     session_remove_deadline_owner(s);
     (*s).curw = ::core::ptr::null_mut::<winlink>();
-    sessions_RB_REMOVE(&raw mut sessions, s);
+    sessions_remove(s);
     if notify != 0 {
         events_fire_session(
             b"session-closed\0".as_ptr() as *const ::core::ffi::c_char,
@@ -600,7 +473,7 @@ pub unsafe extern "C" fn session_destroy(
         winlink_stack_remove(&raw mut (*s).lastw, (*s).lastw.tqh_first);
     }
     while winlinks_empty(&raw mut (*s).windows) == 0 {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         events_fire_winlink(
             b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char,
             wl,
@@ -841,7 +714,7 @@ pub unsafe extern "C" fn session_next(
         wl = session_next_alert(wl);
     }
     if wl.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         if alert != 0 && {
             wl = session_next_alert(wl);
             wl.is_null()
@@ -874,7 +747,7 @@ pub unsafe extern "C" fn session_previous(
         wl = session_previous_alert(wl);
     }
     if wl.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_INF);
+        wl = winlinks_last(&raw mut (*s).windows);
         if alert != 0 && {
             wl = session_previous_alert(wl);
             wl.is_null()
@@ -996,7 +869,7 @@ pub unsafe extern "C" fn session_set_current(
 pub unsafe extern "C" fn session_group_contains(mut target: *mut session) -> *mut session_group {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    sg = session_groups_RB_MINMAX(&raw mut session_groups, RB_NEGINF);
+    sg = session_groups_first();
     while !sg.is_null() {
         s = (*sg).sessions.tqh_first as *mut session;
         while !s.is_null() {
@@ -1005,7 +878,7 @@ pub unsafe extern "C" fn session_group_contains(mut target: *mut session) -> *mu
             }
             s = (*s).gentry.tqe_next;
         }
-        sg = session_groups_RB_NEXT(sg);
+        sg = session_groups_next(sg);
     }
     return ::core::ptr::null_mut::<session_group>();
 }
@@ -1019,15 +892,9 @@ pub unsafe extern "C" fn session_group_find(
             tqh_first: ::core::ptr::null_mut::<session>(),
             tqh_last: ::core::ptr::null_mut::<*mut session>(),
         },
-        entry: C2Rust_Unnamed_35 {
-            rbe_left: ::core::ptr::null_mut::<session_group>(),
-            rbe_right: ::core::ptr::null_mut::<session_group>(),
-            rbe_parent: ::core::ptr::null_mut::<session_group>(),
-            rbe_color: 0,
-        },
     };
     sg.name = name;
-    return session_groups_RB_FIND(&raw mut session_groups, &raw mut sg);
+    return session_groups_find(&raw mut sg);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_group_new(
@@ -1042,7 +909,7 @@ pub unsafe extern "C" fn session_group_new(
     (*sg).name = xstrdup(name);
     (*sg).sessions.tqh_first = ::core::ptr::null_mut::<session>();
     (*sg).sessions.tqh_last = &raw mut (*sg).sessions.tqh_first;
-    session_groups_RB_INSERT(&raw mut session_groups, sg);
+    session_groups_insert(sg);
     return sg;
 }
 unsafe extern "C" fn session_group_fire(
@@ -1106,7 +973,7 @@ unsafe extern "C" fn session_group_remove(mut s: *mut session) {
     }
     *(*s).gentry.tqe_prev = (*s).gentry.tqe_next;
     if (*sg).sessions.tqh_first.is_null() {
-        session_groups_RB_REMOVE(&raw mut session_groups, sg);
+        session_groups_remove(sg);
         free((*sg).name as *mut ::core::ffi::c_void);
         free(sg as *mut ::core::ffi::c_void);
     }
@@ -1173,7 +1040,7 @@ pub unsafe extern "C" fn session_group_synchronize_from(mut target: *mut session
 }
 unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s: *mut session) {
     let mut old_windows: winlinks = winlinks {
-        rbh_root: ::core::ptr::null_mut::<winlink>(),
+        anchor: 0,
     };
     let mut ww: *mut winlinks = ::core::ptr::null_mut::<winlinks>();
     let mut old_lastw: winlink_stack = winlink_stack {
@@ -1194,7 +1061,7 @@ unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s:
         session_next(s, 0 as ::core::ffi::c_int);
     }
     winlinks_move(&raw mut old_windows, &raw mut (*s).windows);
-    wl = winlinks_RB_MINMAX(ww, RB_NEGINF);
+    wl = winlinks_first(ww);
     while !wl.is_null() {
         wl2 = winlink_add(&raw mut (*s).windows, (*wl).idx);
         (*wl2).session = s as *mut session;
@@ -1204,7 +1071,7 @@ unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s:
             wl2,
         );
         (*wl2).flags |= (*wl).flags & WINLINK_ALERTFLAGS;
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     if !(*s).curw.is_null() {
         (*s).curw = winlink_find_by_index(&raw mut (*s).windows, (*(*s).curw).idx);
@@ -1212,7 +1079,7 @@ unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s:
         (*s).curw = winlink_find_by_index(&raw mut (*s).windows, (*(*target).curw).idx);
     }
     if (*s).curw.is_null() {
-        (*s).curw = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        (*s).curw = winlinks_first(&raw mut (*s).windows);
     }
     memcpy(
         &raw mut old_lastw as *mut ::core::ffi::c_void,
@@ -1234,7 +1101,7 @@ unsafe extern "C" fn session_group_synchronize1(mut target: *mut session, mut s:
         wl = (*wl).sentry.tqe_next;
     }
     while winlinks_empty(&raw mut old_windows) == 0 {
-        wl = winlinks_RB_MINMAX(&raw mut old_windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut old_windows);
         wl2 = winlink_find_by_window_id(&raw mut (*s).windows, (*(*wl).window).id);
         if wl2.is_null() {
             events_fire_winlink(
@@ -1251,7 +1118,7 @@ pub unsafe extern "C" fn session_renumber_windows(mut s: *mut session) {
     let mut wl1: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut wl_new: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut old_wins: winlinks = winlinks {
-        rbh_root: ::core::ptr::null_mut::<winlink>(),
+        anchor: 0,
     };
     let mut old_lastw: winlink_stack = winlink_stack {
         tqh_first: ::core::ptr::null_mut::<winlink>(),
@@ -1266,7 +1133,7 @@ pub unsafe extern "C" fn session_renumber_windows(mut s: *mut session) {
         b"base-index\0".as_ptr() as *const ::core::ffi::c_char,
     ) as ::core::ffi::c_int;
     new_curw_idx = 0 as ::core::ffi::c_int;
-    wl = winlinks_RB_MINMAX(&raw mut old_wins, RB_NEGINF);
+    wl = winlinks_first(&raw mut old_wins);
     while !wl.is_null() {
         wl_new = winlink_add(&raw mut (*s).windows, new_idx);
         (*wl_new).session = s as *mut session;
@@ -1279,7 +1146,7 @@ pub unsafe extern "C" fn session_renumber_windows(mut s: *mut session) {
             new_curw_idx = (*wl_new).idx;
         }
         new_idx += 1;
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     memcpy(
         &raw mut old_lastw as *mut ::core::ffi::c_void,
@@ -1308,9 +1175,9 @@ pub unsafe extern "C" fn session_renumber_windows(mut s: *mut session) {
         }
     }
     (*s).curw = winlink_find_by_index(&raw mut (*s).windows, new_curw_idx);
-    wl = winlinks_RB_MINMAX(&raw mut old_wins, RB_NEGINF);
+    wl = winlinks_first(&raw mut old_wins);
     while !wl.is_null() && {
-        wl1 = winlinks_RB_NEXT(wl);
+        wl1 = winlinks_next(wl);
         1 as ::core::ffi::c_int != 0
     } {
         winlink_remove(&raw mut old_wins, wl);
@@ -1322,14 +1189,14 @@ pub unsafe extern "C" fn session_theme_changed(mut s: *mut session) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             wp = (*(*wl).window).panes.tqh_first;
             while !wp.is_null() {
                 (*wp).flags |= PANE_THEMECHANGED;
                 wp = (*wp).entry.tqe_next;
             }
-            wl = winlinks_RB_NEXT(wl);
+            wl = winlinks_next(wl);
         }
     }
 }
@@ -1344,7 +1211,7 @@ pub unsafe extern "C" fn session_update_history(mut s: *mut session) {
         (*s).options,
         b"history-limit\0".as_ptr() as *const ::core::ffi::c_char,
     ) as u_int;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         wp = (*(*wl).window).panes.tqh_first;
         while !wp.is_null() {
@@ -1363,7 +1230,7 @@ pub unsafe extern "C" fn session_update_history(mut s: *mut session) {
             }
             wp = (*wp).entry.tqe_next;
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
 }
 

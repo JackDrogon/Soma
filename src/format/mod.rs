@@ -23,23 +23,26 @@ use crate::app::paste::{
     paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top,
     paste_make_sample,
 };
-use crate::app::server::clients as server_clients;
+use crate::app::server::{clients as server_clients, marked_pane};
 pub use crate::app::server_client::{client, key_event, mouse_event};
 use crate::app::server_client::{
     server_client_get_cwd, server_client_get_flags, server_client_get_key_table,
     server_client_unref,
 };
 use crate::app::server_fn::server_status_client;
+use crate::command::cmd::{cmd_mouse_at, cmd_mouse_pane};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::{
     cmdq_get_client, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_merge_formats,
     cmdq_print_fmt,
 };
 use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::mux::layout::layout_add_horizontal_border;
+use crate::mux::layout_custom::layout_dump;
 use crate::mux::session::{
     next_session_id, session_alive, session_group, session_group_attached_count,
-    session_group_contains, session_group_count, session_groups, session_groups_RB_MINMAX,
-    session_groups_RB_NEXT, sessions, sessions_RB_MINMAX, sessions_RB_NEXT,
+    session_group_contains, session_group_count, session_groups_first, session_groups_next,
+    sessions_first, sessions_next,
 };
 use crate::platform::libc_bindings::{
     __ctype_b_loc, __xpg_basename, ctime_r, dirname, fabs, fmod, fnmatch, free, gethostname,
@@ -47,10 +50,12 @@ use crate::platform::libc_bindings::{
     strcasecmp, strchr, strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
 };
 use crate::terminal::colour::colour_toescape;
-use crate::terminal::tty::tty_window_offset;
+use crate::terminal::tty::{tty_default_colours, tty_window_offset};
 use crate::terminal::tty_features::tty_feature_present;
 use crate::terminal::tty_term::{tty_term_has_name, tty_term_number};
-use crate::ui::sort::sort_get_clients;
+use crate::ui::sort::{
+    sort_get_clients, sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session,
+};
 use crate::ui::status::status_get_range;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
@@ -67,6 +72,12 @@ pub use crate::mux::session::session;
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+use crate::mux::window::{
+    window_count_panes, window_get_pane_status, window_pane_get_pane_status, window_pane_index,
+    window_pane_is_floating, window_pane_mode, window_pane_printable_flags,
+    window_pane_scrollbar_reserve, window_pane_search, window_pane_zindex, window_printable_flags,
+    winlink_find_by_window, winlinks_first, winlinks_last, winlinks_next,
+};
 pub use crate::process::proc::tmuxpeer;
 use crate::terminal::grid::{
     grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, utf8_data,
@@ -132,17 +143,6 @@ unsafe extern "C" {
     unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
     static mut cfg_files: *mut *mut ::core::ffi::c_char;
     static mut cfg_nfiles: u_int;
-    unsafe fn sort_get_sessions(_: *mut u_int, _: *mut sort_criteria) -> *mut *mut session;
-    unsafe fn sort_get_panes_window(
-        _: *mut window,
-        _: *mut u_int,
-        _: *mut sort_criteria,
-    ) -> *mut *mut window_pane;
-    unsafe fn sort_get_winlinks_session(
-        _: *mut session,
-        _: *mut u_int,
-        _: *mut sort_criteria,
-    ) -> *mut *mut winlink;
     unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
     unsafe fn format_trim_left(_: *const ::core::ffi::c_char, _: u_int)
     -> *mut ::core::ffi::c_char;
@@ -150,7 +150,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: u_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn tty_default_colours(_: *mut grid_cell, _: *mut window_pane, _: *mut u_int);
     unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
     unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
@@ -158,19 +157,6 @@ unsafe extern "C" {
         _: ::core::ffi::c_int,
         _: *mut *mut ::core::ffi::c_char,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_mouse_pane(
-        _: *mut mouse_event,
-        _: *mut *mut session,
-        _: *mut *mut winlink,
-    ) -> *mut window_pane;
-    static mut marked_pane: cmd_find_state;
     unsafe fn server_check_marked() -> ::core::ffi::c_int;
     unsafe fn colour_force_rgb(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
     unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
@@ -186,39 +172,7 @@ unsafe extern "C" {
     unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
     unsafe fn grid_line_length(_: *mut grid, _: u_int) -> u_int;
     unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn winlinks_RB_NEXT(_: *mut winlink) -> *mut winlink;
-    unsafe fn winlinks_RB_MINMAX(_: *mut winlinks, _: ::core::ffi::c_int) -> *mut winlink;
-    unsafe fn winlink_find_by_window(_: *mut winlinks, _: *mut window) -> *mut winlink;
     unsafe fn winlink_count(_: *mut winlinks) -> u_int;
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_zindex(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_count_panes(_: *mut window, _: ::core::ffi::c_int) -> u_int;
-    unsafe fn window_pane_search(
-        _: *mut window_pane,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> u_int;
-    unsafe fn window_printable_flags(
-        _: *mut winlink,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn window_pane_printable_flags(_: *mut window_pane) -> *const ::core::ffi::c_char;
-    unsafe fn window_pane_mode(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_reserve(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_get_pane_status(_: *mut window) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_pane_status(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn layout_add_horizontal_border(
-        _: *mut layout_cell,
-        _: *mut layout_cell,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn layout_dump(
-        _: *mut window,
-        _: *mut layout_cell,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
     unsafe fn parse_window_name(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_padcstr(_: *const ::core::ffi::c_char, _: u_int) -> *mut ::core::ffi::c_char;
@@ -508,7 +462,7 @@ fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, u
 ///
 /// The key copy and the slot both happen before anything is replaced, so a
 /// refused allocation ends the process with the tree intact — the guarantee the
-/// C order of `xstrdup` then `RB_INSERT` gave.
+/// C order of `xstrdup` then the tree insert gave.
 unsafe fn format_set_entry(
     ft: *mut format_tree,
     key: *const ::core::ffi::c_char,
@@ -1360,7 +1314,7 @@ unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
         return None;
     }
     *(&raw mut alerts as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         if (*wl).flags & WINLINK_ALERTFLAGS != 0 as ::core::ffi::c_int {
             if !alerted & (*wl).flags & WINLINK_ACTIVITY != 0 {
@@ -1388,7 +1342,7 @@ unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
                 alerted |= WINLINK_SILENCE;
             }
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     return Some(copied_value(
         &raw const alerts as *const ::core::ffi::c_char,
@@ -1403,7 +1357,7 @@ unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> 
         return None;
     }
     *(&raw mut alerts as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
-    wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
         if (*wl).flags & WINLINK_ALERTFLAGS != 0 as ::core::ffi::c_int {
             xsnprintf(
@@ -1448,7 +1402,7 @@ unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> 
                 );
             }
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     return Some(copied_value(
         &raw const alerts as *const ::core::ffi::c_char,
@@ -3335,10 +3289,10 @@ unsafe fn format_cb_scroll_region_upper(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_server_sessions(_ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         n = n.wrapping_add(1);
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     return number_value(n);
 }
@@ -3354,7 +3308,7 @@ unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_ACTIVITY != 0 {
                 return Some(literal_value(b"1"));
@@ -3367,7 +3321,7 @@ unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CS
 unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*wl).flags & WINLINK_BELL != 0 {
                 return Some(literal_value(b"1"));
@@ -3380,7 +3334,7 @@ unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
+        wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_SILENCE != 0 {
                 return Some(literal_value(b"1"));
@@ -3514,7 +3468,7 @@ unsafe fn format_cb_active_window_index(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_last_window_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     if !(*ft).s.is_null() {
-        wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_INF);
+        wl = winlinks_last(&raw mut (*(*ft).s).windows);
         return number_value((*wl).idx);
     }
     return None;
@@ -3580,7 +3534,7 @@ unsafe fn format_cb_window_cell_width(mut ft: *mut format_tree) -> Option<CStrin
 }
 unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
-        if (*ft).wl == winlinks_RB_MINMAX(&raw mut (*(*(*ft).wl).session).windows, RB_INF) {
+        if (*ft).wl == winlinks_last(&raw mut (*(*(*ft).wl).session).windows) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3648,9 +3602,9 @@ unsafe fn format_cb_window_linked(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut found: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if !(*ft).wl.is_null() {
-        s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+        s = sessions_first();
         while !s.is_null() {
-            wl = winlinks_RB_MINMAX(&raw mut (*s).windows, RB_NEGINF);
+            wl = winlinks_first(&raw mut (*s).windows);
             while !wl.is_null() {
                 if (*wl).window == (*(*ft).wl).window {
                     if found != 0 {
@@ -3658,9 +3612,9 @@ unsafe fn format_cb_window_linked(mut ft: *mut format_tree) -> Option<CString> {
                     }
                     found = 1 as ::core::ffi::c_int;
                 }
-                wl = winlinks_RB_NEXT(wl);
+                wl = winlinks_next(wl);
             }
-            s = sessions_RB_NEXT(s);
+            s = sessions_next(s);
         }
         return Some(literal_value(b"0"));
     }
@@ -3675,22 +3629,22 @@ unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<C
         return None;
     }
     w = (*(*ft).wl).window;
-    sg = session_groups_RB_MINMAX(&raw mut session_groups, RB_NEGINF);
+    sg = session_groups_first();
     while !sg.is_null() {
         s = (*sg).sessions.tqh_first as *mut session;
         if !winlink_find_by_window(&raw mut (*s).windows, w).is_null() {
             n = n.wrapping_add(1);
         }
-        sg = session_groups_RB_NEXT(sg);
+        sg = session_groups_next(sg);
     }
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if session_group_contains(s).is_null() {
             if !winlink_find_by_window(&raw mut (*s).windows, w).is_null() {
                 n = n.wrapping_add(1);
             }
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     return number_value(n);
 }
@@ -3781,7 +3735,7 @@ unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CStr
 }
 unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wl.is_null() {
-        if (*ft).wl == winlinks_RB_MINMAX(&raw mut (*(*(*ft).wl).session).windows, RB_NEGINF) {
+        if (*ft).wl == winlinks_first(&raw mut (*(*(*ft).wl).session).windows) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -6043,13 +5997,13 @@ unsafe extern "C" fn format_session_name(
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     name = format_expand1(es, fmt);
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         if strcmp((*s).name, name) == 0 as ::core::ffi::c_int {
             free(name as *mut ::core::ffi::c_void);
             return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     free(name as *mut ::core::ffi::c_void);
     return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
@@ -6173,13 +6127,13 @@ unsafe extern "C" fn format_window_name(
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
     name = format_expand1(es, fmt);
-    wl = winlinks_RB_MINMAX(&raw mut (*(*ft).s).windows, RB_NEGINF);
+    wl = winlinks_first(&raw mut (*(*ft).s).windows);
     while !wl.is_null() {
         if strcmp((*(*wl).window).name, name) == 0 as ::core::ffi::c_int {
             free(name as *mut ::core::ffi::c_void);
             return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        wl = winlinks_RB_NEXT(wl);
+        wl = winlinks_next(wl);
     }
     free(name as *mut ::core::ffi::c_void);
     return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
@@ -9556,10 +9510,6 @@ pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const LAYOUT_CUSTOM_OLD_FORMAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const RB_INF: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 
 #[cfg(test)]
 mod tests {

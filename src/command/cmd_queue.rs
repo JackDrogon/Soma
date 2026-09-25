@@ -3,7 +3,10 @@ use crate::app::server::server_add_message;
 pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{server_client_print, server_client_unref};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{cmd_find_client, cmd_find_from_client};
+use crate::command::cmd_find::{
+    cmd_find_clear_state, cmd_find_client, cmd_find_copy_state, cmd_find_from_client,
+    cmd_find_valid_state,
+};
 use crate::config::cfg::cfg_add_cause;
 use crate::config::key_string::{key_code, key_code_special, key_string_lookup_key};
 use crate::control::{control_write_fmt, control_write_guard};
@@ -62,9 +65,6 @@ unsafe extern "C" {
     unsafe fn args_next(_: *mut *mut args_entry) -> u_char;
     unsafe fn args_count(_: *mut args) -> u_int;
     unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_find_clear_state(_: *mut cmd_find_state, _: ::core::ffi::c_int);
-    unsafe fn cmd_find_valid_state(_: *mut cmd_find_state) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
     unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
     unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
     unsafe fn cmd_get_group(_: *mut cmd) -> u_int;

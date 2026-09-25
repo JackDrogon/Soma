@@ -41,20 +41,13 @@ pub struct key_table {
     pub key_bindings: key_bindings,
     pub default_key_bindings: key_bindings,
     pub references: u_int,
-    pub entry: C2Rust_Unnamed_31,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub rbe_left: *mut key_table,
-    pub rbe_right: *mut key_table,
-    pub rbe_parent: *mut key_table,
-    pub rbe_color: ::core::ffi::c_int,
-}
+/// Identity-only head: entries live in `KEY_BINDING_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_bindings {
-    pub rbh_root: *mut key_binding,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -64,30 +57,13 @@ pub struct key_binding {
     pub note: *const ::core::ffi::c_char,
     pub tablename: *const ::core::ffi::c_char,
     pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_32,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_32 {
-    pub rbe_left: *mut key_binding,
-    pub rbe_right: *mut key_binding,
-    pub rbe_parent: *mut key_binding,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct key_tables {
-    pub rbh_root: *mut key_table,
-}
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
 pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const KEY_BINDING_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-unsafe extern "C" fn key_bindings_RB_REMOVE(
+unsafe extern "C" fn key_bindings_tree_remove(
     mut head: *mut key_bindings,
     mut elm: *mut key_binding,
 ) -> *mut key_binding {
@@ -104,7 +80,7 @@ unsafe extern "C" fn key_bindings_RB_REMOVE(
     }
     return elm;
 }
-unsafe extern "C" fn key_bindings_RB_NEXT(mut elm: *mut key_binding) -> *mut key_binding {
+unsafe extern "C" fn key_bindings_tree_next(mut elm: *mut key_binding) -> *mut key_binding {
     let Some(head) = (*(&raw mut KEY_BINDING_OWNER))
         .get(&(elm as usize))
         .copied()
@@ -120,7 +96,7 @@ unsafe extern "C" fn key_bindings_RB_NEXT(mut elm: *mut key_binding) -> *mut key
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn key_bindings_RB_INSERT(
+unsafe extern "C" fn key_bindings_tree_insert(
     mut head: *mut key_bindings,
     mut elm: *mut key_binding,
 ) -> *mut key_binding {
@@ -134,24 +110,16 @@ unsafe extern "C" fn key_bindings_RB_INSERT(
         }
     }
     (*(&raw mut KEY_BINDING_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<key_binding>();
 }
-unsafe extern "C" fn key_bindings_RB_MINMAX(
-    mut head: *mut key_bindings,
-    mut val: ::core::ffi::c_int,
-) -> *mut key_binding {
+unsafe extern "C" fn key_bindings_tree_first(mut head: *mut key_bindings) -> *mut key_binding {
     let Some(tree) = (*(&raw mut KEY_BINDING_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn key_bindings_RB_FIND(
+unsafe extern "C" fn key_bindings_tree_find(
     mut head: *mut key_bindings,
     mut elm: *mut key_binding,
 ) -> *mut key_binding {
@@ -161,57 +129,36 @@ unsafe extern "C" fn key_bindings_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn key_tables_RB_NEXT(mut elm: *mut key_table) -> *mut key_table {
+unsafe extern "C" fn key_tables_next(mut elm: *mut key_table) -> *mut key_table {
     return (*(&raw mut KEY_TABLES))
         .range((Bound::Excluded(CStrKey((*elm).name)), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn key_tables_RB_FIND(
-    mut _head: *mut key_tables,
-    mut elm: *mut key_table,
-) -> *mut key_table {
+unsafe extern "C" fn key_tables_find(mut elm: *mut key_table) -> *mut key_table {
     return (*(&raw mut KEY_TABLES))
         .get(&CStrKey((*elm).name))
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn key_tables_RB_INSERT(
-    mut head: *mut key_tables,
-    mut elm: *mut key_table,
-) -> *mut key_table {
+unsafe extern "C" fn key_tables_insert(mut elm: *mut key_table) -> *mut key_table {
     match (*(&raw mut KEY_TABLES)).entry(CStrKey((*elm).name)) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<key_table>();
 }
-unsafe extern "C" fn key_tables_RB_REMOVE(
-    mut head: *mut key_tables,
-    mut elm: *mut key_table,
-) -> *mut key_table {
+unsafe extern "C" fn key_tables_remove(mut elm: *mut key_table) -> *mut key_table {
     let _ = (*(&raw mut KEY_TABLES)).remove(&CStrKey((*elm).name));
-    let _ = head;
     return elm;
 }
-unsafe extern "C" fn key_tables_RB_MINMAX(
-    mut _head: *mut key_tables,
-    mut val: ::core::ffi::c_int,
-) -> *mut key_table {
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        (*(&raw mut KEY_TABLES)).values().next()
-    } else {
-        (*(&raw mut KEY_TABLES)).values().next_back()
-    };
+unsafe extern "C" fn key_tables_first() -> *mut key_table {
+    let ptr = (*(&raw mut KEY_TABLES)).values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-static mut key_tables: key_tables = key_tables {
-    rbh_root: ::core::ptr::null_mut::<key_table>(),
-};
 
 static mut KEY_TABLES: BTreeMap<CStrKey, *mut key_table> = BTreeMap::new();
 static mut KEY_BINDING_TREES: BTreeMap<usize, BTreeMap<key_code, *mut key_binding>> =
@@ -240,41 +187,31 @@ pub unsafe extern "C" fn key_bindings_get_table(
             tv_sec: 0,
             tv_usec: 0,
         },
-        key_bindings: key_bindings {
-            rbh_root: ::core::ptr::null_mut::<key_binding>(),
-        },
-        default_key_bindings: key_bindings {
-            rbh_root: ::core::ptr::null_mut::<key_binding>(),
-        },
+        key_bindings: key_bindings { anchor: 0 },
+        default_key_bindings: key_bindings { anchor: 0 },
         references: 0,
-        entry: C2Rust_Unnamed_31 {
-            rbe_left: ::core::ptr::null_mut::<key_table>(),
-            rbe_right: ::core::ptr::null_mut::<key_table>(),
-            rbe_parent: ::core::ptr::null_mut::<key_table>(),
-            rbe_color: 0,
-        },
     };
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     table_find.name = name;
-    table = key_tables_RB_FIND(&raw mut key_tables, &raw mut table_find);
+    table = key_tables_find(&raw mut table_find);
     if !table.is_null() || create == 0 {
         return table;
     }
     table = xmalloc(::core::mem::size_of::<key_table>()) as *mut key_table;
     (*table).name = xstrdup(name);
-    (*table).key_bindings.rbh_root = ::core::ptr::null_mut::<key_binding>();
-    (*table).default_key_bindings.rbh_root = ::core::ptr::null_mut::<key_binding>();
+    (*table).key_bindings.anchor = 0;
+    (*table).default_key_bindings.anchor = 0;
     (*table).references = 1 as u_int;
-    key_tables_RB_INSERT(&raw mut key_tables, table);
+    key_tables_insert(table);
     return table;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_first_table() -> *mut key_table {
-    return key_tables_RB_MINMAX(&raw mut key_tables, RB_NEGINF);
+    return key_tables_first();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_next_table(mut table: *mut key_table) -> *mut key_table {
-    return key_tables_RB_NEXT(table);
+    return key_tables_next(table);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_unref_table(mut table: *mut key_table) {
@@ -284,21 +221,21 @@ pub unsafe extern "C" fn key_bindings_unref_table(mut table: *mut key_table) {
     if (*table).references != 0 as u_int {
         return;
     }
-    bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
+    bd = key_bindings_tree_first(&raw mut (*table).key_bindings);
     while !bd.is_null() && {
-        bd1 = key_bindings_RB_NEXT(bd);
+        bd1 = key_bindings_tree_next(bd);
         1 as ::core::ffi::c_int != 0
     } {
-        key_bindings_RB_REMOVE(&raw mut (*table).key_bindings, bd);
+        key_bindings_tree_remove(&raw mut (*table).key_bindings, bd);
         key_bindings_free(bd);
         bd = bd1;
     }
-    bd = key_bindings_RB_MINMAX(&raw mut (*table).default_key_bindings, RB_NEGINF);
+    bd = key_bindings_tree_first(&raw mut (*table).default_key_bindings);
     while !bd.is_null() && {
-        bd1 = key_bindings_RB_NEXT(bd);
+        bd1 = key_bindings_tree_next(bd);
         1 as ::core::ffi::c_int != 0
     } {
-        key_bindings_RB_REMOVE(&raw mut (*table).default_key_bindings, bd);
+        key_bindings_tree_remove(&raw mut (*table).default_key_bindings, bd);
         key_bindings_free(bd);
         bd = bd1;
     }
@@ -316,15 +253,9 @@ pub unsafe extern "C" fn key_bindings_get(
         note: ::core::ptr::null::<::core::ffi::c_char>(),
         tablename: ::core::ptr::null::<::core::ffi::c_char>(),
         flags: 0,
-        entry: C2Rust_Unnamed_32 {
-            rbe_left: ::core::ptr::null_mut::<key_binding>(),
-            rbe_right: ::core::ptr::null_mut::<key_binding>(),
-            rbe_parent: ::core::ptr::null_mut::<key_binding>(),
-            rbe_color: 0,
-        },
     };
     bd.key = key;
-    return key_bindings_RB_FIND(&raw mut (*table).key_bindings, &raw mut bd);
+    return key_bindings_tree_find(&raw mut (*table).key_bindings, &raw mut bd);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_get_default(
@@ -337,26 +268,20 @@ pub unsafe extern "C" fn key_bindings_get_default(
         note: ::core::ptr::null::<::core::ffi::c_char>(),
         tablename: ::core::ptr::null::<::core::ffi::c_char>(),
         flags: 0,
-        entry: C2Rust_Unnamed_32 {
-            rbe_left: ::core::ptr::null_mut::<key_binding>(),
-            rbe_right: ::core::ptr::null_mut::<key_binding>(),
-            rbe_parent: ::core::ptr::null_mut::<key_binding>(),
-            rbe_color: 0,
-        },
     };
     bd.key = key;
-    return key_bindings_RB_FIND(&raw mut (*table).default_key_bindings, &raw mut bd);
+    return key_bindings_tree_find(&raw mut (*table).default_key_bindings, &raw mut bd);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_first(mut table: *mut key_table) -> *mut key_binding {
-    return key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
+    return key_bindings_tree_first(&raw mut (*table).key_bindings);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_next(
     _table: *mut key_table,
     mut bd: *mut key_binding,
 ) -> *mut key_binding {
-    return key_bindings_RB_NEXT(bd);
+    return key_bindings_tree_next(bd);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_add(
@@ -384,7 +309,7 @@ pub unsafe extern "C" fn key_bindings_add(
         return;
     }
     if !bd.is_null() {
-        key_bindings_RB_REMOVE(&raw mut (*table).key_bindings, bd);
+        key_bindings_tree_remove(&raw mut (*table).key_bindings, bd);
         key_bindings_free(bd);
     }
     bd = xcalloc(1 as size_t, ::core::mem::size_of::<key_binding>()) as *mut key_binding;
@@ -393,7 +318,7 @@ pub unsafe extern "C" fn key_bindings_add(
     if !note.is_null() {
         (*bd).note = xstrdup(note);
     }
-    key_bindings_RB_INSERT(&raw mut (*table).key_bindings, bd);
+    key_bindings_tree_insert(&raw mut (*table).key_bindings, bd);
     if repeat != 0 {
         (*bd).flags |= KEY_BINDING_REPEAT;
     }
@@ -429,12 +354,12 @@ pub unsafe extern "C" fn key_bindings_remove(
         (*bd).key,
         key_string_lookup_key((*bd).key, 1 as ::core::ffi::c_int),
     );
-    key_bindings_RB_REMOVE(&raw mut (*table).key_bindings, bd);
+    key_bindings_tree_remove(&raw mut (*table).key_bindings, bd);
     key_bindings_free(bd);
     if key_bindings_tree_empty(&raw mut (*table).key_bindings)
         && key_bindings_tree_empty(&raw mut (*table).default_key_bindings)
     {
-        key_tables_RB_REMOVE(&raw mut key_tables, table);
+        key_tables_remove(table);
         key_bindings_unref_table(table);
     }
 }
@@ -476,7 +401,7 @@ pub unsafe extern "C" fn key_bindings_remove_table(mut name: *const ::core::ffi:
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     table = key_bindings_get_table(name, 0 as ::core::ffi::c_int);
     if !table.is_null() {
-        key_tables_RB_REMOVE(&raw mut key_tables, table);
+        key_tables_remove(table);
         c = server_clients.tqh_first;
         while !c.is_null() {
             if (*c).keytable == table {
@@ -500,9 +425,9 @@ pub unsafe extern "C" fn key_bindings_reset_table(mut name: *const ::core::ffi::
         key_bindings_remove_table(name);
         return;
     }
-    bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
+    bd = key_bindings_tree_first(&raw mut (*table).key_bindings);
     while !bd.is_null() && {
-        bd1 = key_bindings_RB_NEXT(bd);
+        bd1 = key_bindings_tree_next(bd);
         1 as ::core::ffi::c_int != 0
     } {
         key_bindings_reset(name, (*bd).key);
@@ -517,9 +442,9 @@ unsafe extern "C" fn key_bindings_init_done(
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     let mut new_bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    table = key_tables_RB_MINMAX(&raw mut key_tables, RB_NEGINF);
+    table = key_tables_first();
     while !table.is_null() {
-        bd = key_bindings_RB_MINMAX(&raw mut (*table).key_bindings, RB_NEGINF);
+        bd = key_bindings_tree_first(&raw mut (*table).key_bindings);
         while !bd.is_null() {
             new_bd =
                 xcalloc(1 as size_t, ::core::mem::size_of::<key_binding>()) as *mut key_binding;
@@ -530,10 +455,10 @@ unsafe extern "C" fn key_bindings_init_done(
             (*new_bd).flags = (*bd).flags;
             (*new_bd).cmdlist = (*bd).cmdlist;
             (*(*new_bd).cmdlist).references += 1;
-            key_bindings_RB_INSERT(&raw mut (*table).default_key_bindings, new_bd);
-            bd = key_bindings_RB_NEXT(bd);
+            key_bindings_tree_insert(&raw mut (*table).default_key_bindings, new_bd);
+            bd = key_bindings_tree_next(bd);
         }
-        table = key_tables_RB_NEXT(table);
+        table = key_tables_next(table);
     }
     return cmd_retval::CMD_RETURN_NORMAL;
 }

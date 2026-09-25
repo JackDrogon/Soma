@@ -49,44 +49,13 @@ pub struct utf8_width_item {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct utf8_item {
-    pub index_entry: C2Rust_Unnamed_2,
     pub index: u_int,
-    pub data_entry: C2Rust_Unnamed_1,
     pub data: [::core::ffi::c_char; 32],
     pub size: u_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_1 {
-    pub rbe_left: *mut utf8_item,
-    pub rbe_right: *mut utf8_item,
-    pub rbe_parent: *mut utf8_item,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_2 {
-    pub rbe_left: *mut utf8_item,
-    pub rbe_right: *mut utf8_item,
-    pub rbe_parent: *mut utf8_item,
-    pub rbe_color: ::core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data_tree {
-    pub rbh_root: *mut utf8_item,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_index_tree {
-    pub rbh_root: *mut utf8_item,
 }
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::ULLONG_MAX;
 pub use crate::platform::libc_bindings::{ERANGE, WCHAR_MAX};
-pub const RB_BLACK: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const RB_RED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::VIS_DQ;
 pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 static mut UTF8_WIDTH_CACHE: BTreeMap<wchar_t, *mut utf8_width_item> = BTreeMap::new();
@@ -943,58 +912,36 @@ static mut utf8_default_width_cache: [utf8_width_item; 162] = [
         allocated: 0,
     },
 ];
-unsafe extern "C" fn utf8_data_tree_RB_INSERT(
-    mut head: *mut utf8_data_tree,
-    mut elm: *mut utf8_item,
-) -> *mut utf8_item {
+unsafe extern "C" fn utf8_data_tree_insert(mut elm: *mut utf8_item) -> *mut utf8_item {
     match (*(&raw mut UTF8_BY_DATA)).entry(utf8_data_key(elm)) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<utf8_item>();
 }
-unsafe extern "C" fn utf8_data_tree_RB_FIND(
-    mut head: *mut utf8_data_tree,
-    mut elm: *mut utf8_item,
-) -> *mut utf8_item {
-    let _ = head;
+unsafe extern "C" fn utf8_data_tree_find(mut elm: *mut utf8_item) -> *mut utf8_item {
     return (*(&raw mut UTF8_BY_DATA))
         .get(&utf8_data_key(elm))
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-static mut utf8_data_tree: utf8_data_tree = utf8_data_tree {
-    rbh_root: ::core::ptr::null_mut::<utf8_item>(),
-};
-unsafe extern "C" fn utf8_index_tree_RB_INSERT(
-    mut head: *mut utf8_index_tree,
-    mut elm: *mut utf8_item,
-) -> *mut utf8_item {
+unsafe extern "C" fn utf8_index_tree_insert(mut elm: *mut utf8_item) -> *mut utf8_item {
     match (*(&raw mut UTF8_BY_INDEX)).entry((*elm).index) {
         std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
         std::collections::btree_map::Entry::Vacant(vacant) => {
             vacant.insert(elm);
         }
     }
-    let _ = head;
     return ::core::ptr::null_mut::<utf8_item>();
 }
-unsafe extern "C" fn utf8_index_tree_RB_FIND(
-    mut head: *mut utf8_index_tree,
-    mut elm: *mut utf8_item,
-) -> *mut utf8_item {
-    let _ = head;
+unsafe extern "C" fn utf8_index_tree_find(mut elm: *mut utf8_item) -> *mut utf8_item {
     return (*(&raw mut UTF8_BY_INDEX))
         .get(&(*elm).index)
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-static mut utf8_index_tree: utf8_index_tree = utf8_index_tree {
-    rbh_root: ::core::ptr::null_mut::<utf8_item>(),
-};
 static mut utf8_no_width: ::core::ffi::c_int = 0;
 static mut utf8_next_index: u_int = 0;
 unsafe extern "C" fn utf8_item_by_data(
@@ -1002,19 +949,7 @@ unsafe extern "C" fn utf8_item_by_data(
     mut size: size_t,
 ) -> *mut utf8_item {
     let mut ui: utf8_item = utf8_item {
-        index_entry: C2Rust_Unnamed_2 {
-            rbe_left: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_right: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_parent: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_color: 0,
-        },
         index: 0,
-        data_entry: C2Rust_Unnamed_1 {
-            rbe_left: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_right: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_parent: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_color: 0,
-        },
         data: [0; 32],
         size: 0,
     };
@@ -1024,28 +959,16 @@ unsafe extern "C" fn utf8_item_by_data(
         size,
     );
     ui.size = size as u_char;
-    return utf8_data_tree_RB_FIND(&raw mut utf8_data_tree, &raw mut ui);
+    return utf8_data_tree_find(&raw mut ui);
 }
 unsafe extern "C" fn utf8_item_by_index(mut index: u_int) -> *mut utf8_item {
     let mut ui: utf8_item = utf8_item {
-        index_entry: C2Rust_Unnamed_2 {
-            rbe_left: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_right: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_parent: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_color: 0,
-        },
         index: 0,
-        data_entry: C2Rust_Unnamed_1 {
-            rbe_left: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_right: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_parent: ::core::ptr::null_mut::<utf8_item>(),
-            rbe_color: 0,
-        },
         data: [0; 32],
         size: 0,
     };
     ui.index = index;
-    return utf8_index_tree_RB_FIND(&raw mut utf8_index_tree, &raw mut ui);
+    return utf8_index_tree_find(&raw mut ui);
 }
 unsafe extern "C" fn utf8_find_in_width_cache(mut wc: wchar_t) -> *mut utf8_width_item {
     return (*(&raw mut UTF8_WIDTH_CACHE))
@@ -1243,14 +1166,14 @@ unsafe extern "C" fn utf8_put_item(
     let c2rust_fresh2 = utf8_next_index;
     utf8_next_index = utf8_next_index.wrapping_add(1);
     (*ui).index = c2rust_fresh2;
-    utf8_index_tree_RB_INSERT(&raw mut utf8_index_tree, ui);
+    utf8_index_tree_insert(ui);
     memcpy(
         &raw mut (*ui).data as *mut ::core::ffi::c_char as *mut ::core::ffi::c_void,
         data as *const ::core::ffi::c_void,
         size,
     );
     (*ui).size = size as u_char;
-    utf8_data_tree_RB_INSERT(&raw mut utf8_data_tree, ui);
+    utf8_data_tree_insert(ui);
     *index = (*ui).index;
     log_debug(
         b"%s: added %.*s = %u\0".as_ptr() as *const ::core::ffi::c_char,

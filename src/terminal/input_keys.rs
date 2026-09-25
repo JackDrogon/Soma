@@ -10,7 +10,8 @@ pub use crate::config::options::options;
 pub use crate::mux::window::window_pane;
 pub use crate::terminal::screen::screen;
 
-use crate::mux::window::window_pane_write_raw;
+use crate::command::cmd::cmd_mouse_at;
+use crate::mux::window::{window_pane_is_visible, window_pane_write_raw};
 
 unsafe extern "C" {
     unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
@@ -26,18 +27,10 @@ unsafe extern "C" {
         _: *mut options,
         _: *const ::core::ffi::c_char,
     ) -> ::core::ffi::c_longlong;
-    unsafe fn cmd_mouse_at(
-        _: *mut window_pane,
-        _: *mut mouse_event,
-        _: *mut u_int,
-        _: *mut u_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn key_string_lookup_key(
         _: key_code,
         _: ::core::ffi::c_int,
     ) -> *const ::core::ffi::c_char;
-    unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn utf8_towc(_: *const utf8_data, _: *mut wchar_t) -> utf8_state;
     unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
     unsafe fn log_get_level() -> ::core::ffi::c_int;

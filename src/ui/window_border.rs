@@ -8,7 +8,9 @@ use crate::format::{
     format_expand, format_expand_time, format_free,
 };
 pub use crate::mux::session::session;
-use crate::mux::window::window_pane_get_pane_lines;
+use crate::mux::window::{
+    window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_index,
+};
 pub use crate::mux::window::{pane_lines, window, window_pane, winlink};
 use crate::terminal::grid::{grid, grid_cell, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
@@ -17,6 +19,9 @@ pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_cell, screen_write_cursormove, screen_write_start, screen_write_stop,
+};
 use crate::terminal::style::{style_apply, style_ranges_free};
 pub use crate::terminal::style::{style_line_entry, style_ranges};
 use crate::terminal::tty_acs::{
@@ -30,19 +35,8 @@ unsafe extern "C" {
     static grid_default_cell: grid_cell;
     unsafe fn grid_compare(_: *mut grid, _: *mut grid) -> ::core::ffi::c_int;
     unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_cursormove(
-        _: *mut screen_write_ctx,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_write_cell(_: *mut screen_write_ctx, _: *const grid_cell);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
-    unsafe fn window_pane_index(_: *mut window_pane, _: *mut u_int) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_pane_status(_: *mut window_pane) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
 }

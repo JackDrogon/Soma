@@ -1,11 +1,18 @@
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_from_window;
 pub use crate::config::options::options;
 use crate::config::options::{options_get_number, options_get_string};
+use crate::app::server_fn::server_redraw_window;
 pub use crate::mux::session::session;
-use crate::mux::session::{sessions, sessions_RB_MINMAX};
+use crate::mux::session::{session_has, sessions_first, sessions_next};
+use crate::mux::layout::layout_resize;
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{windows, windows_RB_MINMAX};
+use crate::mux::window::{
+    window_has_pane, window_resize, window_unzoom, window_zoom, window_zoomed_pane, windows_first,
+    windows_next,
+};
+use crate::terminal::tty::tty_update_window_offset;
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_get_window_size;
@@ -15,39 +22,15 @@ use crate::events::payload::{
     event_payload_set_window,
 };
 use crate::events::{events_fire, events_fire_window};
-use crate::ui::status::status_line_size;
+use crate::ui::status::{status_line_size, status_update_cache};
 
 unsafe extern "C" {
     static mut global_w_options: *mut options;
-    unsafe fn tty_update_window_offset(_: *mut window);
-    unsafe fn cmd_find_from_window(
-        _: *mut cmd_find_state,
-        _: *mut window,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn server_redraw_window(_: *mut window);
-    unsafe fn status_update_cache(_: *mut session);
-    unsafe fn windows_RB_NEXT(_: *mut window) -> *mut window;
-    unsafe fn window_has_pane(_: *mut window, _: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_resize(
-        _: *mut window,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn window_zoom(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_unzoom(_: *mut window, _: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn window_zoomed_pane(_: *mut window) -> *mut window_pane;
-    unsafe fn layout_resize(_: *mut window, _: u_int, _: u_int);
-    unsafe fn sessions_RB_NEXT(_: *mut session) -> *mut session;
-    unsafe fn session_has(_: *mut session, _: *mut window) -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::platform::libc_bindings::sscanf;
 pub use crate::platform::libc_bindings::{u_int, uint64_t};
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const WINDOW_MINIMUM: ::core::ffi::c_int = PANE_MINIMUM;
 pub const WINDOW_MAXIMUM: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
@@ -636,11 +619,11 @@ pub unsafe extern "C" fn recalculate_sizes_now(mut now: ::core::ffi::c_int) {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    s = sessions_RB_MINMAX(&raw mut sessions, RB_NEGINF);
+    s = sessions_first();
     while !s.is_null() {
         (*s).attached = 0 as u_int;
         status_update_cache(s);
-        s = sessions_RB_NEXT(s);
+        s = sessions_next(s);
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
@@ -657,9 +640,9 @@ pub unsafe extern "C" fn recalculate_sizes_now(mut now: ::core::ffi::c_int) {
         }
         c = (*c).entry.tqe_next;
     }
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         recalculate_size(w, now);
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
 }

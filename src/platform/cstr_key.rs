@@ -1,7 +1,7 @@
 //! Ordered map key for a borrowed NUL-terminated C string.
 //!
-//! The translated RB trees compared names with `strcmp`; their `BTreeMap`
-//! replacements keep that byte-wise ordering by keying on the raw name pointer.
+//! Name-keyed btrees compare names with `strcmp`; keying the `BTreeMap` on the
+//! raw name pointer keeps that byte-wise ordering.
 
 use core::cmp::Ordering;
 use core::ffi::c_char;

@@ -6,11 +6,12 @@ use crate::command::cmd::{
     cmd_list_copy, cmd_list_first, cmd_list_free, cmd_list_print, cmd_log_argv,
 };
 pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd_find::cmd_find_copy_state;
 use crate::command::cmd_parse::{
     cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
 };
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target_client};
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
 use crate::format::format_single_from_target;
 
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
@@ -34,7 +35,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         ...
     ) -> ::core::ffi::c_int;
-    unsafe fn cmd_find_copy_state(_: *mut cmd_find_state, _: *mut cmd_find_state);
     unsafe fn cmd_append_argv(
         _: *mut ::core::ffi::c_int,
         _: *mut *mut *mut ::core::ffi::c_char,
@@ -48,7 +48,6 @@ unsafe extern "C" {
         _: *const ::core::ffi::c_char,
         _: ::core::ffi::c_int,
     ) -> *mut ::core::ffi::c_char;
-    unsafe fn cmdq_get_target(_: *mut cmdq_item) -> *mut cmd_find_state;
     unsafe fn utf8_stravis(
         _: *mut *mut ::core::ffi::c_char,
         _: *const ::core::ffi::c_char,
@@ -93,10 +92,12 @@ impl args_type {
     pub const ARGS_STRING: Self = Self(1);
     pub const ARGS_COMMANDS: Self = Self(2);
 }
+/// Identity-only head: entries live in `ARGS_TREES`, keyed by this head's
+/// address, so the type must stay non-zero-sized.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct args_tree {
-    pub rbh_root: *mut args_entry,
+    pub anchor: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -105,15 +106,6 @@ pub struct args_entry {
     pub values: args_values,
     pub count: u_int,
     pub flags: ::core::ffi::c_int,
-    pub entry: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub rbe_left: *mut args_entry,
-    pub rbe_right: *mut args_entry,
-    pub rbe_parent: *mut args_entry,
-    pub rbe_color: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -149,28 +141,20 @@ pub struct args_parse {
     pub upper: ::core::ffi::c_int,
     pub cb: args_parse_cb,
 }
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_DQ, VIS_NL, VIS_OCTAL, VIS_TAB};
 pub const ARGS_ENTRY_OPTIONAL_VALUE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 
 static mut ARGS_TREES: BTreeMap<usize, BTreeMap<u_char, *mut args_entry>> = BTreeMap::new();
 static mut ARGS_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
-unsafe extern "C" fn args_tree_RB_MINMAX(
-    mut head: *mut args_tree,
-    mut val: ::core::ffi::c_int,
-) -> *mut args_entry {
+unsafe extern "C" fn args_tree_first(mut head: *mut args_tree) -> *mut args_entry {
     let Some(tree) = (*(&raw mut ARGS_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = if val < 0 as ::core::ffi::c_int {
-        tree.values().next()
-    } else {
-        tree.values().next_back()
-    };
+    let ptr = tree.values().next();
     return ptr.copied().unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn args_tree_RB_NEXT(mut elm: *mut args_entry) -> *mut args_entry {
+unsafe extern "C" fn args_tree_next(mut elm: *mut args_entry) -> *mut args_entry {
     let Some(head) = (*(&raw mut ARGS_OWNER)).get(&(elm as usize)).copied() else {
         return ::core::ptr::null_mut();
     };
@@ -183,7 +167,7 @@ unsafe extern "C" fn args_tree_RB_NEXT(mut elm: *mut args_entry) -> *mut args_en
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn args_tree_RB_INSERT(
+unsafe extern "C" fn args_tree_insert(
     mut head: *mut args_tree,
     mut elm: *mut args_entry,
 ) -> *mut args_entry {
@@ -195,10 +179,9 @@ unsafe extern "C" fn args_tree_RB_INSERT(
         }
     }
     (*(&raw mut ARGS_OWNER)).insert(elm as usize, head as usize);
-    let _ = head;
     return ::core::ptr::null_mut::<args_entry>();
 }
-unsafe extern "C" fn args_tree_RB_FIND(
+unsafe extern "C" fn args_tree_find(
     mut head: *mut args_tree,
     mut elm: *mut args_entry,
 ) -> *mut args_entry {
@@ -208,7 +191,7 @@ unsafe extern "C" fn args_tree_RB_FIND(
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn args_tree_RB_REMOVE(
+unsafe extern "C" fn args_tree_remove(
     mut head: *mut args_tree,
     mut elm: *mut args_entry,
 ) -> *mut args_entry {
@@ -234,15 +217,9 @@ unsafe extern "C" fn args_find(mut args: *mut args, mut flag: u_char) -> *mut ar
         },
         count: 0,
         flags: 0,
-        entry: C2Rust_Unnamed_13 {
-            rbe_left: ::core::ptr::null_mut::<args_entry>(),
-            rbe_right: ::core::ptr::null_mut::<args_entry>(),
-            rbe_parent: ::core::ptr::null_mut::<args_entry>(),
-            rbe_color: 0,
-        },
     };
     entry.flag = flag;
-    return args_tree_RB_FIND(&raw mut (*args).tree, &raw mut entry);
+    return args_tree_find(&raw mut (*args).tree, &raw mut entry);
 }
 unsafe extern "C" fn args_copy_value(mut to: *mut args_value, mut from: *mut args_value) {
     (*to).r#type = (*from).r#type;
@@ -291,7 +268,7 @@ unsafe extern "C" fn args_value_as_string(
 pub unsafe extern "C" fn args_create() -> *mut args {
     let mut args: *mut args = ::core::ptr::null_mut::<args>();
     args = xcalloc(1 as size_t, ::core::mem::size_of::<args>()) as *mut args;
-    (*args).tree.rbh_root = ::core::ptr::null_mut::<args_entry>();
+    (*args).tree.anchor = 0;
     return args;
 }
 unsafe extern "C" fn args_parse_flag_argument(
@@ -656,7 +633,7 @@ pub unsafe extern "C" fn args_copy(
     let mut i: u_int = 0;
     cmd_log_argv(argc, argv, c"args_copy");
     new_args = args_create() as *mut args;
-    entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
+    entry = args_tree_first(&raw mut (*args).tree);
     while !entry.is_null() {
         if (*entry).values.tqh_first.is_null() {
             i = 0 as u_int;
@@ -679,7 +656,7 @@ pub unsafe extern "C" fn args_copy(
                 value = (*value).entry.tqe_next;
             }
         }
-        entry = args_tree_RB_NEXT(entry);
+        entry = args_tree_next(entry);
     }
     if (*args).count == 0 as u_int {
         return new_args;
@@ -727,12 +704,12 @@ pub unsafe extern "C" fn args_free(mut args: *mut args) {
     let mut value1: *mut args_value = ::core::ptr::null_mut::<args_value>();
     args_free_values((*args).values, (*args).count);
     free((*args).values as *mut ::core::ffi::c_void);
-    entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
+    entry = args_tree_first(&raw mut (*args).tree);
     while !entry.is_null() && {
-        entry1 = args_tree_RB_NEXT(entry);
+        entry1 = args_tree_next(entry);
         1 as ::core::ffi::c_int != 0
     } {
-        args_tree_RB_REMOVE(&raw mut (*args).tree, entry);
+        args_tree_remove(&raw mut (*args).tree, entry);
         value = (*entry).values.tqh_first;
         while !value.is_null() && {
             value1 = (*value).entry.tqe_next;
@@ -848,7 +825,7 @@ unsafe fn args_print_value(out: &mut ByteWriter, value: *mut args_value) {
 /// was set zero times still opens the group. A flag repeated `count` times is
 /// printed that many times, which is how `-vvv` survives a round trip.
 unsafe fn args_print_bare_flags(args: *mut args, out: &mut ByteWriter) {
-    let mut entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
+    let mut entry = args_tree_first(&raw mut (*args).tree);
     while !entry.is_null() {
         let bare =
             (*entry).flags & ARGS_ENTRY_OPTIONAL_VALUE == 0 && (*entry).values.tqh_first.is_null();
@@ -860,7 +837,7 @@ unsafe fn args_print_bare_flags(args: *mut args, out: &mut ByteWriter) {
                 out.narrow_char((*entry).flag as ::core::ffi::c_int);
             }
         }
-        entry = args_tree_RB_NEXT(entry);
+        entry = args_tree_next(entry);
     }
 }
 
@@ -871,7 +848,7 @@ unsafe fn args_print_bare_flags(args: *mut args, out: &mut ByteWriter) {
 /// entry to decide whether that leaves a trailing optional value to close.
 unsafe fn args_print_valued_flags(args: *mut args, out: &mut ByteWriter) -> *mut args_entry {
     let mut last: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
+    let mut entry = args_tree_first(&raw mut (*args).tree);
     while !entry.is_null() {
         if (*entry).flags & ARGS_ENTRY_OPTIONAL_VALUE != 0 {
             args_print_flag(out, (*entry).flag);
@@ -887,7 +864,7 @@ unsafe fn args_print_valued_flags(args: *mut args, out: &mut ByteWriter) -> *mut
             }
             last = entry;
         }
-        entry = args_tree_RB_NEXT(entry);
+        entry = args_tree_next(entry);
     }
     last
 }
@@ -1032,7 +1009,7 @@ pub unsafe extern "C" fn args_set(
         (*entry).flags = flags;
         (*entry).values.tqh_first = ::core::ptr::null_mut::<args_value>();
         (*entry).values.tqh_last = &raw mut (*entry).values.tqh_first;
-        args_tree_RB_INSERT(&raw mut (*args).tree, entry);
+        args_tree_insert(&raw mut (*args).tree, entry);
     } else {
         (*entry).count = (*entry).count.wrapping_add(1);
     }
@@ -1067,7 +1044,7 @@ pub unsafe extern "C" fn args_first(
     mut args: *mut args,
     mut entry: *mut *mut args_entry,
 ) -> u_char {
-    *entry = args_tree_RB_MINMAX(&raw mut (*args).tree, RB_NEGINF);
+    *entry = args_tree_first(&raw mut (*args).tree);
     if (*entry).is_null() {
         return 0 as u_char;
     }
@@ -1075,7 +1052,7 @@ pub unsafe extern "C" fn args_first(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn args_next(mut entry: *mut *mut args_entry) -> u_char {
-    *entry = args_tree_RB_NEXT(*entry);
+    *entry = args_tree_next(*entry);
     if (*entry).is_null() {
         return 0 as u_char;
     }

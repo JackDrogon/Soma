@@ -1,5 +1,5 @@
 pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::app::server::{marked_pane, server_is_marked};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
 use crate::config::options::options_get_number;
@@ -9,9 +9,13 @@ pub use crate::mux::session::session;
 pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::{
     layout_type, pane_lines, visible_range, visible_ranges, window, window_pane,
-    window_panes_zindex, winlink,
+    window_panes_zindex,
 };
-use crate::mux::window::{window_pane_get_pane_lines, windows, windows_RB_MINMAX, windows_RB_NEXT};
+use crate::mux::window::{
+    window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_is_floating,
+    window_pane_is_visible, window_pane_mode, window_pane_scrollbar_overlay,
+    window_pane_scrollbar_visible, windows_first, windows_next,
+};
 use crate::terminal::grid::{grid, grid_cell, utf8_data};
 pub use crate::terminal::hyperlinks::hyperlinks;
 pub use crate::terminal::screen::screen_sel;
@@ -19,6 +23,9 @@ pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::screen_write::{
+    screen_write_clear_dirty, screen_write_start, screen_write_stop, screen_write_stop_sync,
+};
 pub use crate::terminal::style::style;
 use crate::terminal::style::style_add;
 pub use crate::terminal::tty::{tty, tty_style_ctx};
@@ -36,8 +43,10 @@ use crate::ui::status::{
     status_line_size, status_message_redraw, status_prompt_redraw, status_redraw,
 };
 use crate::ui::window_border::{
-    window_get_border_cell, window_make_pane_status, window_pane_get_border_style,
+    window_get_border_cell, window_get_fill_cell, window_make_pane_status,
+    window_pane_get_border_cell, window_pane_get_border_style,
 };
+use crate::ui::window_copy::window_copy_get_current_offset;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
@@ -48,36 +57,9 @@ unsafe extern "C" {
         _: size_t,
         _: size_t,
     ) -> *mut ::core::ffi::c_void;
-    static mut marked_pane: cmd_find_state;
-    unsafe fn server_is_marked(
-        _: *mut session,
-        _: *mut winlink,
-        _: *mut window_pane,
-    ) -> ::core::ffi::c_int;
     static grid_default_cell: grid_cell;
-    unsafe fn screen_write_start(_: *mut screen_write_ctx, _: *mut screen);
-    unsafe fn screen_write_stop(_: *mut screen_write_ctx);
-    unsafe fn screen_write_stop_sync(_: *mut window_pane);
-    unsafe fn screen_write_clear_dirty(_: *mut window_pane);
     unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
     unsafe fn screen_free(_: *mut screen);
-    unsafe fn window_pane_is_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_mode(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_visible(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_scrollbar_overlay(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_get_pane_status(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_pane_is_floating(_: *mut window_pane) -> ::core::ffi::c_int;
-    unsafe fn window_get_fill_cell(_: *mut window, _: ::core::ffi::c_int, _: *mut grid_cell);
-    unsafe fn window_pane_get_border_cell(
-        _: *mut window_pane,
-        _: ::core::ffi::c_int,
-        _: *mut grid_cell,
-    );
-    unsafe fn window_copy_get_current_offset(
-        _: *mut window_pane,
-        _: *mut u_int,
-        _: *mut u_int,
-    ) -> ::core::ffi::c_int;
     unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
     unsafe fn log_get_level() -> ::core::ffi::c_int;
     unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
@@ -225,7 +207,6 @@ pub struct redraw_build_ctx {
     pub cells: *mut redraw_build_cell,
 }
 pub use crate::platform::libc_bindings::SIZE_MAX;
-pub const RB_NEGINF: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MODE_CURSOR_BLINKING: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const MODE_CURSOR_VERY_VISIBLE: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
@@ -1345,10 +1326,10 @@ pub unsafe extern "C" fn redraw_invalidate_scene(mut w: *mut window) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn redraw_invalidate_all_scenes() {
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    w = windows_RB_MINMAX(&raw mut windows, RB_NEGINF);
+    w = windows_first();
     while !w.is_null() {
         redraw_invalidate_scene(w);
-        w = windows_RB_NEXT(w);
+        w = windows_next(w);
     }
 }
 unsafe extern "C" fn redraw_get_scene(mut c: *mut client) -> *mut redraw_scene {
