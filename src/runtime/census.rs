@@ -49,17 +49,17 @@ pub(crate) enum OwnerFamily {
     Job,
     /// Client files: buffered bytes and immediate pending writes.
     File,
-    /// IPC peers: message backlog and the descriptors those messages carry.
+    /// IPC peers: unwritten frames, undecoded reads and the descriptors they
+    /// carry. Each carries its own witness, so the family only declares.
     Peer,
     /// Client TTYs: pending input, output backlog and submitted-but-unwritten
     /// bytes.
     Tty,
     /// Payload that has left a task but has not reached its owner yet.
     Transit,
-    /// Bytes a running transport task holds in its own locals: a partial codec
-    /// frame, the current read batch, a decoded message the input route could
-    /// not take, an encoded or queued write it has not finished. A task is not
-    /// a table, so each of these carries its own witness instead.
+    /// Bytes a running I/O task holds in its own locals, such as a write it
+    /// has not finished. A task is not a table, so each of these carries its
+    /// own witness instead.
     TransportLocals,
     /// The per-owner output and event channels, whose message slots and byte
     /// capacity are separate pools from the shared data entry. Only their
@@ -344,32 +344,16 @@ impl ResourceCensus {
 /// must visit each endpoint once rather than once per handle.
 fn census_endpoints(io: &mut IoContext<'_>, census: &mut ResourceCensus) {
     let mut visited: Vec<*mut crate::app::endpoint::NativeEndpoint> = Vec::new();
-    let mut visit = |handle: crate::app::endpoint::EndpointHandle, census: &mut ResourceCensus| {
-        let endpoint = handle.get();
-        if endpoint.is_null() || visited.contains(&endpoint) {
-            return;
-        }
-        visited.push(endpoint);
-        // SAFETY: model owners keep their endpoint allocations until close
-        // completes, and the census runs on the role thread between turns.
-        unsafe { (*endpoint).census(census) };
-    };
-
-    let (clients, panes) = unsafe {
-        io.model_handle()
-            .with_registry(|registry| (registry.client_pointers(), registry.pane_pointers()))
-    };
-    for client in clients {
-        let control = unsafe { (*client).control_state };
-        if control.is_null() {
-            continue;
-        }
-        visit(unsafe { (*control).read_endpoint }, census);
-        visit(unsafe { (*control).write_endpoint }, census);
-    }
-    for pane in panes {
-        visit(unsafe { (*pane).endpoint }, census);
-        visit(unsafe { (*pane).pipe_endpoint }, census);
+    // SAFETY: model owners keep their endpoint allocations until close
+    // completes, and the census runs on the role thread between turns.
+    unsafe {
+        crate::app::endpoint::visit_owned_endpoints(io, |endpoint| {
+            if !visited.contains(&endpoint) {
+                visited.push(endpoint);
+                (*endpoint).census(census);
+            }
+            false
+        });
     }
     census.cover(OwnerFamily::Endpoint);
 }

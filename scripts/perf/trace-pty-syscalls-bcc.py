@@ -37,7 +37,7 @@ BPF_SOURCE = r"""
 #define SIZE_BUCKETS 9
 #define LATENCY_BUCKETS 32
 #define SWITCH_CLASSES 4
-#define SWITCH_SCOPES 2
+#define SWITCH_SCOPES 3
 #define STATE_MASK __STATE_MASK__ULL
 #define PREEMPT_MARKER __PREEMPT_MARKER__ULL
 
@@ -59,7 +59,8 @@ enum switch_class {
 
 enum switch_scope {
     SCOPE_WINDOW = 0,
-    SCOPE_READV = 1,
+    SCOPE_READ = 1,
+    SCOPE_READV = 2,
 };
 
 struct trace_iovec {
@@ -122,6 +123,7 @@ struct raw_state_key_t {
 struct stack_key_t {
     s32 stack_id;
     u32 switch_class;
+    u32 syscall;
 };
 
 struct error_key_t {
@@ -142,7 +144,7 @@ struct window_t {
 };
 
 BPF_ARRAY(enabled, u32, 1);
-BPF_ARRAY(counters, u64, 8);
+BPF_ARRAY(counters, u64, 10);
 BPF_ARRAY(window, struct window_t, 1);
 BPF_HASH(inflight, u32, struct inflight_t);
 BPF_ARRAY(syscall_totals, struct syscall_aggregate_t, SYSCALL_COUNT);
@@ -214,6 +216,16 @@ static inline u32 classify_switch(s64 raw_state) {
     return SWITCH_UNCLASSIFIED;
 }
 
+static inline u32 syscall_scope(u32 syscall) {
+    return syscall == SYSCALL_READ ? SCOPE_READ : SCOPE_READV;
+}
+
+static inline u32 syscall_switch_counter(u32 syscall, u32 switch_in) {
+    if (syscall == SYSCALL_READ)
+        return switch_in ? 9 : 8;
+    return switch_in ? 7 : 6;
+}
+
 static inline struct state_aggregate_t *state_aggregate(
     s64 raw_state, u32 scope, u32 switch_class
 ) {
@@ -283,7 +295,7 @@ static inline void record_switch_in(
 }
 
 static inline void record_stack_out(
-    void *ctx, struct inflight_t *state, s64 raw_state, u32 switch_class
+    void *ctx, struct inflight_t *state, u32 switch_class
 ) {
     s32 stack_id = kernel_stacks.get_stackid(ctx, 0);
     state->offcpu_stack_id = stack_id;
@@ -292,6 +304,7 @@ static inline void record_stack_out(
     struct stack_key_t key = {
         .stack_id = stack_id,
         .switch_class = switch_class,
+        .syscall = state->syscall,
     };
     struct state_aggregate_t zero = {};
     struct state_aggregate_t *aggregate = stack_totals.lookup_or_try_init(&key, &zero);
@@ -308,6 +321,7 @@ static inline void complete_stack(
     struct stack_key_t key = {
         .stack_id = state->offcpu_stack_id,
         .switch_class = state->offcpu_class,
+        .syscall = state->syscall,
     };
     struct state_aggregate_t *aggregate = stack_totals.lookup(&key);
     complete_state_aggregate(
@@ -556,11 +570,11 @@ TRACEPOINT_PROBE(sched, sched_switch) {
             state->offcpu_prev_state = raw_state;
             state->offcpu_class = switch_class;
             state->switches += 1;
-            if (state->syscall == SYSCALL_READV) {
-                record_switch_out(raw_state, SCOPE_READV, switch_class);
-                record_stack_out(args, state, raw_state, switch_class);
-                increment_counter(6);
-            }
+            record_switch_out(
+                raw_state, syscall_scope(state->syscall), switch_class
+            );
+            record_stack_out(args, state, switch_class);
+            increment_counter(syscall_switch_counter(state->syscall, 0));
         }
     }
 
@@ -584,18 +598,16 @@ TRACEPOINT_PROBE(sched, sched_switch) {
         struct inflight_t *state = inflight.lookup(&tid);
         if (state != 0 && state->offcpu_started_ns != 0) {
             state->offcpu_ns += now - state->offcpu_started_ns;
-            if (state->syscall == SYSCALL_READV) {
-                record_switch_in(
-                    state->offcpu_prev_state,
-                    SCOPE_READV,
-                    state->offcpu_class,
-                    state->offcpu_started_ns,
-                    state->wakeup_ns,
-                    now
-                );
-                complete_stack(state, now);
-                increment_counter(7);
-            }
+            record_switch_in(
+                state->offcpu_prev_state,
+                syscall_scope(state->syscall),
+                state->offcpu_class,
+                state->offcpu_started_ns,
+                state->wakeup_ns,
+                now
+            );
+            complete_stack(state, now);
+            increment_counter(syscall_switch_counter(state->syscall, 1));
             state->offcpu_started_ns = 0;
             state->wakeup_ns = 0;
         }
@@ -647,7 +659,7 @@ SIZE_BUCKET_LABELS = (
 )
 SYSCALL_NAMES = ("read", "readv")
 SWITCH_CLASS_NAMES = ("runnable", "preempt", "sleep", "unclassified")
-SWITCH_SCOPE_NAMES = ("window", "readv")
+SWITCH_SCOPE_NAMES = ("window", "read", "readv")
 REQUEST_STATUS_NAMES = (
     "supported",
     "zero_vlen",
@@ -904,6 +916,8 @@ def scheduling_summaries(bpf, wakeup_available):
         "switch_in": map_value(counters, 1),
         "target_wakeups": map_value(counters, 2),
         "duplicate_wakeups": map_value(counters, 3),
+        "read_switch_out": map_value(counters, 8),
+        "read_switch_in": map_value(counters, 9),
         "readv_switch_out": map_value(counters, 6),
         "readv_switch_in": map_value(counters, 7),
         "wakeup_tracepoint_available": wakeup_available,
@@ -918,10 +932,12 @@ def scheduling_summaries(bpf, wakeup_available):
     }
 
 
-def stack_summaries(bpf):
+def stack_summaries(bpf, syscall_index):
     stacks = bpf["kernel_stacks"]
     summaries = []
     for key, value in bpf["stack_totals"].items():
+        if int(key.syscall) != syscall_index:
+            continue
         stack_id = int(key.stack_id)
         record = {
             "stack_id": stack_id,
@@ -1070,7 +1086,8 @@ def main():
         "syscalls": syscall_summaries(bpf),
         "readv_requests": request_summaries(bpf),
         "scheduling": scheduling_summaries(bpf, bool(optional)),
-        "readv_kernel_stacks": stack_summaries(bpf),
+        "read_kernel_stacks": stack_summaries(bpf, 0),
+        "readv_kernel_stacks": stack_summaries(bpf, 1),
         "sched_state_encoding": state_masks,
         "tracepoint_format_sha256": {
             name: record["sha256"] for name, record in formats.items()

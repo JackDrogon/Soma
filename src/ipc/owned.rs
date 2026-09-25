@@ -3,7 +3,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use tokio::net::UnixStream;
 
 use crate::platform::libc_bindings::{getpeereid, gid_t, uid_t};
-use crate::runtime::witness::{Descriptor, Payload};
+use crate::runtime::witness::Descriptor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PeerCredentials {
@@ -103,48 +103,7 @@ impl PeerMessageAllocationError {
     }
 }
 
-/// A message waiting in a channel has left the peer backlog that used to be
-/// walked to it, and is not yet in any owner's hands, so the channel is the one
-/// place left that can report its payload. The `SCM_RIGHTS` descriptor it may
-/// carry is left out for the same reason as everywhere else: it has a witness
-/// of its own.
-impl crate::runtime::channel::Queued for PeerMessage {
-    fn queued_payload(&self) -> (usize, usize) {
-        self.payload_shape()
-    }
-}
-
 impl PeerMessage {
-    /// Report the payload this message carries.
-    ///
-    /// The `SCM_RIGHTS` descriptor it may also carry is not reported here, and
-    /// not because it is unaccounted: it carries its own lifetime witness from
-    /// the moment the role acquired it, so the census already counts it
-    /// wherever it currently sits -- this queue, an encoded frame, or a
-    /// decoded message on its way to a dispatcher. Reporting it again would
-    /// count one descriptor twice.
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
-        let (bytes, storage) = self.payload_shape();
-        census.add_payload(bytes, storage);
-    }
-
-    /// Take a witness for this message's payload, for an owner the census
-    /// cannot walk to -- a transport task parking a decoded message the input
-    /// route was too full to accept.
-    ///
-    /// Only one of the two ways of counting a message may be used at a time: a
-    /// message a peer backlog can still be walked to reports through `census`,
-    /// and a message that has left every such table reports through this.
-    pub(crate) fn hold_payload(&self) -> Payload {
-        let (bytes, storage) = self.payload_shape();
-        Payload::hold(bytes, storage)
-    }
-
-    fn payload_shape(&self) -> (usize, usize) {
-        (self.payload.len(), self.payload.capacity())
-    }
-
     pub(crate) const fn from_parts(
         header: PeerMessageHeader,
         payload: Vec<u8>,

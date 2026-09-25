@@ -1,0 +1,58 @@
+// Per-CLI round-trip segments for profile-cli-roundtrip.sh --mode bt.
+// $1 = server host pid, $2 = sandbox pid-namespace inode. CLIs run one at a
+// time, so server-side stamps belong to the CLI that is currently alive.
+// One line per CLI, times in microseconds:
+//   seg start=exec->connect accept=connect->server accept
+//       first_send=connect->client first sendmsg
+//       srv_rx=client first sendmsg->server first data recvmsg
+//       srv_proc=server first data recv->server first sendmsg
+//       reply=server first sendmsg->client first data recvmsg
+//       tail=client first data recv->exit  sends=client sendmsg count
+//       srv_rx_calls=server recvmsg calls (data/eagain) while connected
+
+tracepoint:sched:sched_process_exec
+/comm == "tmux" && curtask->nsproxy->pid_ns_for_children->ns.inum == $2/
+{
+    @exec[pid] = nsecs;
+    @s_acc = 0; @s_rx = 0; @s_tx = 0; @s_rx_data = 0; @s_rx_again = 0;
+}
+
+tracepoint:syscalls:sys_exit_connect /@exec[pid] && !@c_conn[pid]/ { @c_conn[pid] = nsecs; }
+
+tracepoint:syscalls:sys_exit_sendmsg /@exec[pid] && args->ret > 0/
+{
+    if (!@c_tx[pid]) { @c_tx[pid] = nsecs; }
+    @c_sends[pid] += 1;
+}
+
+tracepoint:syscalls:sys_exit_recvmsg /@exec[pid] && args->ret > 0 && !@c_rx[pid]/ { @c_rx[pid] = nsecs; }
+
+tracepoint:syscalls:sys_exit_accept4 /pid == $1 && args->ret >= 0/ { @s_acc = nsecs; }
+
+tracepoint:syscalls:sys_exit_recvmsg /pid == $1 && @s_acc/
+{
+    if (args->ret > 0) {
+        @s_rx_data += 1;
+        if (!@s_rx) { @s_rx = nsecs; }
+    } else if (args->ret == -11) {
+        @s_rx_again += 1;
+    }
+}
+
+tracepoint:syscalls:sys_enter_sendmsg /pid == $1 && @s_rx && !@s_tx/ { @s_tx = nsecs; }
+
+tracepoint:sched:sched_process_exit /@exec[pid] && pid == tid/
+{
+    $e = @exec[pid]; $c = @c_conn[pid]; $t = @c_tx[pid]; $r = @c_rx[pid];
+    printf("seg start=%d accept=%d first_send=%d srv_rx=%d srv_proc=%d reply=%d tail=%d sends=%d srv_rx_calls=%d/%d\n",
+        ($c - $e) / 1000, (@s_acc - $c) / 1000, ($t - $c) / 1000, (@s_rx - $t) / 1000,
+        (@s_tx - @s_rx) / 1000, ($r - @s_tx) / 1000, (nsecs - $r) / 1000, @c_sends[pid],
+        @s_rx_data, @s_rx_again);
+    delete(@exec[pid]); delete(@c_conn[pid]); delete(@c_tx[pid]); delete(@c_rx[pid]);
+    delete(@c_sends[pid]);
+}
+
+END {
+    clear(@exec); clear(@c_conn); clear(@c_tx); clear(@c_rx); clear(@c_sends);
+    clear(@s_acc); clear(@s_rx); clear(@s_tx); clear(@s_rx_data); clear(@s_rx_again);
+}

@@ -1475,7 +1475,7 @@ pub unsafe fn file_write_close(
 }
 unsafe fn file_send_read(cf: *mut client_file, bytes: &[u8]) {
     // Each MSG_READ frame must fit in one imsg (upstream file_read_callback);
-    // a larger payload is rejected by the peer transport and drops the peer.
+    // `proc_send` refuses a larger payload, as upstream `imsg_compose` does.
     let chunk_limit = (MAX_IMSGSIZE as usize)
         .wrapping_sub(WIRE_HEADER_LEN)
         .wrapping_sub(::core::mem::size_of::<msg_read_data>());

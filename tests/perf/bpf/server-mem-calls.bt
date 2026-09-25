@@ -1,0 +1,42 @@
+// Server-side memset/memmove/memcpy/malloc/calloc/realloc calls during the
+// profile-cli-roundtrip.sh --mode bt window, by size bucket and user stack.
+// $1 = server host pid, $2 = sandbox pid-namespace inode (unused). Use a
+// frame-pointer build (cargo --profile profiling) so ustack() is complete.
+// @bytes/@calls: totals per function; @stack: calls of at least 256 bytes by
+// function, log2 size and caller stack.
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:memset /pid == $1/
+{
+    @calls["memset"] = count(); @bytes["memset"] = sum(arg2);
+    if (arg2 >= 256) { @stack["memset", arg2, ustack(7)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:memmove /pid == $1/
+{
+    @calls["memmove"] = count(); @bytes["memmove"] = sum(arg2);
+    if (arg2 >= 256) { @stack["memmove", arg2, ustack(7)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:memcpy /pid == $1/
+{
+    @calls["memcpy"] = count(); @bytes["memcpy"] = sum(arg2);
+    if (arg2 >= 256) { @stack["memcpy", arg2, ustack(7)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:malloc /pid == $1/
+{
+    @calls["malloc"] = count(); @bytes["malloc"] = sum(arg0);
+    if (arg0 >= 1024) { @stack["malloc", arg0, ustack(7)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:calloc /pid == $1/
+{
+    @calls["calloc"] = count(); @bytes["calloc"] = sum(arg0 * arg1);
+    if (arg0 * arg1 >= 1024) { @stack["calloc", arg0 * arg1, ustack(7)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:realloc /pid == $1/
+{
+    @calls["realloc"] = count(); @bytes["realloc"] = sum(arg1);
+    if (arg1 >= 1024) { @stack["realloc", arg1, ustack(7)] = count(); }
+}

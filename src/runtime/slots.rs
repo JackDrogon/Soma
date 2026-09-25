@@ -81,6 +81,17 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
         slot.value.take()
     }
 
+    /// Whether `key` was issued and its value has since been removed, whether
+    /// or not the slot has been reused.
+    pub(crate) fn is_removed(&self, key: K) -> bool {
+        slot_index(key)
+            .and_then(|index| self.slots.get(index))
+            .is_some_and(|slot| {
+                slot.generation > key.generation()
+                    || (slot.generation == key.generation() && slot.value.is_none())
+            })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.slots
             .iter()
@@ -162,6 +173,10 @@ impl<T> ResourceSlots<T> {
 
     pub(super) fn take(&mut self, id: ResourceId) -> Option<T> {
         self.slots.remove(id)
+    }
+
+    pub(super) fn is_removed(&self, id: ResourceId) -> bool {
+        self.slots.is_removed(id)
     }
 
     pub(super) fn len(&self) -> usize {

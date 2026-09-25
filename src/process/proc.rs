@@ -1,20 +1,14 @@
-use std::collections::VecDeque;
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, watch};
 
-use crate::app::driver::{CoreStep, PeerDriverEvent, RoleDriver};
+use crate::app::driver::{CoreStep, RoleDriver};
 use crate::ipc::owned::{AcceptedConnection, PeerCredentials, PeerMessage, PeerMessageHeader};
-use crate::ipc::transport::{
-    PeerOutputSender, PeerTerminalCause, PeerTransport, peer_output_channel,
-};
-use crate::runtime::flow::ResourceFlowProducer;
+use crate::ipc::transport::{PeerLink, PeerRead};
+use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::identity::ResourceId;
-use crate::runtime::io::{
-    IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
-};
+use crate::runtime::io::{ModelLink, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
 use crate::runtime::witness::Descriptor;
 
 unsafe extern "C" {
@@ -99,13 +93,17 @@ struct Peer {
     pub dispatchcb: Option<PeerDispatch>,
     pub arg: *mut ::core::ffi::c_void,
     resource: ResourceId,
-    output: Option<PeerOutputSender>,
-    backlog: VecDeque<PeerMessage>,
-    cancel: watch::Sender<bool>,
-    writes_completed: watch::Receiver<u64>,
-    shutdown_wr: watch::Receiver<bool>,
-    writes_accepted: u64,
+    source: ResourceEpoch,
+    link: PeerLink,
+    /// No more I/O and no more dispatches: the peer ended (and its owner was
+    /// told with a `None` dispatch) or was cancelled by `proc_shutdown`.
     terminal: bool,
+    /// Set by `proc_remove_peer`, which keeps the storage alive until
+    /// `proc_retire_peers`; see there.
+    removed: bool,
+    /// Stamped into every frame header; read once per peer as upstream
+    /// `imsg_init` does, not once per message.
+    process_id: u32,
 }
 #[repr(C)]
 pub struct tmuxproc {
@@ -118,29 +116,24 @@ struct Process {
         Option<unsafe fn(::core::ffi::c_int, &mut crate::app::driver::IoContext<'_>) -> ()>,
     pub original_signal_mask: sigset_t,
     peers: Vec<Box<Peer>>,
+    removed_peers: Vec<Box<Peer>>,
     retired_resources: Vec<ResourceId>,
 }
 pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const PEER_BAD: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 
-/// Report what IPC peers still hold: queued messages, their payload, and the
-/// descriptors those messages carry. Peer sockets, tasks and leases belong to
-/// the resource table.
+/// Report the IPC peers. What a peer holds -- encoded frames it has not
+/// written, the part of a read it has not decoded, a partial frame, the
+/// descriptors any of them carry -- each carries its own witness, so walking
+/// the peers here would count those twice. Peer sockets belong to the
+/// resource table.
 ///
 /// Only the server role owns a peer list the census can reach, so a role
 /// without one leaves the family unreported rather than claiming a zero.
 #[cfg(any(test, soma_internal_resource_probe))]
 pub(crate) fn census(census: &mut crate::runtime::census::ResourceCensus) {
-    let process = unsafe { crate::app::server::server_proc };
-    if process.is_null() {
+    if unsafe { crate::app::server::server_proc }.is_null() {
         return;
-    }
-    // SAFETY: `server_proc` points at the server role's process for the whole
-    // role lifetime, and the census runs on that role's thread.
-    for peer in unsafe { &(*process.cast::<Process>()).peers } {
-        for message in &peer.backlog {
-            message.census(census);
-        }
     }
     census.cover(crate::runtime::census::OwnerFamily::Peer);
 }
@@ -192,10 +185,6 @@ pub unsafe fn proc_send(
     if peer.is_null()
         || (*peer.cast::<Peer>()).flags & PEER_BAD != 0
         || (*peer.cast::<Peer>()).terminal
-        || (*peer.cast::<Peer>())
-            .output
-            .as_ref()
-            .is_none_or(PeerOutputSender::is_closed)
     {
         return -1 as ::core::ffi::c_int;
     }
@@ -205,9 +194,6 @@ pub unsafe fn proc_send(
         peer,
         len,
     );
-    if (*peer.cast::<Peer>()).backlog.try_reserve(1).is_err() {
-        return -1 as ::core::ffi::c_int;
-    }
     let payload = if len == 0 {
         &[][..]
     } else {
@@ -217,7 +203,7 @@ pub unsafe fn proc_send(
         message_type: r#type.0,
         encoded_len: 0,
         peer_id: PROTOCOL_VERSION as u32,
-        process_id: getpid() as u32,
+        process_id: (*peer.cast::<Peer>()).process_id,
     };
     let Ok(message) = PeerMessage::try_copy(header, payload, None) else {
         return -1;
@@ -227,24 +213,14 @@ pub unsafe fn proc_send(
     // ownership of it and where the census starts counting it.
     let descriptor = (fd >= 0).then(|| Descriptor::owned(OwnedFd::from_raw_fd(fd)));
     let message = PeerMessage::from_parts(header, payload, descriptor);
-    (*peer.cast::<Peer>()).writes_accepted = (*peer.cast::<Peer>()).writes_accepted.wrapping_add(1);
-    if !(*peer.cast::<Peer>()).backlog.is_empty() {
-        (*peer.cast::<Peer>()).backlog.push_back(message);
-    } else if let Err(error) = (*peer.cast::<Peer>())
-        .output
-        .as_ref()
-        .expect("active peer has no output route")
-        .try_send(message)
-    {
-        match error {
-            mpsc::error::TrySendError::Full(message) => {
-                (*peer.cast::<Peer>()).backlog.push_back(message)
-            }
-            mpsc::error::TrySendError::Closed(_) => {
-                (*peer.cast::<Peer>()).terminal = true;
-                return -1;
-            }
+    if let Err(error) = (*peer.cast::<Peer>()).link.queue(message) {
+        // Upstream `imsg_compose` fails without taking the descriptor, so the
+        // caller still owns it, as it does when the copy above fails.
+        let (_, _, descriptor) = error.into_message().into_parts();
+        if let Some(descriptor) = descriptor {
+            let _ = descriptor.release_ownership().into_raw_fd();
         }
+        return -1;
     }
     0
 }
@@ -296,6 +272,7 @@ unsafe fn proc_prepare(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
         signalcb: None,
         original_signal_mask: ::core::mem::zeroed(),
         peers: Vec::new(),
+        removed_peers: Vec::new(),
         retired_resources: Vec::new(),
     });
     sigprocmask(
@@ -326,34 +303,11 @@ unsafe fn proc_dispatch_signals(
     driver.dispatch_signal_turn(|io, signum| unsafe { signalcb(signum, io) })
 }
 
-unsafe fn proc_pump_peer_output(tp: *mut tmuxproc) {
-    for peer in &mut (*tp.cast::<Process>()).peers {
-        while let Some(message) = peer.backlog.pop_front() {
-            let Some(output) = peer.output.as_ref() else {
-                peer.backlog.push_front(message);
-                break;
-            };
-            match output.try_send(message) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(message)) => {
-                    peer.backlog.push_front(message);
-                    break;
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    peer.terminal = true;
-                    peer.backlog.clear();
-                    break;
-                }
-            }
-        }
-    }
-}
-
-unsafe fn proc_find_peer(tp: *mut tmuxproc, resource: ResourceId) -> Option<*mut tmuxpeer> {
+unsafe fn proc_find_peer(tp: *mut tmuxproc, source: ResourceEpoch) -> Option<*mut tmuxpeer> {
     (*tp.cast::<Process>())
         .peers
         .iter_mut()
-        .find(|peer| peer.resource == resource)
+        .find(|peer| peer.source == source)
         .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
 }
 
@@ -380,67 +334,112 @@ unsafe fn proc_dispatch_owned_message(
     let _ = proc_dispatch_peer_message(peer, Some(&mut message), driver);
 }
 
-unsafe fn proc_dispatch_peer_events(tp: *mut tmuxproc, driver: &mut RoleDriver) {
-    for _ in 0..64 {
-        let Some(event) = driver.take_peer_event() else {
-            break;
-        };
-        match event {
-            PeerDriverEvent::Message(input) => {
-                if let Some(peer) = proc_find_peer(tp, input.source.resource()) {
-                    if (*peer.cast::<Peer>()).flags & PEER_BAD == 0 {
-                        proc_dispatch_owned_message(peer, input.message, driver);
-                    }
-                }
-            }
-            PeerDriverEvent::Terminal(terminal) => {
-                {
-                    let mut io = driver.io_context();
-                    if matches!(
-                        io.resources().lifecycle(terminal.source.resource()),
-                        Ok(ResourceLifecycle::Active)
-                    ) {
-                        let _ = io
-                            .resources_mut()
-                            .begin_quiesce(terminal.source.resource(), QuiesceIntent::Close);
-                    }
-                }
-                if let Some(peer) = proc_find_peer(tp, terminal.source.resource()) {
-                    (*peer.cast::<Peer>()).terminal = true;
-                    if !matches!(terminal.cause, PeerTerminalCause::Cancelled) {
-                        let _ = proc_dispatch_peer_message(peer, None, driver);
-                    }
-                }
-            }
+/// Service the peers whose readiness queued them this turn, then close the
+/// peers removed since the last one.
+unsafe fn proc_dispatch_peers(tp: *mut tmuxproc, driver: &mut RoleDriver) {
+    driver.dispatch_peer_turn(|driver, source| unsafe {
+        // A peer removed after it was queued is no longer in the list.
+        if let Some(peer) = proc_find_peer(tp, source) {
+            proc_service_peer(peer, driver);
+        }
+    });
+    proc_retire_peers(tp, driver);
+}
+
+/// One queued peer's share of a turn, in upstream `proc_event_cb` order: one
+/// read and every frame it completed, then one write -- which also carries
+/// what those dispatches queued -- and a bad peer whose output has drained is
+/// ended.
+///
+/// Any dispatch may remove, kill or end this peer, so each step re-checks.
+/// `peer` itself stays valid for the whole call: see `proc_retire_peers`.
+unsafe fn proc_service_peer(peer: *mut tmuxpeer, driver: &mut RoleDriver) {
+    let state = peer.cast::<Peer>();
+    if (*state).terminal {
+        return;
+    }
+    // Step 1: a bad peer reads nothing more.
+    if (*state).flags & PEER_BAD == 0 && !proc_read_peer(peer, driver) {
+        return proc_end_peer(peer, driver);
+    }
+    if (*state).removed || (*state).terminal {
+        return;
+    }
+    // Step 2: one write.
+    if (*state).link.write().is_err() {
+        return proc_end_peer(peer, driver);
+    }
+    // Step 3: upstream ends a bad peer once its queue is empty.
+    if (*state).flags & PEER_BAD != 0 && !(*state).link.has_pending_output() {
+        proc_end_peer(peer, driver);
+    }
+}
+
+/// Read once, then dispatch every frame the read completed while the peer
+/// still takes input. Returns `false` when the peer has to end: EOF, an I/O
+/// failure or a malformed frame, each of which upstream answers with a `NULL`
+/// dispatch.
+unsafe fn proc_read_peer(peer: *mut tmuxpeer, driver: &mut RoleDriver) -> bool {
+    let state = peer.cast::<Peer>();
+    match (*state).link.read() {
+        Ok(PeerRead::NotReady) => return true,
+        Ok(PeerRead::Received) => {}
+        Ok(PeerRead::Eof) | Err(_) => return false,
+    }
+    while !(*state).removed && !(*state).terminal && (*state).flags & PEER_BAD == 0 {
+        match (*state).link.next_message() {
+            Ok(Some(message)) => proc_dispatch_owned_message(peer, message, driver),
+            Ok(None) => break,
+            Err(_) => return false,
         }
     }
-    proc_pump_peer_output(tp);
-    let drained_bad: Vec<*mut tmuxpeer> = (*tp.cast::<Process>())
-        .peers
-        .iter_mut()
-        .filter(|peer| {
-            peer.flags & PEER_BAD != 0
-                && !peer.terminal
-                && peer.backlog.is_empty()
-                && *peer.writes_completed.borrow() == peer.writes_accepted
-        })
-        .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
-        .collect();
-    for peer in drained_bad {
-        (*peer.cast::<Peer>()).terminal = true;
-        let _ = proc_dispatch_peer_message(peer, None, driver);
+    true
+}
+
+/// The peer stops for good; its owner hears about it through a `None`
+/// dispatch.
+unsafe fn proc_end_peer(peer: *mut tmuxpeer, driver: &mut RoleDriver) {
+    (*peer.cast::<Peer>()).terminal = true;
+    let _ = proc_dispatch_peer_message(peer, None, driver);
+}
+
+/// Close what `proc_remove_peer` left behind: drop each removed peer, which
+/// releases its hold on the socket root, then retire the root.
+///
+/// This is the only place a peer's storage is freed. It runs after a turn's
+/// dispatches have returned, so a dispatch that removed the very peer being
+/// serviced leaves that service a valid peer to finish with.
+unsafe fn proc_retire_peers(tp: *mut tmuxproc, driver: &mut RoleDriver) {
+    let process = &mut *tp.cast::<Process>();
+    let mut io = driver.io_context();
+    for peer in process.removed_peers.drain(..) {
+        let resource = peer.resource;
+        drop(peer);
+        if matches!(
+            io.resources().lifecycle(resource),
+            Ok(ResourceLifecycle::Active)
+        ) {
+            let _ = io
+                .resources_mut()
+                .begin_quiesce(resource, QuiesceIntent::Close);
+        }
+        process.retired_resources.push(resource);
     }
-    (*tp.cast::<Process>())
-        .retired_resources
-        .retain(|resource| {
-            !matches!(
-                driver
-                    .io_context()
-                    .resources_mut()
-                    .finish_quiesce(*resource),
-                Ok(crate::runtime::io::QuiesceOutcome::Closed)
-            )
-        });
+    process.retired_resources.retain(|&resource| {
+        !matches!(
+            io.resources_mut().finish_quiesce(resource),
+            Ok(crate::runtime::io::QuiesceOutcome::Closed)
+        )
+    });
+}
+
+/// One round of waiting for progress and dispatching it.
+async unsafe fn proc_turn(tp: *mut tmuxproc, driver: &mut RoleDriver) -> std::io::Result<()> {
+    driver.wait_for_progress().await?;
+    proc_dispatch_signals(tp, driver)?;
+    proc_dispatch_peers(tp, driver);
+    driver.dispatch_io_turn()?;
+    Ok(())
 }
 pub async unsafe fn proc_loop<F>(
     mut tp: *mut tmuxproc,
@@ -458,10 +457,7 @@ where
         if (*tp.cast::<Process>()).exit != 0 {
             break;
         }
-        driver.wait_for_progress().await?;
-        proc_dispatch_signals(tp, driver)?;
-        proc_dispatch_peer_events(tp, driver);
-        driver.dispatch_io_turn()?;
+        proc_turn(tp, driver).await?;
         if (*tp.cast::<Process>()).exit != 0 || loopcb(driver) != 0 {
             break;
         }
@@ -562,7 +558,7 @@ pub(crate) unsafe fn proc_add_peer_connection(
     arg: *mut ::core::ffi::c_void,
     driver: &mut RoleDriver,
 ) -> *mut tmuxpeer {
-    let (resource, source, lease, input, terminal, data, credentials) = {
+    let (resource, source, link, credentials) = {
         let mut io = driver.io_context();
         let resource = io
             .resources_mut()
@@ -572,18 +568,15 @@ pub(crate) unsafe fn proc_add_peer_connection(
             .resources()
             .source(resource)
             .expect("new peer root has no epoch");
-        let lease = io
+        let stream = io
             .resources()
-            .try_lease_transport(resource)
-            .unwrap_or_else(|_| fatal(b"lease peer root\0".as_ptr().cast()));
+            .try_borrow_stream(resource)
+            .unwrap_or_else(|_| fatal(b"borrow peer root\0".as_ptr().cast()));
         let credentials = io.resources().credentials(resource).ok().flatten();
         (
             resource,
             source,
-            lease,
-            io.peer_input(),
-            io.peer_terminal(),
-            io.data_entry(),
+            PeerLink::new(source, stream, io.peer_ready()),
             credentials,
         )
     };
@@ -591,27 +584,6 @@ pub(crate) unsafe fn proc_add_peer_connection(
         PeerCredentials::Known { uid, gid } => (uid, gid),
         PeerCredentials::Unavailable => (!0, !0),
     };
-    let (output, output_receiver) = peer_output_channel();
-    let (cancel, cancel_receiver) = watch::channel(false);
-    let (writes_sender, writes_completed) = watch::channel(0);
-    let (shutdown_sender, shutdown_wr) = watch::channel(false);
-    let transport = PeerTransport::new(
-        source,
-        lease,
-        output_receiver,
-        input,
-        terminal,
-        cancel_receiver,
-        writes_sender,
-        shutdown_sender,
-        ResourceFlowProducer::new(source, data),
-    );
-    driver
-        .try_spawn_io_task(
-            TaskMetadata::new(source, IoTaskKind::Transport),
-            transport.run(),
-        )
-        .unwrap_or_else(|_| fatal(b"spawn peer transport\0".as_ptr().cast()));
     let mut peer = Box::new(Peer {
         parent: tp,
         uid,
@@ -620,13 +592,11 @@ pub(crate) unsafe fn proc_add_peer_connection(
         dispatchcb,
         arg,
         resource,
-        output: Some(output),
-        backlog: VecDeque::new(),
-        cancel,
-        writes_completed,
-        shutdown_wr,
-        writes_accepted: 0,
+        source,
+        link,
         terminal: false,
+        removed: false,
+        process_id: getpid() as u32,
     });
     let peer_ptr = (&mut *peer as *mut Peer).cast::<tmuxpeer>();
     (*tp.cast::<Process>()).peers.push(peer);
@@ -654,79 +624,83 @@ pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
         b"remove peer %p\0".as_ptr() as *const ::core::ffi::c_char,
         peer,
     );
-    let removed = (*parent.cast::<Process>()).peers.swap_remove(index);
-    removed.cancel.send_replace(true);
-    (*parent.cast::<Process>())
-        .retired_resources
-        .push(removed.resource);
+    let mut removed = (*parent.cast::<Process>()).peers.swap_remove(index);
+    removed.removed = true;
+    // Upstream closes the socket right here. The root can only retire from a
+    // turn, so ask for one: the queued service finds the peer gone and the
+    // turn's retire step closes it.
+    removed.link.request_service();
+    (*parent.cast::<Process>()).removed_peers.push(removed);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn proc_kill_peer(mut peer: *mut tmuxpeer) {
     (*peer.cast::<Peer>()).flags |= PEER_BAD;
+    // A bad peer ends from its own service once its output has drained, and
+    // one with nothing queued may otherwise never be serviced again.
+    (*peer.cast::<Peer>()).link.request_service();
 }
 pub async unsafe fn proc_flush_peer(
     mut peer: *mut tmuxpeer,
     driver: &mut RoleDriver,
 ) -> std::io::Result<()> {
-    proc_flush_peer_inner(peer, driver, true).await
-}
-
-async unsafe fn proc_flush_peer_inner(
-    mut peer: *mut tmuxpeer,
-    driver: &mut RoleDriver,
-    stop_on_exit: bool,
-) -> std::io::Result<()> {
-    loop {
-        proc_pump_peer_output((*peer.cast::<Peer>()).parent);
-        if (*peer.cast::<Peer>()).backlog.is_empty()
-            && *(*peer.cast::<Peer>()).writes_completed.borrow()
-                == (*peer.cast::<Peer>()).writes_accepted
-        {
-            break;
-        }
+    let parent = (*peer.cast::<Peer>()).parent;
+    while (*peer.cast::<Peer>()).link.has_pending_output() {
         if (*peer.cast::<Peer>()).terminal {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "peer transport terminated with pending output",
-            ));
+            return Err(peer_ended_with_output());
         }
-        if stop_on_exit && (*(*peer.cast::<Peer>()).parent.cast::<Process>()).exit != 0 {
+        if (*parent.cast::<Process>()).exit != 0 {
             break;
         }
-        driver.wait_for_progress().await?;
-        proc_dispatch_signals((*peer.cast::<Peer>()).parent, driver)?;
-        proc_dispatch_peer_events((*peer.cast::<Peer>()).parent, driver);
-        driver.dispatch_io_turn()?;
+        proc_turn(parent, driver).await?;
     }
     Ok(())
 }
 
+fn peer_ended_with_output() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        "peer ended with pending output",
+    )
+}
+
+/// Flush every peer, then half-close each one and stop servicing it without
+/// the `None` dispatch that reports an ended peer.
 pub(crate) async unsafe fn proc_shutdown(
     tp: *mut tmuxproc,
     driver: &mut RoleDriver,
 ) -> std::io::Result<()> {
-    let peers: Vec<*mut tmuxpeer> = (*tp.cast::<Process>())
+    // Step 1: wait for every queued frame to be written. A turn's dispatches
+    // may remove peers, so the list is searched again after each turn rather
+    // than walked through pointers that a retire step may have freed.
+    loop {
+        let unflushed_ended = (*tp.cast::<Process>())
+            .peers
+            .iter()
+            .find(|peer| peer.link.has_pending_output())
+            .map(|peer| peer.terminal);
+        match unflushed_ended {
+            None => break,
+            Some(true) => return Err(peer_ended_with_output()),
+            Some(false) => proc_turn(tp, driver).await?,
+        }
+    }
+
+    // Step 2: half-close. A dispatch below may remove other peers, which keeps
+    // their storage until the next retire step, so these pointers stay valid.
+    let peers: Vec<*mut Peer> = (*tp.cast::<Process>())
         .peers
         .iter_mut()
-        .map(|peer| (&mut **peer as *mut Peer).cast::<tmuxpeer>())
+        .map(|peer| &mut **peer as *mut Peer)
         .collect();
     for peer in peers {
-        proc_flush_peer_inner(peer, driver, false).await?;
-    }
-    for peer in &mut (*tp.cast::<Process>()).peers {
-        peer.output.take();
-    }
-    while (*tp.cast::<Process>())
-        .peers
-        .iter()
-        .any(|peer| !*peer.shutdown_wr.borrow() && !peer.terminal)
-    {
-        tokio::task::yield_now().await;
-        proc_dispatch_peer_events(tp, driver);
-        driver.dispatch_io_turn()?;
-    }
-    for peer in &(*tp.cast::<Process>()).peers {
-        peer.cancel.send_replace(true);
+        if (*peer).removed || (*peer).terminal {
+            continue;
+        }
+        let half_closed = (*peer).link.shutdown_write();
+        (*peer).terminal = true;
+        if half_closed.is_err() {
+            let _ = proc_dispatch_peer_message(peer.cast(), None, driver);
+        }
     }
     Ok(())
 }
@@ -736,9 +710,6 @@ pub(crate) unsafe fn proc_free(tp: *mut tmuxproc) {
         return;
     }
     let process = Box::from_raw(tp.cast::<Process>());
-    for peer in &process.peers {
-        peer.cancel.send_replace(true);
-    }
     free(process.name.cast_mut().cast());
     drop(process);
 }
@@ -902,5 +873,333 @@ mod received_descriptor_tests {
             error.kind() == ErrorKind::TimedOut || error.kind() == ErrorKind::WouldBlock,
             "bounded EOF check accepted a retained descriptor: {error:?}"
         );
+    }
+}
+
+/// Fused peers serviced by a real role driver: dispatch order, the end of a
+/// peer, a dispatch that removes its own peer, a killed peer and shutdown. The
+/// driver installs role signal handlers, so this runs in an isolated child.
+#[cfg(test)]
+mod fused_peer_tests {
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::app::driver::run_role;
+    use crate::ipc::codec::WIRE_HEADER_LEN;
+    use crate::runtime::witness::live_counts;
+
+    const CHILD_ENV: &str = "SOMA_FUSED_PEER_CHILD";
+    const CHILD_TEST: &str = "process::proc::fused_peer_tests::fused_peer_child";
+
+    fn run_isolated_child(environment: &str, test: &str) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let executable = std::env::current_exe().expect("missing unit-test executable");
+        let status = Command::new("/usr/bin/timeout")
+            .args([
+                "--signal=TERM",
+                "--kill-after=2s",
+                "10s",
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--clearenv",
+                "--setenv",
+                "PATH",
+                "/bin:/usr/bin",
+                "--setenv",
+                environment,
+                "1",
+                "--chdir",
+            ])
+            .arg(root)
+            .arg(executable)
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .status()
+            .expect("failed to launch isolated fused peer child");
+        assert!(
+            status.success(),
+            "isolated fused peer child failed: {status}"
+        );
+    }
+
+    /// What a test dispatcher saw, in order: message types, and `None` for
+    /// the end of the peer.
+    struct Recorder {
+        seen: Vec<Option<u32>>,
+        /// The dispatcher removes `peer` when a message of this type arrives.
+        remove_on: Option<u32>,
+        peer: *mut tmuxpeer,
+    }
+
+    unsafe fn record(
+        message: Option<&mut PeerMessage>,
+        arg: *mut ::core::ffi::c_void,
+        _driver: &mut RoleDriver,
+    ) {
+        let recorder = arg.cast::<Recorder>();
+        let message_type = message.map(|message| message.header().message_type);
+        (*recorder).seen.push(message_type);
+        if message_type.is_some() && message_type == (*recorder).remove_on {
+            proc_remove_peer((*recorder).peer);
+        }
+    }
+
+    /// Every role installs a signal callback; these turns deliver no signals.
+    unsafe fn ignore_signal(_: ::core::ffi::c_int, _: &mut crate::app::driver::IoContext<'_>) {}
+
+    fn wire(message_type: u32, process_id: u32, payload: &[u8]) -> Vec<u8> {
+        let length = (WIRE_HEADER_LEN + payload.len()) as u32;
+        [message_type, length, PROTOCOL_VERSION as u32, process_id]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .chain(payload.iter().copied())
+            .collect()
+    }
+
+    fn sent(message_type: u32, payload: &[u8]) -> Vec<u8> {
+        wire(message_type, unsafe { getpid() } as u32, payload)
+    }
+
+    /// A peer over one end of a new socket pair, dispatching into a new
+    /// recorder, and the other end of the pair.
+    unsafe fn add_peer(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+    ) -> (*mut tmuxpeer, *mut Recorder, StdUnixStream) {
+        let (stream, other) = StdUnixStream::pair().expect("failed to create a socket pair");
+        stream
+            .set_nonblocking(true)
+            .expect("failed to make the peer stream nonblocking");
+        let stream = UnixStream::from_std(stream).expect("failed to register the peer stream");
+        let recorder = Box::into_raw(Box::new(Recorder {
+            seen: Vec::new(),
+            remove_on: None,
+            peer: ::core::ptr::null_mut(),
+        }));
+        let leases = live_counts().leases;
+        let peer = proc_add_peer_connection(
+            tp,
+            AcceptedConnection::new(stream),
+            Some(record),
+            recorder.cast(),
+            driver,
+        );
+        (*recorder).peer = peer;
+        assert_eq!(driver.io_context().resources().tracked_task_count(), 0);
+        assert_eq!(live_counts().leases, leases, "a fused peer holds a lease");
+        other
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("failed to bound reads of the other end");
+        (peer, recorder, other)
+    }
+
+    /// Run role turns until `done`, failing if the role stops making progress.
+    async unsafe fn turn_until(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+        mut done: impl FnMut(&mut RoleDriver) -> bool,
+    ) -> io::Result<()> {
+        for _ in 0..32 {
+            if done(driver) {
+                return Ok(());
+            }
+            timeout(Duration::from_secs(2), proc_turn(tp, driver))
+                .await
+                .expect("the role made no progress")?;
+        }
+        panic!("the peer did not get there within bounded turns");
+    }
+
+    fn closed(driver: &mut RoleDriver, resource: ResourceId) -> bool {
+        matches!(
+            driver.io_context().resources().lifecycle(resource),
+            Ok(ResourceLifecycle::Closed)
+        )
+    }
+
+    /// Remove `peer` as its owner does outside a dispatch. The removal asks
+    /// for a turn of its own, and that turn closes the socket root.
+    async unsafe fn remove(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+        peer: *mut tmuxpeer,
+        recorder: *mut Recorder,
+    ) -> io::Result<()> {
+        let resource = (*peer.cast::<Peer>()).resource;
+        proc_remove_peer(peer);
+        drop(Box::from_raw(recorder));
+        turn_until(tp, driver, |driver| closed(driver, resource)).await
+    }
+
+    async unsafe fn data_is_dispatched_before_the_end_of_the_peer(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+    ) -> io::Result<()> {
+        let (peer, recorder, mut other) = add_peer(tp, driver);
+        other.write_all(&[wire(1, 0, b"first"), wire(2, 0, b"")].concat())?;
+        drop(other);
+
+        turn_until(tp, driver, |_| unsafe {
+            (*recorder).seen.last() == Some(&None)
+        })
+        .await?;
+        assert_eq!((*recorder).seen, [Some(1), Some(2), None]);
+        assert_eq!(
+            proc_send(peer, msgtype(63), -1, ::core::ptr::null(), 0),
+            -1,
+            "an ended peer took output"
+        );
+        remove(tp, driver, peer, recorder).await
+    }
+
+    /// The dispatch removes the peer it is being called for, in the middle of
+    /// a read that holds two more frames. Neither is dispatched, no end is
+    /// reported, and the turn that ran the dispatch closes the socket.
+    async unsafe fn a_dispatch_that_removes_its_own_peer_stops_its_read(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+    ) -> io::Result<()> {
+        let (peer, recorder, mut other) = add_peer(tp, driver);
+        (*recorder).remove_on = Some(1);
+        let resource = (*peer.cast::<Peer>()).resource;
+        other.write_all(&[wire(1, 0, b""), wire(2, 0, b""), wire(3, 0, b"")].concat())?;
+
+        turn_until(tp, driver, |_| unsafe { !(*recorder).seen.is_empty() }).await?;
+        assert_eq!((*recorder).seen, [Some(1)]);
+        assert!(closed(driver, resource));
+        assert_eq!(
+            other.read(&mut [0; 1])?,
+            0,
+            "the removed peer's socket stayed open"
+        );
+        drop(Box::from_raw(recorder));
+        Ok(())
+    }
+
+    /// Upstream stops reading a bad peer and ends it once its queue drains.
+    async unsafe fn a_killed_peer_ends_once_its_output_drains(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+    ) -> io::Result<()> {
+        let (peer, recorder, mut other) = add_peer(tp, driver);
+        assert_eq!(
+            proc_send(peer, msgtype(64), -1, b"bye".as_ptr().cast(), 3),
+            0
+        );
+        proc_kill_peer(peer);
+        assert_eq!(
+            proc_send(peer, msgtype(64), -1, b"late".as_ptr().cast(), 4),
+            -1,
+            "a bad peer took output"
+        );
+        other.write_all(&wire(2, 0, b"ignored"))?;
+
+        turn_until(tp, driver, |_| unsafe { !(*recorder).seen.is_empty() }).await?;
+        assert_eq!((*recorder).seen, [None]);
+        let mut received = vec![0; WIRE_HEADER_LEN + 3];
+        other.read_exact(&mut received)?;
+        assert_eq!(received, sent(64, b"bye"));
+        remove(tp, driver, peer, recorder).await
+    }
+
+    /// Shutdown writes everything queued, then half-closes: the other side
+    /// reads every frame and then the end of the stream. The peer is cancelled,
+    /// not ended, so its owner is never told, and nothing it sends is read.
+    async unsafe fn shutdown_flushes_half_closes_and_reports_no_end(
+        tp: *mut tmuxproc,
+        driver: &mut RoleDriver,
+    ) -> io::Result<()> {
+        let (peer, recorder, mut other) = add_peer(tp, driver);
+        for payload in [&b"one"[..], b"two"] {
+            assert_eq!(
+                proc_send(
+                    peer,
+                    msgtype(65),
+                    -1,
+                    payload.as_ptr().cast(),
+                    payload.len()
+                ),
+                0
+            );
+        }
+        timeout(Duration::from_secs(5), proc_shutdown(tp, driver))
+            .await
+            .expect("shutdown did not finish")?;
+
+        let mut received = Vec::new();
+        other.read_to_end(&mut received)?;
+        assert_eq!(received, [sent(65, b"one"), sent(65, b"two")].concat());
+
+        other.write_all(&wire(2, 0, b"after shutdown"))?;
+        for _ in 0..4 {
+            match timeout(Duration::from_millis(50), proc_turn(tp, driver)).await {
+                Ok(turn) => turn?,
+                Err(_) => break,
+            }
+        }
+        assert!(
+            (*recorder).seen.is_empty(),
+            "a cancelled peer was dispatched to"
+        );
+        remove(tp, driver, peer, recorder).await
+    }
+
+    #[test]
+    fn fused_peers_dispatch_end_and_shut_down_in_a_fresh_sandbox() {
+        run_isolated_child(CHILD_ENV, CHILD_TEST);
+    }
+
+    #[test]
+    fn fused_peer_child() -> io::Result<()> {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return Ok(());
+        }
+
+        run_role(|| async {
+            let mut driver = RoleDriver::start()?;
+            let baseline = live_counts();
+            unsafe {
+                let tp = proc_prepare(b"fused-peer-test\0".as_ptr().cast());
+                (*tp.cast::<Process>()).signalcb = Some(ignore_signal);
+                data_is_dispatched_before_the_end_of_the_peer(tp, &mut driver).await?;
+                a_dispatch_that_removes_its_own_peer_stops_its_read(tp, &mut driver).await?;
+                a_killed_peer_ends_once_its_output_drains(tp, &mut driver).await?;
+                shutdown_flushes_half_closes_and_reports_no_end(tp, &mut driver).await?;
+                proc_free(tp);
+            }
+            let counts = live_counts();
+            assert_eq!(
+                [
+                    counts.roots,
+                    counts.leases,
+                    counts.descriptors,
+                    counts.registrations
+                ],
+                [
+                    baseline.roots,
+                    baseline.leases,
+                    baseline.descriptors,
+                    baseline.registrations
+                ],
+                "a fused peer kept a root, lease, descriptor or registration"
+            );
+            driver.shutdown().await
+        })?
     }
 }

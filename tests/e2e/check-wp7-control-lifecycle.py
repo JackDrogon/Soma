@@ -339,6 +339,20 @@ Path(f"/tmp/work/evidence/producer-{label}-done").write_text("done\\n", encoding
         fcntl.ioctl(descriptor, termios.FIONREAD, pending, True)
         return pending[0]
 
+    @staticmethod
+    def stdout_pipe_has_free_slot(pid):
+        # A pipe is full once every page slot is in use, even with the last page
+        # partly filled: a writer that does not probe with shrinking writes, as
+        # upstream's evbuffer write and the fixed C tmux do not, stops there.
+        # POLLOUT on a second writer is what reports that state.
+        descriptor = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            poller = select.poll()
+            poller.register(descriptor, select.POLLOUT)
+            return bool(poller.poll(0))
+        finally:
+            os.close(descriptor)
+
     def finish_ordinary(self, record):
         process = record["process"]
         process.stdin.close()
@@ -408,7 +422,8 @@ Path(f"/tmp/work/evidence/producer-{label}-done").write_text("done\\n", encoding
         unread = self.wait_for(
             "ordinary-output-pipe-full",
             lambda: (
-                (size := self.unread_pipe_bytes(record["stdout_fd"])) == record["capacity"],
+                (size := self.unread_pipe_bytes(record["stdout_fd"])) > 0
+                and not self.stdout_pipe_has_free_slot(process.pid),
                 size,
             ),
             timeout=8.0,

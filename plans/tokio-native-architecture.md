@@ -296,6 +296,32 @@ await 实际进展 / deadline / 生命周期事件
 读许可在维护结论之后才更新。**不得**在 control 守卫区间内做任意批处理，
 也**不得**用"把同步队列一次抽干"的方式绕开公平量子。
 
+### 2.7 修订：热 I/O 融合（2026-09-25 负责人批准）
+
+实测（`_ref/progress/tokio-native-architecture/exploration.md` 2026-09-25 节）表明，高频资源的
+“任务 + channel”交接本身就是剩余性能差距的主要来源：pane 每读一块都要分配并清零 16 KiB、
+经 channel 交给 core 再拷贝一次，读闸门的关/开各经 watch 唤醒任务一次；闸门关闭之前任务还会
+连续再读，触发内核 `n_tty_read` 等待 flush。C/libevent 在同一个回调里直接读进 evbuffer 并解析，
+读完即 disable。因此对**热路径资源**修订 §2.3–2.5：
+
+- **范围**：先是 `NativeEndpoint` 承载的 pane PTY、pipe-pane 描述符和 control stdio；peer socket
+  在其后。job、listener、TTY restore 等低频或需要隔离的资源仍用 §2.3 的任务。
+- **归属**：融合资源的 registration 由 core 侧 owner 直接持有，不 spawn 任务。读、写、EOF、错误
+  都在 core 的同步派发里完成，数据直接读进 owner 的最终缓冲，不经 channel，也不逐块分配。
+- **就绪**：每个融合资源用一个只携带自身身份的 waker 注册 readiness，被唤醒时把身份放进
+  core 的就绪表并唤醒角色任务；角色每次唤醒只处理就绪表中的资源，不轮询全部资源。
+  waker 不访问 core。只有真实 `WouldBlock` 才清 readiness；短读或量子用尽不清，
+  而是留在就绪表里等下一轮。
+- **读许可**：语义与 upstream 的 disable/enable 相同，即读一次、消费、维护，之后才重新允许读；
+  不允许在未消费时连续读取。
+- **不变的约束**：§6 的四种 offset、背压与额度、`CONTROL_BUFFER_LOW`、`%begin`/`%end` 守卫、
+  公平量子、§10 的数据先于 EOF 生效、SCM_RIGHTS 帧所有权和 TTY 恢复顺序全部保留。
+  融合资源没有任务可 join，它的关闭屏障改为“最后一次派发已返回、借用已释放、registration
+  已退休、规定的 drain 已完成”。
+- **阶段**：每一阶段先过行为门，再单独测量它声称会改变的指标；无净收益即回退。
+  顺序为 endpoint（pane/pipe/control）→ peer → deadline 轮末合并 → 去掉按事件的全量扫描 →
+  client 初始化与 RSS。
+
 ---
 
 ## 3. 范围

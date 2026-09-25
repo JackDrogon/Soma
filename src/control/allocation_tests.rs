@@ -424,7 +424,7 @@ fn mark_proceeded() {
 /// A `client` the paths under test can read without constructing the rest of
 /// one. Only `name` and `control_state` are written; the box is leaked so Drop
 /// never runs on the uninitialised remainder.
-fn control_client(cs: *mut control_state) -> *mut client {
+pub(super) fn control_client(cs: *mut control_state) -> *mut client {
     let mut storage = Box::new(MaybeUninit::<client>::uninit());
     let c = storage.as_mut_ptr().cast::<client>();
     unsafe {

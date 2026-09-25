@@ -35,9 +35,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crate::app::driver::{CoreStep, IoContext};
 use crate::app::endpoint::{
-    EndpointCloseError, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
+    EndpointCloseError, EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set,
+    poll_close_set,
 };
-use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
 use crate::runtime::buffer::Buffer;
 use crate::runtime::fd::{FdClass, classify};
 use crate::runtime::flow::ResourceEpoch;
@@ -1130,12 +1130,30 @@ unsafe fn control_create_write_target(
 }
 
 // Upstream enabled EV_WRITE and let the low-watermark write callback encode
-// more; here encoding runs from the server loop when requested, and again once
-// write progress has drained the endpoint to that watermark.
+// more. libevent only calls back once the descriptor is writable or a write
+// has drained the queue, so an endpoint is asked for exactly that: its write
+// progress runs the encode. An immediate target is always writable, so its
+// encode runs from the server loop.
 unsafe fn control_request_encode(c: *mut client) {
     let cs = (*c).control_state;
-    if !cs.is_null() {
+    if cs.is_null() {
+        return;
+    }
+    let endpoint = (*cs).write_endpoint.get();
+    if endpoint.is_null() {
         (*cs).encode_requested = 1;
+    } else {
+        (*endpoint).request_writable();
+    }
+}
+
+/// When upstream's write callback would run: libevent called it only with the
+/// output buffer at or below CONTROL_BUFFER_LOW. Topping up a fuller queue
+/// keeps it near CONTROL_BUFFER_HIGH, moves a pane's oldest blocks out before
+/// their age is checked, and delays or skips `%pause`.
+unsafe fn control_encode_at_low_watermark(c: *mut client) {
+    if control_write_queue((*c).control_state) <= CONTROL_BUFFER_LOW as size_t {
+        control_encode(c);
     }
 }
 
@@ -1171,7 +1189,7 @@ pub(crate) unsafe fn control_dispatch() {
         }
         if !cs.is_null() && (*cs).encode_requested != 0 {
             (*cs).encode_requested = 0;
-            control_encode(c);
+            control_encode_at_low_watermark(c);
         }
         if !cs.is_null() && (*cs).read_eof_pending != 0 {
             (*cs).read_eof_pending = 0;
@@ -1182,8 +1200,8 @@ pub(crate) unsafe fn control_dispatch() {
 }
 
 /// Open and close control endpoints from their owning server turn. Clients
-/// remain registered after leaving the active list so endpoint FIFO events can
-/// reach the owner until the join set and every terminal fence are consumed.
+/// remain registered after leaving the active list until every endpoint root
+/// of theirs is retired.
 pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
     let client_pointers = io
         .model_handle()
@@ -1246,10 +1264,6 @@ pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
                 match result {
                     Ok(CoreStep::Complete) => control_finalize(c, endpoints),
                     Ok(CoreStep::Pending(_)) => {}
-                    Err(error @ EndpointCloseError::ContinuationFailed(_)) => {
-                        control_report_close_failure(cs, &error);
-                        control_finalize(c, endpoints);
-                    }
                     Err(error) => control_report_close_failure(cs, &error),
                 }
             }
@@ -1265,11 +1279,11 @@ unsafe fn control_report_close_failure(cs: *mut control_state, error: &EndpointC
     }
 }
 
-/// Route an endpoint task event to the control client owning `source`.
+/// Route an endpoint event to the control client owning `source`.
 pub(crate) unsafe fn control_endpoint_event(
     io: &mut IoContext<'_>,
     source: ResourceEpoch,
-    event: JobDriverEvent,
+    event: &EndpointEvent,
 ) -> bool {
     let client_pointers = io
         .model_handle()
@@ -1282,53 +1296,20 @@ pub(crate) unsafe fn control_endpoint_event(
             let is_read = !read.is_null() && (*read).is_source(source);
             let is_write = !write.is_null() && (*write).is_source(source);
             if is_read || is_write {
-                if is_read {
-                    (*read).observe(&event);
-                }
-                if is_write && !std::ptr::eq(read, write) {
-                    (*write).observe(&event);
-                }
-                #[cfg(soma_internal_resource_probe)]
-                let observes_probe_snapshot = is_read
-                    && matches!(&event, JobDriverEvent::Output { .. })
-                    && (*read)
-                        .ingress
-                        .split_inclusive(|byte| *byte == b'\n')
-                        .any(|line| {
-                            line.ends_with(b"\n")
-                                && crate::runtime::probe::is_snapshot_request(
-                                    line.strip_suffix(b"\n").unwrap_or(line),
-                                )
-                        });
-                #[cfg(soma_internal_resource_probe)]
-                if observes_probe_snapshot {
-                    // The endpoint owns its copy now. Release the transport
-                    // carrier before the probe takes a synchronous census so
-                    // the observer cannot report its own request as payload.
-                    drop(event);
-                    control_read_lines(io, c);
-                    return true;
-                }
-                match &event {
-                    JobDriverEvent::Output { .. } if is_read => control_read_lines(io, c),
-                    JobDriverEvent::Output { .. } => {}
-                    JobDriverEvent::WriteProgress { .. } if is_write => {
-                        if control_write_queue(cs) <= CONTROL_BUFFER_LOW as size_t {
-                            control_encode(c);
-                        }
+                match event {
+                    EndpointEvent::Output if is_read => control_read_lines(io, c),
+                    EndpointEvent::Output => {}
+                    EndpointEvent::WriteProgress { .. } if is_write => {
+                        control_encode_at_low_watermark(c);
                     }
-                    JobDriverEvent::WriteProgress { .. } => {}
-                    JobDriverEvent::Terminal { cause, .. } if is_read => {
-                        if *cause != JobTerminalCause::Cancelled
-                            && (*c).flags & CLIENT_DEAD as uint64_t == 0
-                        {
+                    EndpointEvent::WriteProgress { .. } => {}
+                    EndpointEvent::Terminal { .. } if is_read => {
+                        if (*c).flags & CLIENT_DEAD as uint64_t == 0 {
                             (*cs).read_eof_pending = 1;
                         }
                     }
-                    JobDriverEvent::Terminal { cause, .. } => {
-                        if *cause != JobTerminalCause::Cancelled
-                            && (*c).flags & CLIENT_DEAD as uint64_t == 0
-                        {
+                    EndpointEvent::Terminal { .. } => {
+                        if (*c).flags & CLIENT_DEAD as uint64_t == 0 {
                             (*c).flags |= CLIENT_EXIT as uint64_t;
                         }
                     }
@@ -2011,5 +1992,64 @@ pub unsafe extern "C" fn control_remove_sub(
     let mut cs: *mut control_state = (*c).control_state;
     if let Some(key) = (*cs).subs {
         monitor_remove(control_core(c), key, name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::allocation_tests::control_client;
+    use super::line_tests::OwnedControlState;
+    use super::{
+        CONTROL_BUFFER_LOW, EndpointHandle, control_append_block, control_create_write_target,
+        control_encode_at_low_watermark, control_write_queue, size_t,
+    };
+    use crate::runtime::io::ModelLink;
+
+    /// Ask for an encode with the write queue already holding `queued` bytes
+    /// and one notification line stored behind pane output. Returns whether
+    /// the line was still stored afterwards and the queue length.
+    fn encode_with_queued(queued: usize) -> (bool, usize) {
+        let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
+        let (endpoint, immediate) =
+            unsafe { control_create_write_target(stream.into(), ModelLink::Role) };
+        assert!(
+            immediate.is_null(),
+            "a socket must use the pollable endpoint"
+        );
+        let state = OwnedControlState::new();
+        unsafe {
+            (*state.0).write_endpoint = endpoint;
+            (*endpoint.get()).write(&vec![b'o'; queued]);
+            control_append_block(state.0, 0 as size_t, Some(b"%pause %7".to_vec()));
+
+            control_encode_at_low_watermark(control_client(state.0));
+
+            let result = (
+                !(*state.0).all_blocks.tqh_first.is_null(),
+                control_write_queue(state.0),
+            );
+            (*state.0).write_endpoint = EndpointHandle::NULL;
+            drop(Box::from_raw(endpoint.get()));
+            result
+        }
+    }
+
+    #[test]
+    fn a_stored_line_waits_while_the_write_queue_is_above_the_low_watermark() {
+        // Upstream's write callback does not run until libevent has drained
+        // the buffer to CONTROL_BUFFER_LOW, so nothing is added behind these.
+        let queued = CONTROL_BUFFER_LOW as usize + 1;
+        assert_eq!(encode_with_queued(queued), (true, queued));
+    }
+
+    #[test]
+    fn a_stored_line_is_flushed_once_the_write_queue_is_at_the_low_watermark() {
+        let queued = CONTROL_BUFFER_LOW as usize;
+        assert_eq!(
+            encode_with_queued(queued),
+            (false, queued + b"%pause %7\n".len())
+        );
     }
 }

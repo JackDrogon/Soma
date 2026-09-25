@@ -32,7 +32,7 @@ use crate::runtime::io::{PollableTaskResource, TransportTaskResource};
 
 const JOB_EVENT_CAPACITY: usize = 64;
 const JOB_OUTPUT_CAPACITY: usize = 32;
-const JOB_READ_QUANTUM: usize = 16 * 1024;
+pub(crate) const JOB_READ_QUANTUM: usize = 16 * 1024;
 const JOB_OUTPUT_COALESCE_LIMIT: usize = JOB_READ_QUANTUM;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,14 +113,10 @@ pub(crate) struct JobTransport {
     pending_output: Option<TransitBytes>,
     write_closed: bool,
     handoff_drained: bool,
-    // Owner-driven read admission (pane read gate from the minimum consumer
-    // offset). `None` means always readable.
-    read_gate: Option<watch::Receiver<bool>>,
 }
 
 enum JobWake {
     Control(JobControl),
-    ReadGate,
     OutputPermit(Result<channel::OwnedPermit<JobDriverEvent>, mpsc::error::SendError<()>>),
     Output(Option<Vec<u8>>),
     Read(io::Result<()>),
@@ -190,16 +186,7 @@ impl JobTransport {
             pending_output: None,
             write_closed: false,
             handoff_drained: false,
-            read_gate: None,
         }
-    }
-
-    /// Install an owner-driven read gate: reads are only attempted while the
-    /// watched value is `true`. The pane read gate is driven by the minimum
-    /// consumer offset (display, pipe, control clients).
-    pub(crate) fn with_read_gate(mut self, gate: watch::Receiver<bool>) -> Self {
-        self.read_gate = Some(gate);
-        self
     }
 
     fn append_output(&mut self, mut bytes: Vec<u8>) {
@@ -236,6 +223,12 @@ impl JobTransport {
     }
 
     pub(crate) async fn run(mut self) -> IoTaskExit {
+        #[cfg(feature = "usdt-probes")]
+        let cause = {
+            let source = self.source;
+            crate::runtime::trace::poll_transport(source, self.drive()).await
+        };
+        #[cfg(not(feature = "usdt-probes"))]
         let cause = self.drive().await;
         let _ = self
             .events
@@ -317,8 +310,7 @@ impl JobTransport {
                 }
             }
 
-            let gate_open = self.read_gate.as_ref().is_none_or(|gate| *gate.borrow());
-            let wants_read = self.pending_output.is_none() && gate_open;
+            let wants_read = self.pending_output.is_none();
             let wants_write = self.current_write.is_some();
             let accepts_output = !self.write_closed
                 && !self.output.is_closed()
@@ -329,12 +321,6 @@ impl JobTransport {
                 changed = self.control.changed() => {
                     let _ = changed;
                     JobWake::Control(*self.control.borrow())
-                }
-                changed = gate_changed(self.read_gate.as_mut()), if !gate_open => {
-                    if changed.is_err() {
-                        return JobTerminalCause::Cancelled;
-                    }
-                    JobWake::ReadGate
                 }
                 permit = events.reserve_owned(), if self.pending_output.is_some() => {
                     JobWake::OutputPermit(permit)
@@ -347,7 +333,7 @@ impl JobTransport {
             };
 
             match wake {
-                JobWake::Control(JobControl::Running) | JobWake::ReadGate => {}
+                JobWake::Control(JobControl::Running) => {}
                 JobWake::Control(JobControl::Close) => return JobTerminalCause::Cancelled,
                 JobWake::Control(JobControl::Handoff) => return self.drain_for_handoff().await,
                 JobWake::OutputPermit(Ok(permit)) => {
@@ -574,17 +560,11 @@ impl JobTransport {
                 .stream()
                 .expect("job stream task lost stream")
                 .try_write(pending.remaining())?,
+            // One attempt, like upstream's evbuffer write: a full pipe waits for
+            // its reader to free a slot instead of being probed with shrinking
+            // writes for room left in its last page.
             JobEndpoint::Pollable(resource) => {
-                let remaining = pending.remaining();
-                let mut attempt = remaining.len();
-                // A large nonblocking pipe write may return EAGAIN while a
-                // smaller request fits in the space below PIPE_BUF.
-                loop {
-                    match write(resource.as_fd(), &remaining[..attempt]) {
-                        Err(Errno::EAGAIN) if attempt > 1 => attempt /= 2,
-                        result => break result.map_err(errno_to_io)?,
-                    }
-                }
+                write(resource.as_fd(), pending.remaining()).map_err(errno_to_io)?
             }
         };
         if written == 0 {
@@ -609,15 +589,6 @@ impl JobTransport {
             return Err(io::Error::last_os_error());
         }
         Ok(())
-    }
-}
-
-async fn gate_changed(
-    gate: Option<&mut watch::Receiver<bool>>,
-) -> Result<(), watch::error::RecvError> {
-    match gate {
-        Some(gate) => gate.changed().await,
-        None => std::future::pending().await,
     }
 }
 
@@ -659,7 +630,7 @@ fn errno_to_io(error: Errno) -> io::Error {
     io::Error::from_raw_os_error(error as i32)
 }
 
-fn terminal_from_error(error: &io::Error) -> JobTerminalCause {
+pub(crate) fn terminal_from_error(error: &io::Error) -> JobTerminalCause {
     JobTerminalCause::Failed(error.kind(), error.raw_os_error())
 }
 
@@ -695,7 +666,6 @@ mod tests {
         events: JobEventReceiver,
         control: watch::Sender<JobControl>,
         data: DataEntryReceiver,
-        read_gate: watch::Sender<bool>,
     }
 
     fn run_isolated_child(test: &str) {
@@ -755,7 +725,6 @@ mod tests {
         let (output, output_receiver) = job_output_channel();
         let (events_sender, events) = job_event_channel();
         let (control, control_receiver) = watch::channel(JobControl::Running);
-        let (read_gate, gate_receiver) = watch::channel(false);
         let (data_sender, data) = data_entry();
         let transport = JobTransport::stream(
             source,
@@ -765,15 +734,13 @@ mod tests {
             control_receiver,
             true,
             ResourceFlowProducer::new(source, data_sender),
-        )
-        .with_read_gate(gate_receiver);
+        );
         TransportHarness {
             transport,
             output,
             events,
             control,
             data,
-            read_gate,
         }
     }
 
@@ -789,7 +756,6 @@ mod tests {
         let (output, output_receiver) = job_output_channel();
         let (events_sender, events) = job_event_channel();
         let (control, control_receiver) = watch::channel(JobControl::Running);
-        let (read_gate, gate_receiver) = watch::channel(false);
         let (data_sender, data) = data_entry();
         let transport = JobTransport::pollable(
             source,
@@ -799,15 +765,13 @@ mod tests {
             control_receiver,
             true,
             ResourceFlowProducer::new(source, data_sender),
-        )
-        .with_read_gate(gate_receiver);
+        );
         TransportHarness {
             transport,
             output,
             events,
             control,
             data,
-            read_gate,
         }
     }
 
@@ -861,7 +825,7 @@ mod tests {
             "process::job_driver::tests::coalescing_discards_written_prefix_child",
             "process::job_driver::tests::continuous_output_cannot_starve_writes_child",
             "process::job_driver::tests::socket_backpressure_preserves_duplex_bytes_child",
-            "process::job_driver::tests::large_write_uses_sub_pipe_buf_capacity_child",
+            "process::job_driver::tests::large_write_waits_for_a_free_pipe_slot_child",
             "process::job_driver::tests::pty_tail_precedes_eio_and_join_child",
         ] {
             run_isolated_child(test);
@@ -1028,10 +992,6 @@ mod tests {
                 .expect("failed to make socket peer nonblocking");
             let peer = UnixStream::from_std(peer).expect("failed to create Tokio socket peer");
             let mut harness = stream_harness(stream);
-            harness
-                .read_gate
-                .send(true)
-                .expect("failed to open JobTransport read gate");
 
             let payload: Vec<u8> = (0..16 * JOB_OUTPUT_COALESCE_LIMIT)
                 .map(|index| ((index * 31 + index / 251) & 0xff) as u8)
@@ -1154,7 +1114,7 @@ mod tests {
     }
 
     #[test]
-    fn large_write_uses_sub_pipe_buf_capacity_child() {
+    fn large_write_waits_for_a_free_pipe_slot_child() {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
@@ -1166,6 +1126,8 @@ mod tests {
                 fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size pipe"),
                 4096
             );
+            // One byte holds the pipe's only page: the kernel refuses a large
+            // write and does not report the pipe writable until it is read.
             assert_eq!(write(&writer, b"x").expect("failed to occupy pipe"), 1);
             let mut harness = pollable_harness(writer);
             harness
@@ -1175,18 +1137,25 @@ mod tests {
                 .expect("failed to queue large pipe write");
             let transport = tokio::task::spawn_local(harness.transport.run());
 
-            let written = next_write_progress(&mut harness.events).await;
-            assert!(
-                (1..=4095).contains(&written),
-                "large write did not use the pipe capacity below PIPE_BUF: {written}"
+            // Upstream's evbuffer write waits for the reader instead of
+            // squeezing shrinking writes into the page's remaining room.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut held = [0; 2];
+            assert_eq!(
+                nix::unistd::read(&reader, &mut held).expect("failed to read pipe output"),
+                1,
+                "the transport wrote into a pipe with no free slot"
             );
+            assert_eq!(held[0], b'x');
+
+            let written = next_write_progress(&mut harness.events).await;
+            assert_eq!(written, 4096, "a freed slot takes one whole page");
             let mut actual = vec![0; written + 1];
             assert_eq!(
                 nix::unistd::read(&reader, &mut actual).expect("failed to read pipe output"),
-                actual.len()
+                written
             );
-            assert_eq!(actual[0], b'x');
-            assert!(actual[1..].iter().all(|byte| *byte == b'y'));
+            assert!(actual[..written].iter().all(|byte| *byte == b'y'));
 
             harness
                 .control
@@ -1226,10 +1195,6 @@ mod tests {
                 .spawn()
                 .expect("failed to spawn private PTY writer");
             let mut harness = pollable_harness(pty.master);
-            harness
-                .read_gate
-                .send(true)
-                .expect("failed to open JobTransport PTY read gate");
             let mut transport = tokio::task::spawn_local(harness.transport.run());
 
             let mut output = Vec::new();

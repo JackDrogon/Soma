@@ -5,7 +5,6 @@ use std::process::{Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::platform::libc_bindings::{
@@ -230,14 +229,10 @@ fn deliver_counted(
     expected_count: usize,
 ) -> io::Result<()> {
     raise_self(signum);
-    let state = receiver
-        .state
-        .as_ref()
-        .expect("counted signal has no state");
     let deadline = Instant::now() + CHILD_TIMEOUT;
     // kill targets the process and can return before another harness thread has
-    // run the handler. Observe each delivery without consuming Tokio's wake.
-    while state.count.load(Ordering::Acquire) < expected_count {
+    // run the handler. Observe each delivery without consuming the wake.
+    while receiver.state.count.load(Ordering::Acquire) < expected_count {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -249,23 +244,21 @@ fn deliver_counted(
     Ok(())
 }
 
-async fn wait_ready(receiver: &mut SignalReceiver) -> io::Result<()> {
-    tokio::time::timeout(
-        CHILD_TIMEOUT,
-        poll_fn(|context| receiver.poll_ready(context)),
-    )
-    .await
-    .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
+async fn wait_ready(wake: &mut SignalWake) -> io::Result<()> {
+    tokio::time::timeout(CHILD_TIMEOUT, poll_fn(|context| wake.poll_ready(context)))
+        .await
+        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
 }
 
 fn unblocked_three_deliveries_are_counted() -> io::Result<()> {
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut receiver = SignalReceiver::new(SIGUSR2)?;
+        let mut wake = SignalWake::new()?;
+        let receiver = SignalReceiver::new(SIGUSR2, &wake)?;
         for count in 1..=3 {
             deliver_counted(&receiver, SIGUSR2, count)?;
         }
-        wait_ready(&mut receiver).await?;
+        wait_ready(&mut wake).await?;
         let delivered = receiver.take_deliveries();
         assert_eq!(
             delivered,
@@ -287,7 +280,8 @@ fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
     assert_eq!(std::env::var("SOMA_WP7_PREBLOCK").as_deref(), Ok("12"));
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut receiver = SignalReceiver::new(SIGUSR2)?;
+        let mut wake = SignalWake::new()?;
+        let receiver = SignalReceiver::new(SIGUSR2, &wake)?;
         for _ in 0..3 {
             raise_self(SIGUSR2);
         }
@@ -303,7 +297,7 @@ fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
             "failed to release the inherited blocked signal"
         );
 
-        wait_ready(&mut receiver).await?;
+        wait_ready(&mut wake).await?;
         assert_eq!(
             receiver.take_deliveries(),
             DeliveryCount {
@@ -319,28 +313,14 @@ fn blocked_standard_signals_coalesce_once() -> io::Result<()> {
 fn simultaneous_wakes_and_residual_zero_are_accounted() -> io::Result<()> {
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut hup = SignalReceiver::new(SIGHUP)?;
-        let mut usr2 = SignalReceiver::new(SIGUSR2)?;
+        let mut wake = SignalWake::new()?;
+        let hup = SignalReceiver::new(SIGHUP, &wake)?;
+        let usr2 = SignalReceiver::new(SIGUSR2, &wake)?;
         deliver_counted(&usr2, SIGUSR2, 1)?;
         deliver_counted(&hup, SIGHUP, 1)?;
         deliver_counted(&usr2, SIGUSR2, 2)?;
 
-        let mut hup_ready = false;
-        let mut usr2_ready = false;
-        tokio::time::timeout(
-            CHILD_TIMEOUT,
-            poll_fn(|context| {
-                hup_ready |= hup.poll_ready(context).is_ready();
-                usr2_ready |= usr2.poll_ready(context).is_ready();
-                if hup_ready && usr2_ready {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            }),
-        )
-        .await
-        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
+        wait_ready(&mut wake).await?;
         assert_eq!(hup.take_deliveries().count, 1);
         assert_eq!(usr2.take_deliveries().count, 2);
 
@@ -353,13 +333,13 @@ fn simultaneous_wakes_and_residual_zero_are_accounted() -> io::Result<()> {
                 count: 3,
                 overflowed: false
             },
-            "completed deliveries were lost before the Tokio wake was consumed"
+            "completed deliveries were lost before the wake was consumed"
         );
-        wait_ready(&mut usr2).await?;
+        wait_ready(&mut wake).await?;
         assert_eq!(
             usr2.take_deliveries(),
             DeliveryCount::default(),
-            "a residual Tokio wake must be accepted without manufacturing deliveries"
+            "a residual wake must be accepted without manufacturing deliveries"
         );
         Ok(())
     })
@@ -368,10 +348,33 @@ fn simultaneous_wakes_and_residual_zero_are_accounted() -> io::Result<()> {
 fn sigchld_wakes_without_counting() -> io::Result<()> {
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut receiver = SignalReceiver::new(SIGCHLD)?;
-        raise_self(SIGCHLD);
-        wait_ready(&mut receiver).await?;
-        assert_eq!(receiver.take_deliveries(), DeliveryCount::default());
+        let mut receivers = RoleSignalReceivers::install()?;
+        for expected in 1..=3 {
+            raise_self(SIGCHLD);
+            let deadline = Instant::now() + CHILD_TIMEOUT;
+            while receivers.delivery_count_for_test(SIGCHLD) < expected {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("SIGCHLD did not reach delivery {expected}"),
+                    ));
+                }
+                std::thread::yield_now();
+            }
+        }
+        tokio::time::timeout(
+            CHILD_TIMEOUT,
+            poll_fn(|context| receivers.poll_progress(context)),
+        )
+        .await
+        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
+        let mut dispatched = Vec::new();
+        receivers.dispatch_bounded(usize::MAX, |signum| dispatched.push(signum));
+        assert_eq!(
+            dispatched,
+            [SIGCHLD],
+            "three SIGCHLD deliveries must dispatch once"
+        );
         Ok(())
     })
 }
@@ -379,10 +382,11 @@ fn sigchld_wakes_without_counting() -> io::Result<()> {
 fn overflow_is_saturated_and_observable() -> io::Result<()> {
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut receiver = SignalReceiver::new(SIGTERM)?;
+        let mut wake = SignalWake::new()?;
+        let receiver = SignalReceiver::new(SIGTERM, &wake)?;
         receiver.set_count_for_test(usize::MAX);
         raise_self(SIGTERM);
-        wait_ready(&mut receiver).await?;
+        wait_ready(&mut wake).await?;
         assert_eq!(
             receiver.take_deliveries(),
             DeliveryCount {
@@ -398,7 +402,8 @@ fn overflow_is_saturated_and_observable() -> io::Result<()> {
 fn lifecycle_is_process_scoped_and_idempotent() -> io::Result<()> {
     let runtime = build_current_thread()?;
     runtime.block_on(async {
-        let mut receiver = SignalReceiver::new(SIGCONT)?;
+        let wake = SignalWake::new()?;
+        let mut receiver = SignalReceiver::new(SIGCONT, &wake)?;
         let state = receiver.state_weak_for_test();
         assert!(receiver.close(), "owned registry action was not removed");
         assert!(receiver.close(), "second close was not idempotent");
@@ -408,10 +413,8 @@ fn lifecycle_is_process_scoped_and_idempotent() -> io::Result<()> {
             "counter state leaked after unregister"
         );
 
-        let error = match SignalReceiver::new(SIGCONT) {
-            Ok(_) => {
-                panic!("reconstruction reordered the counter after Tokio's persistent handler")
-            }
+        let error = match SignalReceiver::new(SIGCONT, &wake) {
+            Ok(_) => panic!("a closed role signal was constructed a second time"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -428,7 +431,11 @@ fn inflight_unregister_keeps_state_alive() -> io::Result<()> {
     };
     let runtime = build_current_thread()?;
     let mut controller_mask = SignalMaskGuard::block_all();
-    let receiver = runtime.block_on(async { SignalReceiver::new_with_probe(SIGUSR1, probe) })?;
+    let (_wake, receiver) = runtime.block_on(async {
+        let wake = SignalWake::new()?;
+        let receiver = SignalReceiver::new_with_probe(SIGUSR1, &wake, probe)?;
+        Ok::<_, io::Error>((wake, receiver))
+    })?;
     let state = receiver.state_weak_for_test();
 
     let sender = std::thread::spawn(|| {

@@ -2,7 +2,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 
 use crate::app::driver::{CoreStep, IoContext};
 use crate::app::endpoint::{
-    EndpointCloseError, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
+    EndpointCloseError, EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set,
+    poll_close_set,
 };
 use crate::app::file::{file_cancel, file_read};
 use crate::app::server::clients as server_clients;
@@ -23,7 +24,6 @@ pub use crate::mux::session::{options, session};
 use crate::mux::spawn::{OwnedRespawnRequest, cancel_respawn_request, commit_respawn_request};
 use crate::mux::{PaneId, WindowId};
 use crate::platform::libc_bindings::strtonum;
-use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
@@ -3772,12 +3772,12 @@ unsafe fn window_pane_read_turn(wp: *mut window_pane) {
     window_pane_set_read_enabled(wp, false);
 }
 
-/// Route an endpoint task event to the pane owning `source`. Returns false
-/// when no pane PTY matches.
+/// Route an endpoint event to the pane owning `source`. Returns false when no
+/// pane PTY matches.
 pub(crate) unsafe fn window_pane_endpoint_event(
     io: &mut IoContext<'_>,
     source: ResourceEpoch,
-    event: &JobDriverEvent,
+    event: &EndpointEvent,
 ) -> bool {
     let model = io.model_handle();
     let panes = model.with_registry(|registry| registry.pane_pointers());
@@ -3785,21 +3785,25 @@ pub(crate) unsafe fn window_pane_endpoint_event(
         if let Some(endpoint) = window_pane_endpoint(wp)
             && endpoint.is_source(source)
         {
-            endpoint.observe(event);
             match event {
-                JobDriverEvent::Output { .. } => window_pane_read_turn(wp),
-                JobDriverEvent::WriteProgress { .. } => {}
-                JobDriverEvent::Terminal { cause, .. } => {
+                EndpointEvent::Output => {
+                    #[cfg(feature = "usdt-probes")]
+                    crate::runtime::trace::probes::pane__output__consumed!(|| (
+                        source.resource().slot(),
+                        source.resource().generation(),
+                        source.epoch().get(),
+                    ));
+                    window_pane_read_turn(wp);
+                }
+                EndpointEvent::WriteProgress { .. } => {}
+                EndpointEvent::Terminal { .. } => {
                     log_debug(
                         b"%%%u error\0".as_ptr() as *const ::core::ffi::c_char,
                         (*wp).id.get(),
                     );
-                    // A close requested by the owner is not a pane error.
-                    if *cause != JobTerminalCause::Cancelled {
-                        (*wp).flags |= PANE_EXITED;
-                        if window_pane_destroy_ready(wp) != 0 {
-                            server_destroy_pane(wp, 1 as ::core::ffi::c_int);
-                        }
+                    (*wp).flags |= PANE_EXITED;
+                    if window_pane_destroy_ready(wp) != 0 {
+                        server_destroy_pane(wp, 1 as ::core::ffi::c_int);
                     }
                 }
             }
@@ -4004,9 +4008,6 @@ unsafe fn window_pane_lifecycle_step(
             }
             match error {
                 EndpointCloseError::ContinuationRegistration(_) => (false, false),
-                EndpointCloseError::ContinuationFailed(_) | EndpointCloseError::EndpointFailed => {
-                    (true, false)
-                }
                 EndpointCloseError::NullEndpoint
                 | EndpointCloseError::InvalidState
                 | EndpointCloseError::Resource(_) => return None,

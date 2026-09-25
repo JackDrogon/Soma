@@ -34,7 +34,8 @@ third_party/tmux-sources.tsv  逐文件来源与通知映射
 原生库仅保留该 C 基准仍使用的系统 libc/libm/libresolv。`build.rs` 只链接 `m`、`resolv`，不再添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
 Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`）、
-`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`signal`、`sync`、`macros`），
+`signal-hook-registry`、`terminfokit` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
+`signal-hook-registry` 计数并经一个共享 socket 唤醒，不使用 Tokio 的信号驱动），
 版本在 `Cargo.lock` 中锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
 仅为 `ENOEXEC` shell fallback 可失败地预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
 公开重导出的 `libc::execve`，没有手写 `extern "C"` 声明或额外 exec 依赖。`terminfokit =0.1.0`

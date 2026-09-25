@@ -1,0 +1,18 @@
+// Server-side memset/memmove implementation calls for profile-cli-roundtrip.sh
+// --mode bt. memset/memmove/memcpy are IFUNCs, so probing them by name hits the
+// resolver only; these are the AVX2 implementations this host's libc selects
+// (build ID 066527e4..., offsets from its debug file). $1 = server host pid.
+// @stack: calls of at least 128 bytes by function, size and caller stack; use
+// a frame-pointer build so ustack() is complete.
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:0x198400 /pid == $1/
+{
+    @calls["memset"] = count(); @bytes["memset"] = sum(arg2);
+    if (arg2 >= 128) { @stack["memset", arg2, ustack(6)] = count(); }
+}
+
+uprobe:/usr/lib/x86_64-linux-gnu/libc.so.6:0x197a00 /pid == $1/
+{
+    @calls["memmove"] = count(); @bytes["memmove"] = sum(arg2);
+    if (arg2 >= 128) { @stack["memmove", arg2, ustack(6)] = count(); }
+}

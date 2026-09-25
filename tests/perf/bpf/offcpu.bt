@@ -1,0 +1,39 @@
+// Off-CPU time of short-lived tmux clients in the sandbox, for
+// profile-cli-roundtrip.sh --mode bt. $1 = server host pid (unused here),
+// $2 = sandbox pid-namespace inode. Only processes exec'd as "tmux" after
+// attach count, so the long-lived -C client and the server are excluded.
+// One line per client: lifetime, total off-CPU, switch-outs, longest off-CPU.
+// @off_us[kstack] = client off-CPU microseconds by the stack that switched out.
+
+tracepoint:sched:sched_process_exec
+/comm == "tmux" && curtask->nsproxy->pid_ns_for_children->ns.inum == $2/
+{
+    @client[pid] = nsecs;
+}
+
+tracepoint:sched:sched_switch /@client[pid]/
+{
+    @out[tid] = nsecs;
+    @out_stack[tid] = kstack(12);
+    @outs[pid] += 1;
+}
+
+tracepoint:sched:sched_switch /@out[args->next_pid]/
+{
+    $t = args->next_pid;
+    $d = nsecs - @out[$t];
+    @off[$t] += $d;
+    if ($d > @max_off[$t]) { @max_off[$t] = $d; }
+    @off_us[@out_stack[$t]] = sum($d / 1000);
+    delete(@out[$t]);
+    delete(@out_stack[$t]);
+}
+
+tracepoint:sched:sched_process_exit /@client[pid] && pid == tid/
+{
+    printf("client life_us %d off_us %d outs %d max_off_us %d\n", (nsecs - @client[pid]) / 1000,
+        @off[pid] / 1000, @outs[pid], @max_off[pid] / 1000);
+    delete(@client[pid]); delete(@off[pid]); delete(@outs[pid]); delete(@max_off[pid]);
+}
+
+END { clear(@client); clear(@out); clear(@out_stack); clear(@off); clear(@outs); clear(@max_off); }

@@ -84,6 +84,23 @@ readelf -n target/release/tmux
 | `spawn-start` | `kind: u8` |
 | `spawn-parent` | `kind: u8, pid: i32, error: i32` |
 
+上述六个 probe 仍是 collector v2 的必需 runtime/spawn 子集，ABI 与分组不变。诊断构建还提供
+以下可选的 PTY read correlation 边界；它们不属于现有 collector v2 的 group，需要专用诊断
+collector 才能采集：
+
+| optional probe | arguments |
+| --- | --- |
+| `transport-poll-start` | `slot: u32, generation: u32, epoch: u64` |
+| `transport-poll-done` | `slot: u32, generation: u32, epoch: u64, ready: u8`（0 Pending / 1 Ready） |
+| `pane-output-consumed` | `slot: u32, generation: u32, epoch: u64` |
+
+`transport-poll-*` 包围 `JobTransport::drive()` future 的每次实际 poll，沿用 executor 提供的
+waker，不增加额外 poll 或 yield；poll 序号由 BPF collector 维护。`pane-output-consumed` 位于
+匹配 pane owner 的 `Output` event 已被 endpoint 观察之后、pane read turn 之前，表示 core ingestion，
+不表示 parser 已完成。三项只传 resource identity/epoch 与 readiness 标量，不传 fd、字节、argv、
+字符串或其他 payload。普通 feature-off 构建不包含这些调用路径；增加可选 location 不要求为未变的
+六项 collector v2 子集改 contract version 或加入兼容 shim。
+
 ### v2 已退休的 probe 与 group
 
 旧 `EventHost` runtime（`src/runtime/backend.rs`、`src/runtime/reactor.rs`）是下列 probe 的
@@ -107,7 +124,8 @@ collector v2 只支持 `runtime` 与 `spawn`。显式请求已退休的 `wait`�
 
 collector 要求 `--pid`、有界的 `--duration`（`0 < seconds <= 3600`）和新的 `--output`。
 `--group` 可重复，未指定时启用全部；组内的 begin/end 一起启用，避免人为制造半边配对，
-未选组不激活 semaphore。当前 binary 只剩 `runtime` 与 `spawn` 两组有 location。
+未选组不激活 semaphore。当前 collector 只识别 `runtime` 与 `spawn` 两组；它会忽略上述可选
+correlation location，也不会在输出中声称采集了它们。
 例如只调查进程创建，不必承受 runtime 组的 uprobe 开销：
 
 ```bash
@@ -238,8 +256,14 @@ exec 8<&- 9>&-
 stdout JSONL 顺序为 `tracepoint_formats`、`ready`、`summary`。ACK FIFO 对 `ping`、`enable`、
 `disable`、`stop` 各返回一行 JSON；未知命令返回 `command: invalid`。`disable` 会 snapshot
 in-flight syscall，summary 报告 map update/stack capture failure、read/readv latency/size/error、
-readv request shape、调度 state、wakeup latency 和 kernel stacks。没有 per-event stream，
-`lost_events` 因而是 not-applicable，不等于 map update failure 不可能发生。
+readv request shape、调度 state、wakeup latency 和 kernel stacks。`scheduling.classified` 与
+`scheduling.raw_prev_state` 的 syscall scope 分为 `read` 和 `readv`（另有全窗口 `window`）；
+`read_kernel_stacks` 与既有 `readv_kernel_stacks` 分别按 syscall、switch class 和 kernel stack
+聚合 count、completed interval、off-CPU duration 与 wakeup 分段。同一 stack ID/class 不会跨
+syscall 混算，既有 `readv_kernel_stacks` 的记录字段和含义不变。两类 syscall 共用有界 stack/map、
+PID/TID/fd 过滤和 enable gate；capture/map failure 仍分别见 observer counters，窗口边缘未完成的
+read/readv 仍见 `incomplete_entries`。没有 per-event stream，`lost_events` 因而是 not-applicable，
+不等于 map update failure 不可能发生。
 
 限制：readv 最多检查 8 个 iovec；更大、zero-vlen、读取失败和容量 overflow 会进入显式
 unsupported shape。目标 TID 的调度归因适合已验证的单线程 server 路径；多线程 workload 不能把

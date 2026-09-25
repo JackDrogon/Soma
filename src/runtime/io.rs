@@ -359,10 +359,14 @@ impl IoResources {
         &self,
         resource: ResourceId,
     ) -> Result<ResourceLifecycle, ResourceOperationError> {
-        self.entries
-            .get(resource)
-            .map(|entry| entry.lifecycle)
-            .ok_or(ResourceOperationError::MissingResource)
+        if let Some(entry) = self.entries.get(resource) {
+            return Ok(entry.lifecycle);
+        }
+        // Only a close removes an entry, so a removed key is a closed resource.
+        if self.entries.is_removed(resource) {
+            return Ok(ResourceLifecycle::Closed);
+        }
+        Err(ResourceOperationError::MissingResource)
     }
 
     pub(crate) fn try_lease_transport(
@@ -394,9 +398,46 @@ impl IoResources {
         })
     }
 
+    /// The stream root for an owner the role core services itself (a fused
+    /// IPC peer). It pins the root exactly like a transport lease, so the root
+    /// cannot close under it, but no task holds it: it is not witnessed as a
+    /// lease waiting for a task to join.
+    pub(crate) fn try_borrow_stream(
+        &self,
+        resource: ResourceId,
+    ) -> Result<CoreStream, ResourceOperationError> {
+        match self.active_entry(resource)?.root.as_ref() {
+            Some(ResourceRoot::Stream(stream)) if Rc::strong_count(stream) == 1 => {
+                Ok(CoreStream(Rc::clone(stream)))
+            }
+            Some(ResourceRoot::Stream(_)) => Err(ResourceOperationError::ResourceBusy),
+            Some(_) => Err(ResourceOperationError::WrongResourceKind),
+            None => Err(ResourceOperationError::MissingResource),
+        }
+    }
+
     pub(crate) fn try_lease_pollable(
         &self,
         resource: ResourceId,
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
+        self.pollable_registration(resource, FdLease::borrow)
+    }
+
+    /// The same reactor registration for an owner the role core polls itself
+    /// (a fused endpoint). It pins the root exactly like a task lease, so the
+    /// root cannot close under it, but no task holds it: it is witnessed as a
+    /// registration only, never as a lease waiting for a task to join.
+    pub(crate) fn try_register_polled(
+        &self,
+        resource: ResourceId,
+    ) -> Result<PollableTaskResource, ResourceOperationError> {
+        self.pollable_registration(resource, FdLease::borrow_for_core)
+    }
+
+    fn pollable_registration(
+        &self,
+        resource: ResourceId,
+        borrow: fn(&Rc<Rooted<OwnedFd>>) -> FdLease,
     ) -> Result<PollableTaskResource, ResourceOperationError> {
         let entry = self.active_entry(resource)?;
         let root = entry
@@ -409,8 +450,8 @@ impl IoResources {
         if Rc::strong_count(descriptor) != 1 {
             return Err(ResourceOperationError::ResourceBusy);
         }
-        let registration = AsyncFd::new(FdLease::borrow(descriptor))
-            .map_err(ResourceOperationError::Registration)?;
+        let registration =
+            AsyncFd::new(borrow(descriptor)).map_err(ResourceOperationError::Registration)?;
         Ok(PollableTaskResource {
             registration,
             registered: Lifetime::begin(Tracked::Registration),
@@ -750,8 +791,7 @@ impl IoResources {
                 Ok(QuiesceOutcome::Suspended)
             }
             QuiesceIntent::Close => {
-                drop(entry.root.take());
-                entry.lifecycle = ResourceLifecycle::Closed;
+                drop(self.entries.take(resource));
                 Ok(QuiesceOutcome::Closed)
             }
             QuiesceIntent::Handoff => {
@@ -800,12 +840,7 @@ impl IoResources {
             return Err(ResourceOperationError::InvariantOutstandingLease);
         }
 
-        let entry = self
-            .entries
-            .get_mut(resource)
-            .expect("failed resource checked above disappeared");
-        drop(entry.root.take());
-        entry.lifecycle = ResourceLifecycle::Closed;
+        drop(self.entries.take(resource));
         Ok(())
     }
 
@@ -1121,19 +1156,39 @@ impl TransportTaskResource {
     }
 }
 
+/// A stream root the role core polls itself. It carries no witness of its own:
+/// it is no lease, and a Tokio stream registered with the reactor when it was
+/// built, which the root's descriptor already witnesses -- another
+/// registration here would count that one registration twice.
+pub(crate) struct CoreStream(Rc<Rooted<UnixStream>>);
+
+impl CoreStream {
+    pub(crate) fn get(&self) -> &UnixStream {
+        self.0.get()
+    }
+}
+
 pub(crate) struct FdLease {
     root: Rc<Rooted<OwnedFd>>,
     /// Witnessed on the borrower for the same reason as a transport lease: the
     /// root can stop being reachable while this is still holding it open.
+    /// `None` for a registration the core polls itself, which no task holds.
     #[expect(dead_code, reason = "the witness is the point; it is never read")]
-    leased: Lifetime,
+    leased: Option<Lifetime>,
 }
 
 impl FdLease {
     fn borrow(root: &Rc<Rooted<OwnedFd>>) -> Self {
         Self {
             root: Rc::clone(root),
-            leased: Lifetime::begin(Tracked::Lease),
+            leased: Some(Lifetime::begin(Tracked::Lease)),
+        }
+    }
+
+    fn borrow_for_core(root: &Rc<Rooted<OwnedFd>>) -> Self {
+        Self {
+            root: Rc::clone(root),
+            leased: None,
         }
     }
 }
@@ -1178,6 +1233,76 @@ impl PollableTaskResource {
 #[cfg(test)]
 #[path = "io_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod closed_slot_tests {
+    use std::os::unix::net::UnixStream as StdUnixStream;
+
+    use super::*;
+    use crate::runtime::build_current_thread;
+
+    fn register_stream(resources: &mut IoResources) -> ResourceId {
+        let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
+        stream
+            .set_nonblocking(true)
+            .expect("failed to make test stream nonblocking");
+        let stream = UnixStream::from_std(stream).expect("failed to create Tokio test stream");
+        resources
+            .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+            .expect("failed to register stream root")
+    }
+
+    /// Every accepted client registers a resource, so a closed one has to give
+    /// its slot back: otherwise the table grows with every connection the
+    /// server ever saw. Its key keeps answering `Closed`, including after the
+    /// slot serves a newer resource.
+    #[test]
+    fn a_closed_resource_releases_its_slot_and_keeps_reporting_closed() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let _entered = runtime.enter();
+        let mut resources = IoResources::default();
+
+        let quiesced = register_stream(&mut resources);
+        resources
+            .begin_quiesce(quiesced, QuiesceIntent::Close)
+            .expect("failed to begin close");
+        assert!(matches!(
+            resources.finish_quiesce(quiesced),
+            Ok(QuiesceOutcome::Closed)
+        ));
+        assert_eq!(
+            resources.lifecycle(quiesced).unwrap(),
+            ResourceLifecycle::Closed
+        );
+
+        let failed = register_stream(&mut resources);
+        assert_eq!(failed.slot(), quiesced.slot());
+        let lease = resources
+            .try_lease_transport(failed)
+            .expect("failed to create outstanding lease");
+        resources
+            .begin_quiesce(failed, QuiesceIntent::Handoff)
+            .expect("failed to begin handoff");
+        assert!(resources.finish_quiesce(failed).is_err());
+        drop(lease);
+        resources
+            .try_close_failed(failed)
+            .expect("unique failed resource did not close");
+
+        let reused = register_stream(&mut resources);
+        assert_eq!(reused.slot(), quiesced.slot());
+        for closed in [quiesced, failed] {
+            assert_eq!(
+                resources.lifecycle(closed).unwrap(),
+                ResourceLifecycle::Closed
+            );
+        }
+        assert_eq!(
+            resources.lifecycle(reused).unwrap(),
+            ResourceLifecycle::Active
+        );
+    }
+}
 
 #[cfg(test)]
 mod continuation_tests {

@@ -762,14 +762,14 @@ fn an_endpoint_owns_its_descriptor_and_backlog_before_it_opens() {
 /// One chunk written to an open endpoint has to be reported once, wherever it
 /// happens to be at the time.
 ///
-/// `unwritten` is the upstream buffer length, and it spans every stage of the
-/// write path at once: the owner's backlog, the output channel, and the task's
-/// own pending write. Reporting it beside the stage that really holds the bytes
-/// counted the same buffer twice the moment the task picked it up, which is
-/// what the second assertion here would catch.
+/// The endpoint's output buffer is the only stage a chunk passes through: the
+/// core writes out of it directly, and nothing but the endpoint answers for
+/// the bytes the descriptor refused. The open endpoint's reactor registration
+/// is counted as a registration, not as a lease awaiting a task, so a live
+/// fused endpoint does not fault the lease invariant.
 ///
-/// The pipe is deliberately full, so the task can never make progress and the
-/// chunk has to stay somewhere the census can name.
+/// The pipe is deliberately full, so the write attempt can never make progress
+/// and the chunk has to stay somewhere the census can name.
 #[test]
 fn an_endpoint_chunk_is_reported_once_wherever_it_currently_sits() {
     let runtime = build_current_thread().expect("failed to build the census test runtime");
@@ -797,45 +797,38 @@ fn an_endpoint_chunk_is_reported_once_wherever_it_currently_sits() {
         assert_eq!(
             queued.payload_bytes - start.payload_bytes,
             chunk.len(),
-            "a chunk waiting in the output channel is reported once"
+            "a queued chunk is reported once"
         );
+        assert_eq!(queued.registrations, start.registrations + 1);
+        assert_eq!(queued.leases, start.leases);
+        assert_eq!(queued.faults, 0);
 
-        // Let the task take the chunk off the channel. It cannot write any of
-        // it, so all of it must now be reported by the task's own witness.
-        let mut held = 0;
+        // Service the endpoint until a write attempt has really been refused.
         for _ in 0..256 {
+            let serviced = unsafe { (*endpoint).service() };
+            assert_eq!(serviced, [None, None], "a full pipe took output");
             tokio::task::yield_now().await;
-            held = baseline().payload_bytes - start.payload_bytes;
-            if held == chunk.len() {
-                break;
-            }
         }
-        assert_eq!(held, chunk.len(), "the task never took the chunk");
-        let writing = write_path_report(Some(&mut state), endpoint);
+        let refused = write_path_report(Some(&mut state), endpoint);
         assert_eq!(
-            writing.payload_bytes - start.payload_bytes,
+            refused.payload_bytes - start.payload_bytes,
             chunk.len(),
-            "the chunk the task holds was counted again from the owner's unwritten bytes"
+            "a refused chunk was counted twice or dropped"
         );
-        assert_eq!(writing.faults, 0);
+        assert_eq!(refused.faults, 0);
 
         drop(unsafe { Box::from_raw(endpoint) });
         drop(state);
-        for _ in 0..256 {
-            tokio::task::yield_now().await;
-            if baseline().payload_bytes == start.payload_bytes {
-                break;
-            }
-        }
         assert_eq!(baseline().payload_bytes, start.payload_bytes);
+        assert_eq!(baseline().registrations, start.registrations);
         assert_eq!(baseline().faults, 0);
     }));
 }
 
 /// Every contributor that can answer for a chunk on its way out of an endpoint:
-/// the endpoint's own backlog, the owner channels, and -- through `finish` --
-/// the witnesses the task carries. The resource table joins in so that the
-/// lease the running task holds has its task to be checked against.
+/// the endpoint's own output buffer, the owner channels, and -- through
+/// `finish` -- the witnesses. The resource table joins in so that any lease
+/// has its task to be checked against.
 fn write_path_report(
     state: Option<&mut IoState>,
     endpoint: *mut NativeEndpoint,

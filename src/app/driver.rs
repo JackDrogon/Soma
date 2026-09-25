@@ -1,6 +1,7 @@
 use std::future::{Future, poll_fn};
 use std::io;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -9,15 +10,14 @@ use tokio::task::{AbortHandle, JoinError, JoinSet, LocalSet};
 use tokio::time::{Instant, timeout_at};
 
 use crate::app::core::{CoreHandle, CoreState, DeferredFree, FormatStartRequest};
+use crate::app::endpoint::EndpointReadyQueue;
 use crate::app::file::{file_dispatch, file_shutdown_begin};
 use crate::app::file_driver::{
     FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel,
 };
 use crate::format::{format_job_dispatch, format_shutdown_jobs};
 use crate::ipc::transport::{
-    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, PeerInput, PeerInputReceiver,
-    PeerInputSender, PeerTerminal, PeerTerminalReceiver, PeerTerminalSender,
-    accepted_input_channel, peer_input_channel, peer_terminal_channel,
+    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel,
 };
 #[cfg(test)]
 use crate::mux::model::ModelRegistry;
@@ -47,11 +47,6 @@ pub(crate) const JOIN_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const PEER_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const PENDING_WORK_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const SHUTDOWN_OWNER_DEADLINE: Duration = Duration::from_secs(5);
-
-pub(crate) enum PeerDriverEvent {
-    Message(PeerInput),
-    Terminal(PeerTerminal),
-}
 
 pub(crate) fn run_role<R>(role_main: impl FnOnce() -> R) -> io::Result<R::Output>
 where
@@ -101,23 +96,25 @@ impl RoleDriver {
                 Poll::Pending
             };
             let data = io.poll_data(context);
-            let peer = io.poll_peer(context);
+            let accepted = io.poll_accepted(context);
             let tty = io.poll_tty(context);
             let job = io.poll_job(context);
             let file = io.poll_file(context);
-            let endpoint = io.poll_endpoint(context);
+            let endpoint = io.endpoint_ready.poll_ready(context);
+            let peer = io.peer_ready.poll_ready(context);
             let any_ready = deadline.is_ready()
                 || pending_work.is_ready()
                 || signal.is_ready()
                 || task.is_ready()
                 || data.is_ready()
-                || peer.is_ready()
+                || accepted.is_ready()
                 || tty.is_ready()
                 || job.is_ready()
                 || file.is_ready()
-                || endpoint.is_ready();
+                || endpoint.is_ready()
+                || peer.is_ready();
 
-            for result in [signal, task, data, peer, tty, job, file, endpoint] {
+            for result in [signal, task, data, accepted, tty, job, file] {
                 if let Poll::Ready(Err(error)) = result {
                     return Poll::Ready(Err(error));
                 }
@@ -152,23 +149,23 @@ impl RoleDriver {
         Ok((data, joined))
     }
 
+    /// Hand each peer queued at the start of this turn to `dispatch`, with the
+    /// cutoff rule of `dispatch_endpoint_turn`. A peer's service runs its
+    /// owner's dispatch callbacks, which take the whole driver.
     pub(crate) fn dispatch_peer_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, PeerDriverEvent),
+        mut dispatch: impl FnMut(&mut RoleDriver, ResourceEpoch),
     ) -> usize {
+        let cutoff = self.io.peer_ready.len().min(PEER_DISPATCH_QUANTUM);
         let mut dispatched = 0;
-        while dispatched < PEER_DISPATCH_QUANTUM {
-            let Some(event) = self.io.take_peer_event() else {
+        while dispatched < cutoff {
+            let Some(source) = self.io.peer_ready.pop() else {
                 break;
             };
-            dispatch(&mut self.io.context(), event);
+            dispatch(self, source);
             dispatched += 1;
         }
         dispatched
-    }
-
-    pub(crate) fn take_peer_event(&mut self) -> Option<PeerDriverEvent> {
-        self.io.take_peer_event()
     }
 
     pub(crate) fn dispatch_tty_turn(
@@ -201,16 +198,21 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Hand each endpoint queued at the start of this turn to `dispatch`, at
+    /// most `DATA_DISPATCH_QUANTUM` of them. The cutoff is taken first: an
+    /// endpoint that queues itself again while it is serviced waits for the
+    /// next turn, so no endpoint is serviced twice in one turn.
     pub(crate) fn dispatch_endpoint_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, JobDriverEvent),
+        mut dispatch: impl FnMut(&mut IoContext<'_>, ResourceEpoch),
     ) -> usize {
+        let cutoff = self.io.endpoint_ready.len().min(DATA_DISPATCH_QUANTUM);
         let mut dispatched = 0;
-        while dispatched < DATA_DISPATCH_QUANTUM {
-            let Some(event) = self.io.take_endpoint_event() else {
+        while dispatched < cutoff {
+            let Some(source) = self.io.endpoint_ready.pop() else {
                 break;
             };
-            dispatch(&mut self.io.context(), event);
+            dispatch(&mut self.io.context(), source);
             dispatched += 1;
         }
         dispatched
@@ -647,44 +649,12 @@ fn next_continuation_id(
     Err(ContinuationRegistrationError::IdentifierExhausted)
 }
 
-/// A peer message the driver has taken off its route but has not dispatched.
-///
-/// It left the channel that was answering for its payload and has not reached
-/// the peer that will answer for it next, so over this one hop the witness it
-/// carries is the only thing counting those bytes. The channel slot it came
-/// out of is already free again, and nothing here invents a new one to go with
-/// the parked message.
-struct ParkedPeerInput {
-    input: PeerInput,
-    #[expect(dead_code, reason = "the witness is the point; it is never read")]
-    witness: crate::runtime::witness::Payload,
-}
-
-impl ParkedPeerInput {
-    fn hold(input: PeerInput) -> Self {
-        Self {
-            witness: input.message.hold_payload(),
-            input,
-        }
-    }
-
-    fn take(self) -> PeerInput {
-        self.input
-    }
-}
-
 pub(crate) struct IoState {
     resources: IoResources,
     data_sender: DataEntrySender,
     data_receiver: DataEntryReceiver,
-    peer_input_sender: PeerInputSender,
-    peer_input_receiver: PeerInputReceiver,
-    peer_terminal_sender: PeerTerminalSender,
-    peer_terminal_receiver: PeerTerminalReceiver,
     accepted_input_sender: AcceptedInputSender,
     accepted_input_receiver: AcceptedInputReceiver,
-    pending_peer_input: Option<ParkedPeerInput>,
-    pending_peer_terminal: Option<PeerTerminal>,
     pending_accepted_input: Option<AcceptedInput>,
     tty_event_sender: TtyEventSender,
     tty_event_receiver: TtyEventReceiver,
@@ -695,11 +665,12 @@ pub(crate) struct IoState {
     file_event_sender: FileEventSender,
     file_event_receiver: FileEventReceiver,
     pending_file_event: Option<FileDriverEvent>,
-    // WP7 owners (pane PTY, pipe-pane, control) share the job transport task
-    // but route their events separately from jobs.
-    endpoint_event_sender: JobEventSender,
-    endpoint_event_receiver: JobEventReceiver,
-    pending_endpoint_event: Option<JobDriverEvent>,
+    // WP7 owners (pane PTY, pipe-pane, control) have no task: the core does
+    // their I/O itself, for the endpoints whose readiness queued them here.
+    endpoint_ready: Arc<EndpointReadyQueue>,
+    // IPC peer sockets are fused the same way; their service runs dispatch
+    // callbacks that need the whole driver, so they queue separately.
+    peer_ready: Arc<EndpointReadyQueue>,
     jobs: JobRegistry,
     tasks: JoinSet<IoTaskExit>,
     // Dropped after JoinSet so task futures cannot outlive their core handle.
@@ -712,25 +683,16 @@ pub(crate) struct IoState {
 impl Default for IoState {
     fn default() -> Self {
         let (data_sender, data_receiver) = data_entry();
-        let (peer_input_sender, peer_input_receiver) = peer_input_channel();
-        let (peer_terminal_sender, peer_terminal_receiver) = peer_terminal_channel();
         let (accepted_input_sender, accepted_input_receiver) = accepted_input_channel();
         let (tty_event_sender, tty_event_receiver) = tty_event_channel();
         let (job_event_sender, job_event_receiver) = job_event_channel();
         let (file_event_sender, file_event_receiver) = file_event_channel();
-        let (endpoint_event_sender, endpoint_event_receiver) = job_event_channel();
         Self {
             resources: IoResources::default(),
             data_sender,
             data_receiver,
-            peer_input_sender,
-            peer_input_receiver,
-            peer_terminal_sender,
-            peer_terminal_receiver,
             accepted_input_sender,
             accepted_input_receiver,
-            pending_peer_input: None,
-            pending_peer_terminal: None,
             pending_accepted_input: None,
             tty_event_sender,
             tty_event_receiver,
@@ -741,9 +703,8 @@ impl Default for IoState {
             file_event_sender,
             file_event_receiver,
             pending_file_event: None,
-            endpoint_event_sender,
-            endpoint_event_receiver,
-            pending_endpoint_event: None,
+            endpoint_ready: Arc::default(),
+            peer_ready: Arc::default(),
             jobs: JobRegistry::default(),
             tasks: JoinSet::new(),
             core: Box::new(CoreState::new()),
@@ -762,13 +723,12 @@ impl IoState {
             data_sender: &self.data_sender,
             #[cfg(any(test, soma_internal_resource_probe))]
             data_receiver: &self.data_receiver,
-            peer_input_sender: &self.peer_input_sender,
-            peer_terminal_sender: &self.peer_terminal_sender,
             accepted_input_sender: &self.accepted_input_sender,
             tty_event_sender: &self.tty_event_sender,
             job_event_sender: &self.job_event_sender,
             file_event_sender: &self.file_event_sender,
-            endpoint_event_sender: &self.endpoint_event_sender,
+            endpoint_ready: &self.endpoint_ready,
+            peer_ready: &self.peer_ready,
             jobs: &mut self.jobs,
             tasks: &mut self.tasks,
             continuations: &mut self.continuations,
@@ -804,57 +764,20 @@ impl IoState {
         }
     }
 
-    fn poll_peer(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        let mut ready = false;
-        if self.pending_peer_terminal.is_none() {
-            match self.peer_terminal_receiver.poll_recv(context) {
-                Poll::Ready(Some(terminal)) => {
-                    self.pending_peer_terminal = Some(terminal);
-                    ready = true;
-                }
-                Poll::Ready(None) => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "peer lifecycle route closed",
-                    )));
-                }
-                Poll::Pending => {}
-            }
+    fn poll_accepted(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        if self.pending_accepted_input.is_some() {
+            return Poll::Pending;
         }
-        if self.pending_peer_input.is_none() {
-            match self.peer_input_receiver.poll_recv(context) {
-                Poll::Ready(Some(input)) => {
-                    self.pending_peer_input = Some(ParkedPeerInput::hold(input));
-                    ready = true;
-                }
-                Poll::Ready(None) => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "peer input route closed",
-                    )));
-                }
-                Poll::Pending => {}
+        match self.accepted_input_receiver.poll_recv(context) {
+            Poll::Ready(Some(accepted)) => {
+                self.pending_accepted_input = Some(accepted);
+                Poll::Ready(Ok(()))
             }
-        }
-        if self.pending_accepted_input.is_none() {
-            match self.accepted_input_receiver.poll_recv(context) {
-                Poll::Ready(Some(accepted)) => {
-                    self.pending_accepted_input = Some(accepted);
-                    ready = true;
-                }
-                Poll::Ready(None) => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "listener handoff route closed",
-                    )));
-                }
-                Poll::Pending => {}
-            }
-        }
-        if ready {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
+            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "listener handoff route closed",
+            ))),
+            Poll::Pending => Poll::Pending,
         }
     }
 
@@ -892,29 +815,6 @@ impl IoState {
         }
     }
 
-    fn poll_endpoint(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self.pending_endpoint_event.is_some() {
-            return Poll::Ready(Ok(()));
-        }
-        match self.endpoint_event_receiver.poll_recv(context) {
-            Poll::Ready(Some(event)) => {
-                self.pending_endpoint_event = Some(event);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "endpoint driver route closed",
-            ))),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn take_endpoint_event(&mut self) -> Option<JobDriverEvent> {
-        self.pending_endpoint_event
-            .take()
-            .or_else(|| self.endpoint_event_receiver.try_recv().ok())
-    }
-
     fn poll_file(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
         if self.pending_file_event.is_some() {
             return Poll::Ready(Ok(()));
@@ -948,24 +848,6 @@ impl IoState {
         self.pending_file_event
             .take()
             .or_else(|| self.file_event_receiver.try_recv().ok())
-    }
-
-    fn take_peer_event(&mut self) -> Option<PeerDriverEvent> {
-        if let Some(terminal) = self.pending_peer_terminal.take() {
-            return Some(PeerDriverEvent::Terminal(terminal));
-        }
-        if let Some(parked) = self.pending_peer_input.take() {
-            return Some(PeerDriverEvent::Message(parked.take()));
-        }
-        match self.peer_terminal_receiver.try_recv() {
-            Ok(terminal) => return Some(PeerDriverEvent::Terminal(terminal)),
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return None,
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
-        }
-        self.peer_input_receiver
-            .try_recv()
-            .ok()
-            .map(PeerDriverEvent::Message)
     }
 
     fn observe_join(
@@ -1190,13 +1072,12 @@ pub(crate) struct IoContext<'a> {
     /// sender cannot distinguish from an outstanding reservation.
     #[cfg(any(test, soma_internal_resource_probe))]
     data_receiver: &'a DataEntryReceiver,
-    peer_input_sender: &'a PeerInputSender,
-    peer_terminal_sender: &'a PeerTerminalSender,
     accepted_input_sender: &'a AcceptedInputSender,
     tty_event_sender: &'a TtyEventSender,
     job_event_sender: &'a JobEventSender,
     file_event_sender: &'a FileEventSender,
-    endpoint_event_sender: &'a JobEventSender,
+    endpoint_ready: &'a Arc<EndpointReadyQueue>,
+    peer_ready: &'a Arc<EndpointReadyQueue>,
     pub(crate) jobs: &'a mut JobRegistry,
     tasks: &'a mut JoinSet<IoTaskExit>,
     continuations: &'a mut Vec<PendingContinuation>,
@@ -1244,14 +1125,6 @@ impl IoContext<'_> {
         self.data_sender.clone()
     }
 
-    pub(crate) fn peer_input(&self) -> PeerInputSender {
-        self.peer_input_sender.clone()
-    }
-
-    pub(crate) fn peer_terminal(&self) -> PeerTerminalSender {
-        self.peer_terminal_sender.clone()
-    }
-
     pub(crate) fn accepted_input(&self) -> AcceptedInputSender {
         self.accepted_input_sender.clone()
     }
@@ -1268,8 +1141,14 @@ impl IoContext<'_> {
         self.file_event_sender.clone()
     }
 
-    pub(crate) fn endpoint_events(&self) -> JobEventSender {
-        self.endpoint_event_sender.clone()
+    /// The queue a fused endpoint's readiness waker reports to.
+    pub(crate) fn endpoint_ready(&self) -> &Arc<EndpointReadyQueue> {
+        self.endpoint_ready
+    }
+
+    /// The queue a fused IPC peer's readiness waker reports to.
+    pub(crate) fn peer_ready(&self) -> &Arc<EndpointReadyQueue> {
+        self.peer_ready
     }
 
     pub(crate) fn try_spawn_io_task<F>(
@@ -1740,13 +1619,11 @@ mod tests {
     ///
     /// Each round hands the driver one more SIGUSR2 than a single dispatch
     /// turn may take, so the endpoint route always has to advance with signals
-    /// still queued behind it. The endpoint is a real descriptor owned by the
-    /// driver and read by its own transport task: ingress here is native data
+    /// still queued behind it. The endpoint is a real descriptor the driver
+    /// reads itself once its readiness queues it: ingress here is native data
     /// progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
-        use crate::app::endpoint::{
-            NativeEndpoint, begin_close_set, drive_close, endpoint_event_source,
-        };
+        use crate::app::endpoint::{NativeEndpoint, begin_close_set};
         use crate::platform::libc_bindings::SIGUSR2;
 
         const ROUNDS: usize = 3;
@@ -1759,6 +1636,18 @@ mod tests {
             NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true)
         };
         unsafe { (*endpoint).open(&mut driver.io_context()) };
+        let service = |_io: &mut IoContext<'_>, source: ResourceEpoch| unsafe {
+            if (*endpoint).is_source(source) {
+                let _ = (*endpoint).service();
+            }
+        };
+        // Opening queues the endpoint once so that its first service arms the
+        // readiness waker. With nothing to read yet, that service reads nothing.
+        timeout(Duration::from_millis(250), driver.wait_for_progress())
+            .await
+            .expect("an opened endpoint did not queue itself")?;
+        driver.dispatch_endpoint_turn(service);
+        assert!(unsafe { (*endpoint).ingress.is_empty() });
 
         let mut delivered = 0;
         let mut dispatched = 0;
@@ -1766,13 +1655,13 @@ mod tests {
         for _ in 0..ROUNDS {
             peer.write_all(CHUNK)?;
             written.extend_from_slice(CHUNK);
-            // Park until the endpoint task has really read the chunk, so the
-            // backlog below queues in front of a data fact that is already
-            // ready. Without this the round could not tell a starved route
-            // apart from one that simply had nothing to dispatch yet.
+            // Park until the reactor has reported the chunk and the endpoint
+            // is queued, so the backlog below queues in front of data that is
+            // already ready. Without this the round could not tell a starved
+            // route apart from one that simply had nothing to dispatch yet.
             timeout(Duration::from_millis(250), driver.wait_for_progress())
                 .await
-                .expect("endpoint task did not read the round's chunk")?;
+                .expect("the endpoint's readiness never queued it")?;
             deliver_counted_signals(driver, SIGUSR2, SIGNAL_DISPATCH_QUANTUM + 1).await;
             delivered += SIGNAL_DISPATCH_QUANTUM + 1;
 
@@ -1791,11 +1680,7 @@ mod tests {
                 dispatched += signals;
 
                 let before = unsafe { (*endpoint).ingress.len() };
-                driver.dispatch_endpoint_turn(|_io, event| unsafe {
-                    if (*endpoint).is_source(endpoint_event_source(&event)) {
-                        (*endpoint).observe(&event);
-                    }
-                });
+                driver.dispatch_endpoint_turn(service);
                 driver.dispatch_io_turn()?;
                 let ingress = unsafe { (*endpoint).ingress.len() };
 
@@ -1835,18 +1720,14 @@ mod tests {
         );
         assert!(!driver.has_pending_signals());
 
-        // The native owner really retires: the close set completes, the task
-        // and its root are gone, and the peer sees EOF rather than a parked
-        // descriptor.
-        assert!(
-            matches!(
-                unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
-                    .expect("failed to begin native endpoint close"),
-                CoreStep::Pending(_)
-            ),
-            "a live endpoint closed without a join barrier"
+        // The native owner really retires: with no task to join the close set
+        // completes at once, its root is gone, no task was ever tracked, and
+        // the peer sees EOF rather than a parked descriptor.
+        assert_eq!(
+            unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+                .expect("failed to close native endpoint"),
+            CoreStep::Complete
         );
-        drive_close(driver, &[endpoint]).await?;
         assert!(
             unsafe { (*endpoint).source() }.is_none(),
             "closed endpoint kept a native source"

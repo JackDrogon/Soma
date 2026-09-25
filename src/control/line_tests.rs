@@ -55,10 +55,10 @@ fn an_empty_line_still_costs_its_terminator() {
 /// A `control_state` built and released exactly the way `control_start` and
 /// `control_finalize` do it: one owning allocation that takes its queue, its
 /// blocks and their lines down with it.
-struct OwnedControlState(*mut control_state);
+pub(super) struct OwnedControlState(pub(super) *mut control_state);
 
 impl OwnedControlState {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(unsafe { control_state_new() })
     }
 

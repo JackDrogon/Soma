@@ -1,7 +1,13 @@
-//! Isolated signal delivery counter used by the Tokio reactor.
+//! Role signal delivery: counting handlers that share one wake socket.
+//!
+//! Every handler records its own delivery and then writes one byte to a
+//! nonblocking socket pair whose read end the role driver polls. One readiness
+//! check per driver wake replaces polling a Tokio listener per signal.
 
 use std::collections::VecDeque;
 use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream as StdUnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
@@ -9,7 +15,7 @@ use std::task::{Context, Poll};
 use core::ffi::c_int;
 
 use signal_hook_registry::{SigId, register, unregister};
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::net::UnixStream;
 
 use crate::platform::libc_bindings::{
     SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
@@ -34,9 +40,24 @@ struct DeliveryState {
 }
 
 pub(super) struct SignalReceiver {
-    listener: Signal,
-    state: Option<Arc<DeliveryState>>,
+    state: Arc<DeliveryState>,
     registration: Option<SigId>,
+}
+
+/// What every role signal handler shares: it records its own delivery, then
+/// raises `pending` and writes one byte to `writer`.
+struct WakeShared {
+    pending: AtomicBool,
+    writer: OwnedFd,
+}
+
+/// The role's view of all signal handlers. `pending` makes a recorded delivery
+/// visible to the very next poll; the socket only wakes a sleeping role, since
+/// the reactor sees its bytes one turn later. The handlers keep the write end,
+/// so it closes once the last one is unregistered.
+pub(super) struct SignalWake {
+    reader: UnixStream,
+    shared: Arc<WakeShared>,
 }
 
 struct RoleSignalSource {
@@ -46,6 +67,7 @@ struct RoleSignalSource {
 
 /// The process role's unique installed signal receivers and undispatched facts.
 pub(crate) struct RoleSignalReceivers {
+    wake: SignalWake,
     sources: Vec<RoleSignalSource>,
     outstanding: [usize; ROLE_SIGNALS.len()],
     queued: [bool; ROLE_SIGNALS.len()],
@@ -55,6 +77,7 @@ pub(crate) struct RoleSignalReceivers {
 impl RoleSignalReceivers {
     /// Installs each role receiver exactly once inside the active role runtime.
     pub(crate) fn install() -> io::Result<Self> {
+        let wake = SignalWake::new()?;
         let mut sources = Vec::new();
         sources
             .try_reserve_exact(ROLE_SIGNALS.len())
@@ -66,11 +89,12 @@ impl RoleSignalReceivers {
         for signum in ROLE_SIGNALS {
             sources.push(RoleSignalSource {
                 signum,
-                receiver: SignalReceiver::new(signum)?,
+                receiver: SignalReceiver::new(signum, &wake)?,
             });
         }
 
         Ok(Self {
+            wake,
             sources,
             outstanding: [0; ROLE_SIGNALS.len()],
             queued: [false; ROLE_SIGNALS.len()],
@@ -80,15 +104,24 @@ impl RoleSignalReceivers {
 
     /// Collects completed handler deliveries without collapsing counted facts.
     pub(crate) fn poll_progress(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.wake.poll_ready(context) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending if self.ready.is_empty() => return Poll::Pending,
+            Poll::Pending => return Poll::Ready(Ok(())),
+        }
+        // The wake bytes are consumed before the counts are taken, so a
+        // delivery that lands in between leaves a byte for the next poll.
         for index in 0..self.sources.len() {
             let source = &mut self.sources[index];
-            let wake_ready = source.receiver.poll_ready(context).is_ready();
             let delivered = source.receiver.take_deliveries();
             if delivered.overflowed {
                 return Poll::Ready(Err(delivery_count_overflow()));
             }
+            // SIGCHLD only says that some child changed state; reaping finds
+            // out how many, so its deliveries are not counted.
             let calls = if source.signum == SIGCHLD {
-                usize::from(wake_ready)
+                usize::from(delivered.count != 0)
             } else {
                 delivered.count
             };
@@ -202,106 +235,130 @@ impl DeliveryState {
     }
 }
 
+impl SignalWake {
+    pub(super) fn new() -> io::Result<Self> {
+        let (reader, writer) = StdUnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        // A handler must never block: a full socket already holds a wake.
+        writer.set_nonblocking(true)?;
+        Ok(Self {
+            reader: UnixStream::from_std(reader)?,
+            shared: Arc::new(WakeShared {
+                pending: AtomicBool::new(false),
+                writer: OwnedFd::from(writer),
+            }),
+        })
+    }
+
+    /// Ready when a handler recorded a delivery since the last ready poll.
+    /// Queued wake bytes are consumed on every poll so the socket stays armed
+    /// for the next delivery; bytes without a pending delivery are residue.
+    pub(super) fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            match self.reader.poll_read_ready(context) {
+                Poll::Pending => break,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {}
+            }
+            let mut bytes = [0; 64];
+            loop {
+                match self.reader.try_read(&mut bytes) {
+                    Ok(0) => {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "signal wake socket closed while handlers hold it",
+                        )));
+                    }
+                    Ok(_) => {}
+                    // WouldBlock clears the readiness the next poll re-registers.
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Poll::Ready(Err(error)),
+                }
+            }
+        }
+        if self.shared.pending.swap(false, Ordering::AcqRel) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
 impl SignalReceiver {
-    /// Claims one role signal for the process, installs counting first, and then
-    /// creates Tokio's process-lifetime wake source.
-    ///
-    /// Call inside an entered I/O-enabled runtime, before any other Tokio
-    /// listener has registered this signum.
+    /// Claims one role signal for the process and installs its counting
+    /// handler, which wakes `wake` after every recorded delivery.
     ///
     /// A signal can be constructed only once per process, even after this owner
-    /// is closed: Tokio does not restore its handler, so a later counter could
-    /// no longer precede Tokio's first registration. A failed construction also
-    /// consumes the claim because registry registration errors do not specify
-    /// whether the action was installed.
-    pub(super) fn new(signum: c_int) -> io::Result<Self> {
-        Self::new_inner(signum, None)
+    /// is closed: the registry never restores the disposition it replaced. A
+    /// failed construction also consumes the claim because registry
+    /// registration errors do not specify whether the action was installed.
+    pub(super) fn new(signum: c_int, wake: &SignalWake) -> io::Result<Self> {
+        Self::new_inner(signum, wake, None)
     }
 
     #[cfg(test)]
-    fn new_with_probe(signum: c_int, probe: HandlerProbe) -> io::Result<Self> {
-        Self::new_inner(signum, Some(probe))
+    fn new_with_probe(signum: c_int, wake: &SignalWake, probe: HandlerProbe) -> io::Result<Self> {
+        Self::new_inner(signum, wake, Some(probe))
     }
 
     fn new_inner(
         signum: c_int,
+        wake: &SignalWake,
         #[cfg(test)] probe: Option<HandlerProbe>,
         #[cfg(not(test))] _probe: Option<()>,
     ) -> io::Result<Self> {
         claim_signal(signum)?;
 
-        let state = (signum != SIGCHLD).then(|| {
-            let state = DeliveryState::new();
-            #[cfg(test)]
-            let state = DeliveryState { probe, ..state };
-            Arc::new(state)
-        });
-        let registration = match state.as_ref() {
-            Some(state) => {
-                let handler_state = Arc::clone(state);
-                // SAFETY: the handler only performs lock-free atomic operations;
-                // it does not allocate, lock, use TLS, log, panic, clone, or drop.
-                Some(unsafe { register(signum, move || handler_state.record()) }?)
-            }
-            None => None,
-        };
-
-        let listener = match signal(SignalKind::from_raw(signum)) {
-            Ok(listener) => listener,
-            Err(error) => {
-                if let Some(registration) = registration {
-                    let _removed = unregister(registration);
-                }
-                return Err(error);
-            }
-        };
+        let state = DeliveryState::new();
+        #[cfg(test)]
+        let state = DeliveryState { probe, ..state };
+        let state = Arc::new(state);
+        let handler_state = Arc::clone(&state);
+        let wake = Arc::clone(&wake.shared);
+        // SAFETY: the handler performs lock-free atomic operations and one
+        // nonblocking write(2), all async-signal-safe; it does not allocate,
+        // lock, use TLS, log, panic, clone, or drop. The registry saves and
+        // restores errno around it.
+        let registration = unsafe {
+            register(signum, move || {
+                // Count first: the role takes counts once it sees `pending`.
+                handler_state.record();
+                wake.pending.store(true, Ordering::Release);
+                // Only a full socket fails here, and a full socket already
+                // holds a pending wake.
+                let _ = rustix::io::write(&wake.writer, &[0]);
+            })
+        }?;
 
         Ok(Self {
-            listener,
             state,
-            registration,
+            registration: Some(registration),
         })
     }
 
-    pub(super) fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        self.listener.poll_recv(context).map(|_| ())
-    }
-
     pub(super) fn take_deliveries(&self) -> DeliveryCount {
-        self.state
-            .as_ref()
-            .map_or_else(DeliveryCount::default, |state| state.take())
+        self.state.take()
     }
 
-    /// Removes only this component's counter. Tokio's process-wide handler and
-    /// the process claim intentionally persist, so reuse for this signum fails.
+    /// Removes this component's handler. The process claim intentionally
+    /// persists, so reuse for this signum fails.
     pub(super) fn close(&mut self) -> bool {
         self.registration.take().is_none_or(unregister)
     }
 
     #[cfg(test)]
     pub(super) fn set_count_for_test(&self, count: usize) {
-        self.state
-            .as_ref()
-            .expect("SIGCHLD has no delivery counter")
-            .count
-            .store(count, Ordering::Relaxed);
+        self.state.count.store(count, Ordering::Relaxed);
     }
 
     #[cfg(test)]
     pub(super) fn count_for_test(&self) -> usize {
-        self.state
-            .as_ref()
-            .map_or(0, |state| state.count.load(Ordering::Acquire))
+        self.state.count.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
     fn state_weak_for_test(&self) -> std::sync::Weak<DeliveryState> {
-        Arc::downgrade(
-            self.state
-                .as_ref()
-                .expect("SIGCHLD has no delivery counter"),
-        )
+        Arc::downgrade(&self.state)
     }
 }
 

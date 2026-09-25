@@ -29,13 +29,12 @@ pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 use std::os::fd::{FromRawFd, OwnedFd};
 
 use crate::app::driver::IoContext;
-use crate::app::endpoint::{EndpointHandle, NativeEndpoint};
+use crate::app::endpoint::{EndpointEvent, EndpointHandle, NativeEndpoint};
 use crate::mux::model::PaneKey;
 use crate::mux::window::{
     window_pane_destroy_ready, window_pane_pipe_endpoint, window_pane_request_pipe_close,
     window_pane_request_pipe_command, window_pane_write,
 };
-use crate::process::job_driver::{JobDriverEvent, JobTerminalCause};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 
@@ -344,12 +343,12 @@ pub(crate) unsafe fn fail_pipe_pane_close(
     });
     complete_pipe_pane_request(request, cmd_retval::CMD_RETURN_ERROR, io)
 }
-/// Route an endpoint task event to the pane whose pipe-pane owns `source`.
+/// Route an endpoint event to the pane whose pipe-pane owns `source`.
 /// Mirrors the upstream read/write/error bufferevent callbacks.
 pub(crate) unsafe fn pipe_pane_endpoint_event(
     io: &mut IoContext<'_>,
     source: ResourceEpoch,
-    event: &JobDriverEvent,
+    event: &EndpointEvent,
 ) -> bool {
     let model = io.model_handle();
     let panes = model.with_registry(|registry| registry.pane_pointers());
@@ -357,9 +356,8 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
         let Some(pipe) = window_pane_pipe_endpoint(wp).filter(|pipe| pipe.is_source(source)) else {
             continue;
         };
-        pipe.observe(event);
         match event {
-            JobDriverEvent::Output { .. } => {
+            EndpointEvent::Output => {
                 let bytes = std::mem::take(&mut pipe.ingress);
                 log_debug(
                     b"%%%u pipe read %zu\0".as_ptr() as *const ::core::ffi::c_char,
@@ -368,7 +366,7 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
                 );
                 window_pane_write(wp, &bytes);
             }
-            JobDriverEvent::WriteProgress { .. } => {
+            EndpointEvent::WriteProgress { .. } => {
                 if pipe.pending_write_bytes() == 0 {
                     log_debug(
                         b"%%%u pipe empty\0".as_ptr() as *const ::core::ffi::c_char,
@@ -379,14 +377,12 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
                     }
                 }
             }
-            JobDriverEvent::Terminal { cause, .. } => {
-                if *cause != JobTerminalCause::Cancelled {
-                    log_debug(
-                        b"%%%u pipe error\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*wp).id.get(),
-                    );
-                    let _ = window_pane_request_pipe_close(wp);
-                }
+            EndpointEvent::Terminal { .. } => {
+                log_debug(
+                    b"%%%u pipe error\0".as_ptr() as *const ::core::ffi::c_char,
+                    (*wp).id.get(),
+                );
+                let _ = window_pane_request_pipe_close(wp);
             }
         }
         return true;

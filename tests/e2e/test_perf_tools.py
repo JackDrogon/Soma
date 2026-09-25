@@ -29,6 +29,7 @@ def load_module(name, path):
 
 
 USDT = load_module("collect_soma_usdt_bcc", USDT_PATH)
+PTY = load_module("trace_pty_syscalls_bcc", PTY_PATH)
 
 FAKE_TYPE_LAYOUT = {
     "u8": (1, False),
@@ -53,6 +54,20 @@ class HashTable:
 
     def items(self):
         return list(self.entries)
+
+
+def state_aggregate_value(**overrides):
+    fields = {
+        "count": 0,
+        "completed_intervals": 0,
+        "duration_ns": 0,
+        "sleep_to_wakeup_ns": 0,
+        "wakeup_to_switchin_ns": 0,
+        "intervals_with_wakeup": 0,
+        "intervals_without_wakeup": 0,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
 
 
 class FakeUsdt:
@@ -542,6 +557,117 @@ class PerfToolTests(unittest.TestCase):
         self.assertIn("runpy.run_path", wrapper_source)
         self.assertNotIn("BPF_SOURCE", wrapper_source)
         self.assertNotIn("_ref/progress", PTY_PATH.read_text(encoding="utf-8"))
+
+    def test_pty_offcpu_aggregation_separates_read_and_readv(self):
+        class KernelStacks:
+            @staticmethod
+            def walk(stack_id):
+                return [0x1000 + stack_id]
+
+        class FakeBpf(dict):
+            @staticmethod
+            def ksym(address, show_offset=False):
+                del show_offset
+                return f"kernel_{address:x}".encode("ascii")
+
+        class WindowTable:
+            @staticmethod
+            def __getitem__(_key):
+                return SimpleNamespace(
+                    offcpu_started_ns=0,
+                    wakeup_ns=0,
+                    offcpu_prev_state=0,
+                    offcpu_class=0,
+                )
+
+        shared_stack_and_class = (
+            SimpleNamespace(stack_id=7, switch_class=0, syscall=0),
+            state_aggregate_value(count=2, completed_intervals=2, duration_ns=30),
+        )
+        bpf = FakeBpf(
+            kernel_stacks=KernelStacks(),
+            stack_totals=HashTable(
+                [
+                    shared_stack_and_class,
+                    (
+                        SimpleNamespace(stack_id=7, switch_class=0, syscall=1),
+                        state_aggregate_value(
+                            count=1, completed_intervals=1, duration_ns=20
+                        ),
+                    ),
+                ]
+            ),
+        )
+
+        read_stacks = PTY.stack_summaries(bpf, 0)
+        readv_stacks = PTY.stack_summaries(bpf, 1)
+
+        self.assertEqual(
+            [(item["stack_id"], item["switch_class"], item["count"])
+             for item in read_stacks],
+            [(7, "runnable", 2)],
+        )
+        self.assertEqual(
+            [(item["stack_id"], item["switch_class"], item["count"])
+             for item in readv_stacks],
+            [(7, "runnable", 1)],
+        )
+        self.assertEqual(
+            read_stacks[0]["frames_leaf_to_root"],
+            readv_stacks[0]["frames_leaf_to_root"],
+        )
+
+        class_totals = ArrayTable(
+            len(PTY.SWITCH_SCOPE_NAMES) * len(PTY.SWITCH_CLASS_NAMES)
+        )
+        class_totals.values = [
+            state_aggregate_value() for _ in class_totals.values
+        ]
+        class_totals.values[4] = state_aggregate_value(count=2)
+        class_totals.values[6] = state_aggregate_value(count=1)
+        class_totals.values[9] = state_aggregate_value(count=3)
+        counters = ArrayTable(10)
+        counters.values[6].value = 3
+        counters.values[7].value = 3
+        counters.values[8].value = 4
+        counters.values[9].value = 4
+        bpf.update(
+            switch_class_totals=class_totals,
+            raw_switch_states=HashTable(),
+            counters=counters,
+            window=WindowTable(),
+        )
+        scheduling = PTY.scheduling_summaries(bpf, True)
+
+        self.assertEqual(set(scheduling["classified"]["read"]), {"runnable", "sleep"})
+        self.assertEqual(set(scheduling["classified"]["readv"]), {"preempt"})
+        self.assertEqual(scheduling["read_switch_out"], 4)
+        self.assertEqual(scheduling["read_switch_in"], 4)
+        self.assertEqual(scheduling["readv_switch_out"], 3)
+        self.assertEqual(scheduling["readv_switch_in"], 3)
+
+        incomplete = PTY.incomplete_entries(
+            HashTable(
+                [
+                    (
+                        SimpleNamespace(value=123),
+                        SimpleNamespace(
+                            syscall=0,
+                            fd=17,
+                            started_ns=10,
+                            offcpu_ns=5,
+                            offcpu_started_ns=12,
+                            wakeup_ns=0,
+                            switches=1,
+                            request_status=0,
+                            request_capacity=0,
+                        ),
+                    )
+                ]
+            )
+        )
+        self.assertEqual(incomplete[0]["syscall"], "read")
+        self.assertEqual(incomplete[0]["offcpu_started_ns"], 12)
 
 
 if __name__ == "__main__":

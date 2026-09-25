@@ -57,7 +57,6 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::unix::AsyncFd;
-    use tokio::signal::unix::{SignalKind, signal};
     use tokio::time::{sleep, timeout};
 
     use super::build_current_thread;
@@ -65,7 +64,7 @@ mod tests {
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
     #[test]
-    fn current_thread_runtime_supports_io_time_and_signal() -> io::Result<()> {
+    fn current_thread_runtime_supports_io_and_time() -> io::Result<()> {
         let runtime = build_current_thread()?;
         let (reader, mut writer) = UnixStream::pair()?;
         reader.set_nonblocking(true)?;
@@ -78,7 +77,6 @@ mod tests {
         runtime.block_on(async move {
             timeout(TEST_TIMEOUT, async move {
                 let async_reader = AsyncFd::new(reader)?;
-                let signal_listener = signal(SignalKind::user_defined1())?;
                 sleep(Duration::from_millis(5)).await;
 
                 writer.write_all(b"a")?;
@@ -110,7 +108,6 @@ mod tests {
                     }
                 }
 
-                drop(signal_listener);
                 Ok(())
             })
             .await
