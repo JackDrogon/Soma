@@ -104,7 +104,7 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 也不据此承诺其他平台。
 
 参数展开由 Rust 移植固定 ncurses `6.6` 的 typed 参数分析与解释规则，保留原始字节、
-参数数量/类型检查、大小写变量生命周期及返回缓冲区的调用期语义；不引入新的渲染框架、
+参数数量/类型检查与大小写变量生命周期，展开结果以拥有型字节返回（在首个 NUL 处截断，同 C 字符串）；不引入新的渲染框架、
 固定 ANSI 替代路径或 native fallback。
 
 ## 运行时测试

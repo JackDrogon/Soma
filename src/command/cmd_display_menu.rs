@@ -5,25 +5,23 @@ use crate::app::server_client::{server_client_clear_overlay, server_client_get_c
 use crate::app::tmux::checkshell;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::config::key_string::{Key, parse_key};
-use crate::environment::{environ, environ_create, environ_free, environ_put};
+use crate::environment::{self as environment, Environment, environ_create, environ_free};
 use crate::platform::xmalloc::xstrdup;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty::tty_window_offset;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{
-    args_count, args_first_value, args_get, args_has, args_next_value, args_percentage,
-    args_string, args_strtonum, args_to_vector, args_value,
+    args_count, args_flag_values, args_get, args_has, args_percentage, args_string, args_strtonum,
+    args_to_vector,
 };
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_append_argv, cmd_free_argv, cmd_get_args};
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_event, cmdq_get_target, cmdq_get_target_client,
-};
-pub use crate::config::options::options;
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_event, cmdq_get_target, cmdq_get_target_client};
 use crate::config::options::{
-    options_find_choice, options_get, options_get_number, options_get_string, options_table_entry,
+    OptionEntry, OptionStore, options_find_choice, options_get, options_get_number, options_get_string,
+    options_table_entry,
 };
 pub use crate::format::draw::{style_range, style_ranges};
 pub use crate::format::format_tree;
@@ -38,83 +36,60 @@ use crate::ui::menu::{menu_add_item, menu_create, menu_display, menu_free};
 use crate::ui::popup::{popup_display, popup_modify, popup_present};
 use crate::ui::status::{status_at_line, status_line_size};
 
-pub use crate::config::options::options_entry;
-
 pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{_PATH_BSHELL, UINT_MAX, u_char, u_int, uint64_t};
 use crate::platform::libc_bindings::{free, strcmp, strtol};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CFLAG: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const MENU_NOMOUSE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const MENU_STAYOPEN: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const POPUP_CLOSEEXIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const POPUP_CLOSEEXITZERO: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const POPUP_CLOSEANYKEY: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_display_menu_entry: cmd_entry = cmd_entry {
-    name: b"display-menu\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"menu\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_display_menu_entry: cmd_entry = cmd_entry {
+    name: c"display-menu",
+    alias: Some(c"menu"),
     args: args_parse {
-        template: b"b:c:C:H:s:S:MOt:T:x:y:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 1 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_display_menu_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"b:c:C:H:s:S:MOt:T:x:y:",
+        lower: 1,
+        upper: -1,
+        cb: Some(cmd_display_menu_args_parse),
     },
-    usage: b"[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG,
-    exec: Some(cmd_display_menu_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
+    exec: legacy_exec!(cmd_display_menu_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_display_popup_entry: cmd_entry = cmd_entry {
-    name: b"display-popup\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"popup\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_display_popup_entry: cmd_entry = cmd_entry {
+    name: c"display-popup",
+    alias: Some(c"popup"),
     args: args_parse {
-        template: b"Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:\0".as_ptr()
-            as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
+        template: c"Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:",
+        lower: 0,
+        upper: -1,
         cb: None,
     },
-    usage: b"[-BCEkN] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-BCEkN] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG,
-    exec: Some(cmd_display_popup_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
+    exec: legacy_exec!(cmd_display_popup_exec),
 };
-unsafe extern "C" fn cmd_display_menu_args_parse(
-    mut args: *mut args,
+unsafe fn cmd_display_menu_args_parse(
+    mut args: *mut Args,
     mut idx: u_int,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
@@ -149,7 +124,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     core: CoreHandle,
     mut tc: *mut client,
     mut item: *mut cmdq_item,
-    mut args: *mut args,
+    mut args: *mut Args,
     mut px: *mut u_int,
     mut py: *mut u_int,
     mut w: u_int,
@@ -176,32 +151,45 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     let mut position: u_int = 0;
     let mut n: ::core::ffi::c_long = 0;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    if w > (*tty).sx || h > (*tty).sy {
+    if w > (*tty).width || h > (*tty).height {
         return 0 as ::core::ffi::c_int;
     }
     ft = format_create_from_target(core, item);
-    if (*event).m.valid {
-        format_add(
-            ft,
-            b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", (*event).m.x),
-        );
-        format_add(
-            ft,
-            b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", (*event).m.y),
-        );
+    if (*event)
+        .m
+        .valid
+    {
+        format_add(ft, b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(
+                message,
+                "{}",
+                (*event)
+                    .m
+                    .x
+            )
+        });
+        format_add(ft, b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(
+                message,
+                "{}",
+                (*event)
+                    .m
+                    .y
+            )
+        });
     }
-    format_add(
-        ft,
-        b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", (*(*target).w).menu_last_px),
-    );
-    format_add(
-        ft,
-        b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", (*(*target).w).menu_last_py.wrapping_add(h)),
-    );
+    format_add(ft, b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", (*(*target).w).menu_last_px)
+    });
+    format_add(ft, b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(
+            message,
+            "{}",
+            (*(*target).w)
+                .menu_last_py
+                .wrapping_add(h)
+        )
+    });
     top = status_at_line(tc);
     if top != -1 as ::core::ffi::c_int {
         lines = status_line_size(tc);
@@ -210,13 +198,16 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         } else {
             top = 0 as ::core::ffi::c_int;
         }
-        position = options_get_number(
-            (*s).options,
-            b"status-position\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as u_int;
+        position = options_get_number((*s).options, b"status-position\0".as_ptr() as *const ::core::ffi::c_char)
+            as u_int;
         line = 0 as u_int;
         while line < lines {
-            ranges = &raw mut (*(*tc).status.entries.as_mut_ptr().offset(line as isize)).ranges;
+            ranges = &raw mut (*(*tc)
+                .status
+                .entries
+                .as_mut_ptr()
+                .offset(line as isize))
+            .ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
                 if (*sr).r#type == RangeType::Window {
@@ -224,7 +215,9 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
                         break;
                     }
                 }
-                sr = (*sr).entry.tqe_next;
+                sr = (*sr)
+                    .entry
+                    .tqe_next;
             }
             if !sr.is_null() {
                 break;
@@ -232,16 +225,21 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             line = line.wrapping_add(1);
         }
         if !sr.is_null() {
-            format_add(
-                ft,
-                b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*sr).start),
-            );
+            format_add(ft, b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", (*sr).start)
+            });
             if position == 0 as u_int {
                 format_add(
                     ft,
                     b"popup_window_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| write!(message, "{}", line.wrapping_add(1 as u_int).wrapping_add(h)),
+                    |message| {
+                        write!(
+                            message,
+                            "{}",
+                            line.wrapping_add(1 as u_int)
+                                .wrapping_add(h)
+                        )
+                    },
                 );
             } else {
                 format_add(
@@ -251,190 +249,183 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
                         write!(
                             message,
                             "{}",
-                            (*tty).sy.wrapping_sub(lines).wrapping_add(line)
+                            (*tty)
+                                .height
+                                .wrapping_sub(lines)
+                                .wrapping_add(line)
                         )
                     },
                 );
             }
         }
         if position == 0 as u_int {
-            format_add(
-                ft,
-                b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", lines.wrapping_add(h)),
-            );
+            format_add(ft, b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", lines.wrapping_add(h))
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*tty).sy.wrapping_sub(lines)),
-            );
+            format_add(ft, b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(
+                    message,
+                    "{}",
+                    (*tty)
+                        .height
+                        .wrapping_sub(lines)
+                )
+            });
         }
     } else {
         top = 0 as ::core::ffi::c_int;
     }
-    format_add(
-        ft,
-        b"popup_width\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{w}"),
-    );
-    format_add(
-        ft,
-        b"popup_height\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{h}"),
-    );
-    n = (*tty).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_long / 2 as ::core::ffi::c_long
+    format_add(ft, b"popup_width\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{w}"));
+    format_add(ft, b"popup_height\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{h}"));
+    n = (*tty)
+        .width
+        .wrapping_sub(1 as u_int) as ::core::ffi::c_long
+        / 2 as ::core::ffi::c_long
         - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", 0 as u_int),
-        );
+        format_add(ft, b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", 0 as u_int)
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
     n = (*tty)
-        .sy
+        .height
         .wrapping_sub(1 as u_int)
         .wrapping_div(2 as u_int)
         .wrapping_add(h.wrapping_div(2 as u_int)) as ::core::ffi::c_long;
-    if n >= (*tty).sy as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
-        );
-    } else {
-        format_add(
-            ft,
-            b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
-    }
-    if (*event).m.valid {
-        n = (*event).m.x as ::core::ffi::c_long - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
-        if n < 0 as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", 0 as u_int),
-            );
-        } else {
-            format_add(
-                ft,
-                b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
-        }
-        n = (*event).m.y.wrapping_sub(h.wrapping_div(2 as u_int)) as ::core::ffi::c_long;
-        if n + h as ::core::ffi::c_long >= (*tty).sy as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
-            );
-        } else {
-            format_add(
-                ft,
-                b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
-        }
-        n = (*event).m.y as ::core::ffi::c_long + h as ::core::ffi::c_long;
-        if n >= (*tty).sy as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*tty).sy.wrapping_sub(1 as u_int)),
-            );
-        } else {
-            format_add(
-                ft,
-                b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
-        }
-        n = (*event).m.y.wrapping_sub(h) as ::core::ffi::c_long;
-        if n < 0 as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", 0 as u_int),
-            );
-        } else {
-            format_add(
-                ft,
-                b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
-        }
-    }
-    tty_window_offset(
-        &raw mut (*tc).tty,
-        &raw mut ox,
-        &raw mut oy,
-        &raw mut sx,
-        &raw mut sy,
-    );
-    n = ((top + (*wp).yoff) as u_int)
-        .wrapping_sub(oy)
-        .wrapping_add(h) as ::core::ffi::c_long;
-    if n >= (*tty).sy as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", (*tty).sy.wrapping_sub(h)),
-        );
-    } else {
-        format_add(
-            ft,
-            b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
-    }
-    format_add(
-        ft,
-        b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
+    if n >= (*tty).height as ::core::ffi::c_long {
+        format_add(ft, b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
             write!(
                 message,
                 "{}",
-                ((top + (*wp).yoff) as u_int)
-                    .wrapping_add((*wp).sy)
-                    .wrapping_sub(oy)
+                (*tty)
+                    .height
+                    .wrapping_sub(h)
             )
-        },
-    );
-    format_add(
-        ft,
-        b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", ((*wp).xoff as u_int).wrapping_sub(ox)),
-    );
+        });
+    } else {
+        format_add(ft, b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
+    }
+    if (*event)
+        .m
+        .valid
+    {
+        n = (*event)
+            .m
+            .x as ::core::ffi::c_long
+            - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
+        if n < 0 as ::core::ffi::c_long {
+            format_add(ft, b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", 0 as u_int)
+            });
+        } else {
+            format_add(ft, b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
+        }
+        n = (*event)
+            .m
+            .y
+            .wrapping_sub(h.wrapping_div(2 as u_int)) as ::core::ffi::c_long;
+        if n + h as ::core::ffi::c_long >= (*tty).height as ::core::ffi::c_long {
+            format_add(ft, b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(
+                    message,
+                    "{}",
+                    (*tty)
+                        .height
+                        .wrapping_sub(h)
+                )
+            });
+        } else {
+            format_add(ft, b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
+        }
+        n = (*event)
+            .m
+            .y as ::core::ffi::c_long
+            + h as ::core::ffi::c_long;
+        if n >= (*tty).height as ::core::ffi::c_long {
+            format_add(ft, b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(
+                    message,
+                    "{}",
+                    (*tty)
+                        .height
+                        .wrapping_sub(1 as u_int)
+                )
+            });
+        } else {
+            format_add(ft, b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
+        }
+        n = (*event)
+            .m
+            .y
+            .wrapping_sub(h) as ::core::ffi::c_long;
+        if n < 0 as ::core::ffi::c_long {
+            format_add(ft, b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", 0 as u_int)
+            });
+        } else {
+            format_add(ft, b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
+        }
+    }
+    tty_window_offset(&raw mut (*tc).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
+    n = ((top + (*wp).yoff) as u_int)
+        .wrapping_sub(oy)
+        .wrapping_add(h) as ::core::ffi::c_long;
+    if n >= (*tty).height as ::core::ffi::c_long {
+        format_add(ft, b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(
+                message,
+                "{}",
+                (*tty)
+                    .height
+                    .wrapping_sub(h)
+            )
+        });
+    } else {
+        format_add(ft, b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
+    }
+    format_add(ft, b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(
+            message,
+            "{}",
+            ((top + (*wp).yoff) as u_int)
+                .wrapping_add((*wp).sy)
+                .wrapping_sub(oy)
+        )
+    });
+    format_add(ft, b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", ((*wp).xoff as u_int).wrapping_sub(ox))
+    });
     n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long
         - ox as ::core::ffi::c_long
         - w as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", 0 as u_int),
-        );
+        format_add(ft, b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", 0 as u_int)
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
     xp = args_get(args, 'x' as u_char);
-    if xp.is_null()
-        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-    {
+    if xp.is_null() || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
     } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_right}\0".as_ptr() as *const ::core::ffi::c_char;
@@ -448,13 +439,11 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         xp = b"#{popup_window_status_line_x}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, xp);
-    n = strtol(
-        p,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        10 as ::core::ffi::c_int,
-    );
-    if n + w as ::core::ffi::c_long >= (*tty).sx as ::core::ffi::c_long {
-        n = (*tty).sx.wrapping_sub(w) as ::core::ffi::c_long;
+    n = strtol(p, ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(), 10 as ::core::ffi::c_int);
+    if n + w as ::core::ffi::c_long >= (*tty).width as ::core::ffi::c_long {
+        n = (*tty)
+            .width
+            .wrapping_sub(w) as ::core::ffi::c_long;
     } else if n < 0 as ::core::ffi::c_long {
         n = 0 as ::core::ffi::c_long;
     }
@@ -469,9 +458,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
     );
     free(p as *mut ::core::ffi::c_void);
     yp = args_get(args, 'y' as u_char);
-    if yp.is_null()
-        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-    {
+    if yp.is_null() || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_centre_y}\0".as_ptr() as *const ::core::ffi::c_char;
     } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_pane_bottom}\0".as_ptr() as *const ::core::ffi::c_char;
@@ -485,18 +472,16 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         yp = b"#{popup_window_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, yp);
-    n = strtol(
-        p,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        10 as ::core::ffi::c_int,
-    );
+    n = strtol(p, ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(), 10 as ::core::ffi::c_int);
     if n < h as ::core::ffi::c_long {
         n = 0 as ::core::ffi::c_long;
     } else {
         n -= h as ::core::ffi::c_long;
     }
-    if n + h as ::core::ffi::c_long >= (*tty).sy as ::core::ffi::c_long {
-        n = (*tty).sy.wrapping_sub(h) as ::core::ffi::c_long;
+    if n + h as ::core::ffi::c_long >= (*tty).height as ::core::ffi::c_long {
+        n = (*tty)
+            .height
+            .wrapping_sub(h) as ::core::ffi::c_long;
     } else if n < 0 as ::core::ffi::c_long {
         n = 0 as ::core::ffi::c_long;
     }
@@ -517,7 +502,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     core: CoreHandle,
     mut tc: *mut client,
     mut item: *mut cmdq_item,
-    mut args: *mut args,
+    mut args: *mut Args,
     mut px: *mut u_int,
     mut py: *mut u_int,
     mut w: u_int,
@@ -548,72 +533,104 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     let mut mouse_y: ::core::ffi::c_long = 0 as ::core::ffi::c_long;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     max_x = (if (*window).sx > w {
-        (*window).sx.wrapping_sub(w)
+        (*window)
+            .sx
+            .wrapping_sub(w)
     } else {
         0 as u_int
     }) as ::core::ffi::c_long;
     max_y = (if (*window).sy > h {
-        (*window).sy.wrapping_sub(h)
+        (*window)
+            .sy
+            .wrapping_sub(h)
     } else {
         0 as u_int
     }) as ::core::ffi::c_long;
-    tty_window_offset(
-        &raw mut (*tc).tty,
-        &raw mut ox,
-        &raw mut oy,
-        &raw mut sx,
-        &raw mut sy,
-    );
+    tty_window_offset(&raw mut (*tc).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
     ft = format_create_from_target(core, item);
-    if (*event).m.valid {
-        mouse_x = (*event).m.x.wrapping_add(ox) as ::core::ffi::c_long;
-        if (*event).m.status_at == 0 as ::core::ffi::c_int {
-            if (*event).m.y >= (*event).m.status_lines {
+    if (*event)
+        .m
+        .valid
+    {
+        mouse_x = (*event)
+            .m
+            .x
+            .wrapping_add(ox) as ::core::ffi::c_long;
+        if (*event)
+            .m
+            .status_at
+            == 0 as ::core::ffi::c_int
+        {
+            if (*event)
+                .m
+                .y
+                >= (*event)
+                    .m
+                    .status_lines
+            {
                 mouse_y = (*event)
                     .m
                     .y
-                    .wrapping_sub((*event).m.status_lines)
+                    .wrapping_sub(
+                        (*event)
+                            .m
+                            .status_lines,
+                    )
                     .wrapping_add(oy) as ::core::ffi::c_long;
             } else {
                 mouse_y = oy as ::core::ffi::c_long;
             }
-        } else if (*event).m.status_at > 0 as ::core::ffi::c_int
-            && (*event).m.y >= (*event).m.status_at as u_int
+        } else if (*event)
+            .m
+            .status_at
+            > 0 as ::core::ffi::c_int
+            && (*event)
+                .m
+                .y
+                >= (*event)
+                    .m
+                    .status_at as u_int
         {
-            mouse_y = oy.wrapping_add(sy).wrapping_sub(1 as u_int) as ::core::ffi::c_long;
+            mouse_y = oy
+                .wrapping_add(sy)
+                .wrapping_sub(1 as u_int) as ::core::ffi::c_long;
         } else {
-            mouse_y = (*event).m.y.wrapping_add(oy) as ::core::ffi::c_long;
+            mouse_y = (*event)
+                .m
+                .y
+                .wrapping_add(oy) as ::core::ffi::c_long;
         }
-        format_add(
-            ft,
-            b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{mouse_x}"),
-        );
-        format_add(
-            ft,
-            b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{mouse_y}"),
-        );
+        format_add(ft, b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{mouse_x}")
+        });
+        format_add(ft, b"popup_mouse_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{mouse_y}")
+        });
     }
-    format_add(
-        ft,
-        b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", (*window).menu_last_px),
-    );
-    format_add(
-        ft,
-        b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", (*window).menu_last_py.wrapping_add(h)),
-    );
+    format_add(ft, b"popup_last_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", (*window).menu_last_px)
+    });
+    format_add(ft, b"popup_last_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(
+            message,
+            "{}",
+            (*window)
+                .menu_last_py
+                .wrapping_add(h)
+        )
+    });
     lines = status_line_size(tc);
-    position = options_get_number(
-        (*s).options,
-        b"status-position\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u_int;
+    position =
+        options_get_number((*s).options, b"status-position\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
     if status_at_line(tc) != -1 as ::core::ffi::c_int && lines != 0 as u_int {
         line = 0 as u_int;
         while line < lines {
-            ranges = &raw mut (*(*tc).status.entries.as_mut_ptr().offset(line as isize)).ranges;
+            ranges = &raw mut (*(*tc)
+                .status
+                .entries
+                .as_mut_ptr()
+                .offset(line as isize))
+            .ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
                 if (*sr).r#type == RangeType::Window {
@@ -621,7 +638,9 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
                         break;
                     }
                 }
-                sr = (*sr).entry.tqe_next;
+                sr = (*sr)
+                    .entry
+                    .tqe_next;
             }
             if !sr.is_null() {
                 break;
@@ -629,11 +648,15 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             line = line.wrapping_add(1);
         }
         if !sr.is_null() {
-            format_add(
-                ft,
-                b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*sr).start.wrapping_add(ox)),
-            );
+            format_add(ft, b"popup_window_status_line_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(
+                    message,
+                    "{}",
+                    (*sr)
+                        .start
+                        .wrapping_add(ox)
+                )
+            });
             if position == 0 as u_int {
                 format_add(
                     ft,
@@ -649,160 +672,118 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             }
         }
         if position == 0 as u_int {
-            format_add(
-                ft,
-                b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{h}"),
-            );
+            format_add(ft, b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{h}")
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*window).sy),
-            );
+            format_add(ft, b"popup_status_line_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", (*window).sy)
+            });
         }
     }
-    format_add(
-        ft,
-        b"popup_width\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{w}"),
-    );
-    format_add(
-        ft,
-        b"popup_height\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{h}"),
-    );
+    format_add(ft, b"popup_width\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{w}"));
+    format_add(ft, b"popup_height\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{h}"));
     n = ((*window).sx as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
         - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", 0 as u_int),
-        );
+        format_add(ft, b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", 0 as u_int)
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
     n = ((*window).sy as ::core::ffi::c_long - 1 as ::core::ffi::c_long) / 2 as ::core::ffi::c_long
         + h.wrapping_div(2 as u_int) as ::core::ffi::c_long;
     if n >= (*window).sy as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{max_y}"),
-        );
+        format_add(ft, b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{max_y}")
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
-    if (*event).m.valid {
+    if (*event)
+        .m
+        .valid
+    {
         n = mouse_x - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
         if n < 0 as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", 0 as u_int),
-            );
+            format_add(ft, b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", 0 as u_int)
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
+            format_add(ft, b"popup_mouse_centre_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
         }
         n = mouse_y - h.wrapping_div(2 as u_int) as ::core::ffi::c_long;
         if n + h as ::core::ffi::c_long >= (*window).sy as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{max_y}"),
-            );
+            format_add(ft, b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{max_y}")
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
+            format_add(ft, b"popup_mouse_centre_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
         }
         n = mouse_y + h as ::core::ffi::c_long;
         if n >= (*window).sy as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", (*window).sy.wrapping_sub(1 as u_int)),
-            );
+            format_add(ft, b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(
+                    message,
+                    "{}",
+                    (*window)
+                        .sy
+                        .wrapping_sub(1 as u_int)
+                )
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
+            format_add(ft, b"popup_mouse_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
         }
         n = mouse_y - h as ::core::ffi::c_long;
         if n < 0 as ::core::ffi::c_long {
-            format_add(
-                ft,
-                b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{}", 0 as u_int),
-            );
+            format_add(ft, b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{}", 0 as u_int)
+            });
         } else {
-            format_add(
-                ft,
-                b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| write!(message, "{n}"),
-            );
+            format_add(ft, b"popup_mouse_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "{n}")
+            });
         }
     }
     n = ((*wp).yoff as u_int).wrapping_add(h) as ::core::ffi::c_long;
     if n >= (*window).sy as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{max_y}"),
-        );
+        format_add(ft, b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{max_y}")
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_pane_top\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
-    format_add(
-        ft,
-        b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", ((*wp).yoff as u_int).wrapping_add((*wp).sy)),
-    );
-    format_add(
-        ft,
-        b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", (*wp).xoff as u_int),
-    );
-    n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long
-        - w as ::core::ffi::c_long;
+    format_add(ft, b"popup_pane_bottom\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", ((*wp).yoff as u_int).wrapping_add((*wp).sy))
+    });
+    format_add(ft, b"popup_pane_left\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", (*wp).xoff as u_int)
+    });
+    n = (*wp).xoff as ::core::ffi::c_long + (*wp).sx as ::core::ffi::c_long - w as ::core::ffi::c_long;
     if n < 0 as ::core::ffi::c_long {
-        format_add(
-            ft,
-            b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", 0 as u_int),
-        );
+        format_add(ft, b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", 0 as u_int)
+        });
     } else {
-        format_add(
-            ft,
-            b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{n}"),
-        );
+        format_add(ft, b"popup_pane_right\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{n}")
+        });
     }
     xp = args_get(args, 'x' as u_char);
-    if xp.is_null()
-        || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-    {
+    if xp.is_null() || strcmp(xp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_centre_x}\0".as_ptr() as *const ::core::ffi::c_char;
     } else if strcmp(xp, b"R\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xp = b"#{popup_pane_right}\0".as_ptr() as *const ::core::ffi::c_char;
@@ -816,11 +797,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         xp = b"#{popup_window_status_line_x}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, xp);
-    n = strtol(
-        p,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        10 as ::core::ffi::c_int,
-    );
+    n = strtol(p, ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(), 10 as ::core::ffi::c_int);
     if n < 0 as ::core::ffi::c_long {
         n = 0 as ::core::ffi::c_long;
     }
@@ -838,9 +815,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
     );
     free(p as *mut ::core::ffi::c_void);
     yp = args_get(args, 'y' as u_char);
-    if yp.is_null()
-        || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-    {
+    if yp.is_null() || strcmp(yp, b"C\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_centre_y}\0".as_ptr() as *const ::core::ffi::c_char;
     } else if strcmp(yp, b"P\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         yp = b"#{popup_pane_bottom}\0".as_ptr() as *const ::core::ffi::c_char;
@@ -854,11 +829,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         yp = b"#{popup_window_status_line_y}\0".as_ptr() as *const ::core::ffi::c_char;
     }
     p = format_expand(ft, yp);
-    n = strtol(
-        p,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        10 as ::core::ffi::c_int,
-    );
+    n = strtol(p, ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(), 10 as ::core::ffi::c_int);
     if n < h as ::core::ffi::c_long {
         n = 0 as ::core::ffi::c_long;
     } else {
@@ -888,7 +859,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut event: *mut key_event = cmdq_get_event(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -913,14 +884,12 @@ unsafe extern "C" fn cmd_display_menu_exec(
     let mut py: u_int = 0;
     let mut i: u_int = 0;
     let mut count: u_int = args_count(args);
-    let mut o: *mut options = (*(*(*(*target).s).curw).window).options;
-    let mut oe: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut o: *mut OptionStore = (*(*(*(*target).s).curw).window).options;
+    let mut oe: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     '_fail: {
         if args_has(args, 'C' as u_char) != 0 {
-            if strcmp(
-                args_get(args, 'C' as u_char),
-                b"-\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
+            if strcmp(args_get(args, 'C' as u_char), b"-\0".as_ptr() as *const ::core::ffi::c_char)
+                == 0 as ::core::ffi::c_int
             {
                 starting_choice = -1 as ::core::ffi::c_int;
             } else {
@@ -941,8 +910,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
             }
         }
         if args_has(args, 'T' as u_char) != 0 {
-            title =
-                format_single_from_target(io.core_handle(), item, args_get(args, 'T' as u_char));
+            title = format_single_from_target(io.core_handle(), item, args_get(args, 'T' as u_char));
         } else {
             title = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
@@ -963,8 +931,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
                 i = i.wrapping_add(1);
                 key = args_string(args, c2rust_fresh4);
                 menu_item.name = name;
-                menu_item.key =
-                    parse_key(::core::ffi::CStr::from_ptr(key).to_bytes()).unwrap_or(Key::UNKNOWN);
+                menu_item.key = parse_key(::core::ffi::CStr::from_ptr(key).to_bytes()).unwrap_or(Key::UNKNOWN);
                 let c2rust_fresh5 = i;
                 i = i.wrapping_add(1);
                 menu_item.command = args_string(args, c2rust_fresh5);
@@ -982,33 +949,43 @@ unsafe extern "C" fn cmd_display_menu_exec(
                     args,
                     &raw mut px,
                     &raw mut py,
-                    (*menu).width.wrapping_add(4 as u_int),
-                    (*menu).count.wrapping_add(2 as u_int),
+                    (*menu)
+                        .width
+                        .wrapping_add(4 as u_int),
+                    (*menu)
+                        .count
+                        .wrapping_add(2 as u_int),
                 ) != 0
                 {
                     value = args_get(args, 'b' as u_char);
                     if !value.is_null() {
-                        oe = options_get(
-                            o,
-                            b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-                        );
-                        lines = box_lines(options_find_choice(
-                            options_table_entry(oe),
-                            value,
-                            &raw mut cause,
-                        ));
-                        if lines.0 == -1 as ::core::ffi::c_int {
-                            cmdq_error_fmt(item, |message| {
-                                message.bytes(b"menu-border-lines ");
-                                message.c_str(cause);
-                            });
-                            break '_fail;
+                        oe = options_get(o, b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char);
+                        match options_find_choice(
+                            &*options_table_entry(oe),
+                            ::core::ffi::CStr::from_ptr(value).to_bytes(),
+                        ) {
+                            Ok(choice) => lines = box_lines(choice as ::core::ffi::c_int),
+                            Err(error) => {
+                                cmdq_error_fmt(item, |message| {
+                                    message.bytes(b"menu-border-lines ");
+                                    message.bytes(
+                                        error
+                                            .message()
+                                            .to_bytes(),
+                                    );
+                                });
+                                break '_fail;
+                            }
                         }
                     }
                     if args_has(args, 'O' as u_char) != 0 {
                         flags |= MENU_STAYOPEN;
                     }
-                    if !(*event).m.valid && args_has(args, 'M' as u_char) == 0 {
+                    if !(*event)
+                        .m
+                        .valid
+                        && args_has(args, 'M' as u_char) == 0
+                    {
                         flags |= MENU_NOMOUSE;
                     }
                     if menu_display(
@@ -1045,7 +1022,7 @@ unsafe extern "C" fn cmd_display_popup_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut s: *mut session = (*target).s;
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -1057,8 +1034,7 @@ unsafe extern "C" fn cmd_display_popup_exec(
     let mut border_style: *const ::core::ffi::c_char = args_get(args, 'S' as u_char);
     let mut cwd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut argv: *mut *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+    let mut argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut modify: ::core::ffi::c_int = popup_present(tc);
     let mut flags: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
@@ -1069,10 +1045,9 @@ unsafe extern "C" fn cmd_display_popup_exec(
     let mut w: u_int = 0;
     let mut h: u_int = 0;
     let mut count: u_int = args_count(args);
-    let mut av: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
-    let mut o: *mut options = (*(*(*s).curw).window).options;
-    let mut oe: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
+    let mut o: *mut OptionStore = (*(*(*s).curw).window).options;
+    let mut oe: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     if args_has(args, 'C' as u_char) != 0 {
         server_client_clear_overlay(tc);
         return cmd_retval::CMD_RETURN_NORMAL;
@@ -1080,20 +1055,26 @@ unsafe extern "C" fn cmd_display_popup_exec(
     if (*tc).flags & CLIENT_CONTROL as uint64_t != 0 {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
-    if modify == 0 && (*tc).overlay_draw.is_some() {
+    if modify == 0
+        && (*tc)
+            .overlay_draw
+            .is_some()
+    {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     '_fail: {
         '_out: {
             if modify == 0 {
-                h = (*tty).sy.wrapping_div(2 as u_int);
+                h = (*tty)
+                    .height
+                    .wrapping_div(2 as u_int);
                 if args_has(args, 'h' as u_char) != 0 {
                     h = args_percentage(
                         args,
                         'h' as u_char,
                         1 as ::core::ffi::c_longlong,
-                        (*tty).sy as ::core::ffi::c_longlong,
-                        (*tty).sy as ::core::ffi::c_longlong,
+                        (*tty).height as ::core::ffi::c_longlong,
+                        (*tty).height as ::core::ffi::c_longlong,
                         &raw mut cause,
                     ) as u_int;
                     if !cause.is_null() {
@@ -1104,14 +1085,16 @@ unsafe extern "C" fn cmd_display_popup_exec(
                         break '_fail;
                     }
                 }
-                w = (*tty).sx.wrapping_div(2 as u_int);
+                w = (*tty)
+                    .width
+                    .wrapping_div(2 as u_int);
                 if args_has(args, 'w' as u_char) != 0 {
                     w = args_percentage(
                         args,
                         'w' as u_char,
                         1 as ::core::ffi::c_longlong,
-                        (*tty).sx as ::core::ffi::c_longlong,
-                        (*tty).sx as ::core::ffi::c_longlong,
+                        (*tty).width as ::core::ffi::c_longlong,
+                        (*tty).width as ::core::ffi::c_longlong,
                         &raw mut cause,
                     ) as u_int;
                     if !cause.is_null() {
@@ -1122,11 +1105,11 @@ unsafe extern "C" fn cmd_display_popup_exec(
                         break '_fail;
                     }
                 }
-                if w > (*tty).sx {
-                    w = (*tty).sx;
+                if w > (*tty).width {
+                    w = (*tty).width;
                 }
-                if h > (*tty).sy {
-                    h = (*tty).sy;
+                if h > (*tty).height {
+                    h = (*tty).height;
                 }
                 if cmd_display_menu_get_popup_pos(
                     io.core_handle(),
@@ -1156,8 +1139,7 @@ unsafe extern "C" fn cmd_display_popup_exec(
                         shellcmd = args_string(args, 0 as u_int);
                     }
                     if count <= 1 as u_int
-                        && (shellcmd.is_null()
-                            || *shellcmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int)
+                        && (shellcmd.is_null() || *shellcmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int)
                     {
                         shellcmd = ::core::ptr::null::<::core::ffi::c_char>();
                         shell = options_get_string(
@@ -1173,10 +1155,8 @@ unsafe extern "C" fn cmd_display_popup_exec(
                     }
                     if args_has(args, 'e' as u_char) >= 1 as ::core::ffi::c_int {
                         env = environ_create();
-                        av = args_first_value(args, 'e' as u_char);
-                        while !av.is_null() {
-                            environ_put(env, (*av).c2rust_unnamed.string, 0 as ::core::ffi::c_int);
-                            av = args_next_value(av);
+                        for value in args_flag_values(args, 'e' as u_char) {
+                            environment::put(env, value.string_ptr(), false);
                         }
                     }
                 }
@@ -1185,29 +1165,29 @@ unsafe extern "C" fn cmd_display_popup_exec(
             if args_has(args, 'B' as u_char) != 0 {
                 lines = crate::ui::popup::box_lines::BOX_LINES_NONE;
             } else if !value.is_null() {
-                oe = options_get(
-                    o,
-                    b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-                );
-                lines = crate::ui::popup::box_lines(options_find_choice(
-                    options_table_entry(oe),
-                    value,
-                    &raw mut cause,
-                ));
-                if !cause.is_null() {
-                    cmdq_error_fmt(item, |message| {
-                        message.bytes(b"popup-border-lines ");
-                        message.c_str(cause);
-                    });
-                    break '_fail;
+                oe = options_get(o, b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char);
+                match options_find_choice(
+                    &*options_table_entry(oe),
+                    ::core::ffi::CStr::from_ptr(value).to_bytes(),
+                ) {
+                    Ok(choice) => {
+                        lines = crate::ui::popup::box_lines(choice as ::core::ffi::c_int);
+                    }
+                    Err(error) => {
+                        cmdq_error_fmt(item, |message| {
+                            message.bytes(b"popup-border-lines ");
+                            message.bytes(
+                                error
+                                    .message()
+                                    .to_bytes(),
+                            );
+                        });
+                        break '_fail;
+                    }
                 }
             }
             if args_has(args, 'T' as u_char) != 0 {
-                title = format_single_from_target(
-                    io.core_handle(),
-                    item,
-                    args_get(args, 'T' as u_char),
-                );
+                title = format_single_from_target(io.core_handle(), item, args_get(args, 'T' as u_char));
             } else {
                 title = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
             }

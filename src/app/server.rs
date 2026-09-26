@@ -2,21 +2,18 @@ use crate::app::server_acl::{server_acl_init, server_acl_join};
 use crate::app::server_client::server_client_create;
 pub use crate::app::server_client::{CLIENT_DEAD, client};
 use crate::app::server_client::{
-    server_client_create_connection, server_client_dispatch_tty, server_client_loop,
-    server_client_lost,
+    server_client_create_connection, server_client_dispatch_tty, server_client_loop, server_client_lost,
 };
 use crate::app::server_fn::server_destroy_pane;
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_valid_state};
+use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_valid_state};
 use crate::command::cmd_queue::cmdq_next;
 pub use crate::mux::session::session;
-use crate::mux::session::{
-    session_destroy, sessions_clear, sessions_empty, sessions_first, sessions_next,
-};
+use crate::mux::session::{session_destroy, sessions_clear, sessions_empty, sessions_first, sessions_next};
 use crate::mux::spawn::spawn_editor_finish;
 use crate::mux::window::{
-    all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows_clear,
-    windows_first, windows_next,
+    all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows_clear, windows_first,
+    windows_next,
 };
 pub use crate::mux::window::{window, window_pane, winlink};
 use std::collections::VecDeque;
@@ -40,8 +37,8 @@ use crate::ipc::transport::run_listener;
 use crate::process::job::{job_check_died, job_dispatch, job_still_running};
 pub use crate::process::proc::tmuxproc;
 use crate::process::proc::{
-    proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_prepare_signals,
-    proc_set_original_signal_mask, proc_shutdown, proc_start, proc_toggle_log,
+    proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_prepare_signals, proc_set_original_signal_mask,
+    proc_shutdown, proc_start, proc_toggle_log,
 };
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::identity::ResourceId;
@@ -55,16 +52,14 @@ use crate::command::cmd_wait_for::cmd_wait_for_flush;
 use crate::config::key_bindings::key_bindings_init;
 use crate::control::notify::control_build_events;
 pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM,
-    S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT,
-    SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t,
-    pid_t, sa_family_t, size_t, sockaddr, sockaddr_un, socklen_t, stat, time_t, timespec, timeval,
-    u_int, uint64_t,
+    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM, S_IRGRP,
+    S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN,
+    SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t, pid_t, sa_family_t, size_t, sockaddr,
+    sockaddr_un, socklen_t, stat, time_t, timespec, timeval, u_int, uint64_t,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg,
-    libc_stat as stat, listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal,
-    time, umask, unlink, waitpid,
+    __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg, libc_stat as stat,
+    listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal, time, umask, unlink, waitpid,
 };
 use crate::platform::xmalloc::{xasprintf, xstrdup};
 use crate::terminal::input_keys::input_key_build;
@@ -108,7 +103,7 @@ static mut server_client_flags: uint64_t = 0;
 static mut server_exit: ::core::ffi::c_int = 0;
 #[unsafe(no_mangle)]
 pub static mut marked_pane: cmd_find_state = cmd_find_state {
-    flags: 0,
+    flags: FindFlags::empty(),
     current: ::core::ptr::null_mut::<cmd_find_state>(),
     s: ::core::ptr::null_mut::<session>(),
     wl: ::core::ptr::null_mut::<winlink>(),
@@ -141,15 +136,32 @@ impl ServerListenerState {
         let listener = StdUnixListener::from_raw_fd(fd);
         listener
             .set_nonblocking(true)
-            .unwrap_or_else(|_| fatal(b"set listener nonblocking\0".as_ptr().cast()));
-        let listener = UnixListener::from_std(listener)
-            .unwrap_or_else(|_| fatal(b"register server listener\0".as_ptr().cast()));
+            .unwrap_or_else(|_| {
+                fatal(
+                    b"set listener nonblocking\0"
+                        .as_ptr()
+                        .cast(),
+                )
+            });
+        let listener = UnixListener::from_std(listener).unwrap_or_else(|_| {
+            fatal(
+                b"register server listener\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
         let (resource, source, lease, accepted, data) = {
             let mut io = driver.io_context();
             let resource = io
                 .resources_mut()
                 .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
-                .unwrap_or_else(|_| fatal(b"register listener root\0".as_ptr().cast()));
+                .unwrap_or_else(|_| {
+                    fatal(
+                        b"register listener root\0"
+                            .as_ptr()
+                            .cast(),
+                    )
+                });
             let source = io
                 .resources()
                 .source(resource)
@@ -157,48 +169,60 @@ impl ServerListenerState {
             let lease = io
                 .resources()
                 .try_lease_transport(resource)
-                .unwrap_or_else(|_| fatal(b"lease listener root\0".as_ptr().cast()));
-            (
-                resource,
-                source,
-                lease,
-                io.accepted_input(),
-                io.data_entry(),
-            )
+                .unwrap_or_else(|_| {
+                    fatal(
+                        b"lease listener root\0"
+                            .as_ptr()
+                            .cast(),
+                    )
+                });
+            (resource, source, lease, io.accepted_input(), io.data_entry())
         };
         let (cancel, cancel_receiver) = watch::channel(false);
         driver
             .try_spawn_io_task(
                 TaskMetadata::new(source, IoTaskKind::ListenerAccept),
-                run_listener(
-                    source,
-                    lease,
-                    accepted,
-                    cancel_receiver,
-                    ResourceFlowProducer::new(source, data),
-                ),
+                run_listener(source, lease, accepted, cancel_receiver, ResourceFlowProducer::new(source, data)),
             )
-            .unwrap_or_else(|_| fatal(b"spawn listener task\0".as_ptr().cast()));
-        if let Some((old_resource, _, old_cancel)) = self.active.replace((resource, source, cancel))
+            .unwrap_or_else(|_| {
+                fatal(
+                    b"spawn listener task\0"
+                        .as_ptr()
+                        .cast(),
+                )
+            });
+        if let Some((old_resource, _, old_cancel)) = self
+            .active
+            .replace((resource, source, cancel))
         {
             old_cancel.send_replace(true);
             let mut io = driver.io_context();
             let _ = io
                 .resources_mut()
                 .begin_quiesce(old_resource, QuiesceIntent::Close);
-            self.retired.push(old_resource);
+            self.retired
+                .push(old_resource);
         }
         server_fd = 0;
     }
 
     unsafe fn drive(&mut self, driver: &mut RoleDriver) {
-        if let Some((resource, _, _)) = self.active.as_ref()
+        if let Some((resource, _, _)) = self
+            .active
+            .as_ref()
             && matches!(
-                driver.io_context().resources().lifecycle(*resource),
+                driver
+                    .io_context()
+                    .resources()
+                    .lifecycle(*resource),
                 Ok(ResourceLifecycle::Faulted(_))
             )
         {
-            fatal(b"server listener task failed\0".as_ptr().cast());
+            fatal(
+                b"server listener task failed\0"
+                    .as_ptr()
+                    .cast(),
+            );
         }
         if server_fd == -2 {
             let fd = server_create_socket(server_client_flags, core::ptr::null_mut());
@@ -209,7 +233,10 @@ impl ServerListenerState {
                 server_fd = 0;
             }
         }
-        let active_source = self.active.as_ref().map(|(_, source, _)| *source);
+        let active_source = self
+            .active
+            .as_ref()
+            .map(|(_, source, _)| *source);
         let mut accepted_count = 0;
         while accepted_count < crate::app::driver::PEER_DISPATCH_QUANTUM {
             let Some(accepted) = driver.take_accepted() else {
@@ -221,44 +248,44 @@ impl ServerListenerState {
             }
             let c = server_client_create_connection(accepted.connection, driver);
             if server_acl_join(c) == 0 {
-                (*c).exit_message =
-                    xstrdup(b"access not allowed\0".as_ptr() as *const core::ffi::c_char);
+                (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const core::ffi::c_char);
                 (*c).retval = 1;
                 (*c).flags |= CLIENT_EXIT as uint64_t;
             }
             accepted_count += 1;
         }
-        self.retired.retain(|resource| {
-            !matches!(
-                driver
-                    .io_context()
-                    .resources_mut()
-                    .finish_quiesce(*resource),
-                Ok(crate::runtime::io::QuiesceOutcome::Closed)
-            )
-        });
+        self.retired
+            .retain(|resource| {
+                !matches!(
+                    driver
+                        .io_context()
+                        .resources_mut()
+                        .finish_quiesce(*resource),
+                    Ok(crate::runtime::io::QuiesceOutcome::Closed)
+                )
+            });
     }
 
     fn cancel(&mut self, driver: &mut RoleDriver) {
-        if let Some((resource, _, cancel)) = self.active.take() {
+        if let Some((resource, _, cancel)) = self
+            .active
+            .take()
+        {
             cancel.send_replace(true);
             let _ = driver
                 .io_context()
                 .resources_mut()
                 .begin_quiesce(resource, QuiesceIntent::Close);
-            self.retired.push(resource);
+            self.retired
+                .push(resource);
         }
     }
 }
 #[unsafe(no_mangle)]
 pub static mut current_time: time_t = 0;
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_set_marked(
-    mut s: *mut session,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-) {
-    cmd_find_clear_state(&raw mut marked_pane, 0 as ::core::ffi::c_int);
+pub unsafe extern "C" fn server_set_marked(mut s: *mut session, mut wl: *mut winlink, mut wp: *mut window_pane) {
+    cmd_find_clear_state(&raw mut marked_pane, FindFlags::empty());
     marked_pane.s = s;
     marked_pane.wl = wl;
     if !wl.is_null() {
@@ -268,7 +295,7 @@ pub unsafe extern "C" fn server_set_marked(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_clear_marked() {
-    cmd_find_clear_state(&raw mut marked_pane, 0 as ::core::ffi::c_int);
+    cmd_find_clear_state(&raw mut marked_pane, FindFlags::empty());
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_is_marked(
@@ -319,11 +346,7 @@ pub unsafe extern "C" fn server_create_socket(
         *__errno_location() = ENAMETOOLONG;
     } else {
         unlink(&raw mut sa.sun_path as *mut ::core::ffi::c_char);
-        fd = socket(
-            AF_UNIX,
-            __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
+        fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
         if fd != -1 as ::core::ffi::c_int {
             if flags & CLIENT_DEFAULTSOCKET as uint64_t != 0 {
                 mask = umask((S_IXUSR | S_IXGRP | S_IRWXO) as __mode_t) as mode_t;
@@ -369,14 +392,26 @@ unsafe fn server_arm_tidy(core: crate::app::core::CoreHandle) {
     use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
     let order = core
         .role_deadline_order(DeadlineKind::ServerTidy)
-        .unwrap_or_else(|_| fatal(b"deadline order exhausted\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatal(
+                b"deadline order exhausted\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     core.try_arm(
         DeadlineOwner::Role,
         DeadlineKind::ServerTidy,
         order,
         tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
     )
-    .unwrap_or_else(|_| fatal(b"out of memory\0".as_ptr().cast()));
+    .unwrap_or_else(|_| {
+        fatal(
+            b"out of memory\0"
+                .as_ptr()
+                .cast(),
+        )
+    });
 }
 
 pub(crate) unsafe fn server_handle_tidy_due(core: crate::app::core::CoreHandle) {
@@ -405,7 +440,9 @@ pub unsafe extern "C" fn server_start(
     }
     proc_clear_signals(client, 0 as ::core::ffi::c_int);
     if let Err(error) = run_role(|| server_role_main(fd, flags, lockfd, lockfile)) {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(b"creating Tokio server runtime failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     exit(0 as ::core::ffi::c_int);
@@ -422,7 +459,9 @@ async unsafe fn server_role_main(
     let mut driver = match RoleDriver::start() {
         Ok(driver) => driver,
         Err(error) => {
-            *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+            *__errno_location() = error
+                .raw_os_error()
+                .unwrap_or(EINVAL);
             fatal(b"starting Tokio server backend failed\0".as_ptr() as *const ::core::ffi::c_char);
         }
     };
@@ -430,16 +469,14 @@ async unsafe fn server_role_main(
     server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
     proc_set_original_signal_mask(
         server_proc as *mut crate::process::proc::tmuxproc,
-        crate::runtime::bootstrap::original_mask()
-            .expect("Tokio server created outside bootstrap signal guard"),
+        crate::runtime::bootstrap::original_mask().expect("Tokio server created outside bootstrap signal guard"),
     );
-    proc_prepare_signals(
-        server_proc as *mut crate::process::proc::tmuxproc,
-        Some(server_signal),
-    );
+    proc_prepare_signals(server_proc as *mut crate::process::proc::tmuxproc, Some(server_signal));
     server_signal(SIGCHLD, &mut driver.io_context());
     if let Err(error) = crate::runtime::bootstrap::restore_signals() {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(b"restoring Tokio server signals failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     #[cfg(feature = "usdt-probes")]
@@ -493,16 +530,16 @@ async unsafe fn server_role_main(
             (*c).retval = 1 as ::core::ffi::c_int;
             (*c).flags |= CLIENT_EXIT as uint64_t;
         } else {
-            fprintf(
-                stderr,
-                b"%s\n\0".as_ptr() as *const ::core::ffi::c_char,
-                cause,
-            );
+            fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
             exit(1 as ::core::ffi::c_int);
         }
     }
 
-    server_arm_tidy(driver.io_context().core_handle());
+    server_arm_tidy(
+        driver
+            .io_context()
+            .core_handle(),
+    );
     server_acl_init();
     if let Err(error) = proc_loop(server_proc, &mut driver, |driver| {
         listener.drive(driver);
@@ -510,12 +547,19 @@ async unsafe fn server_role_main(
     })
     .await
     {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(b"Tokio server role loop failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     listener.cancel(&mut driver);
-    if let Err(error) = driver.close_pending_owners().await {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+    if let Err(error) = driver
+        .close_pending_owners()
+        .await
+    {
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(
             b"closing server file and format owners failed\0"
                 .as_ptr()
@@ -535,12 +579,19 @@ async unsafe fn server_role_main(
         tokio::task::yield_now().await;
     }
     if let Err(error) = proc_shutdown(server_proc, &mut driver).await {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(b"flushing Tokio server role failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     prompt_save_history();
-    if let Err(error) = driver.shutdown().await {
-        *__errno_location() = error.raw_os_error().unwrap_or(EINVAL);
+    if let Err(error) = driver
+        .shutdown()
+        .await
+    {
+        *__errno_location() = error
+            .raw_os_error()
+            .unwrap_or(EINVAL);
         fatal(b"joining Tokio server tasks failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     crate::process::proc::proc_free(server_proc);
@@ -568,12 +619,12 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
         items = cmdq_next(::core::ptr::null_mut::<client>(), &mut driver.io_context());
         c = clients.tqh_first;
         while !c.is_null() {
-            if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0
-                && (*c).flags & CLIENT_DEAD as uint64_t == 0
-            {
+            if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0 && (*c).flags & CLIENT_DEAD as uint64_t == 0 {
                 items = items.wrapping_add(cmdq_next(c, &mut driver.io_context()));
             }
-            c = (*c).entry.tqe_next;
+            c = (*c)
+                .entry
+                .tqe_next;
         }
         if items == 0 as u_int {
             break;
@@ -584,34 +635,37 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     crate::control::control_lifecycle_dispatch(&mut driver.io_context());
     control_dispatch();
     if driver.has_pending_file_done() || driver.has_pending_format_start() {
-        driver.io_context().request_core_turn();
+        driver
+            .io_context()
+            .request_core_turn();
     }
-    if options_get_number(
-        global_options,
-        b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0
+    if options_get_number(global_options, b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char) == 0
         && server_exit == 0
     {
         return 0 as ::core::ffi::c_int;
     }
-    if options_get_number(
-        global_options,
-        b"exit-unattached\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0
-    {
+    if options_get_number(global_options, b"exit-unattached\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
         if sessions_empty() == 0 {
             return 0 as ::core::ffi::c_int;
         }
     }
     c = clients.tqh_first;
     while !c.is_null() {
-        if !(*c).session.is_null() {
+        if !(*c)
+            .session
+            .is_null()
+        {
             return 0 as ::core::ffi::c_int;
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
     cmd_wait_for_flush();
-    if !clients.tqh_first.is_null() {
+    if !clients
+        .tqh_first
+        .is_null()
+    {
         return 0 as ::core::ffi::c_int;
     }
     if job_still_running(&driver.io_context()) != 0 {
@@ -638,11 +692,13 @@ unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
                 }
             }
             crate::app::core::DeferredFree::Session(key) => {
-                let session = io.core_handle().with_registry(|registry| {
-                    registry
-                        .session_mut(key)
-                        .map(|session| session as *mut session)
-                });
+                let session = io
+                    .core_handle()
+                    .with_registry(|registry| {
+                        registry
+                            .session_mut(key)
+                            .map(|session| session as *mut session)
+                    });
                 if let Some(session) = session {
                     crate::mux::session::session_free_deferred(session);
                 }
@@ -658,7 +714,9 @@ unsafe extern "C" fn server_send_exit() {
     cmd_wait_for_flush();
     c = clients.tqh_first;
     while !c.is_null() && {
-        c1 = (*c).entry.tqe_next;
+        c1 = (*c)
+            .entry
+            .tqe_next;
         1 as ::core::ffi::c_int != 0
     } {
         if (*c).flags & CLIENT_SUSPENDED as uint64_t != 0 {
@@ -788,8 +846,8 @@ unsafe fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
         if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
             server_child_stopped(pid, status, io);
         } else if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-            || ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-                as ::core::ffi::c_schar as ::core::ffi::c_int
+            || ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
+                as ::core::ffi::c_int
                 >> 1 as ::core::ffi::c_int
                 > 0 as ::core::ffi::c_int
         {
@@ -810,14 +868,18 @@ unsafe fn server_child_exited(
         w1 = windows_next(w);
         1 as ::core::ffi::c_int != 0
     } {
-        wp = (*w).panes.tqh_first;
+        wp = (*w)
+            .panes
+            .tqh_first;
         while !wp.is_null() {
             if (*wp).pid == pid {
                 (*wp).status = status;
                 (*wp).flags |= PANE_STATUSREADY;
                 log_debug(
                     b"%%%u exited\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp).id.get(),
+                    (*wp)
+                        .id
+                        .get(),
                 );
                 (*wp).flags |= PANE_EXITED;
                 window_pane_wait_finish(wp);
@@ -827,7 +889,9 @@ unsafe fn server_child_exited(
                 }
                 break;
             } else {
-                wp = (*wp).entry.tqe_next;
+                wp = (*wp)
+                    .entry
+                    .tqe_next;
             }
         }
         w = w1;
@@ -848,14 +912,18 @@ unsafe fn server_child_stopped(
     }
     w = windows_first();
     while !w.is_null() {
-        wp = (*w).panes.tqh_first;
+        wp = (*w)
+            .panes
+            .tqh_first;
         while !wp.is_null() {
             if (*wp).pid == pid {
                 if killpg(pid, SIGCONT) != 0 as ::core::ffi::c_int {
                     kill(pid, SIGCONT);
                 }
             }
-            wp = (*wp).entry.tqe_next;
+            wp = (*wp)
+                .entry
+                .tqe_next;
         }
         w = windows_next(w);
     }
@@ -871,10 +939,7 @@ unsafe fn server_child_stopped(
 /// the log.
 pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
     let text = build_c_string_or_fatal(build);
-    log_debug(
-        b"message: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        text.as_ptr(),
-    );
+    log_debug(b"message: %s\0".as_ptr() as *const ::core::ffi::c_char, text.as_ptr());
 
     let mut time = timeval {
         tv_sec: 0,
@@ -886,7 +951,10 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
     MESSAGE_NEXT = MESSAGE_NEXT.wrapping_add(1);
 
     let log = &mut *(&raw mut MESSAGE_LOG);
-    if log.try_reserve(1).is_err() {
+    if log
+        .try_reserve(1)
+        .is_err()
+    {
         // `xcalloc` allocated one entry here and reported the bytes it asked
         // for; the native log reports the entry it could not add.
         *__errno_location() = ENOMEM;
@@ -895,7 +963,11 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
             ::core::mem::size_of::<MessageEntry>(),
         );
     }
-    log.push_back(MessageEntry { text, number, time });
+    log.push_back(MessageEntry {
+        text,
+        number,
+        time,
+    });
 
     server_trim_messages(log);
 }
@@ -913,13 +985,15 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
 /// Numbers only grow along the log, so the first message still covered ends
 /// the sweep.
 unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
-    let limit = options_get_number(
-        global_options,
-        b"message-limit\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u_int;
+    let limit =
+        options_get_number(global_options, b"message-limit\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
 
     while let Some(oldest) = log.front() {
-        if oldest.number.wrapping_add(limit) >= MESSAGE_NEXT {
+        if oldest
+            .number
+            .wrapping_add(limit)
+            >= MESSAGE_NEXT
+        {
             break;
         }
         log.pop_front();
@@ -932,7 +1006,9 @@ unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
 /// The items borrow the process-wide log, so nothing may add or drop a message
 /// while the iterator is alive.
 pub(crate) unsafe fn server_messages_newest_first() -> impl Iterator<Item = &'static MessageEntry> {
-    (*(&raw const MESSAGE_LOG)).iter().rev()
+    (*(&raw const MESSAGE_LOG))
+        .iter()
+        .rev()
 }
 
 #[cfg(test)]
@@ -957,8 +1033,7 @@ pub(crate) mod tests {
             options_create, options_default, options_free, options_search, options_set_number,
         };
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
 
         use super::super::*;
@@ -996,10 +1071,7 @@ pub(crate) mod tests {
             pub(crate) unsafe fn new(limit: ::core::ffi::c_longlong, first_number: u_int) -> Self {
                 let guard = global_options_guard();
 
-                assert!(
-                    global_options.is_null(),
-                    "another test left server options behind",
-                );
+                assert!(global_options.is_null(), "another test left server options behind",);
                 global_options = options_create(::core::ptr::null_mut());
                 let entry = options_search(c"message-limit".as_ptr());
                 assert!(!entry.is_null(), "message-limit is not a known option");
@@ -1008,7 +1080,9 @@ pub(crate) mod tests {
                 (*(&raw mut MESSAGE_LOG)).clear();
                 MESSAGE_NEXT = first_number;
 
-                let log = Self { _guard: guard };
+                let log = Self {
+                    _guard: guard,
+                };
                 log.set_limit(limit);
                 log
             }
@@ -1021,14 +1095,30 @@ pub(crate) mod tests {
             pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u_int)> {
                 unsafe { &*(&raw const MESSAGE_LOG) }
                     .iter()
-                    .map(|message| (message.text.as_bytes().to_vec(), message.number))
+                    .map(|message| {
+                        (
+                            message
+                                .text
+                                .as_bytes()
+                                .to_vec(),
+                            message.number,
+                        )
+                    })
                     .collect()
             }
 
             /// The same messages in the order `show-messages` prints them.
             fn newest_first(&self) -> Vec<(Vec<u8>, u_int)> {
                 unsafe { server_messages_newest_first() }
-                    .map(|message| (message.text.as_bytes().to_vec(), message.number))
+                    .map(|message| {
+                        (
+                            message
+                                .text
+                                .as_bytes()
+                                .to_vec(),
+                            message.number,
+                        )
+                    })
                     .collect()
             }
 
@@ -1060,14 +1150,8 @@ pub(crate) mod tests {
             log.add(b"second");
             log.add(b"third");
 
-            assert_eq!(
-                log.stored(),
-                vec![owned(b"first", 0), owned(b"second", 1), owned(b"third", 2)],
-            );
-            assert_eq!(
-                log.newest_first(),
-                vec![owned(b"third", 2), owned(b"second", 1), owned(b"first", 0)],
-            );
+            assert_eq!(log.stored(), vec![owned(b"first", 0), owned(b"second", 1), owned(b"third", 2)],);
+            assert_eq!(log.newest_first(), vec![owned(b"third", 2), owned(b"second", 1), owned(b"first", 0)],);
         }
 
         /// The number is the running counter, not a position, so it keeps growing while
@@ -1080,10 +1164,7 @@ pub(crate) mod tests {
                 log.add(text);
             }
 
-            assert_eq!(
-                log.stored(),
-                vec![owned(b"c", 2), owned(b"d", 3), owned(b"e", 4)],
-            );
+            assert_eq!(log.stored(), vec![owned(b"c", 2), owned(b"d", 3), owned(b"e", 4)],);
         }
 
         /// A limit of zero covers nothing, so it drops the message that was just added
@@ -1096,7 +1177,11 @@ pub(crate) mod tests {
 
             log.add(b"dropped");
 
-            assert!(log.stored().is_empty(), "a zero limit kept a message");
+            assert!(
+                log.stored()
+                    .is_empty(),
+                "a zero limit kept a message"
+            );
         }
 
         #[test]
@@ -1117,7 +1202,11 @@ pub(crate) mod tests {
             log.add(b"a");
             log.add(b"b");
             log.add(b"c");
-            assert_eq!(log.stored().len(), 3);
+            assert_eq!(
+                log.stored()
+                    .len(),
+                3
+            );
 
             log.set_limit(1);
             log.add(b"d");
@@ -1136,7 +1225,8 @@ pub(crate) mod tests {
             // (MAX - 1) + 3 wraps to 1, which is not >= MAX, so the new message goes.
             log.add(b"before wrap");
             assert!(
-                log.stored().is_empty(),
+                log.stored()
+                    .is_empty(),
                 "the wrapped comparison kept a message it drops in C",
             );
 
@@ -1145,10 +1235,7 @@ pub(crate) mod tests {
             assert_eq!(log.stored(), vec![owned(b"at wrap", u_int::MAX)]);
 
             log.add(b"after wrap");
-            assert_eq!(
-                log.stored(),
-                vec![owned(b"at wrap", u_int::MAX), owned(b"after wrap", 0)],
-            );
+            assert_eq!(log.stored(), vec![owned(b"at wrap", u_int::MAX), owned(b"after wrap", 0)],);
         }
 
         /// The message is an arbitrary byte string: it reached the log through `%s`,
@@ -1222,11 +1309,7 @@ pub(crate) mod tests {
         #[test]
         fn message_allocation_failure_exits_like_fatal() {
             // `xvasprintf` is what the fixed C tmux reported for this same failure.
-            prove_fatal(
-                "server-message",
-                MESSAGE_SIZE,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("server-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// `try_build_c_string` copies the assembled bytes into a second, independent
@@ -1234,11 +1317,7 @@ pub(crate) mod tests {
         /// from the ByteWriter that built the message.
         #[test]
         fn nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "server-message-nul",
-                MESSAGE_SIZE + 1,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("server-message-nul", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         #[test]
@@ -1266,7 +1345,9 @@ pub(crate) mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -1278,12 +1359,13 @@ pub(crate) mod tests {
                 "control child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "control child never stored its message",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the message allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
         }
 
         fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
@@ -1294,7 +1376,9 @@ pub(crate) mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -1308,12 +1392,13 @@ pub(crate) mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} stored a message after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the message allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
         }
 
         #[test]
@@ -1338,11 +1423,7 @@ pub(crate) mod tests {
             arm_interposer();
             log.add(&text);
 
-            assert_eq!(
-                log.stored(),
-                vec![owned(&text, 0)],
-                "the message did not reach the log",
-            );
+            assert_eq!(log.stored(), vec![owned(&text, 0)], "the message did not reach the log",);
             std::fs::write(PROCEEDED, b"1").expect("failed to record message allocation progress");
         }
     }

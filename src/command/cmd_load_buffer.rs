@@ -2,7 +2,7 @@ use crate::app::core::CoreHandle;
 use crate::app::file::file_read;
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_get_client, cmdq_get_target_client};
@@ -11,7 +11,7 @@ use crate::terminal::tty::tty_set_selection;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
 use crate::app::paste::paste_set;
 use crate::command::arguments::{args_get, args_has, args_string};
@@ -27,40 +27,24 @@ pub struct cmd_load_buffer_data {
     pub item: *mut cmdq_item,
     pub name: *mut ::core::ffi::c_char,
 }
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_CLIENT_TFLAG: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CANFAIL: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_load_buffer_entry: cmd_entry = cmd_entry {
-    name: b"load-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"loadb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_load_buffer_entry: cmd_entry = cmd_entry {
+    name: c"load-buffer",
+    alias: Some(c"loadb"),
     args: args_parse {
-        template: b"b:t:w\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 1 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"b:t:w",
+        lower: 1,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-b buffer-name] [-t target-client] path\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_TFLAG | CMD_CLIENT_CANFAIL,
-    exec: Some(
-        cmd_load_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-b buffer-name] [-t target-client] path",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK
+        .union(CmdEntryFlags::CLIENT_T_FLAG)
+        .union(CmdEntryFlags::CLIENT_CAN_FAIL),
+    exec: legacy_exec!(cmd_load_buffer_exec),
 };
 unsafe fn cmd_load_buffer_done(
     _core: CoreHandle,
@@ -74,7 +58,9 @@ unsafe fn cmd_load_buffer_done(
     let mut cdata: *mut cmd_load_buffer_data = data as *mut cmd_load_buffer_data;
     let mut tc: *mut client = (*cdata).client;
     let mut item: *mut cmdq_item = (*cdata).item;
-    let bdata = buffer.as_ptr().cast::<::core::ffi::c_void>();
+    let bdata = buffer
+        .as_ptr()
+        .cast::<::core::ffi::c_void>();
     let bsize = buffer.len();
     let mut copy: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -90,18 +76,16 @@ unsafe fn cmd_load_buffer_done(
     } else if bsize != 0 as size_t {
         copy = xmalloc(bsize);
         memcpy(copy, bdata, bsize);
-        if paste_set(
-            copy as *mut ::core::ffi::c_char,
-            bsize,
-            (*cdata).name,
-            &raw mut cause,
-        ) != 0 as ::core::ffi::c_int
+        if paste_set(copy as *mut ::core::ffi::c_char, bsize, (*cdata).name, &raw mut cause)
+            != 0 as ::core::ffi::c_int
         {
             cmdq_error_fmt(item, |message| message.c_str(cause));
             free(cause as *mut ::core::ffi::c_void);
             free(copy);
         } else if !tc.is_null()
-            && !(*tc).session.is_null()
+            && !(*tc)
+                .session
+                .is_null()
             && !(*tc).flags & CLIENT_DEAD as uint64_t != 0
         {
             tty_set_selection(
@@ -125,13 +109,12 @@ unsafe extern "C" fn cmd_load_buffer_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut cdata: *mut cmd_load_buffer_data = ::core::ptr::null_mut::<cmd_load_buffer_data>();
     let mut bufname: *const ::core::ffi::c_char = args_get(args, 'b' as u_char);
     let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_load_buffer_data>())
-        as *mut cmd_load_buffer_data;
+    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_load_buffer_data>()) as *mut cmd_load_buffer_data;
     (*cdata).item = item;
     if !bufname.is_null() {
         (*cdata).name = xstrdup(bufname);

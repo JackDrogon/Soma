@@ -32,7 +32,9 @@ fn ordinary_and_shared_control_endpoints_close_without_losing_the_session() {
         .expect("failed to launch WP7 control lifecycle runner");
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "WP7 control lifecycle runner failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         run_root.display(),

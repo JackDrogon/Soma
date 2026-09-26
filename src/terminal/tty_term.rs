@@ -1,1554 +1,882 @@
-pub use crate::app::server_client::client;
 use crate::environment::{self as environment, EnvironmentValue};
-use crate::platform::libc_bindings::{strnvis, strtonum, strunvis};
+use crate::platform::compat::strtonum::strtonum_bytes;
+use crate::platform::compat::unvis::strunvis_bytes;
+use crate::platform::compat::vis::strnvis_bytes;
 use crate::terminal::terminfo::tparm::{Param, expand};
 pub use crate::terminal::tty::tty;
-pub use crate::terminal::tty::{tty_code_code, tty_term};
-use crate::terminal::tty_features::tty_apply_features;
-use crate::terminal::tty_features::tty_parse_client_features;
+pub use crate::terminal::tty::tty_code_code;
+use crate::terminal::tty_features::{tty_apply_features, tty_parse_features};
 use std::ffi::{CStr, CString};
 
-pub use crate::config::options::options_entry;
-
-pub use crate::config::options::options_array_item;
 use crate::config::options::{
     options_array_first, options_array_item_string, options_array_next, options_get_only,
 };
 
-use crate::app::log::{fatalx, log_debug};
+use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
-use crate::platform::libc_bindings::{
-    fnmatch, free, memset, strcasecmp, strchr, strcmp, strcspn, strlen, strncmp, strstr,
-};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xsnprintf, xstrdup};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_code {
-    pub r#type: tty_code_type,
-    pub value: C2Rust_Unnamed_35,
+use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+use crate::platform::libc_bindings::{fnmatch, free, size_t, u_int};
+use crate::platform::xmalloc::{xasprintf, xreallocarray};
+
+bitflags::bitflags! {
+    /// What a terminal supports beyond its capability strings (tmux `TERM_*`),
+    /// derived from its capabilities and the features applied to it.
+    ///
+    /// The bit values are tmux's; `show-messages -T` prints them.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct TermFlags: u32 {
+        const COLOURS_256 = 0x1;
+        /// No automatic margins: writing the last column does not wrap.
+        const NO_AM = 0x2;
+        /// Left and right margins (DECSLRM).
+        const DECSLRM = 0x4;
+        /// Rectangular area fill (DECFRA).
+        const DECFRA = 0x8;
+        const RGB_COLOURS = 0x10;
+        const VT100_LIKE = 0x20;
+        const SIXEL = 0x40;
+        /// `Ms` was dropped because it could not produce a clipboard sequence.
+        const INVALID_MS = 0x80;
+    }
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_35 {
-    pub string: *mut ::core::ffi::c_char,
-    pub number: ::core::ffi::c_int,
-    pub flag: ::core::ffi::c_int,
+
+/// The value one capability code currently holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TermCapValue {
+    /// The terminal lacks the capability, or an override removed it.
+    #[default]
+    Missing,
+    String(CString),
+    Number(::core::ffi::c_int),
+    /// A flag the description mentions; `false` when it was given as off.
+    Flag(bool),
 }
+
+/// A client terminal's capabilities: its terminfo snapshot with
+/// `terminal-features` and `terminal-overrides` applied (tmux `struct tty_term`).
+///
+/// [`tty_term_create`] allocates it and the tty keeps the raw pointer; dropping
+/// it removes it from the list `show-messages -T` prints.
+pub struct TermCaps {
+    pub name: CString,
+    /// The tty this description belongs to; it outlives the description.
+    pub tty: *mut tty,
+    /// Features applied so far, one bit per feature table index.
+    pub applied_features: ::core::ffi::c_int,
+    /// ACS translation: `acs[c]` is the byte the terminal draws `c` with, or 0
+    /// when `acsc` does not map `c`.
+    pub acs: [u8; 256],
+    pub flags: TermFlags,
+    capabilities: [TermCapValue; TERM_CAPABILITY_COUNT],
+}
+
+impl TermCaps {
+    fn new(tty: *mut tty, name: &CStr) -> Self {
+        Self {
+            name: name.to_owned(),
+            tty,
+            applied_features: 0,
+            acs: [0; 256],
+            flags: TermFlags::empty(),
+            capabilities: [const { TermCapValue::Missing }; TERM_CAPABILITY_COUNT],
+        }
+    }
+
+    /// The value `code` currently holds.
+    #[inline]
+    #[must_use]
+    pub fn capability(&self, code: tty_code_code) -> &TermCapValue {
+        &self.capabilities[code.0 as usize]
+    }
+
+    /// Whether `code` holds a value.
+    #[inline]
+    #[must_use]
+    pub fn has(&self, code: tty_code_code) -> bool {
+        *self.capability(code) != TermCapValue::Missing
+    }
+
+    /// The string `code` holds, empty when it is missing. Asking a number or
+    /// flag code for a string is a programming error and fatal, as in tmux.
+    #[must_use]
+    pub fn string(&self, code: tty_code_code) -> &CStr {
+        match self.capability(code) {
+            TermCapValue::Missing => c"",
+            TermCapValue::String(value) => value,
+            _ => crate::fatalx!("not a string: {}", code.0),
+        }
+    }
+
+    /// The number `code` holds, 0 when it is missing; fatal for other kinds.
+    #[must_use]
+    pub fn number(&self, code: tty_code_code) -> ::core::ffi::c_int {
+        match self.capability(code) {
+            TermCapValue::Missing => 0,
+            TermCapValue::Number(number) => *number,
+            _ => crate::fatalx!("not a number: {}", code.0),
+        }
+    }
+
+    /// The flag `code` holds, false when it is missing; fatal for other kinds.
+    #[must_use]
+    pub fn flag(&self, code: tty_code_code) -> bool {
+        match self.capability(code) {
+            TermCapValue::Missing => false,
+            TermCapValue::Flag(flag) => *flag,
+            _ => crate::fatalx!("not a flag: {}", code.0),
+        }
+    }
+}
+
+impl Drop for TermCaps {
+    fn drop(&mut self) {
+        let this: *mut TermCaps = self;
+        crate::log_debug!(
+            "removing term {}",
+            LogBytes(
+                self.name
+                    .to_bytes()
+            )
+        );
+        // SAFETY: the registry is only touched on the server thread, and no
+        // reference into it is held across this call.
+        unsafe { (*(&raw mut TERMS)).retain(|&term| term != this) };
+    }
+}
+
+/// Every live terminal description, oldest first. The ttys own them; this only
+/// lists them for `show-messages -T`.
+static mut TERMS: Vec<*mut TermCaps> = Vec::new();
+
+/// The live terminal descriptions, newest first as `show-messages -T` lists them.
+pub(crate) unsafe fn terms_newest_first() -> Vec<*mut TermCaps> {
+    (*(&raw const TERMS))
+        .iter()
+        .rev()
+        .copied()
+        .collect()
+}
+
+/// The kind of value a capability code holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct tty_code_type(pub ::core::ffi::c_uint);
-impl tty_code_type {
-    pub const TTYCODE_NONE: Self = Self(0);
-    pub const TTYCODE_STRING: Self = Self(1);
-    pub const TTYCODE_NUMBER: Self = Self(2);
-    pub const TTYCODE_FLAG: Self = Self(3);
+enum TermCapKind {
+    String,
+    Number,
+    Flag,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_terms {
-    pub lh_first: *mut tty_term,
+
+/// One capability code: its terminfo name and the kind of value it holds.
+struct TermCapDefinition {
+    kind: TermCapKind,
+    name: &'static CStr,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct tty_term_code_entry {
-    pub r#type: tty_code_type,
-    pub name: *const ::core::ffi::c_char,
+
+const fn string(name: &'static CStr) -> TermCapDefinition {
+    TermCapDefinition {
+        kind: TermCapKind::String,
+        name,
+    }
 }
-pub use crate::platform::libc_bindings::INT_MAX;
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-pub const TERM_NOAM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const TERM_DECSLRM: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const TERM_DECFRA: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const TERM_RGBCOLOURS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const TERM_VT100LIKE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const TERM_SIXEL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const TERM_INVALIDMS: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut tty_terms: tty_terms = tty_terms {
-    lh_first: ::core::ptr::null_mut::<tty_term>(),
-};
-static mut tty_term_codes: [tty_term_code_entry; 234] = [
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"acsc\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"am\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"AX\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"bce\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"bel\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Bidi\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"blink\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"bold\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"civis\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"clear\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Clmg\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Cmg\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cnorm\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_NUMBER,
-        name: b"colors\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Cr\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Cs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"csr\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cub\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cub1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cud\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cud1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cuf\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cuf1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cup\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cuu\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cuu1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"cvvis\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"dch\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"dch1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"dim\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"dl\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"dl1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Dsbp\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Dseks\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Dsfcs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Dsmg\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"E3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ech\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ed\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"el\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"el1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"enacs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Enbp\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Eneks\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Enfcs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Enmg\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"fsl\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Hls\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"home\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"hpa\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ich\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ich1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"il\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"il1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ind\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"indn\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"invis\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kcbt\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kcub1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kcud1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kcuf1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kcuu1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDC7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kdch1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kDN7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kend\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kEND7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf10\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf11\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf12\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf13\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf14\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf15\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf16\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf17\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf18\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf19\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf2\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf20\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf21\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf22\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf23\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf24\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf25\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf26\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf27\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf28\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf29\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf30\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf31\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf32\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf33\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf34\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf35\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf36\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf37\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf38\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf39\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf40\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf41\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf42\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf43\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf44\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf45\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf46\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf47\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf48\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf49\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf50\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf51\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf52\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf53\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf54\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf55\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf56\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf57\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf58\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf59\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf60\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf61\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf62\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf63\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf8\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kf9\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kHOM7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"khome\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kIC7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kich1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kind\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kLFT7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kmous\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"knp\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kNXT7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kpp\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kPRV7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kri\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kRIT7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP3\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP4\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP5\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP6\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"kUP7\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Ms\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Nobr\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ol\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"op\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Rect\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"rev\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"RGB\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"ri\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"rin\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"rmacs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"rmcup\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"rmkx\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Se\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"setab\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"setaf\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"setal\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"setrgbb\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"setrgbf\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Setulc\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Setulc1\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"sgr0\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"sitm\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smacs\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smcup\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smkx\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Smol\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smso\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smul\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Smulx\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"smxx\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Spb\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"Sxl\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Ss\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Swd\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"Sync\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"Tc\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"tsl\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_NUMBER,
-        name: b"U8\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_STRING,
-        name: b"vpa\0".as_ptr() as *const ::core::ffi::c_char,
-    },
-    tty_term_code_entry {
-        r#type: tty_code_type::TTYCODE_FLAG,
-        name: b"XT\0".as_ptr() as *const ::core::ffi::c_char,
-    },
+
+const fn number(name: &'static CStr) -> TermCapDefinition {
+    TermCapDefinition {
+        kind: TermCapKind::Number,
+        name,
+    }
+}
+
+const fn flag(name: &'static CStr) -> TermCapDefinition {
+    TermCapDefinition {
+        kind: TermCapKind::Flag,
+        name,
+    }
+}
+
+/// Number of capability codes, one per `tty_code_code`.
+pub const TERM_CAPABILITY_COUNT: usize = 234;
+
+/// Every capability code, indexed by `tty_code_code`.
+static TERM_CAPABILITIES: [TermCapDefinition; TERM_CAPABILITY_COUNT] = [
+    string(c"acsc"),
+    flag(c"am"),
+    flag(c"AX"),
+    flag(c"bce"),
+    string(c"bel"),
+    string(c"Bidi"),
+    string(c"blink"),
+    string(c"bold"),
+    string(c"civis"),
+    string(c"clear"),
+    string(c"Clmg"),
+    string(c"Cmg"),
+    string(c"cnorm"),
+    number(c"colors"),
+    string(c"Cr"),
+    string(c"Cs"),
+    string(c"csr"),
+    string(c"cub"),
+    string(c"cub1"),
+    string(c"cud"),
+    string(c"cud1"),
+    string(c"cuf"),
+    string(c"cuf1"),
+    string(c"cup"),
+    string(c"cuu"),
+    string(c"cuu1"),
+    string(c"cvvis"),
+    string(c"dch"),
+    string(c"dch1"),
+    string(c"dim"),
+    string(c"dl"),
+    string(c"dl1"),
+    string(c"Dsbp"),
+    string(c"Dseks"),
+    string(c"Dsfcs"),
+    string(c"Dsmg"),
+    string(c"E3"),
+    string(c"ech"),
+    string(c"ed"),
+    string(c"el"),
+    string(c"el1"),
+    string(c"enacs"),
+    string(c"Enbp"),
+    string(c"Eneks"),
+    string(c"Enfcs"),
+    string(c"Enmg"),
+    string(c"fsl"),
+    string(c"Hls"),
+    string(c"home"),
+    string(c"hpa"),
+    string(c"ich"),
+    string(c"ich1"),
+    string(c"il"),
+    string(c"il1"),
+    string(c"ind"),
+    string(c"indn"),
+    string(c"invis"),
+    string(c"kcbt"),
+    string(c"kcub1"),
+    string(c"kcud1"),
+    string(c"kcuf1"),
+    string(c"kcuu1"),
+    string(c"kDC"),
+    string(c"kDC3"),
+    string(c"kDC4"),
+    string(c"kDC5"),
+    string(c"kDC6"),
+    string(c"kDC7"),
+    string(c"kdch1"),
+    string(c"kDN"),
+    string(c"kDN3"),
+    string(c"kDN4"),
+    string(c"kDN5"),
+    string(c"kDN6"),
+    string(c"kDN7"),
+    string(c"kend"),
+    string(c"kEND"),
+    string(c"kEND3"),
+    string(c"kEND4"),
+    string(c"kEND5"),
+    string(c"kEND6"),
+    string(c"kEND7"),
+    string(c"kf1"),
+    string(c"kf10"),
+    string(c"kf11"),
+    string(c"kf12"),
+    string(c"kf13"),
+    string(c"kf14"),
+    string(c"kf15"),
+    string(c"kf16"),
+    string(c"kf17"),
+    string(c"kf18"),
+    string(c"kf19"),
+    string(c"kf2"),
+    string(c"kf20"),
+    string(c"kf21"),
+    string(c"kf22"),
+    string(c"kf23"),
+    string(c"kf24"),
+    string(c"kf25"),
+    string(c"kf26"),
+    string(c"kf27"),
+    string(c"kf28"),
+    string(c"kf29"),
+    string(c"kf3"),
+    string(c"kf30"),
+    string(c"kf31"),
+    string(c"kf32"),
+    string(c"kf33"),
+    string(c"kf34"),
+    string(c"kf35"),
+    string(c"kf36"),
+    string(c"kf37"),
+    string(c"kf38"),
+    string(c"kf39"),
+    string(c"kf4"),
+    string(c"kf40"),
+    string(c"kf41"),
+    string(c"kf42"),
+    string(c"kf43"),
+    string(c"kf44"),
+    string(c"kf45"),
+    string(c"kf46"),
+    string(c"kf47"),
+    string(c"kf48"),
+    string(c"kf49"),
+    string(c"kf5"),
+    string(c"kf50"),
+    string(c"kf51"),
+    string(c"kf52"),
+    string(c"kf53"),
+    string(c"kf54"),
+    string(c"kf55"),
+    string(c"kf56"),
+    string(c"kf57"),
+    string(c"kf58"),
+    string(c"kf59"),
+    string(c"kf6"),
+    string(c"kf60"),
+    string(c"kf61"),
+    string(c"kf62"),
+    string(c"kf63"),
+    string(c"kf7"),
+    string(c"kf8"),
+    string(c"kf9"),
+    string(c"kHOM"),
+    string(c"kHOM3"),
+    string(c"kHOM4"),
+    string(c"kHOM5"),
+    string(c"kHOM6"),
+    string(c"kHOM7"),
+    string(c"khome"),
+    string(c"kIC"),
+    string(c"kIC3"),
+    string(c"kIC4"),
+    string(c"kIC5"),
+    string(c"kIC6"),
+    string(c"kIC7"),
+    string(c"kich1"),
+    string(c"kind"),
+    string(c"kLFT"),
+    string(c"kLFT3"),
+    string(c"kLFT4"),
+    string(c"kLFT5"),
+    string(c"kLFT6"),
+    string(c"kLFT7"),
+    string(c"kmous"),
+    string(c"knp"),
+    string(c"kNXT"),
+    string(c"kNXT3"),
+    string(c"kNXT4"),
+    string(c"kNXT5"),
+    string(c"kNXT6"),
+    string(c"kNXT7"),
+    string(c"kpp"),
+    string(c"kPRV"),
+    string(c"kPRV3"),
+    string(c"kPRV4"),
+    string(c"kPRV5"),
+    string(c"kPRV6"),
+    string(c"kPRV7"),
+    string(c"kri"),
+    string(c"kRIT"),
+    string(c"kRIT3"),
+    string(c"kRIT4"),
+    string(c"kRIT5"),
+    string(c"kRIT6"),
+    string(c"kRIT7"),
+    string(c"kUP"),
+    string(c"kUP3"),
+    string(c"kUP4"),
+    string(c"kUP5"),
+    string(c"kUP6"),
+    string(c"kUP7"),
+    string(c"Ms"),
+    string(c"Nobr"),
+    string(c"ol"),
+    string(c"op"),
+    string(c"Rect"),
+    string(c"rev"),
+    flag(c"RGB"),
+    string(c"ri"),
+    string(c"rin"),
+    string(c"rmacs"),
+    string(c"rmcup"),
+    string(c"rmkx"),
+    string(c"Se"),
+    string(c"setab"),
+    string(c"setaf"),
+    string(c"setal"),
+    string(c"setrgbb"),
+    string(c"setrgbf"),
+    string(c"Setulc"),
+    string(c"Setulc1"),
+    string(c"sgr0"),
+    string(c"sitm"),
+    string(c"smacs"),
+    string(c"smcup"),
+    string(c"smkx"),
+    string(c"Smol"),
+    string(c"smso"),
+    string(c"smul"),
+    string(c"Smulx"),
+    string(c"smxx"),
+    string(c"Spb"),
+    flag(c"Sxl"),
+    string(c"Ss"),
+    string(c"Swd"),
+    string(c"Sync"),
+    flag(c"Tc"),
+    string(c"tsl"),
+    number(c"U8"),
+    string(c"vpa"),
+    flag(c"XT"),
 ];
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_ncodes() -> u_int {
-    return ::core::mem::size_of::<[tty_term_code_entry; 234]>()
-        .wrapping_div(::core::mem::size_of::<tty_term_code_entry>()) as u_int;
+
+/// The capability code named exactly `name`.
+fn capability_index(name: &[u8]) -> Option<usize> {
+    TERM_CAPABILITIES
+        .iter()
+        .position(|definition| {
+            definition
+                .name
+                .to_bytes()
+                == name
+        })
 }
-unsafe extern "C" fn tty_term_strip(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut ptr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    static mut buf: [::core::ffi::c_char; 8192] = [0; 8192];
-    let mut len: size_t = 0;
-    if (strchr(s, '$' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
-        return xstrdup(s);
+
+/// The terminfo name of `code`, for logs and `show-messages -T`.
+#[inline]
+fn capability_name(code: tty_code_code) -> &'static [u8] {
+    TERM_CAPABILITIES[code.0 as usize]
+        .name
+        .to_bytes()
+}
+
+/// tmux copies a capability value or override field through an 8192-byte
+/// buffer; this many bytes fit before its terminator.
+const VALUE_LIMIT: usize = 8191;
+
+/// `value` without its `$<..>` padding delays, cut to [`VALUE_LIMIT`] bytes.
+///
+/// As in tmux, the byte right after a delay is kept without being checked for
+/// another delay, and an unterminated delay ends the value.
+fn strip_padding(value: &[u8]) -> Vec<u8> {
+    if !value.contains(&b'$') {
+        return value.to_vec();
     }
-    len = 0 as size_t;
-    ptr = s;
-    while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        if *ptr as ::core::ffi::c_int == '$' as ::core::ffi::c_int
-            && *ptr.offset(1 as ::core::ffi::c_int as isize) as ::core::ffi::c_int
-                == '<' as ::core::ffi::c_int
+    let mut stripped = Vec::new();
+    let mut index = 0;
+    while index < value.len() {
+        if value[index] == b'$' && value.get(index + 1) == Some(&b'<') {
+            index = match value[index..]
+                .iter()
+                .position(|&byte| byte == b'>')
+            {
+                Some(end) => index + end + 1,
+                None => value.len(),
+            };
+            if index == value.len() {
+                break;
+            }
+        }
+        stripped.push(value[index]);
+        if stripped.len() == VALUE_LIMIT {
+            break;
+        }
+        index += 1;
+    }
+    stripped
+}
+
+/// The `:`-separated fields of a `terminal-overrides` or `terminal-features`
+/// entry, with `::` read as a literal `:`.
+///
+/// Iteration stops at the end of the entry or at a field of [`VALUE_LIMIT`]
+/// bytes or more, which tmux gives up on.
+struct OverrideFields<'a> {
+    entry: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> OverrideFields<'a> {
+    fn new(entry: &'a [u8]) -> Self {
+        Self {
+            entry,
+            offset: 0,
+        }
+    }
+
+    /// The part of the entry after the fields read so far.
+    fn remainder(&self) -> &'a [u8] {
+        &self.entry[self.offset..]
+    }
+}
+
+impl Iterator for OverrideFields<'_> {
+    type Item = Vec<u8>;
+
+    fn next(&mut self) -> Option<Vec<u8>> {
+        let entry = self.entry;
+        let mut at = self.offset;
+        if at == entry.len() {
+            return None;
+        }
+        let mut field = Vec::new();
+        while at < entry.len() {
+            if entry[at] == b':' {
+                if entry.get(at + 1) != Some(&b':') {
+                    break;
+                }
+                field.push(b':');
+                at += 2;
+            } else {
+                field.push(entry[at]);
+                at += 1;
+            }
+            if field.len() == VALUE_LIMIT {
+                return None;
+            }
+        }
+        // Step over the separator, if the field ended at one.
+        self.offset = if at < entry.len() { at + 1 } else { at };
+        Some(field)
+    }
+}
+
+/// Whether the first field of `entry` is a pattern matching terminal `name`;
+/// if so, the rest of the entry.
+unsafe fn entry_for_terminal<'a>(entry: &'a [u8], name: &CStr) -> Option<&'a [u8]> {
+    let mut fields = OverrideFields::new(entry);
+    // The entry is option text, a C string, so the pattern holds no NUL.
+    let pattern = CString::new(fields.next()?).ok()?;
+    (fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0).then(|| fields.remainder())
+}
+
+/// What one override field does to a capability.
+enum Override {
+    /// `name@`: remove the capability.
+    Remove,
+    /// `name=value` or a bare `name` (an empty value): set it.
+    Set(Vec<u8>),
+}
+
+/// Splits one override field into the capability name and what to do to it.
+/// The value after `=` is `vis`-decoded, or kept as written if it does not
+/// decode, and like the C string it was it ends at its first NUL.
+fn parse_override(field: &[u8]) -> (&[u8], Override) {
+    if let Some(equals) = field
+        .iter()
+        .position(|&byte| byte == b'=')
+    {
+        let written = &field[equals + 1..];
+        let mut value = strunvis_bytes(written).unwrap_or_else(|| written.to_vec());
+        if let Some(end) = value
+            .iter()
+            .position(|&byte| byte == 0)
         {
-            while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-                && *ptr as ::core::ffi::c_int != '>' as ::core::ffi::c_int
-            {
-                ptr = ptr.offset(1);
-            }
-            if *ptr as ::core::ffi::c_int == '>' as ::core::ffi::c_int {
-                ptr = ptr.offset(1);
-            }
-            if *ptr as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                break;
-            }
+            value.truncate(end);
         }
-        let c2rust_fresh3 = len;
-        len = len.wrapping_add(1);
-        buf[c2rust_fresh3] = *ptr;
-        if len == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize) {
-            break;
-        }
-        ptr = ptr.offset(1);
+        return (&field[..equals], Override::Set(value));
     }
-    buf[len] = '\0' as ::core::ffi::c_char;
-    return xstrdup(&raw mut buf as *mut ::core::ffi::c_char);
+    match field.strip_suffix(b"@") {
+        Some(name) => (name, Override::Remove),
+        None => (field, Override::Set(Vec::new())),
+    }
 }
-unsafe extern "C" fn tty_term_override_next(
-    mut s: *const ::core::ffi::c_char,
-    mut offset: *mut size_t,
-) -> *mut ::core::ffi::c_char {
-    static mut value: [::core::ffi::c_char; 8192] = [0; 8192];
-    let mut n: size_t = 0 as size_t;
-    let mut at: size_t = *offset;
-    if *s.offset(at as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
-    }
-    while *s.offset(at as isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        if *s.offset(at as isize) as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-            if *s.offset(at.wrapping_add(1 as size_t) as isize) as ::core::ffi::c_int
-                != ':' as ::core::ffi::c_int
-            {
-                break;
-            }
-            let c2rust_fresh1 = n;
-            n = n.wrapping_add(1);
-            value[c2rust_fresh1] = ':' as ::core::ffi::c_char;
-            at = at.wrapping_add(2 as size_t);
-        } else {
-            let c2rust_fresh2 = n;
-            n = n.wrapping_add(1);
-            value[c2rust_fresh2] = *s.offset(at as isize);
-            at = at.wrapping_add(1);
-        }
-        if n == ::core::mem::size_of::<[::core::ffi::c_char; 8192]>().wrapping_sub(1usize) {
-            return ::core::ptr::null_mut::<::core::ffi::c_char>();
-        }
-    }
-    if *s.offset(at as isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        *offset = at.wrapping_add(1 as size_t);
-    } else {
-        *offset = at;
-    }
-    value[n] = '\0' as ::core::ffi::c_char;
-    return &raw mut value as *mut ::core::ffi::c_char;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_apply(
-    mut term: *mut tty_term,
-    mut capabilities: *const ::core::ffi::c_char,
-    mut quiet: ::core::ffi::c_int,
-) {
-    let mut ent: *const tty_term_code_entry = ::core::ptr::null::<tty_term_code_entry>();
-    let mut code: *mut tty_code = ::core::ptr::null_mut::<tty_code>();
-    let mut offset: size_t = 0 as size_t;
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut name: *const ::core::ffi::c_char = (*term).name;
-    let mut i: u_int = 0;
-    let mut n: ::core::ffi::c_int = 0;
-    let mut remove: ::core::ffi::c_int = 0;
-    loop {
-        s = tty_term_override_next(capabilities, &raw mut offset);
-        if s.is_null() {
-            break;
-        }
-        if *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+
+/// Applies `terminal-overrides` style fields (`name`, `name@`, `name=value`,
+/// separated by `:`) to the description; unknown names are ignored. `quiet`
+/// leaves the fields out of the log.
+pub fn tty_term_apply(term: &mut TermCaps, capabilities: &[u8], quiet: bool) {
+    for field in OverrideFields::new(capabilities) {
+        if field.is_empty() {
             continue;
         }
-        value = ::core::ptr::null_mut::<::core::ffi::c_char>();
-        remove = 0 as ::core::ffi::c_int;
-        cp = strchr(s, '=' as ::core::ffi::c_int);
-        if !cp.is_null() {
-            let c2rust_fresh0 = cp;
-            cp = cp.offset(1);
-            *c2rust_fresh0 = '\0' as ::core::ffi::c_char;
-            value = xstrdup(cp);
-            if strunvis(value, cp) == -1 as ::core::ffi::c_int {
-                free(value as *mut ::core::ffi::c_void);
-                value = xstrdup(cp);
-            }
-        } else if *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
-            == '@' as ::core::ffi::c_int
-        {
-            *s.offset(strlen(s).wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
-            remove = 1 as ::core::ffi::c_int;
-        } else {
-            value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        if quiet == 0 {
-            if remove != 0 {
-                log_debug(
-                    b"%s override: %s@\0".as_ptr() as *const ::core::ffi::c_char,
-                    name,
-                    s,
-                );
-            } else if *value as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                log_debug(
-                    b"%s override: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    name,
-                    s,
-                );
-            } else {
-                log_debug(
-                    b"%s override: %s=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    name,
-                    s,
-                    value,
-                );
-            }
-        }
-        i = 0 as u_int;
-        while i < tty_term_ncodes() {
-            ent = (&raw const tty_term_codes as *const tty_term_code_entry).offset(i as isize);
-            if strcmp(s, (*ent).name) == 0 as ::core::ffi::c_int {
-                code = (*term).codes.offset(i as isize) as *mut tty_code;
-                if remove != 0 {
-                    (*code).r#type = tty_code_type::TTYCODE_NONE;
-                } else {
-                    match (*ent).r#type {
-                        tty_code_type::TTYCODE_STRING => {
-                            if (*code).r#type.0 == tty_code_type::TTYCODE_STRING.0 {
-                                free((*code).value.string as *mut ::core::ffi::c_void);
-                            }
-                            (*code).value.string = xstrdup(value);
-                            (*code).r#type = (*ent).r#type;
-                        }
-                        tty_code_type::TTYCODE_NUMBER => {
-                            n = strtonum(
-                                value,
-                                0 as ::core::ffi::c_longlong,
-                                INT_MAX as ::core::ffi::c_longlong,
-                                &raw mut errstr,
-                            ) as ::core::ffi::c_int;
-                            if errstr.is_null() {
-                                (*code).value.number = n;
-                                (*code).r#type = (*ent).r#type;
-                            }
-                        }
-                        tty_code_type::TTYCODE_FLAG => {
-                            (*code).value.flag = 1 as ::core::ffi::c_int;
-                            (*code).r#type = (*ent).r#type;
-                        }
-                        tty_code_type::TTYCODE_NONE | _ => {}
-                    }
+        let (name, change) = parse_override(&field);
+        if !quiet {
+            let term_name = LogBytes(
+                term.name
+                    .to_bytes(),
+            );
+            match &change {
+                Override::Remove => {
+                    crate::log_debug!("{term_name} override: {}@", LogBytes(name));
+                }
+                Override::Set(value) if value.is_empty() => {
+                    crate::log_debug!("{term_name} override: {}", LogBytes(name));
+                }
+                Override::Set(value) => {
+                    crate::log_debug!("{term_name} override: {}={}", LogBytes(name), LogBytes(value))
                 }
             }
-            i = i.wrapping_add(1);
         }
-        free(value as *mut ::core::ffi::c_void);
+
+        let Some(index) = capability_index(name) else {
+            continue;
+        };
+        let capability = &mut term.capabilities[index];
+        let Override::Set(value) = change else {
+            *capability = TermCapValue::Missing;
+            continue;
+        };
+        match TERM_CAPABILITIES[index].kind {
+            TermCapKind::String => {
+                *capability = TermCapValue::String(CString::new(value).expect("cut at its first NUL"));
+            }
+            TermCapKind::Number => {
+                // An override that is not a number leaves the value as it was.
+                if let Ok(number) = strtonum_bytes(&value, 0, i64::from(i32::MAX)) {
+                    *capability = TermCapValue::Number(number as ::core::ffi::c_int);
+                }
+            }
+            TermCapKind::Flag => *capability = TermCapValue::Flag(true),
+        }
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_apply_overrides(mut term: *mut tty_term) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut acs: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut offset: size_t = 0;
-    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    o = options_get_only(
-        global_options,
-        b"terminal-overrides\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    a = options_array_first(o);
-    while !a.is_null() {
-        s = options_array_item_string(a);
-        offset = 0 as size_t;
-        first = tty_term_override_next(s, &raw mut offset);
-        if !first.is_null()
-            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
-        {
-            tty_term_apply(term, s.offset(offset as isize), 0 as ::core::ffi::c_int);
+/// The rest of every entry of array option `name` whose first field matches
+/// terminal `term_name`, in option order.
+unsafe fn entries_for_terminal(name: &CStr, term_name: &CStr) -> Vec<Vec<u8>> {
+    let mut matching = Vec::new();
+    let mut item = options_array_first(options_get_only(global_options, name.as_ptr()));
+    while !item.is_null() {
+        let entry = CStr::from_ptr(options_array_item_string(item)).to_bytes();
+        if let Some(rest) = entry_for_terminal(entry, term_name) {
+            matching.push(rest.to_vec());
         }
-        a = options_array_next(a);
+        item = options_array_next(item);
     }
-    log_debug(
-        b"SIXEL flag is %d\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*term).flags & TERM_SIXEL != 0) as ::core::ffi::c_int,
-    );
-    if tty_term_has(term, tty_code_code::TTYC_SETRGBF) != 0
-        && tty_term_has(term, tty_code_code::TTYC_SETRGBB) != 0
-    {
-        (*term).flags |= TERM_RGBCOLOURS;
+    matching
+}
+
+/// VT100 line drawing, used when the terminal has no `acsc`.
+const DEFAULT_ACSC: &[u8] = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.";
+
+/// Applies the matching `terminal-overrides` entries, then recomputes what
+/// depends on the capabilities: the flags, the ACS table and `Ms`.
+///
+/// # Safety
+/// The server's global options must be live.
+pub unsafe fn tty_term_apply_overrides(term: &mut TermCaps) {
+    for rest in entries_for_terminal(c"terminal-overrides", &term.name) {
+        tty_term_apply(term, &rest, false);
+    }
+
+    let log_flag = |label: &str, flags: TermFlags, flag: TermFlags| {
+        crate::log_debug!("{label} flag is {}", i32::from(flags.contains(flag)));
+    };
+    log_flag("SIXEL", term.flags, TermFlags::SIXEL);
+    let rgb = term.has(tty_code_code::TTYC_SETRGBF) && term.has(tty_code_code::TTYC_SETRGBB);
+    term.flags
+        .set(TermFlags::RGB_COLOURS, rgb);
+    log_flag("RGBCOLOURS", term.flags, TermFlags::RGB_COLOURS);
+    let margins = term.has(tty_code_code::TTYC_CMG) && term.has(tty_code_code::TTYC_CLMG);
+    term.flags
+        .set(TermFlags::DECSLRM, margins);
+    log_flag("DECSLRM", term.flags, TermFlags::DECSLRM);
+    let rectangle_fill = term.has(tty_code_code::TTYC_RECT);
+    term.flags
+        .set(TermFlags::DECFRA, rectangle_fill);
+    log_flag("DECFRA", term.flags, TermFlags::DECFRA);
+    let no_auto_margins = !term.flag(tty_code_code::TTYC_AM);
+    term.flags
+        .set(TermFlags::NO_AM, no_auto_margins);
+    log_flag("NOAM", term.flags, TermFlags::NO_AM);
+
+    // `acsc` lists pairs of (character, what the terminal draws it with); an
+    // odd byte at the end has no pair and is ignored.
+    let acsc = if term.has(tty_code_code::TTYC_ACSC) {
+        term.string(tty_code_code::TTYC_ACSC)
+            .to_bytes()
+            .to_vec()
     } else {
-        (*term).flags &= !TERM_RGBCOLOURS;
+        DEFAULT_ACSC.to_vec()
+    };
+    term.acs = [0; 256];
+    for pair in acsc.chunks_exact(2) {
+        term.acs[pair[0] as usize] = pair[1];
     }
-    log_debug(
-        b"RGBCOLOURS flag is %d\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*term).flags & TERM_RGBCOLOURS != 0) as ::core::ffi::c_int,
-    );
-    if tty_term_has(term, tty_code_code::TTYC_CMG) != 0
-        && tty_term_has(term, tty_code_code::TTYC_CLMG) != 0
-    {
-        (*term).flags |= TERM_DECSLRM;
-    } else {
-        (*term).flags &= !TERM_DECSLRM;
-    }
-    log_debug(
-        b"DECSLRM flag is %d\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*term).flags & TERM_DECSLRM != 0) as ::core::ffi::c_int,
-    );
-    if tty_term_has(term, tty_code_code::TTYC_RECT) != 0 {
-        (*term).flags |= TERM_DECFRA;
-    } else {
-        (*term).flags &= !TERM_DECFRA;
-    }
-    log_debug(
-        b"DECFRA flag is %d\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*term).flags & TERM_DECFRA != 0) as ::core::ffi::c_int,
-    );
-    if tty_term_flag(term, tty_code_code::TTYC_AM) == 0 {
-        (*term).flags |= TERM_NOAM;
-    } else {
-        (*term).flags &= !TERM_NOAM;
-    }
-    log_debug(
-        b"NOAM flag is %d\0".as_ptr() as *const ::core::ffi::c_char,
-        ((*term).flags & TERM_NOAM != 0) as ::core::ffi::c_int,
-    );
-    memset(
-        &raw mut (*term).acs as *mut [::core::ffi::c_char; 2] as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<[[::core::ffi::c_char; 2]; 256]>(),
-    );
-    if tty_term_has(term, tty_code_code::TTYC_ACSC) != 0 {
-        acs = tty_term_string(term, tty_code_code::TTYC_ACSC);
-    } else {
-        acs = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    while *acs.offset(0isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-        && *acs.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-    {
-        (*term).acs[*acs.offset(0isize) as u_char as usize][0usize] = *acs.offset(1isize);
-        acs = acs.offset(2 as ::core::ffi::c_int as isize);
-    }
+
     tty_term_validate(term);
 }
-unsafe extern "C" fn tty_term_validate(mut term: *mut tty_term) {
-    let mut code: *mut tty_code = (*term)
-        .codes
-        .offset(tty_code_code::TTYC_MS.0 as ::core::ffi::c_int as isize);
-    if (*code).r#type.0 != tty_code_type::TTYCODE_STRING.0 {
+
+/// Drops `Ms` when it expands to nothing, so the clipboard is not set through it.
+fn tty_term_validate(term: &mut TermCaps) {
+    if !matches!(term.capability(tty_code_code::TTYC_MS), TermCapValue::String(_)) {
         return;
     }
-    if *tty_term_string_ss(
-        term,
-        tty_code_code::TTYC_MS,
-        b"c\0".as_ptr() as *const ::core::ffi::c_char,
-        b"?\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as ::core::ffi::c_int
-        != '\0' as ::core::ffi::c_int
-    {
-        (*term).flags &= !TERM_INVALIDMS;
+    if !tty_term_string_ss(term, tty_code_code::TTYC_MS, b"c", b"?").is_empty() {
+        term.flags
+            .remove(TermFlags::INVALID_MS);
         return;
     }
-    log_debug(b"removing invalid Ms capability\0".as_ptr() as *const ::core::ffi::c_char);
-    (*term).flags |= TERM_INVALIDMS;
-    free((*code).value.string as *mut ::core::ffi::c_void);
-    (*code).r#type = tty_code_type::TTYCODE_NONE;
+    crate::log_debug!("removing invalid Ms capability");
+    term.flags
+        .insert(TermFlags::INVALID_MS);
+    term.capabilities[tty_code_code::TTYC_MS.0 as usize] = TermCapValue::Missing;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_create(
-    mut tty: *mut tty,
-    mut name: *mut ::core::ffi::c_char,
-    mut caps: *mut *mut ::core::ffi::c_char,
-    mut ncaps: u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> *mut tty_term {
-    let mut c: *mut client = (*tty).client;
-    let mut term: *mut tty_term = ::core::ptr::null_mut::<tty_term>();
-    let mut ent: *const tty_term_code_entry = ::core::ptr::null::<tty_term_code_entry>();
-    let mut code: *mut tty_code = ::core::ptr::null_mut::<tty_code>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut i: u_int = 0;
-    let mut j: u_int = 0;
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut offset: size_t = 0;
-    let mut namelen: size_t = 0;
-    let mut first: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut n: ::core::ffi::c_int = 0;
-    log_debug(
-        b"adding term %s\0".as_ptr() as *const ::core::ffi::c_char,
-        name,
-    );
-    term = xcalloc(1 as size_t, ::core::mem::size_of::<tty_term>()) as *mut tty_term;
-    (*term).tty = tty as *mut tty;
-    (*term).name = xstrdup(name);
-    (*term).codes = xcalloc(
-        tty_term_ncodes() as size_t,
-        ::core::mem::size_of::<tty_code>(),
-    ) as *mut tty_code;
-    (*term).entry.le_next = tty_terms.lh_first;
-    if !(*term).entry.le_next.is_null() {
-        (*tty_terms.lh_first).entry.le_prev = &raw mut (*term).entry.le_next;
-    }
-    tty_terms.lh_first = term;
-    (*term).entry.le_prev = &raw mut tty_terms.lh_first;
-    i = 0 as u_int;
-    while i < ncaps {
-        namelen = strcspn(
-            *caps.offset(i as isize),
-            b"=\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as size_t;
-        if namelen != 0 as size_t {
-            value = (*caps.offset(i as isize))
-                .offset(namelen as isize)
-                .offset(1 as ::core::ffi::c_int as isize);
-            j = 0 as u_int;
-            while j < tty_term_ncodes() {
-                ent = (&raw const tty_term_codes as *const tty_term_code_entry).offset(j as isize);
-                if strncmp((*ent).name, *caps.offset(i as isize), namelen)
-                    == 0 as ::core::ffi::c_int
-                {
-                    if *(*ent).name.offset(namelen as isize) as ::core::ffi::c_int
-                        == '\0' as ::core::ffi::c_int
-                    {
-                        code = (*term).codes.offset(j as isize) as *mut tty_code;
-                        (*code).r#type = tty_code_type::TTYCODE_NONE;
-                        match (*ent).r#type {
-                            tty_code_type::TTYCODE_STRING => {
-                                (*code).r#type = tty_code_type::TTYCODE_STRING;
-                                (*code).value.string = tty_term_strip(value);
-                            }
-                            tty_code_type::TTYCODE_NUMBER => {
-                                n = strtonum(
-                                    value,
-                                    0 as ::core::ffi::c_longlong,
-                                    INT_MAX as ::core::ffi::c_longlong,
-                                    &raw mut errstr,
-                                ) as ::core::ffi::c_int;
-                                if !errstr.is_null() {
-                                    log_debug(
-                                        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                                        (*ent).name,
-                                        errstr,
-                                    );
-                                } else {
-                                    (*code).r#type = tty_code_type::TTYCODE_NUMBER;
-                                    (*code).value.number = n;
-                                }
-                            }
-                            tty_code_type::TTYCODE_FLAG => {
-                                (*code).r#type = tty_code_type::TTYCODE_FLAG;
-                                (*code).value.flag = (*value as ::core::ffi::c_int
-                                    == '1' as ::core::ffi::c_int)
-                                    as ::core::ffi::c_int;
-                            }
-                            tty_code_type::TTYCODE_NONE | _ => {}
-                        }
-                    }
-                }
-                j = j.wrapping_add(1);
+/// The value a client's `name=value` capability entry gives its code.
+fn capability_value(definition: &TermCapDefinition, value: &[u8]) -> TermCapValue {
+    match definition.kind {
+        TermCapKind::String => {
+            TermCapValue::String(CString::new(strip_padding(value)).expect("a C string holds no NUL"))
+        }
+        TermCapKind::Number => match strtonum_bytes(value, 0, i64::from(i32::MAX)) {
+            Ok(number) => TermCapValue::Number(number as ::core::ffi::c_int),
+            Err(error) => {
+                crate::log_debug!(
+                    "{}: {}",
+                    LogBytes(
+                        definition
+                            .name
+                            .to_bytes()
+                    ),
+                    LogBytes(
+                        error
+                            .as_cstr()
+                            .to_bytes()
+                    )
+                );
+                TermCapValue::Missing
             }
-        }
-        i = i.wrapping_add(1);
+        },
+        TermCapKind::Flag => TermCapValue::Flag(value.first() == Some(&b'1')),
     }
-    o = options_get_only(
-        global_options,
-        b"terminal-features\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    a = options_array_first(o);
-    while !a.is_null() {
-        s = options_array_item_string(a);
-        offset = 0 as size_t;
-        first = tty_term_override_next(s, &raw mut offset);
-        if !first.is_null()
-            && fnmatch(first, (*term).name, 0 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int
-        {
-            tty_parse_client_features(
-                c,
-                s.offset(offset as isize),
-                b":\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        a = options_array_next(a);
-    }
-    if let Some(envent) = environment::find_entry(
-        (*c).environ,
-        b"COLORTERM\0".as_ptr() as *const ::core::ffi::c_char,
-    ) {
-        let value = match envent.value() {
-            EnvironmentValue::Cleared => ::core::ptr::null(),
-            EnvironmentValue::Value(value) => value,
-        };
-        log_debug(
-            b"%s COLORTERM=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*c).name,
-            value,
-        );
-        if strcasecmp(value, b"truecolor\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-            || strcasecmp(value, b"24bit\0".as_ptr() as *const ::core::ffi::c_char)
-                == 0 as ::core::ffi::c_int
-        {
-            tty_parse_client_features(
-                c,
-                b"RGB\0".as_ptr() as *const ::core::ffi::c_char,
-                b",\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        } else if !strstr(value, b"256\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
-            tty_parse_client_features(
-                c,
-                b"256\0".as_ptr() as *const ::core::ffi::c_char,
-                b",\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-    }
-    tty_term_apply_overrides(term);
-    if tty_term_has(term, tty_code_code::TTYC_CLEAR) == 0 {
-        xasprintf(
-            cause,
-            b"terminal does not support clear\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-    } else if tty_term_has(term, tty_code_code::TTYC_CUP) == 0 {
-        xasprintf(
-            cause,
-            b"terminal does not support cup\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+}
+
+/// Builds the description of the client's terminal from its capability
+/// snapshot (`name=value` entries), `terminal-features`, `COLORTERM` and
+/// `terminal-overrides`, and adds it to the list `show-messages -T` prints.
+///
+/// Fails with the message for the client when the terminal cannot clear the
+/// screen or move the cursor.
+///
+/// # Safety
+/// `tty` and its client must be live; `name` must be a C string and `caps`
+/// must hold `ncaps` C strings. The server's global options must be live.
+pub unsafe fn tty_term_create(
+    tty: *mut tty,
+    name: *mut ::core::ffi::c_char,
+    caps: *mut *mut ::core::ffi::c_char,
+    ncaps: u_int,
+) -> Result<*mut TermCaps, &'static CStr> {
+    let client = (*tty).client;
+    let name = CStr::from_ptr(name);
+    crate::log_debug!("adding term {}", LogBytes(name.to_bytes()));
+    let term = Box::into_raw(Box::new(TermCaps::new(tty, name)));
+    (*(&raw mut TERMS)).push(term);
+    // SAFETY: just allocated; the registry only lists the pointer.
+    let term_ref = &mut *term;
+
+    // Step 1: the client's snapshot. An entry without `=` names nothing, as
+    // does an empty name.
+    let capabilities: &[*mut ::core::ffi::c_char] = if ncaps == 0 {
+        &[]
     } else {
-        s = tty_term_string(term, tty_code_code::TTYC_CLEAR);
-        if tty_term_flag(term, tty_code_code::TTYC_XT) != 0
-            || strncmp(
-                s,
-                b"\x1B[\0".as_ptr() as *const ::core::ffi::c_char,
-                2 as size_t,
-            ) == 0 as ::core::ffi::c_int
+        ::core::slice::from_raw_parts(caps, ncaps as usize)
+    };
+    for &entry in capabilities {
+        let entry = CStr::from_ptr(entry).to_bytes();
+        let Some(equals) = entry
+            .iter()
+            .position(|&byte| byte == b'=')
+        else {
+            continue;
+        };
+        if let Some(index) = capability_index(&entry[..equals]) {
+            term_ref.capabilities[index] = capability_value(&TERM_CAPABILITIES[index], &entry[equals + 1..]);
+        }
+    }
+
+    // Step 2: features from the options and the client's environment.
+    let add_features = |features: &[u8], separators: &[u8]| {
+        tty_parse_features(
+            features,
+            separators,
+            &mut (*client).term_features,
+            Some(&mut (*client).term_nofeatures),
+        );
+    };
+    for rest in entries_for_terminal(c"terminal-features", name) {
+        add_features(&rest, b":");
+    }
+    // A cleared COLORTERM names no colours; C would have passed NULL on.
+    if let Some(entry) = environment::find_entry((*client).environ, c"COLORTERM".as_ptr())
+        && let EnvironmentValue::Value(colorterm) = entry.value()
+    {
+        let colorterm = colorterm.to_bytes();
+        crate::log_debug!("{} COLORTERM={}", LogBytes::c_str((*client).name), LogBytes(colorterm));
+        if colorterm.eq_ignore_ascii_case(b"truecolor") || colorterm.eq_ignore_ascii_case(b"24bit") {
+            add_features(b"RGB", b",");
+        } else if colorterm
+            .windows(3)
+            .any(|window| window == b"256")
         {
-            (*term).flags |= TERM_VT100LIKE;
-            tty_parse_client_features(
-                c,
-                b"bpaste,focus,title\0".as_ptr() as *const ::core::ffi::c_char,
-                b",\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            add_features(b"256", b",");
         }
-        if (tty_term_flag(term, tty_code_code::TTYC_TC) != 0
-            || tty_term_has(term, tty_code_code::TTYC_RGB) != 0)
-            && (tty_term_has(term, tty_code_code::TTYC_SETRGBF) == 0
-                || tty_term_has(term, tty_code_code::TTYC_SETRGBB) == 0)
-        {
-            tty_parse_client_features(
-                c,
-                b"RGB\0".as_ptr() as *const ::core::ffi::c_char,
-                b",\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-        }
-        if tty_apply_features(term) != 0 {
-            tty_term_apply_overrides(term);
-        }
-        i = 0 as u_int;
-        while i < tty_term_ncodes() {
-            log_debug(
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                name,
-                tty_term_describe(term, tty_code_code(i)),
-            );
-            i = i.wrapping_add(1);
-        }
-        return term;
     }
-    tty_term_free(term);
-    return ::core::ptr::null_mut::<tty_term>();
+
+    // Step 3: overrides, then the capabilities tmux cannot work without.
+    tty_term_apply_overrides(term_ref);
+    let missing = if !term_ref.has(tty_code_code::TTYC_CLEAR) {
+        Some(c"terminal does not support clear")
+    } else if !term_ref.has(tty_code_code::TTYC_CUP) {
+        Some(c"terminal does not support cup")
+    } else {
+        None
+    };
+    if let Some(cause) = missing {
+        drop(Box::from_raw(term));
+        return Err(cause);
+    }
+
+    // Step 4: features implied by the capabilities, applied with the
+    // overrides again on top.
+    if term_ref.flag(tty_code_code::TTYC_XT)
+        || term_ref
+            .string(tty_code_code::TTYC_CLEAR)
+            .to_bytes()
+            .starts_with(b"\x1b[")
+    {
+        term_ref
+            .flags
+            .insert(TermFlags::VT100_LIKE);
+        add_features(b"bpaste,focus,title", b",");
+    }
+    if (term_ref.flag(tty_code_code::TTYC_TC) || term_ref.has(tty_code_code::TTYC_RGB))
+        && !(term_ref.has(tty_code_code::TTYC_SETRGBF) && term_ref.has(tty_code_code::TTYC_SETRGBB))
+    {
+        add_features(b"RGB", b",");
+    }
+    if tty_apply_features(term_ref) {
+        tty_term_apply_overrides(term_ref);
+    }
+    for code in 0..TERM_CAPABILITY_COUNT as u32 {
+        crate::log_debug!(
+            "{}{}",
+            LogBytes(name.to_bytes()),
+            LogBytes(&tty_term_describe(term_ref, tty_code_code(code)))
+        );
+    }
+    Ok(term)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_free(mut term: *mut tty_term) {
-    let mut i: u_int = 0;
-    log_debug(
-        b"removing term %s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*term).name,
-    );
-    i = 0 as u_int;
-    while i < tty_term_ncodes() {
-        if (*(*term).codes.offset(i as isize)).r#type.0 == tty_code_type::TTYCODE_STRING.0 {
-            free((*(*term).codes.offset(i as isize)).value.string as *mut ::core::ffi::c_void);
-        }
-        i = i.wrapping_add(1);
-    }
-    free((*term).codes as *mut ::core::ffi::c_void);
-    if !(*term).entry.le_next.is_null() {
-        (*(*term).entry.le_next).entry.le_prev = (*term).entry.le_prev;
-    }
-    *(*term).entry.le_prev = (*term).entry.le_next;
-    free((*term).name as *mut ::core::ffi::c_void);
-    free(term as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_read_list(
-    mut name: *const ::core::ffi::c_char,
+/// Reads the client's terminfo entry `name` into `name=value` C strings for
+/// the identify message; -1 with `cause` set when there is no usable entry.
+///
+/// The list stays in the C allocator the identify IPC frees it with.
+pub unsafe fn tty_term_read_list(
+    name: *const ::core::ffi::c_char,
     _fd: ::core::ffi::c_int,
-    mut caps: *mut *mut *mut ::core::ffi::c_char,
-    mut ncaps: *mut u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
+    caps: *mut *mut *mut ::core::ffi::c_char,
+    ncaps: *mut u_int,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let database = match crate::terminal::terminfo::load(CStr::from_ptr(name)) {
         Ok(database) => database,
         Err(error) => {
             let message = match error {
-                crate::terminal::terminfo::LoadError::Hardcopy => {
-                    c"can't use hardcopy terminal: %s"
-                }
-                crate::terminal::terminfo::LoadError::Missing => {
-                    c"missing or unsuitable terminal: %s"
-                }
+                crate::terminal::terminfo::LoadError::Hardcopy => c"can't use hardcopy terminal: %s",
+                crate::terminal::terminfo::LoadError::Missing => c"missing or unsuitable terminal: %s",
                 crate::terminal::terminfo::LoadError::NoDatabase => c"can't find terminfo database",
             };
             xasprintf(cause, message.as_ptr(), name);
@@ -1557,19 +885,21 @@ pub unsafe extern "C" fn tty_term_read_list(
     };
     *ncaps = 0;
     *caps = ::core::ptr::null_mut();
-    for i in 0..tty_term_ncodes() {
-        let ent = (&raw const tty_term_codes as *const tty_term_code_entry).add(i as usize);
-        let key = CStr::from_ptr((*ent).name);
-        let value = match (*ent).r#type {
-            tty_code_type::TTYCODE_NONE => None,
-            tty_code_type::TTYCODE_STRING => database.string(key).map(<[u8]>::to_vec),
-            tty_code_type::TTYCODE_NUMBER => {
-                database.number(key).map(|n| n.to_string().into_bytes())
-            }
-            tty_code_type::TTYCODE_FLAG => database
+    for definition in &TERM_CAPABILITIES {
+        let key = definition.name;
+        let value = match definition.kind {
+            TermCapKind::String => database
+                .string(key)
+                .map(<[u8]>::to_vec),
+            TermCapKind::Number => database
+                .number(key)
+                .map(|n| {
+                    n.to_string()
+                        .into_bytes()
+                }),
+            TermCapKind::Flag => database
                 .flag(key)
                 .map(|flag| vec![if flag { b'1' } else { b'0' }]),
-            _ => fatalx(c"unknown capability type".as_ptr()),
         };
         let Some(value) = value else { continue };
         // The decoder's string values are NUL-free; numbers and flags are ASCII.
@@ -1581,271 +911,880 @@ pub unsafe extern "C" fn tty_term_read_list(
         )
         .cast();
         // Keep the existing C allocator ownership for both sides of identify IPC.
-        xasprintf(
-            (*caps).add(*ncaps as usize),
-            c"%s=%s".as_ptr(),
-            (*ent).name,
-            value.as_ptr(),
-        );
+        xasprintf((*caps).add(*ncaps as usize), c"%s=%s".as_ptr(), key.as_ptr(), value.as_ptr());
         *ncaps += 1;
     }
     0
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_free_list(
-    mut caps: *mut *mut ::core::ffi::c_char,
-    mut ncaps: u_int,
-) {
-    let mut i: u_int = 0;
-    i = 0 as u_int;
-    while i < ncaps {
-        free(*caps.offset(i as isize) as *mut ::core::ffi::c_void);
-        i = i.wrapping_add(1);
+/// Frees a list [`tty_term_read_list`] made.
+pub unsafe fn tty_term_free_list(caps: *mut *mut ::core::ffi::c_char, ncaps: u_int) {
+    for index in 0..ncaps as usize {
+        free((*caps.add(index)).cast());
     }
-    free(caps as *mut ::core::ffi::c_void);
+    free(caps.cast());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_has(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-) -> ::core::ffi::c_int {
-    return ((*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_NONE.0)
-        as ::core::ffi::c_int;
+
+// The accessors below keep tmux's C interface for the callers that still hold
+// `tty.term` as a raw pointer (adapter `term-caps-raw-owner`).
+
+/// Whether `code` holds a value, as a C boolean.
+pub unsafe fn tty_term_has(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
+    ::core::ffi::c_int::from((*term).has(code))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_has_name(
-    mut term: *mut tty_term,
-    mut name: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut i: u_int = 0;
-    i = 0 as u_int;
-    while i < tty_term_ncodes() {
-        if strcmp(tty_term_codes[i as usize].name, name) == 0 as ::core::ffi::c_int {
-            return tty_term_has(term, tty_code_code(i));
-        }
-        i = i.wrapping_add(1);
-    }
-    return 0 as ::core::ffi::c_int;
+
+/// Whether the capability named exactly `name` holds a value; false for a
+/// name tmux does not know.
+#[must_use]
+pub fn tty_term_has_name(term: &TermCaps, name: &[u8]) -> bool {
+    capability_index(name).is_some_and(|index| term.has(tty_code_code(index as u32)))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-) -> *const ::core::ffi::c_char {
-    if tty_term_has(term, code) == 0 {
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_STRING.0 {
-        fatalx(
-            b"not a string: %d\0".as_ptr() as *const ::core::ffi::c_char,
-            code.0,
-        );
-    }
-    return (*(*term).codes.offset(code.0 as isize)).value.string;
+
+/// The string `code` holds as a C string; see [`TermCaps::string`].
+pub unsafe fn tty_term_string(term: *mut TermCaps, code: tty_code_code) -> *const ::core::ffi::c_char {
+    (*term)
+        .string(code)
+        .as_ptr()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string_i(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-    mut a: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
-    let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(CStr::from_ptr(x).to_bytes(), &[Param::Number(a)]).unwrap_or(::core::ptr::null());
-    if s.is_null() {
-        log_debug(
-            b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
-            tty_term_codes[code.0 as usize].name,
-        );
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return s;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string_ii(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-    mut a: ::core::ffi::c_int,
-    mut b: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
-    let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(
-        CStr::from_ptr(x).to_bytes(),
-        &[Param::Number(a), Param::Number(b)],
+
+/// The string `code` holds, expanded with `params`; empty (and logged) when
+/// it does not take them.
+fn expand_capability(term: &TermCaps, code: tty_code_code, params: &[Param<'_>]) -> Vec<u8> {
+    expand(
+        term.string(code)
+            .to_bytes(),
+        params,
     )
-    .unwrap_or(::core::ptr::null());
-    if s.is_null() {
-        log_debug(
-            b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
-            tty_term_codes[code.0 as usize].name,
-        );
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return s;
+    .unwrap_or_else(|| {
+        crate::log_debug!("could not expand {}", LogBytes(capability_name(code)));
+        Vec::new()
+    })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string_iii(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-    mut a: ::core::ffi::c_int,
-    mut b: ::core::ffi::c_int,
-    mut c: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
-    let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(
-        CStr::from_ptr(x).to_bytes(),
-        &[Param::Number(a), Param::Number(b), Param::Number(c)],
-    )
-    .unwrap_or(::core::ptr::null());
-    if s.is_null() {
-        log_debug(
-            b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
-            tty_term_codes[code.0 as usize].name,
-        );
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return s;
+
+/// `code` expanded with one number.
+#[must_use]
+pub fn tty_term_string_i(term: &TermCaps, code: tty_code_code, a: ::core::ffi::c_int) -> Vec<u8> {
+    expand_capability(term, code, &[Param::Number(a)])
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string_s(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-    mut a: *const ::core::ffi::c_char,
-) -> *const ::core::ffi::c_char {
-    let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(
-        CStr::from_ptr(x).to_bytes(),
-        &[Param::String(CStr::from_ptr(a).to_bytes())],
-    )
-    .unwrap_or(::core::ptr::null());
-    if s.is_null() {
-        log_debug(
-            b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
-            tty_term_codes[code.0 as usize].name,
-        );
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return s;
+
+/// `code` expanded with two numbers.
+#[must_use]
+pub fn tty_term_string_ii(
+    term: &TermCaps,
+    code: tty_code_code,
+    a: ::core::ffi::c_int,
+    b: ::core::ffi::c_int,
+) -> Vec<u8> {
+    expand_capability(term, code, &[Param::Number(a), Param::Number(b)])
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_string_ss(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-    mut a: *const ::core::ffi::c_char,
-    mut b: *const ::core::ffi::c_char,
-) -> *const ::core::ffi::c_char {
-    let mut x: *const ::core::ffi::c_char = tty_term_string(term, code);
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    s = expand(
-        CStr::from_ptr(x).to_bytes(),
-        &[
-            Param::String(CStr::from_ptr(a).to_bytes()),
-            Param::String(CStr::from_ptr(b).to_bytes()),
-        ],
-    )
-    .unwrap_or(::core::ptr::null());
-    if s.is_null() {
-        log_debug(
-            b"could not expand %s\0".as_ptr() as *const ::core::ffi::c_char,
-            tty_term_codes[code.0 as usize].name,
-        );
-        return b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return s;
+
+/// `code` expanded with three numbers.
+#[must_use]
+pub fn tty_term_string_iii(
+    term: &TermCaps,
+    code: tty_code_code,
+    a: ::core::ffi::c_int,
+    b: ::core::ffi::c_int,
+    c: ::core::ffi::c_int,
+) -> Vec<u8> {
+    expand_capability(term, code, &[Param::Number(a), Param::Number(b), Param::Number(c)])
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_number(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-) -> ::core::ffi::c_int {
-    if tty_term_has(term, code) == 0 {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_NUMBER.0 {
-        fatalx(
-            b"not a number: %d\0".as_ptr() as *const ::core::ffi::c_char,
-            code.0,
-        );
-    }
-    return (*(*term).codes.offset(code.0 as isize)).value.number;
+
+/// `code` expanded with one string.
+#[must_use]
+pub fn tty_term_string_s(term: &TermCaps, code: tty_code_code, a: &[u8]) -> Vec<u8> {
+    expand_capability(term, code, &[Param::String(a)])
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_flag(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-) -> ::core::ffi::c_int {
-    if tty_term_has(term, code) == 0 {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*(*term).codes.offset(code.0 as isize)).r#type.0 != tty_code_type::TTYCODE_FLAG.0 {
-        fatalx(
-            b"not a flag: %d\0".as_ptr() as *const ::core::ffi::c_char,
-            code.0,
-        );
-    }
-    return (*(*term).codes.offset(code.0 as isize)).value.flag;
+
+/// `code` expanded with two strings.
+#[must_use]
+pub fn tty_term_string_ss(term: &TermCaps, code: tty_code_code, a: &[u8], b: &[u8]) -> Vec<u8> {
+    expand_capability(term, code, &[Param::String(a), Param::String(b)])
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_term_describe(
-    mut term: *mut tty_term,
-    mut code: tty_code_code,
-) -> *const ::core::ffi::c_char {
-    static mut s: [::core::ffi::c_char; 256] = [0; 256];
-    let mut out: [::core::ffi::c_char; 128] = [0; 128];
-    match (*(*term).codes.offset(code.0 as isize)).r#type {
-        tty_code_type::TTYCODE_NONE => {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
-                b"%4u: %s: [missing]\0".as_ptr() as *const ::core::ffi::c_char,
-                code.0,
-                tty_term_codes[code.0 as usize].name,
-            );
-        }
-        tty_code_type::TTYCODE_STRING => {
-            strnvis(
-                &raw mut out as *mut ::core::ffi::c_char,
-                (*(*term).codes.offset(code.0 as isize)).value.string,
-                ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
+
+/// The number `code` holds; see [`TermCaps::number`].
+pub unsafe fn tty_term_number(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
+    (*term).number(code)
+}
+
+/// The flag `code` holds as a C boolean; see [`TermCaps::flag`].
+pub unsafe fn tty_term_flag(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
+    ::core::ffi::c_int::from((*term).flag(code))
+}
+
+/// `show-messages -T` escapes at most this many bytes of a string value,
+/// less its terminator.
+const DESCRIBED_STRING_SIZE: usize = 128;
+
+/// One line of `show-messages -T`: the code, its name and its value. The
+/// longest line stays far below the 256 bytes tmux formatted it into.
+#[must_use]
+pub fn tty_term_describe(term: &TermCaps, code: tty_code_code) -> Vec<u8> {
+    let mut description = format!("{:4}: ", code.0).into_bytes();
+    description.extend_from_slice(capability_name(code));
+    match term.capability(code) {
+        TermCapValue::Missing => description.extend_from_slice(b": [missing]"),
+        TermCapValue::String(value) => {
+            description.extend_from_slice(b": (string) ");
+            let (escaped, _) = strnvis_bytes(
+                value.to_bytes(),
+                DESCRIBED_STRING_SIZE,
                 VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
             );
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
-                b"%4u: %s: (string) %s\0".as_ptr() as *const ::core::ffi::c_char,
-                code.0,
-                tty_term_codes[code.0 as usize].name,
-                &raw mut out as *mut ::core::ffi::c_char,
-            );
+            description.extend_from_slice(&escaped);
         }
-        tty_code_type::TTYCODE_NUMBER => {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
-                b"%4u: %s: (number) %d\0".as_ptr() as *const ::core::ffi::c_char,
-                code.0,
-                tty_term_codes[code.0 as usize].name,
-                (*(*term).codes.offset(code.0 as isize)).value.number,
-            );
+        TermCapValue::Number(number) => {
+            description.extend_from_slice(format!(": (number) {number}").as_bytes());
         }
-        tty_code_type::TTYCODE_FLAG => {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
-                b"%4u: %s: (flag) %s\0".as_ptr() as *const ::core::ffi::c_char,
-                code.0,
-                tty_term_codes[code.0 as usize].name,
-                if (*(*term).codes.offset(code.0 as isize)).value.flag != 0 {
-                    b"true\0".as_ptr() as *const ::core::ffi::c_char
-                } else {
-                    b"false\0".as_ptr() as *const ::core::ffi::c_char
-                },
-            );
+        TermCapValue::Flag(flag) => {
+            description.extend_from_slice(format!(": (flag) {flag}").as_bytes());
         }
-        _ => {}
     }
-    return &raw mut s as *mut ::core::ffi::c_char;
+    description
+}
+
+#[cfg(test)]
+mod tests {
+    mod capability_snapshot {
+        //! What a terminal description ends up holding for a fixed corpus of client
+        //! capability snapshots, `terminal-overrides` and `terminal-features`.
+        //!
+        //! Every observable result (each code as `show-messages -T` describes it,
+        //! flags, applied features, the ACS table, parameterised expansions, feature
+        //! queries, a later feature update and the registry order) is rendered into
+        //! one transcript whose hash is pinned. The hash was recorded from the
+        //! C-shaped `tty_term` before B3.T2 changed its representation.
+
+        use std::ffi::{CStr, CString, c_char, c_int};
+        use std::fmt::Write as _;
+        use std::mem::MaybeUninit;
+
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::app::server_client::client;
+        use crate::app::tmux::global_options;
+        use crate::config::options::{
+            options_array_set, options_create, options_default, options_free, options_search,
+        };
+        use crate::environment::{environ_create, environ_free, set_value};
+        use crate::terminal::tty::{tty, tty_code_code};
+        use crate::terminal::tty_features::{
+            tty_apply_features, tty_default_features, tty_feature_present, tty_get_features,
+            tty_parse_client_features, tty_parse_features,
+        };
+
+        use super::super::{
+            TERM_CAPABILITY_COUNT, TermCaps, terms_newest_first, tty_term_apply_overrides, tty_term_create,
+            tty_term_describe, tty_term_has_name, tty_term_string_i, tty_term_string_ii, tty_term_string_iii,
+            tty_term_string_s, tty_term_string_ss,
+        };
+
+        /// The FNV-1a hash of the transcript the C-shaped `tty_term` produced.
+        const EXPECTED_TRANSCRIPT_HASH: u64 = 364_515_847_631_910_471;
+
+        /// Set to a file path to keep the transcript for inspection.
+        const TRANSCRIPT_ENV: &str = "SOMA_TTY_TERM_SNAPSHOT_TRANSCRIPT";
+
+        const FEATURE_NAMES: [&CStr; 24] = [
+            c"256",
+            c"bpaste",
+            c"ccolour",
+            c"clipboard",
+            c"hyperlinks",
+            c"cstyle",
+            c"extkeys",
+            c"focus",
+            c"ignorefkeys",
+            c"margins",
+            c"mouse",
+            c"osc7",
+            c"overline",
+            c"progressbar",
+            c"rectfill",
+            c"RGB",
+            c"sixel",
+            c"strikethrough",
+            c"sync",
+            c"title",
+            c"usstyle",
+            c"utf8",
+            c"rgb",
+            c"nonsense",
+        ];
+
+        const OVERRIDES: [&CStr; 8] = [
+            c"snap-*:colors=88:U8=0",
+            c"snap-over*:Tc:Ms@:Cs=\\E]12;%p1%s\\007:smso=a::b:kf1@:bogus=1",
+            c"snap-over*:acsc=jxqyzz:colors=abc:am@:Rect::",
+            c"snap-over*:setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm:setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
+            c"snap-over*:Cmg=\\E[%i%p1%d;%p2%ds:Clmg=\\E[s:rmcup=bad\\",
+            c"[unterminated:colors=1",
+            c"snap-full:Ms=:Sync@",
+            c"snap-malformed:blink=\\E[5m:ich@",
+        ];
+
+        const FEATURES: [&CStr; 3] = [
+            c"snap-feat*:sync:usstyle:margins:rectfill:hyperlinks",
+            c"snap-feat*:title@:bogusfeature:mouse",
+            c"snap-feat-sixel:sixel:RGB",
+        ];
+
+        struct Case {
+            name: &'static CStr,
+            colorterm: Option<&'static CStr>,
+            capabilities: Vec<Vec<u8>>,
+        }
+
+        fn case(name: &'static CStr, colorterm: Option<&'static CStr>, capabilities: &[&[u8]]) -> Case {
+            Case {
+                name,
+                colorterm,
+                capabilities: capabilities
+                    .iter()
+                    .map(|value| value.to_vec())
+                    .collect(),
+            }
+        }
+
+        const XTERM_CAPABILITIES: &[&[u8]] = &[
+            b"am=1",
+            b"bce=1",
+            b"colors=256",
+            b"clear=\x1b[H\x1b[2J",
+            b"cup=\x1b[%i%p1%d;%p2%dH",
+            b"csr=\x1b[%i%p1%d;%p2%dr",
+            b"acsc=``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~",
+            b"smacs=\x1b(0",
+            b"rmacs=\x1b(B",
+            b"setaf=\x1b[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m",
+            b"setab=\x1b[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m",
+            b"sgr0=\x1b(B\x1b[m",
+            b"bold=\x1b[1m",
+            b"smcup=\x1b[?1049h\x1b[22;0;0t",
+            b"rmcup=\x1b[?1049l\x1b[23;0;0t",
+            b"kmous=\x1b[M",
+            b"el=\x1b[K",
+            b"el1=\x1b[1K",
+            b"ech=\x1b[%p1%dX",
+            b"indn=\x1b[%p1%dS",
+            b"cnorm=\x1b[?12l\x1b[?25h",
+            b"civis=\x1b[?25l",
+            b"smkx=\x1b[?1h\x1b=",
+            b"rmkx=\x1b[?1l\x1b>",
+            b"kcuu1=\x1bOA",
+            b"kf1=\x1bOP",
+            b"kf63=\x1b[1;4R",
+            b"XT=1",
+        ];
+
+        fn corpus() -> Vec<Case> {
+            // Longer than `show-messages -T` shows of a string.
+            let long_value = [b"smso=\x01".as_slice(), &[b'x'; 300]].concat();
+            let mut malformed = case(
+                c"snap-malformed",
+                None,
+                &[
+                    b"clear=\x1b[H\x1b[J",
+                    b"cup=\x1b[%i%p1%d;%p2%dH",
+                    b"colors=8",
+                    b"colors=16",
+                    b"=novalue",
+                    b"U8=abc",
+                    b"cols=-1",
+                    b"it=99999999999",
+                    b"am=0",
+                    b"bce=yes",
+                    b"unknowncap=1",
+                    b"smcup=a$<5>b$<10/>c",
+                    b"rmcup=x$<unterminated",
+                    b"sgr0=$",
+                    b"bold=\t\n\x01\x7f\xe9\\",
+                    b"ich=\x1b[%p1%d@",
+                    b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                ],
+            );
+            malformed
+                .capabilities
+                .push(long_value);
+            vec![
+                case(c"xterm-256color", None, XTERM_CAPABILITIES),
+                case(
+                    c"screen",
+                    None,
+                    &[
+                        b"am=1",
+                        b"AX=1",
+                        b"colors=8",
+                        b"clear=\x1b[H\x1b[J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"acsc=++,,--..00``aaffgghhiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~",
+                        b"smso=\x1b[3m",
+                        b"setaf=\x1b[3%p1%dm",
+                        b"setab=\x1b[4%p1%dm",
+                    ],
+                ),
+                case(c"dumb", None, &[b"am=1", b"bel=\x07", b"cud1=\n"]),
+                case(c"snap-nocup", None, &[b"clear=\x0c"]),
+                case(
+                    c"snap-rgb",
+                    Some(c"truecolor"),
+                    &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=256", b"Tc=1"],
+                ),
+                case(
+                    c"snap-full",
+                    Some(c"256color"),
+                    &[
+                        b"clear=\x1b[H\x1b[2J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"Sync=\x1b[?2026%?%p1%{1}%-%tl%eh%;",
+                        b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                        b"Smulx=\x1b[4::%p1%dm",
+                        b"Setulc=\x1b[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
+                        b"Setulc1=\x1b[58::5::%p1%dm",
+                        b"Cs=\x1b]12;%p1%s\x07",
+                        b"Cr=\x1b]112\x07",
+                        b"Ss=\x1b[%p1%d q",
+                        b"Se=\x1b[2 q",
+                        b"Cmg=\x1b[%i%p1%d;%p2%ds",
+                        b"Clmg=\x1b[s",
+                        b"Enmg=\x1b[?69h",
+                        b"Dsmg=\x1b[?69l",
+                        b"Rect=\x1b[%p1%d;%p2%d;%p3%d;%p4%d;%p5%d$x",
+                        b"setrgbf=\x1b[38;2;%p1%d;%p2%d;%p3%dm",
+                        b"setrgbb=\x1b[48;2;%p1%d;%p2%d;%p3%dm",
+                        b"Hls=\x1b]8;%?%p1%l%tid=%p1%s%;;%p2%s\x1b\\",
+                        b"Spb=\x1b]9;4;%p1%d;%p2%d\x1b\\",
+                        b"Swd=\x1b]7;",
+                        b"tsl=\x1b]0;",
+                        b"fsl=\x07",
+                        b"Sxl=1",
+                        b"Bidi=\x1b[8l",
+                        b"E3=\x1b[3J",
+                        b"Smol=\x1b[53m",
+                        b"smxx=\x1b[9m",
+                        b"U8=0",
+                        b"kmous=\x1b[<",
+                        b"Enbp=\x1b[?2004h",
+                        b"Dsbp=\x1b[?2004l",
+                        b"Enfcs=\x1b[?1004h",
+                        b"Dsfcs=\x1b[?1004l",
+                        b"Eneks=\x1b[>4;2m",
+                        b"Dseks=\x1b[>4m",
+                        b"ech=\x1b[%p1%dX",
+                        b"indn=\x1b[%p1%dS",
+                    ],
+                ),
+                malformed,
+                case(
+                    c"snap-overrides",
+                    None,
+                    &[
+                        b"clear=\x1b[H\x1b[2J",
+                        b"cup=\x1b[%i%p1%d;%p2%dH",
+                        b"Ms=\x1b]52;%p1%s;%p2%s\x07",
+                        b"kf1=\x1bOP",
+                        b"am=1",
+                        b"rmcup=\x1b[?1049l",
+                    ],
+                ),
+                case(
+                    c"snap-feat-sixel",
+                    None,
+                    &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=8"],
+                ),
+                case(c"rxvt-unicode-256color", None, XTERM_CAPABILITIES),
+            ]
+        }
+
+        type Expander = fn(&TermCaps, tty_code_code) -> Vec<u8>;
+
+        /// Parameterised string capabilities and the arguments they are expanded with.
+        fn expansions() -> Vec<(&'static str, tty_code_code, Expander)> {
+            vec![
+                ("cup 3 4", tty_code_code::TTYC_CUP, |term, code| tty_term_string_ii(term, code, 3, 4)),
+                ("csr 0 23", tty_code_code::TTYC_CSR, |term, code| tty_term_string_ii(term, code, 0, 23)),
+                ("setaf 1", tty_code_code::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 1)),
+                ("setaf 12", tty_code_code::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 12)),
+                ("setaf 200", tty_code_code::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 200)),
+                ("setab 3", tty_code_code::TTYC_SETAB, |term, code| tty_term_string_i(term, code, 3)),
+                ("setrgbf 1 2 3", tty_code_code::TTYC_SETRGBF, |term, code| {
+                    tty_term_string_iii(term, code, 1, 2, 3)
+                }),
+                ("setrgbb 255 0 128", tty_code_code::TTYC_SETRGBB, |term, code| {
+                    tty_term_string_iii(term, code, 255, 0, 128)
+                }),
+                ("Ms c YWJj", tty_code_code::TTYC_MS, |term, code| {
+                    tty_term_string_ss(term, code, b"c", b"YWJj")
+                }),
+                ("Cs red", tty_code_code::TTYC_CS, |term, code| tty_term_string_s(term, code, b"red")),
+                ("Smulx 3", tty_code_code::TTYC_SMULX, |term, code| tty_term_string_i(term, code, 3)),
+                ("Setulc 0x123456", tty_code_code::TTYC_SETULC, |term, code| {
+                    tty_term_string_i(term, code, 0x123456)
+                }),
+                ("Setulc1 5", tty_code_code::TTYC_SETULC1, |term, code| tty_term_string_i(term, code, 5)),
+                ("Sync 1", tty_code_code::TTYC_SYNC, |term, code| tty_term_string_i(term, code, 1)),
+                ("Sync 2", tty_code_code::TTYC_SYNC, |term, code| tty_term_string_i(term, code, 2)),
+                ("Ss 4", tty_code_code::TTYC_SS, |term, code| tty_term_string_i(term, code, 4)),
+                ("Hls id1 url", tty_code_code::TTYC_HLS, |term, code| {
+                    tty_term_string_ss(term, code, b"id1", b"https://x")
+                }),
+                ("Spb 1 50", tty_code_code::TTYC_SPB, |term, code| tty_term_string_ii(term, code, 1, 50)),
+                ("Cmg 0 79", tty_code_code::TTYC_CMG, |term, code| tty_term_string_ii(term, code, 0, 79)),
+                ("ech 5", tty_code_code::TTYC_ECH, |term, code| tty_term_string_i(term, code, 5)),
+                ("indn 2", tty_code_code::TTYC_INDN, |term, code| tty_term_string_i(term, code, 2)),
+                ("tsl", tty_code_code::TTYC_TSL, |term, code| {
+                    term.string(code)
+                        .to_bytes()
+                        .to_vec()
+                }),
+                ("smcup", tty_code_code::TTYC_SMCUP, |term, code| {
+                    term.string(code)
+                        .to_bytes()
+                        .to_vec()
+                }),
+            ]
+        }
+
+        fn escaped(bytes: &[u8]) -> String {
+            bytes
+                .iter()
+                .flat_map(|byte| std::ascii::escape_default(*byte))
+                .map(char::from)
+                .collect()
+        }
+
+        unsafe fn term_name(term: *mut TermCaps) -> String {
+            unsafe {
+                escaped(
+                    (*term)
+                        .name
+                        .to_bytes(),
+                )
+            }
+        }
+
+        unsafe fn term_flags(term: *mut TermCaps) -> u32 {
+            unsafe {
+                (*term)
+                    .flags
+                    .bits()
+            }
+        }
+
+        /// Registered terminal names, in the order `show-messages -T` lists them.
+        unsafe fn registered_names() -> Vec<String> {
+            unsafe {
+                terms_newest_first()
+                    .into_iter()
+                    .map(|term| term_name(term))
+                    .collect()
+            }
+        }
+
+        struct Terminal {
+            client: Box<MaybeUninit<client>>,
+            tty: Box<tty>,
+        }
+
+        impl Terminal {
+            unsafe fn new(colorterm: Option<&CStr>) -> Self {
+                let mut client_storage = Box::new(MaybeUninit::<client>::zeroed());
+                let client = client_storage.as_mut_ptr();
+                let mut tty = Box::new(tty::new());
+                unsafe {
+                    (*client).name = c"snapshot".as_ptr();
+                    (*client).environ = environ_create();
+                    if let Some(value) = colorterm {
+                        set_value((*client).environ, c"COLORTERM".as_ptr(), value.as_ptr(), false);
+                    }
+                    tty.client = client;
+                }
+                Self {
+                    client: client_storage,
+                    tty,
+                }
+            }
+
+            fn client(&mut self) -> *mut client {
+                self.client
+                    .as_mut_ptr()
+            }
+        }
+
+        impl Drop for Terminal {
+            fn drop(&mut self) {
+                unsafe { environ_free((*self.client()).environ) };
+            }
+        }
+
+        unsafe fn render_term(out: &mut String, terminal: &mut Terminal, term: *mut TermCaps) {
+            unsafe {
+                let client = terminal.client();
+                let _ = writeln!(
+                    out,
+                    "term {} flags=0x{:x} applied=0x{:x} features=0x{:x} nofeatures=0x{:x} client_flags=0x{:x}",
+                    term_name(term),
+                    term_flags(term),
+                    (*term).applied_features,
+                    (*client).term_features,
+                    (*client).term_nofeatures,
+                    (*client).flags,
+                );
+                for code in 0..TERM_CAPABILITY_COUNT as u32 {
+                    let _ = writeln!(out, "{}", escaped(&tty_term_describe(&*term, tty_code_code(code))));
+                }
+                let _ = write!(out, "acs:");
+                for (character, drawn) in (*term)
+                    .acs
+                    .iter()
+                    .enumerate()
+                {
+                    if *drawn != 0 {
+                        let _ = write!(out, " {character:02x}={drawn:02x}");
+                    }
+                }
+                let _ = writeln!(out);
+                for (label, code, expand) in expansions() {
+                    if (*term).has(code) {
+                        let _ = writeln!(out, "expand {label}: {}", escaped(&expand(&*term, code)));
+                    }
+                }
+                let _ = write!(out, "has_name:");
+                for name in [c"clear", c"Tc", c"kf1", c"Ms", c"nonexistent", c"KF1"] {
+                    let _ = write!(
+                        out,
+                        " {}={}",
+                        name.to_str()
+                            .unwrap(),
+                        i32::from(tty_term_has_name(&*term, name.to_bytes()))
+                    );
+                }
+                let _ = writeln!(out);
+                let _ = write!(out, "present:");
+                for name in FEATURE_NAMES {
+                    let _ = write!(
+                        out,
+                        " {}={}",
+                        name.to_str()
+                            .unwrap(),
+                        i32::from(tty_feature_present(&*term, name.to_bytes()))
+                    );
+                }
+                let _ = writeln!(out);
+                let _ = writeln!(
+                    out,
+                    "client features: {}",
+                    escaped(tty_get_features((*client).term_features).to_bytes())
+                );
+            }
+        }
+
+        /// Builds the case's terminal, renders it, then applies a later feature
+        /// update the way `tty_update_features` does and renders it again.
+        unsafe fn run(out: &mut String, case: &Case, terminal: &mut Terminal) -> *mut TermCaps {
+            let _ = writeln!(
+                out,
+                "== {} ==",
+                case.name
+                    .to_str()
+                    .unwrap()
+            );
+            let capabilities: Vec<CString> = case
+                .capabilities
+                .iter()
+                .map(|value| CString::new(value.clone()).unwrap())
+                .collect();
+            let mut pointers: Vec<*mut c_char> = capabilities
+                .iter()
+                .map(|value| {
+                    value
+                        .as_ptr()
+                        .cast_mut()
+                })
+                .collect();
+            unsafe {
+                let term = match tty_term_create(
+                    &raw mut *terminal.tty,
+                    case.name
+                        .as_ptr()
+                        .cast_mut(),
+                    pointers.as_mut_ptr(),
+                    pointers.len() as u32,
+                ) {
+                    Ok(term) => term,
+                    Err(cause) => {
+                        let _ = writeln!(out, "cause: {}", escaped(cause.to_bytes()));
+                        return core::ptr::null_mut();
+                    }
+                };
+                render_term(out, terminal, term);
+
+                let client = terminal.client();
+                tty_parse_client_features(client, c"sync,title@,utf8".as_ptr(), c",".as_ptr());
+                let changed = tty_apply_features(&mut *term);
+                if changed {
+                    tty_term_apply_overrides(&mut *term);
+                }
+                let _ = writeln!(out, "-- update changed={} --", i32::from(changed));
+                render_term(out, terminal, term);
+                term
+            }
+        }
+
+        unsafe fn render_default_features(out: &mut String) {
+            let names = [
+                c"mintty",
+                c"tmux",
+                c"rxvt-unicode",
+                c"iTerm2",
+                c"foot",
+                c"WezTerm",
+                c"ghostty",
+                c"Rio",
+                c"XTerm",
+                c"xterm",
+                c"unknown",
+            ];
+            for name in names {
+                for version in [0, 5] {
+                    unsafe {
+                        let mut terminal = Terminal::new(None);
+                        let client = terminal.client();
+                        tty_default_features(client, name.as_ptr(), version);
+                        let _ = writeln!(
+                            out,
+                            "default {} {version}: 0x{:x} {}",
+                            name.to_str()
+                                .unwrap(),
+                            (*client).term_features,
+                            escaped(tty_get_features((*client).term_features).to_bytes()),
+                        );
+                    }
+                }
+            }
+        }
+
+        unsafe fn render_parse_features(out: &mut String) {
+            let inputs: [(&CStr, &CStr, c_int, Option<c_int>); 8] = [
+                (c"RGB,256", c",", 0, None),
+                (c"rgb,SYNC", c",", 0, Some(0)),
+                (c"title,bogus,mouse", c",", 0, Some(0)),
+                (c"mouse@,title", c",", 0x400, Some(0)),
+                (c",,title,", c",", 0, None),
+                (c"title", c",", 0, Some(1 << 19)),
+                (c"sync:usstyle@:margins", c":", 1 << 20, Some(0)),
+                (c"@", c",", 0, Some(0)),
+            ];
+            for (text, separator, enabled, disabled) in inputs {
+                let mut enabled = enabled;
+                let mut disabled_value = disabled.unwrap_or(0);
+                let disabled_reference = if disabled.is_some() {
+                    Some(&mut disabled_value)
+                } else {
+                    None
+                };
+                tty_parse_features(text.to_bytes(), separator.to_bytes(), &mut enabled, disabled_reference);
+                let _ = writeln!(
+                    out,
+                    "parse {:?} {:?}: enabled=0x{enabled:x} disabled=0x{disabled_value:x}",
+                    text, separator
+                );
+            }
+        }
+
+        /// The process-wide options the terminal description reads, set for the corpus.
+        unsafe fn install_options() {
+            unsafe {
+                global_options = options_create(core::ptr::null_mut());
+                for (name, values, first) in
+                    [(c"terminal-overrides", &OVERRIDES[..], 1), (c"terminal-features", &FEATURES[..], 3)]
+                {
+                    let entry = options_default(global_options, options_search(name.as_ptr()));
+                    assert!(!entry.is_null());
+                    for (index, value) in values
+                        .iter()
+                        .enumerate()
+                    {
+                        let key = CString::new((first + index).to_string()).unwrap();
+                        options_array_set(entry, &key, value, false).unwrap();
+                    }
+                }
+            }
+        }
+
+        fn fnv1a(bytes: &[u8]) -> u64 {
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+        }
+
+        #[test]
+        fn corpus_transcript_matches_the_c_shaped_term() {
+            let _guard = global_options_guard();
+            unsafe {
+                assert!(global_options.is_null(), "another test left server options behind");
+                install_options();
+            }
+
+            let mut transcript = String::new();
+            let cases = corpus();
+            let mut terminals: Vec<Terminal> = Vec::new();
+            let mut terms = Vec::new();
+            for case in &cases {
+                let mut terminal = unsafe { Terminal::new(case.colorterm) };
+                let term = unsafe { run(&mut transcript, case, &mut terminal) };
+                if !term.is_null() {
+                    terms.push(term);
+                }
+                terminals.push(terminal);
+            }
+
+            let _ = writeln!(transcript, "registered: {:?}", unsafe { registered_names() });
+            let middle = terms.remove(terms.len() / 2);
+            // SAFETY: `tty_term_create` made each description with `Box::into_raw`.
+            unsafe { drop(Box::from_raw(middle)) };
+            let _ = writeln!(transcript, "after one free: {:?}", unsafe { registered_names() });
+            for term in terms {
+                unsafe { drop(Box::from_raw(term)) };
+            }
+            let _ = writeln!(transcript, "after all freed: {:?}", unsafe { registered_names() });
+            drop(terminals);
+
+            unsafe {
+                render_default_features(&mut transcript);
+                render_parse_features(&mut transcript);
+                options_free(global_options);
+                global_options = core::ptr::null_mut();
+            }
+
+            if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
+                std::fs::write(path, &transcript).expect("failed to write the transcript");
+            }
+            assert_eq!(
+                fnv1a(transcript.as_bytes()),
+                EXPECTED_TRANSCRIPT_HASH,
+                "terminal description transcript changed; set {TRANSCRIPT_ENV} to inspect it",
+            );
+        }
+    }
+
+    // `strip_padding`, `OverrideFields`, `tty_term_apply` and `tty_term_describe`
+    // replaced the C-shaped buffer code after a differential run against it
+    // (B3.F4): 200,031 strip inputs, 150,032 override entries (fields,
+    // offsets and the applied capabilities) and 93,600 described values, fixed
+    // corpora plus xorshift-generated ones, all identical. These cases pin the
+    // rules that run exercised.
+    mod padding_and_overrides {
+        use std::ffi::CString;
+
+        use crate::terminal::tty::tty_code_code;
+
+        use super::super::{
+            OverrideFields, TermCapValue, TermCaps, capability_index, strip_padding, tty_term_apply,
+            tty_term_describe,
+        };
+
+        #[test]
+        fn padding_delays_are_stripped_like_tmux() {
+            assert_eq!(strip_padding(b"\x1b[2J$<50>"), b"\x1b[2J");
+            assert_eq!(strip_padding(b"a$<5/>b$<10*>c"), b"abc");
+            // The byte after a delay is kept unchecked, so a second delay stays.
+            assert_eq!(strip_padding(b"a$<5>$<10>b"), b"a$<10>b");
+            // An unterminated delay ends the value.
+            assert_eq!(strip_padding(b"x$<5"), b"x");
+            assert_eq!(strip_padding(b"a$b$"), b"a$b$");
+            // Only a value with a `$` goes through the 8192-byte buffer.
+            assert_eq!(strip_padding(&[b'x'; 9000]).len(), 9000);
+            let long = [&[b'x'; 9000][..], b"$<1>"].concat();
+            assert_eq!(strip_padding(&long).len(), 8191);
+        }
+
+        fn fields(entry: &[u8]) -> Vec<(Vec<u8>, usize)> {
+            let mut fields = OverrideFields::new(entry);
+            let mut read = Vec::new();
+            while let Some(field) = fields.next() {
+                read.push((
+                    field,
+                    entry.len()
+                        - fields
+                            .remainder()
+                            .len(),
+                ));
+            }
+            read
+        }
+
+        #[test]
+        fn override_fields_unescape_double_colons() {
+            assert_eq!(fields(b""), []);
+            assert_eq!(fields(b"a:"), [(b"a".to_vec(), 2)]);
+            assert_eq!(fields(b"a:::b"), [(b"a:".to_vec(), 4), (b"b".to_vec(), 5)]);
+            assert_eq!(fields(b"::a:"), [(b":a".to_vec(), 4)]);
+            assert_eq!(fields(b":x"), [(b"".to_vec(), 1), (b"x".to_vec(), 2)]);
+            // tmux gives up on a field that fills its buffer, and on the rest.
+            let long = [b"am@:".as_slice(), &[b'y'; 8191], b":Tc"].concat();
+            assert_eq!(fields(&long), [(b"am@".to_vec(), 4)]);
+            let fits = [
+                b"y".repeat(8190)
+                    .as_slice(),
+                b":Tc",
+            ]
+            .concat();
+            assert_eq!(fields(&fits).len(), 2);
+        }
+
+        #[test]
+        fn overrides_set_remove_and_decode() {
+            let mut term = TermCaps::new(core::ptr::null_mut(), c"override");
+            let value = |term: &TermCaps, name: &[u8]| {
+                term.capability(tty_code_code(capability_index(name).unwrap() as u32))
+                    .clone()
+            };
+            let string = |bytes: &[u8]| TermCapValue::String(CString::new(bytes).unwrap());
+            tty_term_apply(&mut term, b"colors=88:smso=a\\000b:kf1=\\q:Tc:U8=abc:bogus=1:smul=\\E[4m", true);
+            assert_eq!(value(&term, b"colors"), TermCapValue::Number(88));
+            // A decoded NUL ends the value, as it ended the C string.
+            assert_eq!(value(&term, b"smso"), string(b"a"));
+            // A value that does not decode is kept as written.
+            assert_eq!(value(&term, b"kf1"), string(b"\\q"));
+            assert_eq!(value(&term, b"Tc"), TermCapValue::Flag(true));
+            // Not a number: the value stays as it was.
+            assert_eq!(value(&term, b"U8"), TermCapValue::Missing);
+            assert_eq!(value(&term, b"smul"), string(b"\x1b[4m"));
+
+            tty_term_apply(&mut term, b"colors=-1:smso@:Tc@:acsc", true);
+            assert_eq!(value(&term, b"colors"), TermCapValue::Number(88));
+            assert_eq!(value(&term, b"smso"), TermCapValue::Missing);
+            assert_eq!(value(&term, b"Tc"), TermCapValue::Missing);
+            // A bare string name sets it empty.
+            assert_eq!(value(&term, b"acsc"), string(b""));
+        }
+
+        #[test]
+        fn describe_formats_each_kind() {
+            let mut term = TermCaps::new(core::ptr::null_mut(), c"describe");
+            let set = |term: &mut TermCaps, name: &[u8], value| {
+                term.capabilities[capability_index(name).unwrap()] = value;
+            };
+            set(&mut term, b"colors", TermCapValue::Number(-5));
+            set(&mut term, b"am", TermCapValue::Flag(false));
+            let bold = c"\x1b[1m\t\\".to_owned();
+            set(&mut term, b"bold", TermCapValue::String(bold));
+            let long = [b"\x01".as_slice(), &[b'x'; 200]].concat();
+            let long = CString::new(long).unwrap();
+            set(&mut term, b"smso", TermCapValue::String(long));
+            let describe = |name: &[u8]| {
+                let code = tty_code_code(capability_index(name).unwrap() as u32);
+                String::from_utf8(tty_term_describe(&term, code)).unwrap()
+            };
+            assert_eq!(describe(b"acsc"), "   0: acsc: [missing]");
+            assert_eq!(describe(b"colors"), "  13: colors: (number) -5");
+            assert_eq!(describe(b"am"), "   1: am: (flag) false");
+            assert_eq!(describe(b"bold"), "   7: bold: (string) \\033[1m\\t\\\\");
+            // At most 127 escaped bytes, whole escapes only.
+            let smso = describe(b"smso");
+            assert!(smso.starts_with(" 220: smso: (string) \\001xxx"), "{smso}");
+            assert_eq!(smso.len() - " 220: smso: (string) ".len(), 127);
+        }
+    }
 }

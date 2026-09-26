@@ -1,99 +1,63 @@
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_detach, server_client_exec, server_client_suspend};
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_client, cmdq_get_source, cmdq_get_target_client,
-};
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_source, cmdq_get_target_client};
 pub use crate::mux::session::session;
 pub use crate::process::proc::msgtype;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CMD_TARGET_CLIENT_USAGE, CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::{u_char, uint64_t};
-pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CMD_CLIENT_TFLAG: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const CMD_TARGET_CLIENT_USAGE: [::core::ffi::c_char; 19] = unsafe {
-    ::core::mem::transmute::<[u8; 19], [::core::ffi::c_char; 19]>(*b"[-t target-client]\0")
-};
-#[unsafe(no_mangle)]
-pub static mut cmd_detach_client_entry: cmd_entry = cmd_entry {
-    name: b"detach-client\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"detach\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_detach_client_entry: cmd_entry = cmd_entry {
+    name: c"detach-client",
+    alias: Some(c"detach"),
     args: args_parse {
-        template: b"aE:s:t:P\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"aE:s:t:P",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-aP] [-E shell-command] [-s target-session] [-t target-client]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: c"[-aP] [-E shell-command] [-s target-session] [-t target-client]",
     source: cmd_entry_flag {
-        flag: 's' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_SESSION,
-        flags: CMD_FIND_CANFAIL,
+        flag: Some(b's'),
+        r#type: TargetKind::Session,
+        flags: FindFlags::CAN_FAIL,
     },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_READONLY | CMD_CLIENT_TFLAG,
-    exec: Some(
-        cmd_detach_client_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::READ_ONLY.union(CmdEntryFlags::CLIENT_T_FLAG),
+    exec: legacy_exec!(cmd_detach_client_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_suspend_client_entry: cmd_entry = cmd_entry {
-    name: b"suspend-client\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"suspendc\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_suspend_client_entry: cmd_entry = cmd_entry {
+    name: c"suspend-client",
+    alias: Some(c"suspendc"),
     args: args_parse {
-        template: b"t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: CMD_TARGET_CLIENT_USAGE.as_ptr(),
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_CLIENT_TFLAG,
-    exec: Some(
-        cmd_detach_client_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: CMD_TARGET_CLIENT_USAGE,
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::CLIENT_T_FLAG,
+    exec: legacy_exec!(cmd_detach_client_exec),
 };
 unsafe extern "C" fn cmd_detach_client_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut source: *mut cmd_find_state = cmdq_get_source(item);
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -130,21 +94,29 @@ unsafe extern "C" fn cmd_detach_client_exec(
                     server_client_detach(r#loop, msgtype_0);
                 }
             }
-            r#loop = (*r#loop).entry.tqe_next;
+            r#loop = (*r#loop)
+                .entry
+                .tqe_next;
         }
         return cmd_retval::CMD_RETURN_STOP;
     }
     if args_has(args, 'a' as u_char) != 0 {
         r#loop = server_clients.tqh_first;
         while !r#loop.is_null() {
-            if !(*r#loop).session.is_null() && r#loop != tc {
+            if !(*r#loop)
+                .session
+                .is_null()
+                && r#loop != tc
+            {
                 if !cmd.is_null() {
                     server_client_exec(r#loop, cmd);
                 } else {
                     server_client_detach(r#loop, msgtype_0);
                 }
             }
-            r#loop = (*r#loop).entry.tqe_next;
+            r#loop = (*r#loop)
+                .entry
+                .tqe_next;
         }
         return cmd_retval::CMD_RETURN_NORMAL;
     }

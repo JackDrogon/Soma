@@ -13,10 +13,7 @@ fn new_run_root(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    output_root.join(format!(
-        "control-disconnect-{label}-{}-{nonce}",
-        std::process::id()
-    ))
+    output_root.join(format!("control-disconnect-{label}-{}-{nonce}", std::process::id()))
 }
 
 #[test]
@@ -38,7 +35,9 @@ fn control_client_disconnect_preserves_server_pane_and_fresh_responses() {
         .expect("failed to launch control-disconnect runner");
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "control-disconnect runner failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         run_root.display(),
@@ -51,18 +50,14 @@ fn control_client_disconnect_preserves_server_pane_and_fresh_responses() {
 fn control_disconnect_harness_waits_for_all_owned_processes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("/usr/bin/timeout")
-        .args([
-            "--foreground",
-            "--kill-after=1s",
-            "5s",
-            "/usr/bin/python3",
-            "-B",
-        ])
+        .args(["--foreground", "--kill-after=1s", "5s", "/usr/bin/python3", "-B"])
         .arg(root.join("tests/e2e/test_control_disconnect.py"))
         .output()
         .expect("failed to launch control-disconnect harness regression checks");
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "control-disconnect harness checks failed: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
@@ -81,9 +76,7 @@ fn snapshot_permission_failure_prevents_runtime_checks() {
     std::fs::set_permissions(&chmod, std::fs::Permissions::from_mode(0o755))
         .expect("failed to make chmod fault executable");
     let mut paths = vec![fault_bin];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").expect("missing PATH"),
-    ));
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").expect("missing PATH")));
     let run_root = case_root.join("run");
     let output = Command::new("/usr/bin/timeout")
         .args(["--foreground", "--kill-after=1s", "5s", "/bin/bash"])
@@ -94,14 +87,19 @@ fn snapshot_permission_failure_prevents_runtime_checks() {
         .output()
         .expect("failed to launch snapshot failure check");
     assert_eq!(
-        output.status.code(),
+        output
+            .status
+            .code(),
         Some(2),
         "snapshot failure was not propagated: {}",
         String::from_utf8_lossy(&output.stderr),
     );
-    let trace = std::fs::read_to_string(run_root.join("trace.log"))
-        .expect("missing snapshot failure trace");
+    let trace = std::fs::read_to_string(run_root.join("trace.log")).expect("missing snapshot failure trace");
     assert!(trace.contains("phase=snapshot-failed"));
     assert!(!trace.contains("phase=sandbox-start"));
-    assert!(!run_root.join("runner.stdout").exists());
+    assert!(
+        !run_root
+            .join("runner.stdout")
+            .exists()
+    );
 }

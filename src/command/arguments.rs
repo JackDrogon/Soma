@@ -1,90 +1,208 @@
 use crate::app::core::CoreHandle;
-use crate::app::log::{fatal, fatalx, log_debug};
-pub use crate::app::server_client::client;
+use crate::app::log::LogBytes;
 use crate::app::server_client::server_client_unref;
+use crate::command::cmd::{CmdList, argv_words, cmd_append_argv, cmd_get_args, cmd_log_argv, template_replace};
 pub use crate::command::cmd::{cmd, cmd_list};
-use crate::command::cmd::{
-    cmd_append_argv, cmd_get_args, cmd_get_entry, cmd_get_source, cmd_list_copy, cmd_list_first,
-    cmd_list_free, cmd_list_print, cmd_log_argv, cmd_template_replace,
-};
 use crate::command::cmd_find::cmd_find_copy_state;
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_parse::{
-    cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
-};
+use crate::command::cmd_parse::{ParseError, cmd_parse_from_string, cmd_parse_input};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
 use crate::format::format_single_from_target;
 
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
-use crate::platform::libc_bindings::{__ctype_b_loc, free, strchr, strcspn, strlen, strtonum};
-pub use crate::platform::libc_bindings::{CTypeMask as C2Rust_Unnamed, size_t, u_char, u_int};
-use crate::platform::xmalloc::{xasprintf, xcalloc, xmemdup, xrecallocarray, xstrdup};
-use crate::terminal::utf8::utf8_stravis;
+use crate::platform::compat::strtonum::{StrtonumError, strtonum_bytes};
+use crate::platform::libc_bindings::free;
+pub use crate::platform::libc_bindings::{u_char, u_int};
+use crate::platform::xmalloc::{xmemdup, xstrdup};
+use crate::terminal::utf8::strvis_bytes;
+use nix::errno::Errno;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::ops::Bound;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args {
-    pub tree: args_tree,
-    pub count: u_int,
-    pub values: *mut args_value,
+use std::ffi::{CStr, CString};
+use std::rc::Rc;
+
+/// One argument value: a word, or a `{ }` block the command parser has
+/// already turned into a command list.
+///
+/// Text borrowed from a value ([`ArgValue::string_ptr`], `args_get`,
+/// `args_string`) lives in a heap buffer of its own, so it stays valid while
+/// the value moves (for instance when the vector holding it grows) and ends
+/// when the value is dropped.
+#[derive(Default)]
+pub enum ArgValue {
+    /// A value of no kind, which C left in zeroed slots; it prints as nothing.
+    #[default]
+    None,
+    String(CString),
+    /// A block shares its list with whatever else holds it, such as the key
+    /// binding `bind-key` makes from it. `printed` caches the list's text for
+    /// callers that read the value as a string.
+    Commands {
+        list: Rc<CmdList>,
+        printed: OnceCell<CString>,
+    },
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_value {
-    pub r#type: args_type,
-    pub c2rust_unnamed: C2Rust_Unnamed_12,
-    pub cached: *mut ::core::ffi::c_char,
-    pub entry: C2Rust_Unnamed_11,
+
+impl From<Rc<CmdList>> for ArgValue {
+    #[inline]
+    fn from(list: Rc<CmdList>) -> Self {
+        Self::Commands {
+            list,
+            printed: OnceCell::new(),
+        }
+    }
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_11 {
-    pub tqe_next: *mut args_value,
-    pub tqe_prev: *mut *mut args_value,
+
+impl ArgValue {
+    /// A string value's text as the C string pointer consumers still take;
+    /// null for any other kind, which reads as "no value".
+    #[inline]
+    #[must_use]
+    pub fn string_ptr(&self) -> *const ::core::ffi::c_char {
+        match self {
+            Self::String(string) => string.as_ptr(),
+            _ => ::core::ptr::null(),
+        }
+    }
+
+    /// The value as text: the word, the command block printed back, or
+    /// nothing. The printed block is kept so the text can be borrowed.
+    fn as_text(&self) -> &CStr {
+        match self {
+            Self::None => c"",
+            Self::String(string) => string,
+            Self::Commands {
+                list,
+                printed,
+            } => {
+                printed.get_or_init(|| CString::new(list.print(0)).expect("a printed command list holds no NUL"))
+            }
+        }
+    }
+
+    /// The kind as the parse log names it.
+    #[inline]
+    fn kind_name(&self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::String(_) => "STRING",
+            Self::Commands {
+                ..
+            } => "COMMANDS",
+        }
+    }
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2Rust_Unnamed_12 {
-    pub string: *mut ::core::ffi::c_char,
-    pub cmdlist: *mut cmd_list,
+
+impl From<&CStr> for ArgValue {
+    fn from(string: &CStr) -> Self {
+        Self::String(string.to_owned())
+    }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct args_type(pub ::core::ffi::c_uint);
-impl args_type {
-    pub const ARGS_NONE: Self = Self(0);
-    pub const ARGS_STRING: Self = Self(1);
-    pub const ARGS_COMMANDS: Self = Self(2);
+
+/// A clone shares the command list and starts without the printed text, as
+/// C's value copy did.
+impl Clone for ArgValue {
+    fn clone(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::String(string) => Self::String(string.clone()),
+            Self::Commands {
+                list,
+                ..
+            } => Self::from(Rc::clone(list)),
+        }
+    }
 }
-/// Identity-only head: entries live in `ARGS_TREES`, keyed by this head's
-/// address, so the type must stay non-zero-sized.
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_tree {
-    pub anchor: u8,
+
+/// One flag as it was given: how many times, and with which values.
+struct ArgEntry {
+    /// Times the flag appeared. A flag given without a value counts here
+    /// without adding a value, so this can exceed `values.len()`.
+    count: u_int,
+    /// Values in the order they were given.
+    values: Vec<ArgValue>,
+    /// Whether the occurrence that created the entry left out an optional
+    /// value; later occurrences do not change it.
+    optional_value: bool,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_entry {
-    pub flag: u_char,
-    pub values: args_values,
-    pub count: u_int,
-    pub flags: ::core::ffi::c_int,
+
+/// A command's parsed arguments: its flags and the positional values after
+/// them.
+#[derive(Default)]
+pub struct Args {
+    /// Keyed by flag byte: printing, [`args_flags`] and the hook payload walk
+    /// flags in byte order, as the C tree did.
+    flags: BTreeMap<u_char, ArgEntry>,
+    values: Vec<ArgValue>,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct args_values {
-    pub tqh_first: *mut args_value,
-    pub tqh_last: *mut *mut args_value,
+
+impl Args {
+    /// Records one occurrence of `flag`, keeping `value` unless it is absent
+    /// or of no kind. `optional_value` only takes effect when this is the
+    /// flag's first occurrence.
+    pub fn set(&mut self, flag: u_char, value: Option<ArgValue>, optional_value: bool) {
+        let entry = self
+            .flags
+            .entry(flag)
+            .or_insert_with(|| ArgEntry {
+                count: 0,
+                values: Vec::new(),
+                optional_value,
+            });
+        entry.count += 1;
+        if let Some(value) = value
+            && !matches!(value, ArgValue::None)
+        {
+            entry
+                .values
+                .push(value);
+        }
+    }
+
+    /// The last value given for `flag`, which is what a single-valued flag
+    /// means.
+    #[inline]
+    fn last_value(&self, flag: u_char) -> Option<&ArgValue> {
+        self.flags
+            .get(&flag)?
+            .values
+            .last()
+    }
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
+
+/// A command argument prepared to be turned into a command list, possibly
+/// several times with different `%1`… values (confirm-before, if-shell,
+/// run-shell, command-prompt, display-panes).
+///
+/// Callers hold it as the raw pointer [`args_make_commands_prepare`] gives
+/// and release it with [`args_make_commands_free`].
 pub struct args_command_state {
-    pub cmdlist: *mut cmd_list,
-    pub cmd: *mut ::core::ffi::c_char,
-    pub pi: cmd_parse_input,
+    /// The argument was a `{ }` block: the list, shared with the command.
+    commands: Option<Rc<CmdList>>,
+    /// The argument's text, format-expanded when asked; empty for a block.
+    command: CString,
+    /// Where the commands are parsed from; `input.file` points into `file`.
+    input: cmd_parse_input,
+    file: Option<CString>,
+}
+
+impl Drop for args_command_state {
+    fn drop(&mut self) {
+        if !self
+            .input
+            .c
+            .is_null()
+        {
+            // SAFETY: the reference was taken on this client when the state
+            // was prepared.
+            unsafe {
+                server_client_unref(
+                    self.input
+                        .c,
+                )
+            };
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,654 +214,344 @@ impl args_parse_type {
     pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
-pub type args_parse_cb = Option<
-    unsafe extern "C" fn(*mut args, u_int, *mut *mut ::core::ffi::c_char) -> args_parse_type,
->;
+pub type args_parse_cb = Option<unsafe fn(*mut Args, u_int, *mut *mut ::core::ffi::c_char) -> args_parse_type>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct args_parse {
-    pub template: *const ::core::ffi::c_char,
+    pub template: &'static CStr,
     pub lower: ::core::ffi::c_int,
     pub upper: ::core::ffi::c_int,
     pub cb: args_parse_cb,
 }
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_DQ, VIS_NL, VIS_OCTAL, VIS_TAB};
-pub const ARGS_ENTRY_OPTIONAL_VALUE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_DQ, VIS_NL, VIS_OCTAL, VIS_TAB};
 
-static mut ARGS_TREES: BTreeMap<usize, BTreeMap<u_char, *mut args_entry>> = BTreeMap::new();
-static mut ARGS_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+/// Why [`args_parse`] refused a command's arguments.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArgsError {
+    /// The arguments do not fit the command; the caller shows its usage.
+    Usage,
+    /// The reason, as the bytes of the message.
+    Cause(Vec<u8>),
+}
 
-unsafe extern "C" fn args_tree_first(mut head: *mut args_tree) -> *mut args_entry {
-    let Some(tree) = (*(&raw mut ARGS_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = tree.values().next();
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
+/// A refusal naming `flag`, spliced between `before` and `after`. The flag is
+/// its raw byte, as C's `%c` printed it.
+fn flag_error(before: &[u8], flag: u_char, after: &[u8]) -> ArgsError {
+    ArgsError::Cause([before, b"-", &[flag], after].concat())
 }
-unsafe extern "C" fn args_tree_next(mut elm: *mut args_entry) -> *mut args_entry {
-    let Some(head) = (*(&raw mut ARGS_OWNER)).get(&(elm as usize)).copied() else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut ARGS_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded((*elm).flag), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
+
+/// How far one argv word took the flag scan.
+enum FlagWord {
+    /// A flag group; the scan goes on with the next word.
+    Parsed,
+    /// Not a flag group, or `--`: the positional arguments start here.
+    End,
 }
-unsafe extern "C" fn args_tree_insert(
-    mut head: *mut args_tree,
-    mut elm: *mut args_entry,
-) -> *mut args_entry {
-    let tree = (*(&raw mut ARGS_TREES)).entry(head as usize).or_default();
-    match tree.entry((*elm).flag) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
-        }
-    }
-    (*(&raw mut ARGS_OWNER)).insert(elm as usize, head as usize);
-    return ::core::ptr::null_mut::<args_entry>();
+
+/// Whether a word would be read as a flag rather than as an optional value:
+/// `-` followed by `-` or a letter.
+///
+/// C asked `isalpha`, which in the C locale and the UTF-8 locales tmux runs
+/// in holds for ASCII letters only (B5.F1 differential evidence).
+fn looks_like_flag(word: &CStr) -> bool {
+    let bytes = word.to_bytes();
+    bytes.first() == Some(&b'-')
+        && bytes
+            .get(1)
+            .is_some_and(|&next| next == b'-' || next.is_ascii_alphabetic())
 }
-unsafe extern "C" fn args_tree_find(
-    mut head: *mut args_tree,
-    mut elm: *mut args_entry,
-) -> *mut args_entry {
-    return (*(&raw mut ARGS_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&(*elm).flag))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn args_tree_remove(
-    mut head: *mut args_tree,
-    mut elm: *mut args_entry,
-) -> *mut args_entry {
-    (*(&raw mut ARGS_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut ARGS_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&(*elm).flag);
-        tree.is_empty()
+
+/// Takes the value of `flag`: the rest of its word, else the next word.
+///
+/// An optional value is left out when no word follows or the next word looks
+/// like a flag; the flag is then recorded without a value.
+fn args_parse_flag_argument(
+    values: &[ArgValue],
+    args: &mut Args,
+    i: &mut usize,
+    rest: &CStr,
+    flag: u_char,
+    optional_argument: bool,
+) -> Result<(), ArgsError> {
+    let value = if !rest.is_empty() {
+        ArgValue::from(rest)
     } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
-    }
-    return elm;
-}
-unsafe extern "C" fn args_find(mut args: *mut args, mut flag: u_char) -> *mut args_entry {
-    let mut entry: args_entry = args_entry {
-        flag: 0,
-        values: args_values {
-            tqh_first: ::core::ptr::null_mut::<args_value>(),
-            tqh_last: ::core::ptr::null_mut::<*mut args_value>(),
-        },
-        count: 0,
-        flags: 0,
-    };
-    entry.flag = flag;
-    return args_tree_find(&raw mut (*args).tree, &raw mut entry);
-}
-unsafe extern "C" fn args_copy_value(mut to: *mut args_value, mut from: *mut args_value) {
-    (*to).r#type = (*from).r#type;
-    match (*from).r#type {
-        args_type::ARGS_COMMANDS => {
-            (*to).c2rust_unnamed.cmdlist = (*from).c2rust_unnamed.cmdlist;
-            (*(*to).c2rust_unnamed.cmdlist).references += 1;
-        }
-        args_type::ARGS_STRING => {
-            (*to).c2rust_unnamed.string = xstrdup((*from).c2rust_unnamed.string);
-        }
-        args_type::ARGS_NONE | _ => {}
-    };
-}
-unsafe extern "C" fn args_type_to_string(mut r#type: args_type) -> *const ::core::ffi::c_char {
-    match r#type {
-        args_type::ARGS_NONE => return b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
-        args_type::ARGS_STRING => {
-            return b"STRING\0".as_ptr() as *const ::core::ffi::c_char;
-        }
-        args_type::ARGS_COMMANDS => {
-            return b"COMMANDS\0".as_ptr() as *const ::core::ffi::c_char;
-        }
-        _ => {}
-    }
-    return b"INVALID\0".as_ptr() as *const ::core::ffi::c_char;
-}
-unsafe extern "C" fn args_value_as_string(
-    mut value: *mut args_value,
-) -> *const ::core::ffi::c_char {
-    match (*value).r#type {
-        args_type::ARGS_NONE => return b"\0".as_ptr() as *const ::core::ffi::c_char,
-        args_type::ARGS_COMMANDS => {
-            if (*value).cached.is_null() {
-                (*value).cached =
-                    cmd_list_print((*value).c2rust_unnamed.cmdlist, 0 as ::core::ffi::c_int);
+        match values.get(*i) {
+            Some(ArgValue::String(word)) if !(optional_argument && looks_like_flag(word)) => {
+                *i += 1;
+                ArgValue::String(word.clone())
             }
-            return (*value).cached;
+            // Nothing follows, or an optional value would take the next flag.
+            Some(ArgValue::String(_)) | None => {
+                if !optional_argument {
+                    return Err(flag_error(b"", flag, b" expects an argument"));
+                }
+                crate::log_debug!("args_parse_flag_argument: -{} (optional)", LogBytes(&[flag]));
+                args.set(flag, None, true);
+                return Ok(());
+            }
+            Some(_) => return Err(flag_error(b"", flag, b" argument must be a string")),
         }
-        args_type::ARGS_STRING => return (*value).c2rust_unnamed.string,
-        _ => {}
+    };
+    crate::log_debug!(
+        "args_parse_flag_argument: -{} = {}",
+        LogBytes(&[flag]),
+        LogBytes(
+            value
+                .as_text()
+                .to_bytes()
+        )
+    );
+    args.set(flag, Some(value), false);
+    Ok(())
+}
+
+/// Reads the flag group in word `*i`, if it is one, and moves `*i` past it
+/// and past any value it took.
+fn args_parse_flags(
+    parse: &args_parse,
+    values: &[ArgValue],
+    args: &mut Args,
+    i: &mut usize,
+) -> Result<FlagWord, ArgsError> {
+    let ArgValue::String(word) = &values[*i] else {
+        return Ok(FlagWord::End);
+    };
+    crate::log_debug!("args_parse_flags: next {}", LogBytes(word.to_bytes()));
+    let bytes = word.to_bytes();
+    if bytes.first() != Some(&b'-') || bytes.len() == 1 {
+        return Ok(FlagWord::End);
     }
-    fatalx(b"unexpected argument type\0".as_ptr() as *const ::core::ffi::c_char);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_create() -> *mut args {
-    let mut args: *mut args = ::core::ptr::null_mut::<args>();
-    args = xcalloc(1 as size_t, ::core::mem::size_of::<args>()) as *mut args;
-    (*args).tree.anchor = 0;
-    return args;
-}
-unsafe extern "C" fn args_parse_flag_argument(
-    mut values: *mut args_value,
-    mut count: u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
-    mut args: *mut args,
-    mut i: *mut u_int,
-    mut string: *const ::core::ffi::c_char,
-    mut flag: ::core::ffi::c_int,
-    mut optional_argument: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut argument: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut new: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut r#as: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    new = xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-    if *string as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        (*new).r#type = args_type::ARGS_STRING;
-        (*new).c2rust_unnamed.string = xstrdup(string);
-    } else {
-        if *i == count {
-            argument = ::core::ptr::null_mut::<args_value>();
-        } else {
-            argument = values.offset(*i as isize);
-            if (*argument).r#type.0 != args_type::ARGS_STRING.0 {
-                xasprintf(
-                    cause,
-                    b"-%c argument must be a string\0".as_ptr() as *const ::core::ffi::c_char,
-                    flag,
-                );
-                args_free_value(new);
-                free(new as *mut ::core::ffi::c_void);
-                return -1 as ::core::ffi::c_int;
-            }
+    *i += 1;
+    if bytes == b"--" {
+        return Ok(FlagWord::End);
+    }
+
+    let template = parse
+        .template
+        .to_bytes();
+    for (position, &flag) in bytes
+        .iter()
+        .enumerate()
+        .skip(1)
+    {
+        if flag == b'?' {
+            return Err(ArgsError::Usage);
         }
-        if argument.is_null() {
-            args_free_value(new);
-            free(new as *mut ::core::ffi::c_void);
-            if optional_argument != 0 {
-                log_debug(
-                    b"%s: -%c (optional)\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"args_parse_flag_argument\0".as_ptr() as *const ::core::ffi::c_char,
-                    flag,
-                );
-                args_set(
-                    args,
-                    flag as u_char,
-                    ::core::ptr::null_mut::<args_value>(),
-                    ARGS_ENTRY_OPTIONAL_VALUE,
-                );
-                return 0 as ::core::ffi::c_int;
-            }
-            xasprintf(
-                cause,
-                b"-%c expects an argument\0".as_ptr() as *const ::core::ffi::c_char,
-                flag,
-            );
-            return -1 as ::core::ffi::c_int;
+        // C asked `isalnum`; see `looks_like_flag` for why ASCII is the same.
+        if !flag.is_ascii_alphanumeric() {
+            return Err(flag_error(b"invalid flag ", flag, b""));
         }
-        if optional_argument != 0 && (*argument).r#type.0 == args_type::ARGS_STRING.0 {
-            r#as = (*argument).c2rust_unnamed.string;
-            if *r#as.offset(0isize) as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-                && (*r#as.offset(1isize) as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-                    || *(*__ctype_b_loc())
-                        .offset(*r#as.offset(1isize) as u_char as ::core::ffi::c_int as isize)
-                        as ::core::ffi::c_int
-                        & C2Rust_Unnamed::_ISalpha.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                            as ::core::ffi::c_int
-                        != 0)
+        let Some(found) = template
+            .iter()
+            .position(|&candidate| candidate == flag)
+        else {
+            return Err(flag_error(b"unknown flag ", flag, b""));
+        };
+        // In the template, `x:` takes a value and `x::` takes an optional one.
+        if template.get(found + 1) != Some(&b':') {
+            crate::log_debug!("args_parse_flags: -{}", LogBytes(&[flag]));
+            args.set(flag, None, false);
+            continue;
+        }
+        let optional_argument = template.get(found + 2) == Some(&b':');
+        let rest = &word.as_c_str()[position + 1..];
+        args_parse_flag_argument(values, args, i, rest, flag, optional_argument)?;
+        return Ok(FlagWord::Parsed);
+    }
+    Ok(FlagWord::Parsed)
+}
+
+/// The kind the command's callback accepts at positional `index`; a refusal
+/// carries the reason the callback gave, if any.
+unsafe fn args_parse_callback_type(
+    parse: &args_parse,
+    args: &mut Args,
+    index: u_int,
+) -> Result<args_parse_type, ArgsError> {
+    let Some(callback) = parse.cb else {
+        return Ok(args_parse_type::ARGS_PARSE_STRING);
+    };
+    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut();
+    let r#type = callback(args, index, &raw mut cause);
+    if r#type != args_parse_type::ARGS_PARSE_INVALID {
+        return Ok(r#type);
+    }
+    if cause.is_null() {
+        return Err(ArgsError::Usage);
+    }
+    // The callback's reason comes from the C allocator.
+    let reason = CStr::from_ptr(cause)
+        .to_bytes()
+        .to_vec();
+    free(cause.cast());
+    Err(ArgsError::Cause(reason))
+}
+
+/// Parses `values` (the command name first) against the command's spec.
+pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<Args>, ArgsError> {
+    let mut args = Box::<Args>::default();
+    if values.is_empty() {
+        return Ok(args);
+    }
+
+    // Step 1: flag groups, from the word after the command name up to the
+    // first word that is not one.
+    let mut i = 1;
+    while i < values.len() {
+        match args_parse_flags(parse, values, &mut args, &mut i)? {
+            FlagWord::Parsed => {}
+            FlagWord::End => break,
+        }
+    }
+    crate::log_debug!("args_parse: flags end at {} of {}", i, values.len());
+
+    // Step 2: positional arguments, each checked against the kind the command
+    // accepts at its index.
+    for (index, value) in values
+        .iter()
+        .enumerate()
+        .skip(i)
+    {
+        crate::log_debug!(
+            "args_parse: {} = {} (type {})",
+            index,
+            LogBytes(
+                value
+                    .as_text()
+                    .to_bytes()
+            ),
+            value.kind_name()
+        );
+        let position = args
+            .values
+            .len() as u_int;
+        let r#type = args_parse_callback_type(parse, &mut args, position)?;
+        // Errors number arguments from 1.
+        let number = args
+            .values
+            .len()
+            + 1;
+        let accepted = match r#type {
+            args_parse_type::ARGS_PARSE_INVALID => crate::fatalx!("unexpected argument type"),
+            args_parse_type::ARGS_PARSE_STRING => {
+                if !matches!(value, ArgValue::String(_)) {
+                    let reason = format!("argument {number} must be \"string\"");
+                    return Err(ArgsError::Cause(reason.into_bytes()));
+                }
+                value.clone()
+            }
+            args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING => value.clone(),
+            args_parse_type::ARGS_PARSE_COMMANDS => {
+                if !matches!(value, ArgValue::Commands { .. }) {
+                    let reason = format!("argument {number} must be {{ commands }}");
+                    return Err(ArgsError::Cause(reason.into_bytes()));
+                }
+                value.clone()
+            }
+            _ => ArgValue::None,
+        };
+        args.values
+            .push(accepted);
+    }
+
+    // Step 3: the positional count against the command's bounds; -1 is no
+    // bound. C printed the bounds with `%u`.
+    let count = args
+        .values
+        .len() as u_int;
+    if parse.lower != -1 && count < parse.lower as u_int {
+        let reason = format!("too few arguments (need at least {})", parse.lower as u_int);
+        return Err(ArgsError::Cause(reason.into_bytes()));
+    }
+    if parse.upper != -1 && count > parse.upper as u_int {
+        let reason = format!("too many arguments (need at most {})", parse.upper as u_int);
+        return Err(ArgsError::Cause(reason.into_bytes()));
+    }
+    Ok(args)
+}
+
+/// A copy of `value` with `%1`, `%2`… replaced by `words`; a command block is
+/// copied the same way, command by command.
+fn args_copy_value_with_template(value: &ArgValue, words: &[&CStr]) -> ArgValue {
+    match value {
+        ArgValue::None => ArgValue::None,
+        ArgValue::String(string) => {
+            let mut expanded = string
+                .to_bytes()
+                .to_vec();
+            for (index, word) in (1..).zip(words) {
+                expanded = template_replace(&expanded, word.to_bytes(), index);
+            }
+            ArgValue::String(CString::new(expanded).expect("template pieces hold no NUL"))
+        }
+        ArgValue::Commands {
+            list,
+            ..
+        } => ArgValue::from(Rc::new(list.copy_with_template(words))),
+    }
+}
+
+impl Args {
+    /// A copy with `%1`, `%2`… in every value replaced by `words`.
+    ///
+    /// The copy is rebuilt one occurrence at a time, so an optional-value
+    /// mark is not carried over and a flag with values counts only those
+    /// values.
+    pub(crate) fn copy_with_template(&self, words: &[&CStr]) -> Args {
+        cmd_log_argv(words, c"args_copy");
+        let mut copy = Args::default();
+        for (&flag, entry) in &self.flags {
+            if entry
+                .values
+                .is_empty()
             {
-                args_free_value(new);
-                free(new as *mut ::core::ffi::c_void);
-                log_debug(
-                    b"%s: -%c (optional)\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"args_parse_flag_argument\0".as_ptr() as *const ::core::ffi::c_char,
-                    flag,
-                );
-                args_set(
-                    args,
-                    flag as u_char,
-                    ::core::ptr::null_mut::<args_value>(),
-                    ARGS_ENTRY_OPTIONAL_VALUE,
-                );
-                return 0 as ::core::ffi::c_int;
-            }
-        }
-        args_copy_value(new, argument);
-        *i = (*i).wrapping_add(1);
-    }
-    s = args_value_as_string(new);
-    log_debug(
-        b"%s: -%c = %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_parse_flag_argument\0".as_ptr() as *const ::core::ffi::c_char,
-        flag,
-        s,
-    );
-    args_set(args, flag as u_char, new, 0 as ::core::ffi::c_int);
-    return 0 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn args_parse_flags(
-    mut parse: *const args_parse,
-    mut values: *mut args_value,
-    mut count: u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
-    mut args: *mut args,
-    mut i: *mut u_int,
-) -> ::core::ffi::c_int {
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut flag: u_char = 0;
-    let mut found: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut string: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut optional_argument: ::core::ffi::c_int = 0;
-    value = values.offset(*i as isize);
-    if (*value).r#type.0 != args_type::ARGS_STRING.0 {
-        return 1 as ::core::ffi::c_int;
-    }
-    string = (*value).c2rust_unnamed.string;
-    log_debug(
-        b"%s: next %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_parse_flags\0".as_ptr() as *const ::core::ffi::c_char,
-        string,
-    );
-    let c2rust_fresh1 = string;
-    string = string.offset(1);
-    if *c2rust_fresh1 as ::core::ffi::c_int != '-' as ::core::ffi::c_int
-        || *string as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
-        return 1 as ::core::ffi::c_int;
-    }
-    *i = (*i).wrapping_add(1);
-    if *string.offset(0isize) as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-        && *string.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
-        return 1 as ::core::ffi::c_int;
-    }
-    loop {
-        let c2rust_fresh2 = string;
-        string = string.offset(1);
-        flag = *c2rust_fresh2 as u_char;
-        if flag as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-            return 0 as ::core::ffi::c_int;
-        }
-        if flag as ::core::ffi::c_int == '?' as ::core::ffi::c_int {
-            return -1 as ::core::ffi::c_int;
-        }
-        if *(*__ctype_b_loc()).offset(flag as ::core::ffi::c_int as isize) as ::core::ffi::c_int
-            & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
-                as ::core::ffi::c_int
-            == 0
-        {
-            xasprintf(
-                cause,
-                b"invalid flag -%c\0".as_ptr() as *const ::core::ffi::c_char,
-                flag as ::core::ffi::c_int,
-            );
-            return -1 as ::core::ffi::c_int;
-        }
-        found = strchr((*parse).template, flag as ::core::ffi::c_int) as *const ::core::ffi::c_char;
-        if found.is_null() {
-            xasprintf(
-                cause,
-                b"unknown flag -%c\0".as_ptr() as *const ::core::ffi::c_char,
-                flag as ::core::ffi::c_int,
-            );
-            return -1 as ::core::ffi::c_int;
-        }
-        if *found.offset(1isize) as ::core::ffi::c_int != ':' as ::core::ffi::c_int {
-            log_debug(
-                b"%s: -%c\0".as_ptr() as *const ::core::ffi::c_char,
-                b"args_parse_flags\0".as_ptr() as *const ::core::ffi::c_char,
-                flag as ::core::ffi::c_int,
-            );
-            args_set(
-                args,
-                flag,
-                ::core::ptr::null_mut::<args_value>(),
-                0 as ::core::ffi::c_int,
-            );
-        } else {
-            optional_argument = (*found.offset(2isize) as ::core::ffi::c_int
-                == ':' as ::core::ffi::c_int) as ::core::ffi::c_int;
-            return args_parse_flag_argument(
-                values,
-                count,
-                cause,
-                args,
-                i,
-                string,
-                flag as ::core::ffi::c_int,
-                optional_argument,
-            );
-        }
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_parse(
-    mut parse: *const args_parse,
-    mut values: *mut args_value,
-    mut count: u_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> *mut args {
-    let mut args: *mut args = ::core::ptr::null_mut::<args>();
-    let mut i: u_int = 0;
-    let mut r#type: args_parse_type = args_parse_type::ARGS_PARSE_INVALID;
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut new: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut stop: ::core::ffi::c_int = 0;
-    if count == 0 as u_int {
-        return args_create();
-    }
-    args = args_create() as *mut args;
-    i = 1 as u_int;
-    while i < count {
-        stop = args_parse_flags(parse, values, count, cause, args, &raw mut i);
-        if stop == -1 as ::core::ffi::c_int {
-            args_free(args);
-            return ::core::ptr::null_mut::<args>();
-        }
-        if stop == 1 as ::core::ffi::c_int {
-            break;
-        }
-    }
-    log_debug(
-        b"%s: flags end at %u of %u\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_parse\0".as_ptr() as *const ::core::ffi::c_char,
-        i,
-        count,
-    );
-    if i != count {
-        while i < count {
-            value = values.offset(i as isize);
-            s = args_value_as_string(value);
-            log_debug(
-                b"%s: %u = %s (type %s)\0".as_ptr() as *const ::core::ffi::c_char,
-                b"args_parse\0".as_ptr() as *const ::core::ffi::c_char,
-                i,
-                s,
-                args_type_to_string((*value).r#type),
-            );
-            if (*parse).cb.is_some() {
-                r#type =
-                    (*parse).cb.expect("non-null function pointer")(args, (*args).count, cause);
-                if r#type.0 == args_parse_type::ARGS_PARSE_INVALID.0 {
-                    args_free(args);
-                    return ::core::ptr::null_mut::<args>();
+                for _ in 0..entry.count {
+                    copy.set(flag, None, false);
                 }
             } else {
-                r#type = args_parse_type::ARGS_PARSE_STRING;
+                for value in &entry.values {
+                    let value = args_copy_value_with_template(value, words);
+                    copy.set(flag, Some(value), false);
+                }
             }
-            (*args).values = xrecallocarray(
-                (*args).values as *mut ::core::ffi::c_void,
-                (*args).count as size_t,
-                (*args).count.wrapping_add(1 as u_int) as size_t,
-                ::core::mem::size_of::<args_value>(),
-            ) as *mut args_value;
-            let c2rust_fresh0 = (*args).count;
-            (*args).count = (*args).count.wrapping_add(1);
-            new = (*args).values.offset(c2rust_fresh0 as isize);
-            match r#type {
-                args_parse_type::ARGS_PARSE_INVALID => {
-                    fatalx(b"unexpected argument type\0".as_ptr() as *const ::core::ffi::c_char);
-                }
-                args_parse_type::ARGS_PARSE_STRING => {
-                    if (*value).r#type.0 != args_type::ARGS_STRING.0 {
-                        xasprintf(
-                            cause,
-                            b"argument %u must be \"string\"\0".as_ptr()
-                                as *const ::core::ffi::c_char,
-                            (*args).count,
-                        );
-                        args_free(args);
-                        return ::core::ptr::null_mut::<args>();
-                    }
-                    args_copy_value(new, value);
-                }
-                args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING => {
-                    args_copy_value(new, value);
-                }
-                args_parse_type::ARGS_PARSE_COMMANDS => {
-                    if (*value).r#type.0 != args_type::ARGS_COMMANDS.0 {
-                        xasprintf(
-                            cause,
-                            b"argument %u must be { commands }\0".as_ptr()
-                                as *const ::core::ffi::c_char,
-                            (*args).count,
-                        );
-                        args_free(args);
-                        return ::core::ptr::null_mut::<args>();
-                    }
-                    args_copy_value(new, value);
-                }
-                _ => {}
-            }
-            i = i.wrapping_add(1);
         }
+        copy.values = self
+            .values
+            .iter()
+            .map(|value| args_copy_value_with_template(value, words))
+            .collect();
+        copy
     }
-    if (*parse).lower != -1 as ::core::ffi::c_int && (*args).count < (*parse).lower as u_int {
-        xasprintf(
-            cause,
-            b"too few arguments (need at least %u)\0".as_ptr() as *const ::core::ffi::c_char,
-            (*parse).lower,
-        );
-        args_free(args);
-        return ::core::ptr::null_mut::<args>();
-    }
-    if (*parse).upper != -1 as ::core::ffi::c_int && (*args).count > (*parse).upper as u_int {
-        xasprintf(
-            cause,
-            b"too many arguments (need at most %u)\0".as_ptr() as *const ::core::ffi::c_char,
-            (*parse).upper,
-        );
-        args_free(args);
-        return ::core::ptr::null_mut::<args>();
-    }
-    return args;
 }
-unsafe extern "C" fn args_copy_copy_value(
-    mut to: *mut args_value,
-    mut from: *mut args_value,
-    mut argc: ::core::ffi::c_int,
-    mut argv: *mut *mut ::core::ffi::c_char,
+
+/// The positional values as a new C argv in `*argc`/`*argv` (a command block
+/// printed back); the caller frees it with `cmd_free_argv`.
+pub unsafe fn args_to_vector(
+    args: *mut Args,
+    argc: *mut ::core::ffi::c_int,
+    argv: *mut *mut *mut ::core::ffi::c_char,
 ) {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: ::core::ffi::c_int = 0;
-    (*to).r#type = (*from).r#type;
-    match (*from).r#type {
-        args_type::ARGS_STRING => {
-            expanded = xstrdup((*from).c2rust_unnamed.string);
-            i = 0 as ::core::ffi::c_int;
-            while i < argc {
-                s = cmd_template_replace(
-                    expanded,
-                    *argv.offset(i as isize),
-                    i + 1 as ::core::ffi::c_int,
-                );
-                free(expanded as *mut ::core::ffi::c_void);
-                expanded = s;
-                i += 1;
-            }
-            (*to).c2rust_unnamed.string = expanded;
+    *argc = 0;
+    *argv = ::core::ptr::null_mut();
+    for value in &(*args).values {
+        if !matches!(value, ArgValue::None) {
+            cmd_append_argv(
+                argc,
+                argv,
+                value
+                    .as_text()
+                    .as_ptr(),
+            );
         }
-        args_type::ARGS_COMMANDS => {
-            (*to).c2rust_unnamed.cmdlist =
-                cmd_list_copy((*from).c2rust_unnamed.cmdlist, argc, argv);
-        }
-        args_type::ARGS_NONE | _ => {}
-    };
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_copy(
-    mut args: *mut args,
-    mut argc: ::core::ffi::c_int,
-    mut argv: *mut *mut ::core::ffi::c_char,
-) -> *mut args {
-    let mut new_args: *mut args = ::core::ptr::null_mut::<args>();
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut new_value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut i: u_int = 0;
-    cmd_log_argv(argc, argv, c"args_copy");
-    new_args = args_create() as *mut args;
-    entry = args_tree_first(&raw mut (*args).tree);
-    while !entry.is_null() {
-        if (*entry).values.tqh_first.is_null() {
-            i = 0 as u_int;
-            while i < (*entry).count {
-                args_set(
-                    new_args,
-                    (*entry).flag,
-                    ::core::ptr::null_mut::<args_value>(),
-                    0 as ::core::ffi::c_int,
-                );
-                i = i.wrapping_add(1);
-            }
-        } else {
-            value = (*entry).values.tqh_first;
-            while !value.is_null() {
-                new_value =
-                    xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-                args_copy_copy_value(new_value, value, argc, argv);
-                args_set(new_args, (*entry).flag, new_value, 0 as ::core::ffi::c_int);
-                value = (*value).entry.tqe_next;
-            }
-        }
-        entry = args_tree_next(entry);
-    }
-    if (*args).count == 0 as u_int {
-        return new_args;
-    }
-    (*new_args).count = (*args).count;
-    (*new_args).values = xcalloc(
-        (*args).count as size_t,
-        ::core::mem::size_of::<args_value>(),
-    ) as *mut args_value;
-    i = 0 as u_int;
-    while i < (*args).count {
-        new_value = (*new_args).values.offset(i as isize);
-        args_copy_copy_value(new_value, (*args).values.offset(i as isize), argc, argv);
-        i = i.wrapping_add(1);
-    }
-    return new_args;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_free_value(mut value: *mut args_value) {
-    match (*value).r#type {
-        args_type::ARGS_STRING => {
-            free((*value).c2rust_unnamed.string as *mut ::core::ffi::c_void);
-        }
-        args_type::ARGS_COMMANDS => {
-            cmd_list_free((*value).c2rust_unnamed.cmdlist);
-        }
-        args_type::ARGS_NONE | _ => {}
-    }
-    free((*value).cached as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_free_values(mut values: *mut args_value, mut count: u_int) {
-    let mut i: u_int = 0;
-    i = 0 as u_int;
-    while i < count {
-        args_free_value(values.offset(i as isize));
-        i = i.wrapping_add(1);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_free(mut args: *mut args) {
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut entry1: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut value1: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    args_free_values((*args).values, (*args).count);
-    free((*args).values as *mut ::core::ffi::c_void);
-    entry = args_tree_first(&raw mut (*args).tree);
-    while !entry.is_null() && {
-        entry1 = args_tree_next(entry);
-        1 as ::core::ffi::c_int != 0
-    } {
-        args_tree_remove(&raw mut (*args).tree, entry);
-        value = (*entry).values.tqh_first;
-        while !value.is_null() && {
-            value1 = (*value).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        } {
-            if !(*value).entry.tqe_next.is_null() {
-                (*(*value).entry.tqe_next).entry.tqe_prev = (*value).entry.tqe_prev;
-            } else {
-                (*entry).values.tqh_last = (*value).entry.tqe_prev;
-            }
-            *(*value).entry.tqe_prev = (*value).entry.tqe_next;
-            args_free_value(value);
-            free(value as *mut ::core::ffi::c_void);
-            value = value1;
-        }
-        free(entry as *mut ::core::ffi::c_void);
-        entry = entry1;
-    }
-    free(args as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_to_vector(
-    mut args: *mut args,
-    mut argc: *mut ::core::ffi::c_int,
-    mut argv: *mut *mut *mut ::core::ffi::c_char,
-) {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: u_int = 0;
-    *argc = 0 as ::core::ffi::c_int;
-    *argv = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-    i = 0 as u_int;
-    while i < (*args).count {
-        match (*(*args).values.offset(i as isize)).r#type {
-            args_type::ARGS_STRING => {
-                cmd_append_argv(
-                    argc,
-                    argv,
-                    (*(*args).values.offset(i as isize)).c2rust_unnamed.string,
-                );
-            }
-            args_type::ARGS_COMMANDS => {
-                s = cmd_list_print(
-                    (*(*args).values.offset(i as isize)).c2rust_unnamed.cmdlist,
-                    0 as ::core::ffi::c_int,
-                );
-                cmd_append_argv(argc, argv, s);
-                free(s as *mut ::core::ffi::c_void);
-            }
-            args_type::ARGS_NONE | _ => {}
-        }
-        i = i.wrapping_add(1);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_from_vector(
-    mut argc: ::core::ffi::c_int,
-    mut argv: *mut *mut ::core::ffi::c_char,
-) -> *mut args_value {
-    let mut values: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut i: ::core::ffi::c_int = 0;
-    values = xcalloc(argc as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-    i = 0 as ::core::ffi::c_int;
-    while i < argc {
-        (*values.offset(i as isize)).r#type = args_type::ARGS_STRING;
-        (*values.offset(i as isize)).c2rust_unnamed.string = xstrdup(*argv.offset(i as isize));
-        i += 1;
-    }
-    return values;
+/// Parser input for an argv, every word a string value.
+pub unsafe fn args_from_vector(argc: ::core::ffi::c_int, argv: *mut *mut ::core::ffi::c_char) -> Vec<ArgValue> {
+    argv_words(argc, argv)
+        .into_iter()
+        .map(ArgValue::from)
+        .collect()
 }
 /// Appends `-x`, separated from whatever the message already holds.
 ///
@@ -760,50 +568,47 @@ fn args_print_flag(out: &mut ByteWriter, flag: u_char) {
 
 /// Appends one argument value: a nested command list in braces, or an escaped
 /// word.
-unsafe fn args_print_value(out: &mut ByteWriter, value: *mut args_value) {
+fn args_print_value(out: &mut ByteWriter, value: &ArgValue) {
     // C separated before it looked at the type, so a value with nothing to
     // print still spaces the next one away.
     if !out.is_c_string_empty() {
         out.bytes(b" ");
     }
 
-    // Both expansions come back from the C allocator and are released here.
-    match (*value).r#type {
-        args_type::ARGS_COMMANDS => {
-            let expanded = cmd_list_print((*value).c2rust_unnamed.cmdlist, 0 as ::core::ffi::c_int);
+    match value {
+        ArgValue::Commands {
+            list,
+            ..
+        } => {
             out.bytes(b"{ ");
-            out.c_str(expanded);
+            out.bytes(&list.print(0));
             out.bytes(b" }");
-            free(expanded as *mut ::core::ffi::c_void);
         }
-        args_type::ARGS_STRING => {
-            let expanded = args_escape((*value).c2rust_unnamed.string);
-            out.c_str(expanded);
-            free(expanded as *mut ::core::ffi::c_void);
-        }
-        _ => {}
+        ArgValue::String(string) => out.bytes(&args_escape_bytes(string.to_bytes())),
+        ArgValue::None => {}
     }
 }
 
 /// Appends the flags that carry no value at all, as one `-abc` group.
 ///
-/// The leading `-` is written by whichever flag comes first, so an entry that
-/// was set zero times still opens the group. A flag repeated `count` times is
-/// printed that many times, which is how `-vvv` survives a round trip.
-unsafe fn args_print_bare_flags(args: *mut args, out: &mut ByteWriter) {
-    let mut entry = args_tree_first(&raw mut (*args).tree);
-    while !entry.is_null() {
-        let bare =
-            (*entry).flags & ARGS_ENTRY_OPTIONAL_VALUE == 0 && (*entry).values.tqh_first.is_null();
-        if bare {
-            if out.is_c_string_empty() {
-                out.bytes(b"-");
-            }
-            for _ in 0..(*entry).count {
-                out.narrow_char((*entry).flag as ::core::ffi::c_int);
-            }
+/// The leading `-` is written by whichever flag comes first. A flag repeated
+/// `count` times is printed that many times, which is how `-vvv` survives a
+/// round trip.
+fn args_print_bare_flags(args: &Args, out: &mut ByteWriter) {
+    for (&flag, entry) in &args.flags {
+        if entry.optional_value
+            || !entry
+                .values
+                .is_empty()
+        {
+            continue;
         }
-        entry = args_tree_next(entry);
+        if out.is_c_string_empty() {
+            out.bytes(b"-");
+        }
+        for _ in 0..entry.count {
+            out.narrow_char(flag as ::core::ffi::c_int);
+        }
     }
 }
 
@@ -812,667 +617,573 @@ unsafe fn args_print_bare_flags(args: *mut args, out: &mut ByteWriter) {
 /// A flag with an optional value prints bare here rather than in the group
 /// above, because it has to stay separate from it; `args_print` needs the last
 /// entry to decide whether that leaves a trailing optional value to close.
-unsafe fn args_print_valued_flags(args: *mut args, out: &mut ByteWriter) -> *mut args_entry {
-    let mut last: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut entry = args_tree_first(&raw mut (*args).tree);
-    while !entry.is_null() {
-        if (*entry).flags & ARGS_ENTRY_OPTIONAL_VALUE != 0 {
-            args_print_flag(out, (*entry).flag);
-            last = entry;
-        } else if !(*entry).values.tqh_first.is_null() {
+fn args_print_valued_flags<'a>(args: &'a Args, out: &mut ByteWriter) -> Option<&'a ArgEntry> {
+    let mut last = None;
+    for (&flag, entry) in &args.flags {
+        if entry.optional_value {
+            args_print_flag(out, flag);
+            last = Some(entry);
+        } else if !entry
+            .values
+            .is_empty()
+        {
             // The flag is repeated before each of its values, so `-t a -t b`
             // comes back as it was given.
-            let mut value = (*entry).values.tqh_first;
-            while !value.is_null() {
-                args_print_flag(out, (*entry).flag);
+            for value in &entry.values {
+                args_print_flag(out, flag);
                 args_print_value(out, value);
-                value = (*value).entry.tqe_next;
             }
-            last = entry;
+            last = Some(entry);
         }
-        entry = args_tree_next(entry);
     }
     last
 }
 
-/// Serializes a set of arguments the way the parser would accept them back.
-///
-/// The returned pointer keeps the old contract: it comes from the C allocator
-/// and the caller releases it with `free`.
-///
-/// A refused allocation is fatal, as it was when this grew the string through
-/// `xrealloc`/`xvasprintf`: there is no half-printed argument list worth
-/// returning. The failure is reported under the same name so the line stays
-/// comparable with the fixed C tmux.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_print(args: *mut args) -> *mut ::core::ffi::c_char {
-    let printed = try_build_bytes(|out| {
-        // Step 1: the valueless flags, then the ones that take a value.
-        args_print_bare_flags(args, out);
-        let last = args_print_valued_flags(args, out);
+impl Args {
+    /// The arguments the way the parser would accept them back.
+    ///
+    /// A refused allocation is fatal, as it was when this grew the string
+    /// through `xrealloc`/`xvasprintf`: there is no half-printed argument list
+    /// worth returning. The failure is reported under the same name so the
+    /// line stays comparable with the fixed C tmux.
+    pub(crate) fn print(&self) -> Vec<u8> {
+        let printed = try_build_bytes(|out| {
+            // Step 1: the valueless flags, then the ones that take a value.
+            args_print_bare_flags(self, out);
+            let last = args_print_valued_flags(self, out);
 
-        // Step 2: an optional value left open at the end would swallow the
-        // first argument, so `--` closes it.
-        if !last.is_null() && (*last).flags & ARGS_ENTRY_OPTIONAL_VALUE != 0 {
-            out.bytes(b" --");
-        }
+            // Step 2: an optional value left open at the end would swallow
+            // the first argument, so `--` closes it.
+            if last.is_some_and(|entry| entry.optional_value) {
+                out.bytes(b" --");
+            }
 
-        // Step 3: the argument vector.
-        for i in 0..(*args).count {
-            args_print_value(out, (*args).values.offset(i as isize));
-        }
-    });
-
-    let printed = match printed {
-        Ok(printed) => printed,
-        Err(_cause) => fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char),
-    };
-    // Every caller reads the result as a C string, as `strlcat` made it.
-    let printed = c_string_bytes(&printed);
-    xmemdup(printed.as_ptr().cast(), printed.len())
+            // Step 3: the argument vector.
+            for value in &self.values {
+                args_print_value(out, value);
+            }
+        });
+        let mut printed = printed.unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
+        // Callers read the result as a C string, as `strlcat` made it.
+        printed.truncate(c_string_bytes(&printed).len());
+        printed
+    }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_escape(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    static mut dquoted: [::core::ffi::c_char; 9] =
-        unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b" #';${}%\0") };
-    static mut squoted: [::core::ffi::c_char; 3] =
-        unsafe { ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b" \"\0") };
-    let mut escaped: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut result: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut flags: ::core::ffi::c_int = 0;
-    let mut quotes: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        xasprintf(
-            &raw mut result,
-            b"''\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        return result;
+
+/// [`Args::print`] as a C-heap string the caller frees.
+pub unsafe fn args_print(args: *mut Args) -> *mut ::core::ffi::c_char {
+    let printed = (*args).print();
+    xmemdup(
+        printed
+            .as_ptr()
+            .cast(),
+        printed.len(),
+    )
+}
+
+/// Bytes that make a word double-quoted when it is printed back.
+const DOUBLE_QUOTED_BYTES: &[u8] = b" #';${}%";
+/// Bytes that make a word single-quoted when none of the double-quoted ones
+/// is present.
+const SINGLE_QUOTED_BYTES: &[u8] = b" \"";
+
+/// `word` quoted and escaped so the command parser reads it back unchanged.
+pub(crate) fn args_escape_bytes(word: &[u8]) -> Vec<u8> {
+    // Step 1: an empty word would vanish without quotes.
+    if word.is_empty() {
+        return b"''".to_vec();
     }
-    if *s.offset(strcspn(s, &raw const dquoted as *const ::core::ffi::c_char) as isize)
-        as ::core::ffi::c_int
-        != '\0' as ::core::ffi::c_int
+
+    // Step 2: the quotes the word needs; a lone quotable byte or `~` is
+    // backslashed instead.
+    let quote = if word
+        .iter()
+        .any(|byte| DOUBLE_QUOTED_BYTES.contains(byte))
     {
-        quotes = '"' as ::core::ffi::c_int;
-    } else if *s.offset(strcspn(s, &raw const squoted as *const ::core::ffi::c_char) as isize)
-        as ::core::ffi::c_int
-        != '\0' as ::core::ffi::c_int
+        Some(b'"')
+    } else if word
+        .iter()
+        .any(|byte| SINGLE_QUOTED_BYTES.contains(byte))
     {
-        quotes = '\'' as ::core::ffi::c_int;
+        Some(b'\'')
+    } else {
+        None
+    };
+    if let &[only] = word
+        && only != b' '
+        && (quote.is_some() || only == b'~')
+    {
+        return vec![b'\\', only];
     }
-    if *s.offset(0isize) as ::core::ffi::c_int != ' ' as ::core::ffi::c_int
-        && *s.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        && (quotes != 0 as ::core::ffi::c_int
-            || *s.offset(0isize) as ::core::ffi::c_int == '~' as ::core::ffi::c_int)
-    {
-        xasprintf(
-            &raw mut escaped,
-            b"\\%c\0".as_ptr() as *const ::core::ffi::c_char,
-            *s.offset(0isize) as ::core::ffi::c_int,
-        );
-        return escaped;
-    }
-    flags = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
-    if quotes == '"' as ::core::ffi::c_int {
+
+    // Step 3: the escaped text inside its quotes; a leading `~` would be a
+    // home directory to the parser.
+    let mut flags = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+    if quote == Some(b'"') {
         flags |= VIS_DQ;
     }
-    utf8_stravis(&raw mut escaped, s, flags);
-    if quotes == '\'' as ::core::ffi::c_int {
-        xasprintf(
-            &raw mut result,
-            b"'%s'\0".as_ptr() as *const ::core::ffi::c_char,
-            escaped,
-        );
-    } else if quotes == '"' as ::core::ffi::c_int {
-        if *escaped as ::core::ffi::c_int == '~' as ::core::ffi::c_int {
-            xasprintf(
-                &raw mut result,
-                b"\"\\%s\"\0".as_ptr() as *const ::core::ffi::c_char,
-                escaped,
-            );
+    let escaped = strvis_bytes(word, flags);
+    let home: &[u8] = if escaped.first() == Some(&b'~') { b"\\" } else { b"" };
+    match quote {
+        Some(b'\'') => [b"'", escaped.as_slice(), b"'"].concat(),
+        Some(_) => [b"\"", home, escaped.as_slice(), b"\""].concat(),
+        None if home.is_empty() => escaped,
+        None => [home, escaped.as_slice()].concat(),
+    }
+}
+
+/// [`args_escape_bytes`] for a C string, as a C-heap string the caller frees.
+pub unsafe fn args_escape(word: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
+    let escaped = args_escape_bytes(CStr::from_ptr(word).to_bytes());
+    xmemdup(
+        escaped
+            .as_ptr()
+            .cast(),
+        escaped.len(),
+    )
+}
+pub unsafe fn args_has(args: *mut Args, flag: u_char) -> ::core::ffi::c_int {
+    (*args)
+        .flags
+        .get(&flag)
+        .map_or(0, |entry| entry.count as ::core::ffi::c_int)
+}
+/// The last value of `flag`, or null when it has none.
+pub unsafe fn args_get(args: *mut Args, flag: u_char) -> *const ::core::ffi::c_char {
+    (*args)
+        .last_value(flag)
+        .map_or(::core::ptr::null(), ArgValue::string_ptr)
+}
+/// The flags that were given, in byte order.
+pub unsafe fn args_flags<'a>(args: *mut Args) -> impl Iterator<Item = u_char> + 'a {
+    (*args)
+        .flags
+        .keys()
+        .copied()
+}
+/// The values given for `flag`, in order; empty when it has none.
+pub unsafe fn args_flag_values<'a>(args: *mut Args, flag: u_char) -> &'a [ArgValue] {
+    (*args)
+        .flags
+        .get(&flag)
+        .map_or(&[], |entry| {
+            entry
+                .values
+                .as_slice()
+        })
+}
+pub unsafe fn args_count(args: *mut Args) -> u_int {
+    (*args)
+        .values
+        .len() as u_int
+}
+/// The positional values, in order.
+pub unsafe fn args_values<'a>(args: *mut Args) -> &'a [ArgValue] {
+    &(*args).values
+}
+/// Positional value `idx`, if there are that many.
+pub unsafe fn args_value<'a>(args: *mut Args, idx: u_int) -> Option<&'a ArgValue> {
+    let args: &'a Args = &*args;
+    args.values
+        .get(idx as usize)
+}
+/// Positional value `idx` as text (a command block printed back), or null
+/// when there are not that many.
+pub unsafe fn args_string(args: *mut Args, idx: u_int) -> *const ::core::ffi::c_char {
+    args_value(args, idx).map_or(::core::ptr::null(), |value| {
+        value
+            .as_text()
+            .as_ptr()
+    })
+}
+impl args_command_state {
+    /// Reads positional argument `index` of `command`, or `default_command`
+    /// when there are not that many, for turning into commands later.
+    ///
+    /// Text is format-expanded now when `expand` is set. With `wait`, the
+    /// parsed commands run as part of `item`; the target client is held
+    /// until the state is dropped.
+    unsafe fn prepare(
+        core: CoreHandle,
+        command: *mut cmd,
+        item: *mut cmdq_item,
+        index: u_int,
+        default_command: *const ::core::ffi::c_char,
+        wait: bool,
+        expand: bool,
+    ) -> Box<Self> {
+        let mut state = Box::new(args_command_state {
+            commands: None,
+            command: CString::default(),
+            input: cmd_parse_input::default(),
+            file: None,
+        });
+        let text = match args_value(cmd_get_args(command), index) {
+            Some(ArgValue::Commands {
+                list,
+                ..
+            }) => {
+                state.commands = Some(Rc::clone(list));
+                return state;
+            }
+            Some(value) => value.string_ptr(),
+            None if default_command.is_null() => crate::fatalx!("argument out of range"),
+            None => default_command,
+        };
+        state.command = if expand {
+            let expanded = format_single_from_target(core, item, text);
+            let owned = CStr::from_ptr(expanded).to_owned();
+            free(expanded.cast());
+            owned
         } else {
-            xasprintf(
-                &raw mut result,
-                b"\"%s\"\0".as_ptr() as *const ::core::ffi::c_char,
-                escaped,
+            CStr::from_ptr(text).to_owned()
+        };
+        crate::log_debug!(
+            "args_make_commands_prepare: {}",
+            LogBytes(
+                state
+                    .command
+                    .to_bytes()
+            )
+        );
+
+        if wait {
+            state
+                .input
+                .item = item;
+        }
+        let (file, line) = (*command).source();
+        state.file = file.map(CStr::to_owned);
+        state
+            .input
+            .file = state
+            .file
+            .as_ref()
+            .map_or(::core::ptr::null(), |file| file.as_ptr());
+        state
+            .input
+            .line = line;
+        state
+            .input
+            .c = cmdq_get_target_client(item);
+        if !state
+            .input
+            .c
+            .is_null()
+        {
+            (*state
+                .input
+                .c)
+                .references += 1;
+        }
+        cmd_find_copy_state(
+            &raw mut state
+                .input
+                .fs,
+            cmdq_get_target(item),
+        );
+        state
+    }
+
+    /// The commands, with `%1`, `%2`… replaced by `words`: a copy of the
+    /// block, or the text parsed after replacement.
+    unsafe fn commands(&mut self, words: &[&CStr]) -> Result<Rc<CmdList>, ParseError> {
+        if let Some(list) = &self.commands {
+            if words.is_empty() {
+                return Ok(Rc::clone(list));
+            }
+            return Ok(Rc::new(list.copy_with_template(words)));
+        }
+
+        crate::log_debug!(
+            "args_make_commands: {}",
+            LogBytes(
+                self.command
+                    .to_bytes()
+            )
+        );
+        cmd_log_argv(words, c"args_make_commands");
+        let mut text = self
+            .command
+            .to_bytes()
+            .to_vec();
+        for (index, word) in (1..).zip(words) {
+            text = template_replace(&text, word.to_bytes(), index);
+            crate::log_debug!(
+                "args_make_commands: %{} {}: {}",
+                index,
+                LogBytes(word.to_bytes()),
+                LogBytes(&text)
             );
         }
-    } else if *escaped as ::core::ffi::c_int == '~' as ::core::ffi::c_int {
-        xasprintf(
-            &raw mut result,
-            b"\\%s\0".as_ptr() as *const ::core::ffi::c_char,
-            escaped,
-        );
-    } else {
-        result = xstrdup(escaped);
+        crate::log_debug!("args_make_commands: {}", LogBytes(&text));
+        let text = CString::new(text).expect("template pieces hold no NUL");
+        cmd_parse_from_string(text.as_ptr(), &raw mut self.input)
     }
-    free(escaped as *mut ::core::ffi::c_void);
-    return result;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_has(mut args: *mut args, mut flag: u_char) -> ::core::ffi::c_int {
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        return 0 as ::core::ffi::c_int;
-    }
-    return (*entry).count as ::core::ffi::c_int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_set(
-    mut args: *mut args,
-    mut flag: u_char,
-    mut value: *mut args_value,
-    mut flags: ::core::ffi::c_int,
-) {
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        entry = xcalloc(1 as size_t, ::core::mem::size_of::<args_entry>()) as *mut args_entry;
-        (*entry).flag = flag;
-        (*entry).count = 1 as u_int;
-        (*entry).flags = flags;
-        (*entry).values.tqh_first = ::core::ptr::null_mut::<args_value>();
-        (*entry).values.tqh_last = &raw mut (*entry).values.tqh_first;
-        args_tree_insert(&raw mut (*args).tree, entry);
-    } else {
-        (*entry).count = (*entry).count.wrapping_add(1);
-    }
-    if !value.is_null() && (*value).r#type.0 != args_type::ARGS_NONE.0 {
-        (*value).entry.tqe_next = ::core::ptr::null_mut::<args_value>();
-        (*value).entry.tqe_prev = (*entry).values.tqh_last;
-        *(*entry).values.tqh_last = value;
-        (*entry).values.tqh_last = &raw mut (*value).entry.tqe_next;
-    } else {
-        free(value as *mut ::core::ffi::c_void);
-    };
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_get(
-    mut args: *mut args,
-    mut flag: u_char,
-) -> *const ::core::ffi::c_char {
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    if (*entry).values.tqh_first.is_null() {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    return (**(*((*entry).values.tqh_last as *mut args_values)).tqh_last)
-        .c2rust_unnamed
-        .string;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_first(
-    mut args: *mut args,
-    mut entry: *mut *mut args_entry,
-) -> u_char {
-    *entry = args_tree_first(&raw mut (*args).tree);
-    if (*entry).is_null() {
-        return 0 as u_char;
-    }
-    return (**entry).flag;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_next(mut entry: *mut *mut args_entry) -> u_char {
-    *entry = args_tree_next(*entry);
-    if (*entry).is_null() {
-        return 0 as u_char;
-    }
-    return (**entry).flag;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_count(mut args: *mut args) -> u_int {
-    return (*args).count;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_values(mut args: *mut args) -> *mut args_value {
-    return (*args).values;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_value(mut args: *mut args, mut idx: u_int) -> *mut args_value {
-    if idx >= (*args).count {
-        return ::core::ptr::null_mut::<args_value>();
-    }
-    return (*args).values.offset(idx as isize);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_string(
-    mut args: *mut args,
-    mut idx: u_int,
-) -> *const ::core::ffi::c_char {
-    if idx >= (*args).count {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    return args_value_as_string((*args).values.offset(idx as isize));
-}
+
+/// The commands argument `index` of `command` makes, parsed at once; a
+/// parse error is reported on `item` and gives null.
 pub(crate) unsafe fn args_make_commands_now(
     core: CoreHandle,
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-    mut idx: u_int,
-    mut expand: ::core::ffi::c_int,
+    command: *mut cmd,
+    item: *mut cmdq_item,
+    index: u_int,
+    expand: ::core::ffi::c_int,
 ) -> *mut cmd_list {
-    let mut state: *mut args_command_state = ::core::ptr::null_mut::<args_command_state>();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    state = args_make_commands_prepare(
-        core,
-        self_0,
-        item,
-        idx,
-        ::core::ptr::null::<::core::ffi::c_char>(),
-        0 as ::core::ffi::c_int,
-        expand,
-    ) as *mut args_command_state;
-    cmdlist = args_make_commands(
-        state,
-        0 as ::core::ffi::c_int,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        &raw mut error,
-    );
-    if cmdlist.is_null() {
-        cmdq_error_fmt(item, |message| message.c_str(error));
-        free(error as *mut ::core::ffi::c_void);
+    let mut state =
+        args_command_state::prepare(core, command, item, index, ::core::ptr::null(), false, expand != 0);
+    match state.commands(&[]) {
+        Ok(list) => Rc::into_raw(list).cast_mut(),
+        Err(error) => {
+            cmdq_error_fmt(item, |message| {
+                message.bytes(
+                    error
+                        .message()
+                        .to_bytes(),
+                )
+            });
+            ::core::ptr::null_mut()
+        }
     }
-    args_make_commands_free(state);
-    return cmdlist;
 }
+/// [`args_command_state::prepare`] as the raw handle callers keep; released
+/// with [`args_make_commands_free`].
 pub(crate) unsafe fn args_make_commands_prepare(
     core: CoreHandle,
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-    mut idx: u_int,
-    mut default_command: *const ::core::ffi::c_char,
-    mut wait: ::core::ffi::c_int,
-    mut expand: ::core::ffi::c_int,
+    command: *mut cmd,
+    item: *mut cmdq_item,
+    index: u_int,
+    default_command: *const ::core::ffi::c_char,
+    wait: ::core::ffi::c_int,
+    expand: ::core::ffi::c_int,
 ) -> *mut args_command_state {
-    let mut args: *mut args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    let mut state: *mut args_command_state = ::core::ptr::null_mut::<args_command_state>();
-    let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut file: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    state = xcalloc(1 as size_t, ::core::mem::size_of::<args_command_state>())
-        as *mut args_command_state;
-    if idx < (*args).count {
-        value = (*args).values.offset(idx as isize);
-        if (*value).r#type.0 == args_type::ARGS_COMMANDS.0 {
-            (*state).cmdlist = (*value).c2rust_unnamed.cmdlist;
-            (*(*state).cmdlist).references += 1;
-            return state;
-        }
-        cmd = (*value).c2rust_unnamed.string;
-    } else {
-        if default_command.is_null() {
-            fatalx(b"argument out of range\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        cmd = default_command;
-    }
-    if expand != 0 {
-        (*state).cmd = format_single_from_target(core, item, cmd);
-    } else {
-        (*state).cmd = xstrdup(cmd);
-    }
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_make_commands_prepare\0".as_ptr() as *const ::core::ffi::c_char,
-        (*state).cmd,
-    );
-    if wait != 0 {
-        (*state).pi.item = item;
-    }
-    cmd_get_source(self_0, &raw mut file, &raw mut (*state).pi.line);
-    if !file.is_null() {
-        (*state).pi.file = xstrdup(file);
-    }
-    (*state).pi.c = tc as *mut client;
-    if !(*state).pi.c.is_null() {
-        (*(*state).pi.c).references += 1;
-    }
-    cmd_find_copy_state(&raw mut (*state).pi.fs, target);
-    return state;
+    Box::into_raw(args_command_state::prepare(
+        core,
+        command,
+        item,
+        index,
+        default_command,
+        wait != 0,
+        expand != 0,
+    ))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_make_commands(
-    mut state: *mut args_command_state,
-    mut argc: ::core::ffi::c_int,
-    mut argv: *mut *mut ::core::ffi::c_char,
-    mut error: *mut *mut ::core::ffi::c_char,
+/// The commands of a prepared argument with `%1`… replaced by `argv`, as an
+/// owning list handle; null with a C-heap message in `*error` when the text
+/// does not parse.
+pub unsafe fn args_make_commands(
+    state: *mut args_command_state,
+    argc: ::core::ffi::c_int,
+    argv: *mut *mut ::core::ffi::c_char,
+    error: *mut *mut ::core::ffi::c_char,
 ) -> *mut cmd_list {
-    let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
-    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut new_cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: ::core::ffi::c_int = 0;
-    if !(*state).cmdlist.is_null() {
-        if argc == 0 as ::core::ffi::c_int {
-            (*(*state).cmdlist).references += 1;
-            return (*state).cmdlist;
+    match (*state).commands(&argv_words(argc, argv)) {
+        Ok(list) => Rc::into_raw(list).cast_mut(),
+        Err(parse_error) => {
+            *error = xstrdup(
+                parse_error
+                    .message()
+                    .as_ptr(),
+            );
+            ::core::ptr::null_mut()
         }
-        return cmd_list_copy((*state).cmdlist, argc, argv);
     }
-    cmd = xstrdup((*state).cmd);
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
-        cmd,
-    );
-    cmd_log_argv(argc, argv, c"args_make_commands");
-    i = 0 as ::core::ffi::c_int;
-    while i < argc {
-        new_cmd = cmd_template_replace(cmd, *argv.offset(i as isize), i + 1 as ::core::ffi::c_int);
-        log_debug(
-            b"%s: %%%u %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
-            i + 1 as ::core::ffi::c_int,
-            *argv.offset(i as isize),
-            new_cmd,
-        );
-        free(cmd as *mut ::core::ffi::c_void);
-        cmd = new_cmd;
-        i += 1;
-    }
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"args_make_commands\0".as_ptr() as *const ::core::ffi::c_char,
-        cmd,
-    );
-    pr = cmd_parse_from_string(cmd, &raw mut (*state).pi);
-    free(cmd as *mut ::core::ffi::c_void);
-    match (*pr).status {
-        cmd_parse_status::CMD_PARSE_ERROR => {
-            *error = (*pr).error;
-            return ::core::ptr::null_mut::<cmd_list>();
+}
+pub unsafe fn args_make_commands_free(state: *mut args_command_state) {
+    drop(Box::from_raw(state));
+}
+/// The name of the prepared command, for the prompt: the first command of a
+/// block, else the text up to the first space or comma. A C-heap string the
+/// caller frees.
+pub unsafe fn args_make_commands_get_command(state: *mut args_command_state) -> *mut ::core::ffi::c_char {
+    let state = &*state;
+    let name = match &state.commands {
+        Some(list) => list
+            .commands()
+            .first()
+            .map_or(&b""[..], |command| {
+                command
+                    .entry()
+                    .name
+                    .to_bytes()
+            }),
+        None => {
+            let text = state
+                .command
+                .to_bytes();
+            let end = text
+                .iter()
+                .position(|byte| b" ,".contains(byte))
+                .unwrap_or(text.len());
+            &text[..end]
         }
-        cmd_parse_status::CMD_PARSE_SUCCESS => return (*pr).cmdlist,
-        _ => {}
-    }
-    fatalx(b"invalid parse return state\0".as_ptr() as *const ::core::ffi::c_char);
+    };
+    xmemdup(
+        name.as_ptr()
+            .cast(),
+        name.len(),
+    )
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_make_commands_free(mut state: *mut args_command_state) {
-    if !(*state).cmdlist.is_null() {
-        cmd_list_free((*state).cmdlist);
+/// Why a number argument is refused: the text tmux prints after the flag.
+type NumberError = &'static CStr;
+
+impl Args {
+    /// The last value of `flag` for the number parsers. A flag that is not
+    /// there is "missing"; one given without a value is `valueless`.
+    fn number_text(&self, flag: u_char, valueless: NumberError) -> Result<&[u8], NumberError> {
+        let entry = self
+            .flags
+            .get(&flag)
+            .ok_or(c"missing")?;
+        let value = entry
+            .values
+            .last()
+            .ok_or(valueless)?;
+        Ok(value
+            .as_text()
+            .to_bytes())
     }
-    if !(*state).pi.c.is_null() {
-        server_client_unref((*state).pi.c);
+}
+
+/// `value` as a number in `minval..=maxval`, or, when it ends in `%`, as that
+/// percentage (at most 1000) of `curval`, which must then be in range.
+/// `expand` gives the text that is actually parsed.
+fn parse_number_or_percentage(
+    value: &[u8],
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    curval: ::core::ffi::c_longlong,
+    expand: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Result<::core::ffi::c_longlong, NumberError> {
+    let Some(percentage) = value.strip_suffix(b"%") else {
+        return strtonum_bytes(&expand(value), minval, maxval).map_err(StrtonumError::as_cstr);
+    };
+    let percentage = strtonum_bytes(&expand(percentage), 0, 1000).map_err(StrtonumError::as_cstr)?;
+    let number = curval * percentage / 100;
+    if number < minval {
+        return Err(c"too small");
     }
-    free((*state).pi.file as *mut ::core::ffi::c_void);
-    free((*state).cmd as *mut ::core::ffi::c_void);
-    free(state as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_make_commands_get_command(
-    mut state: *mut args_command_state,
-) -> *mut ::core::ffi::c_char {
-    let mut first: *mut cmd = ::core::ptr::null_mut::<cmd>();
-    let mut n: ::core::ffi::c_int = 0;
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if !(*state).cmdlist.is_null() {
-        first = cmd_list_first((*state).cmdlist);
-        if first.is_null() {
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        return xstrdup((*cmd_get_entry(first)).name);
+    if number > maxval {
+        return Err(c"too large");
     }
-    n = strcspn((*state).cmd, b" ,\0".as_ptr() as *const ::core::ffi::c_char) as ::core::ffi::c_int;
-    xasprintf(
-        &raw mut s,
-        b"%.*s\0".as_ptr() as *const ::core::ffi::c_char,
-        n,
-        (*state).cmd,
-    );
-    return s;
+    Ok(number)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_first_value(
-    mut args: *mut args,
-    mut flag: u_char,
-) -> *mut args_value {
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        return ::core::ptr::null_mut::<args_value>();
-    }
-    return (*entry).values.tqh_first;
+
+/// `text` format-expanded against `item`'s target.
+unsafe fn expand_for_target(core: CoreHandle, item: *mut cmdq_item, text: &[u8]) -> Vec<u8> {
+    let text = CString::new(text).expect("argument text holds no NUL");
+    let expanded = format_single_from_target(core, item, text.as_ptr());
+    let bytes = CStr::from_ptr(expanded)
+        .to_bytes()
+        .to_vec();
+    free(expanded.cast());
+    bytes
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_next_value(mut value: *mut args_value) -> *mut args_value {
-    return (*value).entry.tqe_next;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_strtonum(
-    mut args: *mut args,
-    mut flag: u_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut cause: *mut *mut ::core::ffi::c_char,
+
+/// A number parser's result in the C shape: the number, or 0 with the reason
+/// as a C-heap string in `*cause` (null on success).
+unsafe fn number_with_cause(
+    parsed: Result<::core::ffi::c_longlong, NumberError>,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ll: ::core::ffi::c_longlong = 0;
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
+    match parsed {
+        Ok(number) => {
+            *cause = ::core::ptr::null_mut();
+            number
+        }
+        Err(reason) => {
+            *cause = xstrdup(reason.as_ptr());
+            0
+        }
     }
-    value = *(*((*entry).values.tqh_last as *mut args_values)).tqh_last;
-    if value.is_null()
-        || (*value).r#type.0 != args_type::ARGS_STRING.0
-        || (*value).c2rust_unnamed.string.is_null()
-    {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    ll = strtonum(
-        (*value).c2rust_unnamed.string,
-        minval,
-        maxval,
-        &raw mut errstr,
-    );
-    if !errstr.is_null() {
-        *cause = xstrdup(errstr);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    return ll;
+}
+
+pub unsafe fn args_strtonum(
+    args: *mut Args,
+    flag: u_char,
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    cause: *mut *mut ::core::ffi::c_char,
+) -> ::core::ffi::c_longlong {
+    let parsed = (*args)
+        .number_text(flag, c"missing")
+        .and_then(|value| strtonum_bytes(value, minval, maxval).map_err(StrtonumError::as_cstr));
+    number_with_cause(parsed, cause)
 }
 pub(crate) unsafe fn args_strtonum_and_expand(
     core: CoreHandle,
-    mut args: *mut args,
-    mut flag: u_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut item: *mut cmdq_item,
-    mut cause: *mut *mut ::core::ffi::c_char,
+    args: *mut Args,
+    flag: u_char,
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    item: *mut cmdq_item,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut formatted: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ll: ::core::ffi::c_longlong = 0;
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    let mut value: *mut args_value = ::core::ptr::null_mut::<args_value>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    value = *(*((*entry).values.tqh_last as *mut args_values)).tqh_last;
-    if value.is_null()
-        || (*value).r#type.0 != args_type::ARGS_STRING.0
-        || (*value).c2rust_unnamed.string.is_null()
-    {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    formatted = format_single_from_target(core, item, (*value).c2rust_unnamed.string);
-    ll = strtonum(formatted, minval, maxval, &raw mut errstr);
-    free(formatted as *mut ::core::ffi::c_void);
-    if !errstr.is_null() {
-        *cause = xstrdup(errstr);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    return ll;
+    let parsed = (*args)
+        .number_text(flag, c"missing")
+        .and_then(|value| {
+            let expanded = expand_for_target(core, item, value);
+            strtonum_bytes(&expanded, minval, maxval).map_err(StrtonumError::as_cstr)
+        });
+    number_with_cause(parsed, cause)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_percentage(
-    mut args: *mut args,
-    mut flag: u_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut curval: ::core::ffi::c_longlong,
-    mut cause: *mut *mut ::core::ffi::c_char,
+pub unsafe fn args_percentage(
+    args: *mut Args,
+    flag: u_char,
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    curval: ::core::ffi::c_longlong,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    if (*entry).values.tqh_first.is_null() {
-        *cause = xstrdup(b"empty\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    value = (**(*((*entry).values.tqh_last as *mut args_values)).tqh_last)
-        .c2rust_unnamed
-        .string;
-    return args_string_percentage(value, minval, maxval, curval, cause);
+    let parsed = (*args)
+        .number_text(flag, c"empty")
+        .and_then(|value| string_percentage(value, minval, maxval, curval));
+    number_with_cause(parsed, cause)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn args_string_percentage(
-    mut value: *const ::core::ffi::c_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut curval: ::core::ffi::c_longlong,
-    mut cause: *mut *mut ::core::ffi::c_char,
+/// [`parse_number_or_percentage`] without expansion; an empty value is
+/// "empty".
+fn string_percentage(
+    value: &[u8],
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    curval: ::core::ffi::c_longlong,
+) -> Result<::core::ffi::c_longlong, NumberError> {
+    if value.is_empty() {
+        return Err(c"empty");
+    }
+    parse_number_or_percentage(value, minval, maxval, curval, <[u8]>::to_vec)
+}
+pub unsafe fn args_string_percentage(
+    value: *const ::core::ffi::c_char,
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    curval: ::core::ffi::c_longlong,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ll: ::core::ffi::c_longlong = 0;
-    let mut valuelen: size_t = strlen(value);
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if valuelen == 0 as size_t {
-        *cause = xstrdup(b"empty\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    if *value.offset(valuelen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
-        == '%' as ::core::ffi::c_int
-    {
-        copy = xstrdup(value);
-        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
-        ll = strtonum(
-            copy,
-            0 as ::core::ffi::c_longlong,
-            1000 as ::core::ffi::c_longlong,
-            &raw mut errstr,
-        );
-        free(copy as *mut ::core::ffi::c_void);
-        if !errstr.is_null() {
-            *cause = xstrdup(errstr);
-            return 0 as ::core::ffi::c_longlong;
-        }
-        ll = curval * ll / 100 as ::core::ffi::c_longlong;
-        if ll < minval {
-            *cause = xstrdup(b"too small\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as ::core::ffi::c_longlong;
-        }
-        if ll > maxval {
-            *cause = xstrdup(b"too large\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as ::core::ffi::c_longlong;
-        }
-    } else {
-        ll = strtonum(value, minval, maxval, &raw mut errstr);
-        if !errstr.is_null() {
-            *cause = xstrdup(errstr);
-            return 0 as ::core::ffi::c_longlong;
-        }
-    }
-    *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    return ll;
+    let parsed = string_percentage(CStr::from_ptr(value).to_bytes(), minval, maxval, curval);
+    number_with_cause(parsed, cause)
 }
+/// [`args_percentage`] with the value format-expanded against `item`'s
+/// target first (after the `%` is taken off).
+///
+/// C had no empty check here and read the byte before an empty value; that
+/// byte is not `%`, so an empty value parses as a plain number ("invalid").
 pub(crate) unsafe fn args_percentage_and_expand(
     core: CoreHandle,
-    mut args: *mut args,
-    mut flag: u_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut curval: ::core::ffi::c_longlong,
-    mut item: *mut cmdq_item,
-    mut cause: *mut *mut ::core::ffi::c_char,
+    args: *mut Args,
+    flag: u_char,
+    minval: ::core::ffi::c_longlong,
+    maxval: ::core::ffi::c_longlong,
+    curval: ::core::ffi::c_longlong,
+    item: *mut cmdq_item,
+    cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_longlong {
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut entry: *mut args_entry = ::core::ptr::null_mut::<args_entry>();
-    entry = args_find(args, flag);
-    if entry.is_null() {
-        *cause = xstrdup(b"missing\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    if (*entry).values.tqh_first.is_null() {
-        *cause = xstrdup(b"empty\0".as_ptr() as *const ::core::ffi::c_char);
-        return 0 as ::core::ffi::c_longlong;
-    }
-    value = (**(*((*entry).values.tqh_last as *mut args_values)).tqh_last)
-        .c2rust_unnamed
-        .string;
-    return args_string_percentage_and_expand(core, value, minval, maxval, curval, item, cause);
-}
-pub(crate) unsafe fn args_string_percentage_and_expand(
-    core: CoreHandle,
-    mut value: *const ::core::ffi::c_char,
-    mut minval: ::core::ffi::c_longlong,
-    mut maxval: ::core::ffi::c_longlong,
-    mut curval: ::core::ffi::c_longlong,
-    mut item: *mut cmdq_item,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ll: ::core::ffi::c_longlong = 0;
-    let mut valuelen: size_t = strlen(value);
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut f: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if *value.offset(valuelen.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
-        == '%' as ::core::ffi::c_int
-    {
-        copy = xstrdup(value);
-        *copy.offset(valuelen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
-        f = format_single_from_target(core, item, copy);
-        ll = strtonum(
-            f,
-            0 as ::core::ffi::c_longlong,
-            1000 as ::core::ffi::c_longlong,
-            &raw mut errstr,
-        );
-        free(f as *mut ::core::ffi::c_void);
-        free(copy as *mut ::core::ffi::c_void);
-        if !errstr.is_null() {
-            *cause = xstrdup(errstr);
-            return 0 as ::core::ffi::c_longlong;
-        }
-        ll = curval * ll / 100 as ::core::ffi::c_longlong;
-        if ll < minval {
-            *cause = xstrdup(b"too small\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as ::core::ffi::c_longlong;
-        }
-        if ll > maxval {
-            *cause = xstrdup(b"too large\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as ::core::ffi::c_longlong;
-        }
-    } else {
-        f = format_single_from_target(core, item, value);
-        ll = strtonum(f, minval, maxval, &raw mut errstr);
-        free(f as *mut ::core::ffi::c_void);
-        if !errstr.is_null() {
-            *cause = xstrdup(errstr);
-            return 0 as ::core::ffi::c_longlong;
-        }
-    }
-    *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    return ll;
+    let parsed = (*args)
+        .number_text(flag, c"empty")
+        .and_then(|value| {
+            parse_number_or_percentage(value, minval, maxval, curval, |text| expand_for_target(core, item, text))
+        });
+    number_with_cause(parsed, cause)
 }
 
 #[cfg(test)]
@@ -1484,230 +1195,145 @@ mod tests {
     //! shape: flag grouping and repeats, the `--` that closes an optional value,
     //! the separators between argument values, and the escaping each value keeps.
     //!
-    //! Cases build a real `struct args` through the public entry points, because
-    //! what is printed depends on the tree order and on the value list the parser
-    //! would have produced.
-    //!
-    //! The flag trees use unsynchronized process-wide maps keyed by each `args`
-    //! address. Distinct keys separate the trees logically, but concurrent access
-    //! would still race on those maps. Every case that builds arguments takes
-    //! [`ARGS_TREE_LOCK`] to prevent that data race.
+    //! Cases build a real `Args` through its own entry points, because what is
+    //! printed depends on the flag order and on the value list the parser would
+    //! have produced.
     //!
     //! Allocation failure ends the process, so it goes through the shared
     //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
 
     use std::ffi::{CStr, CString};
-    use std::sync::{Mutex, MutexGuard};
 
     use crate::app::log::{log_add_level, log_open};
-    use crate::command::cmd::{cmd_list_new, cmd_list_print};
+    use crate::command::cmd::cmd_list_print;
     use crate::platform::alloc_failure_harness::{
-        arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-        run_child,
+        arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
     };
 
     use super::*;
 
-    static ARGS_TREE_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Exclusive use of the flag tree. A poisoned lock would only hide the failure
-    /// that poisoned it, so the guard is taken either way.
-    fn owned_args_tree() -> MutexGuard<'static, ()> {
-        ARGS_TREE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// The printed arguments, as the bytes a caller reads through the returned C
     /// string. The result is released here, on the caller's side of the contract.
-    unsafe fn printed(args: *mut args) -> Vec<u8> {
-        let result = args_print(args);
-        let bytes = CStr::from_ptr(result).to_bytes().to_vec();
-        free(result as *mut ::core::ffi::c_void);
-        bytes
-    }
-
-    /// One string value, owned by whoever it is handed to.
-    unsafe fn string_value(text: &CStr) -> *mut args_value {
-        let value = xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-        (*value).r#type = args_type::ARGS_STRING;
-        (*value).c2rust_unnamed.string = xstrdup(text.as_ptr());
-        value
-    }
-
-    /// Fills the argument vector, the part that follows the flags.
-    unsafe fn set_vector(args: *mut args, items: &[&CStr]) {
-        let mut argv: Vec<*mut ::core::ffi::c_char> = items
-            .iter()
-            .map(|item| item.as_ptr() as *mut ::core::ffi::c_char)
-            .collect();
-        (*args).values = args_from_vector(argv.len() as ::core::ffi::c_int, argv.as_mut_ptr());
-        (*args).count = argv.len() as u_int;
-    }
-
-    /// The bytes a single argument prints as, which is the whole message when
-    /// there are no flags. The caller holds [`ARGS_TREE_LOCK`].
-    fn printed_argument(text: &CStr) -> Vec<u8> {
+    fn printed(args: &mut Args) -> Vec<u8> {
         unsafe {
-            let args = args_create();
-            set_vector(args, &[text]);
-            let bytes = printed(args);
-            args_free(args);
+            let result = args_print(args);
+            let bytes = CStr::from_ptr(result)
+                .to_bytes()
+                .to_vec();
+            free(result as *mut ::core::ffi::c_void);
             bytes
         }
     }
 
+    /// Arguments holding only positional words.
+    fn with_vector(items: &[&CStr]) -> Args {
+        let mut args = Args::default();
+        args.values = items
+            .iter()
+            .map(|item| ArgValue::from(*item))
+            .collect();
+        args
+    }
+
+    /// The bytes a single argument prints as, which is the whole message when
+    /// there are no flags.
+    fn printed_argument(text: &CStr) -> Vec<u8> {
+        printed(&mut with_vector(&[text]))
+    }
+
     #[test]
     fn no_arguments_print_as_nothing() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            assert_eq!(printed(args), b"");
-            args_free(args);
-        }
+        assert_eq!(printed(&mut Args::default()), b"");
     }
 
     /// Flags without values share one `-` group, and a flag given more than once
     /// is printed that many times so `-vvv` survives the round trip.
     #[test]
     fn valueless_flags_share_one_group_and_keep_their_repeats() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            args_set(args, b'a', ::core::ptr::null_mut::<args_value>(), 0);
-            args_set(args, b'v', ::core::ptr::null_mut::<args_value>(), 0);
-            args_set(args, b'v', ::core::ptr::null_mut::<args_value>(), 0);
-            args_set(args, b'v', ::core::ptr::null_mut::<args_value>(), 0);
+        let mut args = Args::default();
+        args.set(b'a', None, false);
+        args.set(b'v', None, false);
+        args.set(b'v', None, false);
+        args.set(b'v', None, false);
 
-            assert_eq!(printed(args), b"-avvv");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"-avvv");
     }
 
     /// A flag is repeated in front of each of its values, which is the only form
     /// the parser reads back as the same list.
     #[test]
     fn a_flag_with_several_values_is_repeated_before_each() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            args_set(args, b't', string_value(c"first"), 0);
-            args_set(args, b't', string_value(c"second"), 0);
+        let mut args = Args::default();
+        args.set(b't', Some(ArgValue::from(c"first")), false);
+        args.set(b't', Some(ArgValue::from(c"second")), false);
 
-            assert_eq!(printed(args), b"-t first -t second");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"-t first -t second");
     }
 
     /// The valueless group comes first whatever the flag letters are, so a flag
     /// with a value never lands inside it.
     #[test]
     fn valued_flags_follow_the_valueless_group() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            // 'a' sorts before 't' and 'z' after it, so neither order is incidental.
-            args_set(args, b'z', ::core::ptr::null_mut::<args_value>(), 0);
-            args_set(args, b'a', ::core::ptr::null_mut::<args_value>(), 0);
-            args_set(args, b't', string_value(c"target"), 0);
+        let mut args = Args::default();
+        // 'a' sorts before 't' and 'z' after it, so neither order is incidental.
+        args.set(b'z', None, false);
+        args.set(b'a', None, false);
+        args.set(b't', Some(ArgValue::from(c"target")), false);
 
-            assert_eq!(printed(args), b"-az -t target");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"-az -t target");
     }
 
     /// A flag whose value is optional prints bare, and an argument after it would
     /// otherwise be read as that value, so `--` closes it.
     #[test]
     fn a_trailing_optional_value_flag_is_closed_with_a_separator() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            args_set(
-                args,
-                b'p',
-                ::core::ptr::null_mut::<args_value>(),
-                ARGS_ENTRY_OPTIONAL_VALUE,
-            );
-            set_vector(args, &[c"argument"]);
+        let mut args = with_vector(&[c"argument"]);
+        args.set(b'p', None, true);
 
-            assert_eq!(printed(args), b"-p -- argument");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"-p -- argument");
     }
 
     /// `--` follows the last entry printed, not the last optional one, so a valued
     /// flag after it leaves nothing open to close.
     #[test]
     fn a_valued_flag_after_the_optional_one_needs_no_separator() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            args_set(
-                args,
-                b'p',
-                ::core::ptr::null_mut::<args_value>(),
-                ARGS_ENTRY_OPTIONAL_VALUE,
-            );
-            args_set(args, b't', string_value(c"target"), 0);
-            set_vector(args, &[c"argument"]);
+        let mut args = with_vector(&[c"argument"]);
+        args.set(b'p', None, true);
+        args.set(b't', Some(ArgValue::from(c"target")), false);
 
-            assert_eq!(printed(args), b"-p -t target argument");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"-p -t target argument");
     }
 
     /// A value of no type contributes nothing but is still separated from its
     /// neighbours, which leaves the run of spaces the C string had.
     #[test]
     fn a_value_without_a_type_prints_only_its_separator() {
-        let _tree = owned_args_tree();
-        unsafe {
-            let args = args_create();
-            set_vector(args, &[c"before", c"ignored", c"after"]);
-            let middle = (*args).values.offset(1);
-            args_free_value(middle);
-            (*middle).r#type = args_type::ARGS_NONE;
+        let mut args = with_vector(&[c"before", c"ignored", c"after"]);
+        args.values[1] = ArgValue::None;
 
-            assert_eq!(printed(args), b"before  after");
-
-            args_free(args);
-        }
+        assert_eq!(printed(&mut args), b"before  after");
     }
 
     /// A nested command list prints as the braced form the parser accepts, around
     /// exactly the bytes `cmd_list_print` produced for it.
     #[test]
     fn a_command_list_value_prints_inside_braces() {
-        let _tree = owned_args_tree();
         unsafe {
             // An empty list is the one whose inner text needs no parser to produce,
             // which leaves the braces and their separators as the whole message.
-            let cmdlist = cmd_list_new();
-            let value =
-                xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-            (*value).r#type = args_type::ARGS_COMMANDS;
-            (*value).c2rust_unnamed.cmdlist = cmdlist;
+            let cmdlist = Rc::new(CmdList::new());
+            let mut args = Args::default();
+            args.values
+                .push(ArgValue::from(Rc::clone(&cmdlist)));
 
-            let args = args_create();
-            (*args).values = value;
-            (*args).count = 1 as u_int;
-
-            let inner = cmd_list_print(cmdlist, 0 as ::core::ffi::c_int);
+            let inner = cmd_list_print(Rc::as_ptr(&cmdlist), 0 as ::core::ffi::c_int);
             let mut expected = b"{ ".to_vec();
             expected.extend_from_slice(CStr::from_ptr(inner).to_bytes());
             expected.extend_from_slice(b" }");
             free(inner as *mut ::core::ffi::c_void);
 
             assert_eq!(expected, b"{  }");
-            assert_eq!(printed(args), expected);
-
-            args_free(args);
+            assert_eq!(printed(&mut args), expected);
         }
     }
 
@@ -1716,8 +1342,6 @@ mod tests {
     /// `args_print`.
     #[test]
     fn arguments_keep_the_escaping_the_parser_reads_back() {
-        let _tree = owned_args_tree();
-
         // An empty argument would vanish without quotes.
         assert_eq!(printed_argument(c""), b"''");
         // A lone `~` would be a home directory to the parser.
@@ -1744,12 +1368,13 @@ mod tests {
     /// unchanged, with no UTF-8 round trip in between.
     #[test]
     fn an_argument_is_appended_as_the_bytes_it_escapes_to() {
-        let _tree = owned_args_tree();
         let raw = CString::new(*b"caf\xe9 au lait").expect("no NUL in the raw argument");
 
         let escaped = unsafe {
             let escaped = args_escape(raw.as_ptr());
-            let bytes = CStr::from_ptr(escaped).to_bytes().to_vec();
+            let bytes = CStr::from_ptr(escaped)
+                .to_bytes()
+                .to_vec();
             free(escaped as *mut ::core::ffi::c_void);
             bytes
         };
@@ -1776,17 +1401,13 @@ mod tests {
         let run_root = new_run_root("args-print");
         let preload = compile_interposer(&run_root);
 
-        let output = run_child(
-            &run_root,
-            CHILD_ENV,
-            CHILD_TEST,
-            MESSAGE_SIZE,
-            Some(&preload),
-        );
+        let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, Some(&preload));
         let log = child_log(&run_root, LOG_PREFIX);
 
         assert_eq!(
-            output.status.code(),
+            output
+                .status
+                .code(),
             Some(1),
             "refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
             output.status,
@@ -1801,12 +1422,13 @@ mod tests {
         // `xvasprintf` is what the fixed C tmux reported for this same failure.
         assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: xvasprintf");
         assert!(
-            !run_root.join(PROCEEDED).exists(),
+            !run_root
+                .join(PROCEEDED)
+                .exists(),
             "a half-printed argument list was still returned",
         );
 
-        std::fs::remove_dir_all(&run_root)
-            .expect("failed to clean args-print allocation failure directory");
+        std::fs::remove_dir_all(&run_root).expect("failed to clean args-print allocation failure directory");
     }
 
     /// Negative control: the same child and the same argument with only the refused
@@ -1820,24 +1442,24 @@ mod tests {
         let log = child_log(&run_root, LOG_PREFIX);
 
         assert_eq!(
-            output.status.code(),
+            output
+                .status
+                .code(),
             Some(0),
             "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+        assert!(!log.contains("fatal:"), "control child reported a fatal without an injected failure:\n{log}",);
         assert!(
-            !log.contains("fatal:"),
-            "control child reported a fatal without an injected failure:\n{log}",
-        );
-        assert!(
-            run_root.join(PROCEEDED).is_file(),
+            run_root
+                .join(PROCEEDED)
+                .is_file(),
             "control child never printed its argument",
         );
 
-        std::fs::remove_dir_all(&run_root)
-            .expect("failed to clean args-print allocation control directory");
+        std::fs::remove_dir_all(&run_root).expect("failed to clean args-print allocation control directory");
     }
 
     #[test]
@@ -1845,7 +1467,6 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
-        let _tree = owned_args_tree();
         // `fatal` reports to the log file rather than to a standard stream.
         unsafe {
             log_add_level();
@@ -1855,17 +1476,439 @@ mod tests {
         // The whole fixture is built before arming, so only the message buffer's
         // own reservation can match the refused size.
         let text = CString::new(vec![b'x'; MESSAGE_SIZE]).expect("no NUL in the argument");
-        let args = unsafe {
-            let args = args_create();
-            set_vector(args, &[&text]);
-            args
-        };
+        let mut args = with_vector(&[&text]);
 
         arm_interposer();
-        let message = unsafe { printed(args) };
+        let message = printed(&mut args);
 
         assert_eq!(message, text.as_bytes(), "the argument did not print whole");
-        unsafe { args_free(args) };
+        drop(args);
         std::fs::write(PROCEEDED, b"1").expect("failed to record args-print progress");
+    }
+
+    /// Flag letters are ASCII only: C's `isalpha`/`isalnum` agree in every
+    /// locale tmux runs in (B5.F1 differential over all bytes in `C`,
+    /// `POSIX`, `C.UTF-8`, `en_US.UTF-8` and `zh_CN.UTF-8`).
+    #[test]
+    fn flag_letters_are_ascii_only() {
+        assert!(looks_like_flag(c"-a"));
+        assert!(looks_like_flag(c"--"));
+        assert!(!looks_like_flag(c"-1"));
+        assert!(!looks_like_flag(c"-\xe9"));
+        assert!(!looks_like_flag(c"-\xc3\xa9"));
+
+        let spec = args_parse {
+            template: c"ab:",
+            lower: 0,
+            upper: -1,
+            cb: None,
+        };
+        let parse = |words: &[&CStr]| unsafe {
+            let values: Vec<ArgValue> = words
+                .iter()
+                .map(|word| ArgValue::from(*word))
+                .collect();
+            args_parse(&spec, &values).map(|args| args.print())
+        };
+        assert_eq!(parse(&[c"cmd", c"-\xe9"]).err(), Some(flag_error(b"invalid flag ", 0xe9, b"")));
+        assert_eq!(parse(&[c"cmd", c"-a\xaa"]).err(), Some(flag_error(b"invalid flag ", 0xaa, b"")));
+        assert_eq!(parse(&[c"cmd", c"-?"]).err(), Some(ArgsError::Usage));
+        assert_eq!(parse(&[c"cmd", c"-b", c"-\xe9"]).ok(), Some(b"-b -\\351".to_vec()));
+    }
+
+    /// Escaping forms kept from the B5.F1 differential against the C-shaped
+    /// `args_escape`.
+    #[test]
+    fn escaping_edge_cases() {
+        let _guard = crate::terminal::utf8::tests::utf8_ctype();
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"~x", b"\\~x"),
+            (b"~/dir", b"\\~/dir"),
+            (b"~ home", b"\"\\~ home\""),
+            (b" ", b"\" \""),
+            (b"'", b"\\'"),
+            (b"$HOME", b"\"\\$HOME\""),
+            (b"it's", b"\"it's\""),
+            (b"tab\there", b"tab\\there"),
+            (b"\xe9\xff", b"\\351\\377"),
+            (b"caf\xc3\xa9", b"caf\xc3\xa9"),
+        ];
+        for &(word, escaped) in cases {
+            assert_eq!(args_escape_bytes(word), escaped, "{}", word.escape_ascii());
+        }
+    }
+
+    /// Percentage forms kept from the B5.F1 differential against the C-shaped
+    /// `args_string_percentage`.
+    #[test]
+    fn percentage_edge_cases() {
+        let cases: &[(&[u8], Result<i64, &CStr>)] = &[
+            (b"", Err(c"empty")),
+            (b"%", Err(c"invalid")),
+            (b"50%", Ok(100)),
+            (b"1000%", Err(c"too large")),
+            (b"1001%", Err(c"too large")),
+            (b"-1%", Err(c"too small")),
+            (b"50%%", Err(c"invalid")),
+            (b" 7", Ok(7)),
+            (b"7 ", Err(c"invalid")),
+            (b"abc", Err(c"invalid")),
+        ];
+        for &(value, expected) in cases {
+            assert_eq!(string_percentage(value, 0, 1000, 200), expected, "{}", value.escape_ascii());
+        }
+    }
+
+    /// Behaviour pinned across the change of the argument representation.
+    ///
+    /// Every argv in the corpus is parsed under every spec, and everything a
+    /// consumer can observe is written down: the parse error, the printed form,
+    /// positional kinds and text, flag order, repeat counts, values in order,
+    /// the numeric accessors, `args_to_vector` and a template `args_copy`. A
+    /// second corpus runs whole command strings through the command parser so
+    /// `{ }` blocks reach `args_parse` the way they do in a configuration file.
+    /// The transcript is long, so only its hash is kept; a mismatch prints it.
+    mod snapshot {
+        use std::ffi::{CStr, CString};
+        use std::fmt::Write as _;
+
+        use super::super::*;
+        use crate::command::cmd::{cmd_free_argv, cmd_list_print};
+        use crate::command::cmd_parse::{CMD_PARSE_NOALIAS, cmd_parse_from_string, cmd_parse_input};
+
+        /// Recorded from the C-shaped `args`/`args_value` implementation.
+        const SNAPSHOT_HASH: u64 = 15_248_573_545_854_796_605;
+
+        enum Input {
+            Word(&'static [u8]),
+            Commands(&'static CStr),
+        }
+        use Input::{Commands, Word};
+
+        const ARGVS: &[&[Input]] = &[
+            &[],
+            &[Word(b"cmd")],
+            &[Word(b"cmd"), Word(b"-a")],
+            &[Word(b"cmd"), Word(b"-abv")],
+            &[Word(b"cmd"), Word(b"-vvv"), Word(b"-v")],
+            &[Word(b"cmd"), Word(b"-c"), Word(b"x")],
+            &[Word(b"cmd"), Word(b"-cx")],
+            &[Word(b"cmd"), Word(b"-c")],
+            &[Word(b"cmd"), Word(b"-ac"), Word(b"val"), Word(b"pos")],
+            &[Word(b"cmd"), Word(b"-d")],
+            &[Word(b"cmd"), Word(b"-d"), Word(b"-a")],
+            &[Word(b"cmd"), Word(b"-d"), Word(b"--"), Word(b"pos")],
+            &[Word(b"cmd"), Word(b"-d"), Word(b"-")],
+            &[Word(b"cmd"), Word(b"-d"), Word(b"-1")],
+            &[Word(b"cmd"), Word(b"-d"), Word(b"val"), Word(b"pos")],
+            &[Word(b"cmd"), Word(b"-dval"), Word(b"-d")],
+            &[Word(b"cmd"), Word(b"-t"), Word(b"1"), Word(b"-t"), Word(b"20"), Word(b"-t30%")],
+            &[Word(b"cmd"), Word(b"-t"), Word(b"abc")],
+            &[Word(b"cmd"), Word(b"-t"), Word(b"")],
+            &[Word(b"cmd"), Word(b"--"), Word(b"-a")],
+            &[Word(b"cmd"), Word(b"-")],
+            &[Word(b"cmd"), Word(b"pos"), Word(b"-a")],
+            &[Word(b"cmd"), Word(b"-?")],
+            &[Word(b"cmd"), Word(b"-z")],
+            &[Word(b"cmd"), Word(b"-a-")],
+            &[Word(b"cmd"), Word(b"-\xe9")],
+            &[Word(b"cmd"), Word(b"-c"), Commands(c"display-message hi")],
+            &[Word(b"cmd"), Commands(c"display-message hi ; list-keys")],
+            &[Word(b"cmd"), Word(b"-C"), Commands(c"kill-server")],
+            &[Word(b"cmd"), Word(b"a"), Word(b"b c"), Word(b"~")],
+            &[Word(b"cmd"), Word(b"%1-%2"), Commands(c"display-message '%1'")],
+            &[Word(b"cmd"), Word(b""), Word(b"\"q\"")],
+            &[Word(b"cmd"), Word(b"-p"), Word(b"-C"), Word(b"x")],
+            &[Word(b"cmd"), Word(b"-bC"), Word(b"x"), Word(b"y")],
+        ];
+
+        unsafe fn commands_at_zero(
+            _args: *mut Args,
+            idx: u_int,
+            _cause: *mut *mut ::core::ffi::c_char,
+        ) -> args_parse_type {
+            if idx == 0 {
+                return args_parse_type::ARGS_PARSE_COMMANDS;
+            }
+            args_parse_type::ARGS_PARSE_STRING
+        }
+
+        unsafe fn commands_or_string(
+            _args: *mut Args,
+            _idx: u_int,
+            _cause: *mut *mut ::core::ffi::c_char,
+        ) -> args_parse_type {
+            args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING
+        }
+
+        unsafe fn refuse_second(
+            _args: *mut Args,
+            idx: u_int,
+            cause: *mut *mut ::core::ffi::c_char,
+        ) -> args_parse_type {
+            if idx == 1 {
+                *cause = xstrdup(c"second refused".as_ptr());
+                return args_parse_type::ARGS_PARSE_INVALID;
+            }
+            args_parse_type::ARGS_PARSE_STRING
+        }
+
+        unsafe fn depends_on_flag(
+            args: *mut Args,
+            _idx: u_int,
+            _cause: *mut *mut ::core::ffi::c_char,
+        ) -> args_parse_type {
+            if args_has(args, b'C') != 0 {
+                return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
+            }
+            args_parse_type::ARGS_PARSE_STRING
+        }
+
+        fn specs() -> Vec<args_parse> {
+            let spec = |template: &'static CStr, lower, upper, cb: args_parse_cb| args_parse {
+                template,
+                lower,
+                upper,
+                cb,
+            };
+            vec![
+                spec(c"abc:d::vt:", 0, -1, None),
+                spec(c"nrN:T:", 1, -1, Some(commands_or_string)),
+                spec(c"", 0, 2, None),
+                spec(c"Cp::t:", 1, 3, Some(commands_at_zero)),
+                spec(c"x:", 0, -1, Some(refuse_second)),
+                spec(c"Cbt:", 0, -1, Some(depends_on_flag)),
+            ]
+        }
+
+        const SOURCES: &[&CStr] = &[
+            c"bind-key -n x { display-message hi ; list-keys }",
+            c"bind-key -T copy-mode -N note x send-keys -X cancel",
+            c"bind -r C-a send-prefix",
+            c"if-shell -F 1 { display-message yes } { display-message no }",
+            c"new-window -e A=1 -e B=2 -n name 'echo hi'",
+            c"display-message -p '#{session_name}'",
+            c"display-message -Q",
+            c"display-message -?",
+            c"run-shell -C { display-message x }",
+            c"run-shell { display-message x }",
+            c"set-option -g status-left '~'",
+            c"confirm-before -p 'ok?' kill-server",
+            c"split-window -l 50% -e X=y",
+            c"send-keys -t0 a b c",
+            c"unknown-command",
+            c"s",
+            c"list-keys -T",
+            c"kill-server extra",
+            c"resize-pane -Z -x 10",
+            c"command-prompt -p a,b { rename-window '%1' }",
+            c"display-menu -T title a b { display-message a } '' c d { kill-server }",
+            c"set-option -g @x \"a b\" ; set-option -g @y 'it''s'",
+        ];
+
+        /// FNV-1a: a fixed, dependency-free digest of the transcript. The
+        /// multiplication is modular by definition of the hash.
+        fn digest(bytes: &[u8]) -> u64 {
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        }
+
+        /// A C-heap string handed over by the code under test, released here.
+        unsafe fn take(text: *mut ::core::ffi::c_char) -> String {
+            if text.is_null() {
+                return "(null)".to_owned();
+            }
+            let shown = CStr::from_ptr(text)
+                .to_bytes()
+                .escape_ascii()
+                .to_string();
+            free(text as *mut ::core::ffi::c_void);
+            shown
+        }
+
+        unsafe fn borrowed(text: *const ::core::ffi::c_char) -> String {
+            if text.is_null() {
+                return "(null)".to_owned();
+            }
+            CStr::from_ptr(text)
+                .to_bytes()
+                .escape_ascii()
+                .to_string()
+        }
+
+        unsafe fn parsed_list(source: &CStr) -> Rc<CmdList> {
+            let mut input: cmd_parse_input = std::mem::zeroed();
+            input.flags = CMD_PARSE_NOALIAS;
+            let Ok(list) = cmd_parse_from_string(source.as_ptr(), &raw mut input) else {
+                panic!("the test source parses");
+            };
+            list
+        }
+
+        // --- the representation-specific half of the harness ---
+
+        unsafe fn input_values(inputs: &[Input]) -> Vec<ArgValue> {
+            inputs
+                .iter()
+                .map(|input| match input {
+                    Word(bytes) => ArgValue::String(CString::new(*bytes).expect("no NUL in a word")),
+                    Commands(source) => ArgValue::from(parsed_list(source)),
+                })
+                .collect()
+        }
+
+        /// The parsed arguments, or the refusal as the transcript shows it: the
+        /// reason, or "(null)" for a usage error.
+        unsafe fn parse(spec: &args_parse, inputs: &[Input]) -> Result<Box<Args>, String> {
+            args_parse(spec, &input_values(inputs)).map_err(|error| match error {
+                ArgsError::Usage => "(null)".to_owned(),
+                ArgsError::Cause(reason) => reason
+                    .escape_ascii()
+                    .to_string(),
+            })
+        }
+
+        unsafe fn positional_kind(args: *mut Args, idx: u_int) -> &'static str {
+            match args_value(args, idx) {
+                Some(ArgValue::String(_)) => "string",
+                Some(ArgValue::Commands {
+                    ..
+                }) => "commands",
+                _ => "none",
+            }
+        }
+
+        unsafe fn flags(args: *mut Args) -> Vec<u_char> {
+            args_flags(args).collect()
+        }
+
+        unsafe fn flag_values(args: *mut Args, flag: u_char) -> Vec<String> {
+            args_flag_values(args, flag)
+                .iter()
+                .map(|value| {
+                    borrowed(
+                        value
+                            .as_text()
+                            .as_ptr(),
+                    )
+                })
+                .collect()
+        }
+
+        // --- end of the representation-specific half ---
+
+        unsafe fn describe(out: &mut String, args: *mut Args) {
+            writeln!(out, "  print: {}", take(args_print(args))).unwrap();
+            for idx in 0..args_count(args) {
+                let kind = positional_kind(args, idx);
+                let text = borrowed(args_string(args, idx));
+                writeln!(out, "  arg {idx} {kind}: {text}").unwrap();
+            }
+            for flag in flags(args) {
+                let mut cause = ::core::ptr::null_mut();
+                let number = args_strtonum(args, flag, -5, 50, &raw mut cause);
+                let number_cause = take(cause);
+                let mut cause = ::core::ptr::null_mut();
+                let percent = args_percentage(args, flag, 0, 1000, 200, &raw mut cause);
+                writeln!(
+                    out,
+                    "  flag -{} has {} get {} values {:?} number {number} ({number_cause}) percent {percent} ({})",
+                    flag.escape_ascii(),
+                    args_has(args, flag),
+                    borrowed(args_get(args, flag)),
+                    flag_values(args, flag),
+                    take(cause),
+                )
+                .unwrap();
+            }
+
+            let mut argc = 0;
+            let mut argv = ::core::ptr::null_mut();
+            args_to_vector(args, &raw mut argc, &raw mut argv);
+            let words: Vec<String> = (0..argc as usize)
+                .map(|i| borrowed(*argv.add(i)))
+                .collect();
+            writeln!(out, "  vector: {words:?}").unwrap();
+            cmd_free_argv(argc, argv);
+
+            let mut copy = (*args).copy_with_template(&[c"X", c"Y"]);
+            let copy = &raw mut copy;
+            let copied_flags: Vec<String> = flags(copy)
+                .into_iter()
+                .map(|flag| format!("{}x{}", flag.escape_ascii(), args_has(copy, flag)))
+                .collect();
+            writeln!(out, "  copy: {} {copied_flags:?}", take(args_print(copy))).unwrap();
+        }
+
+        fn transcript() -> String {
+            let mut out = String::new();
+            unsafe {
+                for (spec_index, spec) in specs()
+                    .iter()
+                    .enumerate()
+                {
+                    for inputs in ARGVS {
+                        let shown: Vec<String> = inputs
+                            .iter()
+                            .map(|input| match input {
+                                Word(bytes) => bytes
+                                    .escape_ascii()
+                                    .to_string(),
+                                Commands(source) => format!(
+                                    "{{ {} }}",
+                                    source
+                                        .to_str()
+                                        .unwrap()
+                                ),
+                            })
+                            .collect();
+                        writeln!(out, "spec {spec_index} argv {shown:?}").unwrap();
+                        match parse(spec, inputs) {
+                            Ok(mut args) => describe(&mut out, &raw mut *args),
+                            Err(cause) => writeln!(out, "  error: {cause}").unwrap(),
+                        }
+                    }
+                }
+
+                for source in SOURCES {
+                    let mut input: cmd_parse_input = std::mem::zeroed();
+                    input.flags = CMD_PARSE_NOALIAS;
+                    let shown = match cmd_parse_from_string(source.as_ptr(), &raw mut input) {
+                        Ok(list) => format!("ok {}", take(cmd_list_print(Rc::as_ptr(&list), 0))),
+                        Err(error) => {
+                            format!(
+                                "error {}",
+                                error
+                                    .message()
+                                    .to_bytes()
+                                    .escape_ascii()
+                            )
+                        }
+                    };
+                    writeln!(
+                        out,
+                        "source {}: {shown}",
+                        source
+                            .to_str()
+                            .unwrap()
+                    )
+                    .unwrap();
+                }
+            }
+            out
+        }
+
+        #[test]
+        fn parse_print_and_accessors_match_the_recorded_transcript() {
+            let transcript = transcript();
+            assert_eq!(
+                digest(transcript.as_bytes()),
+                SNAPSHOT_HASH,
+                "argument transcript changed:\n{transcript}"
+            );
+        }
     }
 }

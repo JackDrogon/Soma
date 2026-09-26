@@ -1,18 +1,14 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_print_c_str,
-};
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_print_c_str};
 pub use crate::format::format_tree;
-use crate::format::{
-    format_add, format_create, format_defaults, format_expand, format_free, format_true,
-};
+use crate::format::{format_add, format_create, format_defaults, format_expand, format_free, format_true};
 pub use crate::mux::session::session;
 use crate::mux::session::{sessions_first, sessions_next};
 pub use crate::mux::window::{window_pane, winlink};
@@ -22,49 +18,36 @@ use crate::ui::sort::{sort_criteria, sort_get_panes_window, sort_order, sort_ord
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_list_panes_entry: cmd_entry = cmd_entry {
-    name: b"list-panes\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"lsp\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_list_panes_entry: cmd_entry = cmd_entry {
+    name: c"list-panes",
+    alias: Some(c"lsp"),
     args: args_parse {
-        template: b"aF:f:O:rst:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"aF:f:O:rst:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-asr] [-F format] [-f filter] [-O order][-t target-window]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-asr] [-F format] [-f filter] [-O order][-t target-window]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_list_panes_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_list_panes_exec),
 };
 unsafe extern "C" fn cmd_list_panes_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut s: *mut session = (*target).s;
     let mut wl: *mut winlink = (*target).wl;
@@ -79,22 +62,11 @@ unsafe extern "C" fn cmd_list_panes_exec(
     } else if args_has(args, 's' as u_char) != 0 {
         cmd_list_panes_session(io.core_handle(), self_0, s, item, 1 as ::core::ffi::c_int);
     } else {
-        cmd_list_panes_window(
-            io.core_handle(),
-            self_0,
-            s,
-            wl,
-            item,
-            0 as ::core::ffi::c_int,
-        );
+        cmd_list_panes_window(io.core_handle(), self_0, s, wl, item, 0 as ::core::ffi::c_int);
     }
     return cmd_retval::CMD_RETURN_NORMAL;
 }
-unsafe extern "C" fn cmd_list_panes_server(
-    core: CoreHandle,
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-) {
+unsafe extern "C" fn cmd_list_panes_server(core: CoreHandle, mut self_0: *mut cmd, mut item: *mut cmdq_item) {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     s = sessions_first();
     while !s.is_null() {
@@ -124,7 +96,7 @@ unsafe extern "C" fn cmd_list_panes_window(
     mut item: *mut cmdq_item,
     mut r#type: ::core::ffi::c_int,
 ) {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut c: *mut client = cmdq_get_client(item);
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut l: *mut *mut window_pane = ::core::ptr::null_mut::<*mut window_pane>();
@@ -166,13 +138,7 @@ unsafe extern "C" fn cmd_list_panes_window(
     i = 0 as u_int;
     while i < n {
         wp = *l.offset(i as isize);
-        ft = format_create(
-            core,
-            cmdq_get_client(item),
-            item,
-            FORMAT_NONE,
-            0 as ::core::ffi::c_int,
-        );
+        ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
         format_add(ft, c"line".as_ptr(), |value| write!(value, "{n}"));
         format_defaults(ft, c, s, wl, wp);
         if !filter.is_null() {

@@ -29,8 +29,12 @@ pub(crate) unsafe fn recallocarray(
     }
     // An overflowing new size is an allocation failure; an overflowing old size
     // means the caller's bookkeeping is wrong.
-    let newsize = newnmemb.checked_mul(size).ok_or(Errno::ENOMEM)?;
-    let oldsize = oldnmemb.checked_mul(size).ok_or(Errno::EINVAL)?;
+    let newsize = newnmemb
+        .checked_mul(size)
+        .ok_or(Errno::ENOMEM)?;
+    let oldsize = oldnmemb
+        .checked_mul(size)
+        .ok_or(Errno::EINVAL)?;
 
     // A small shrink keeps the block and clears the tail in place.
     // SAFETY: `getpagesize` has no preconditions.
@@ -39,7 +43,11 @@ pub(crate) unsafe fn recallocarray(
         let tail = oldsize - newsize;
         if tail < oldsize / 2 && tail < page {
             // SAFETY: `newsize..oldsize` lies inside the caller's block.
-            unsafe { ptr.cast::<u8>().add(newsize).write_bytes(0, tail) };
+            unsafe {
+                ptr.cast::<u8>()
+                    .add(newsize)
+                    .write_bytes(0, tail)
+            };
             // SAFETY: checked non-null above.
             return Ok(unsafe { NonNull::new_unchecked(ptr) });
         }
@@ -52,9 +60,12 @@ pub(crate) unsafe fn recallocarray(
     // block is cleared with a call the optimizer cannot drop, then freed.
     unsafe {
         let kept = oldsize.min(newsize);
-        let dst = newptr.as_ptr().cast::<u8>();
+        let dst = newptr
+            .as_ptr()
+            .cast::<u8>();
         core::ptr::copy_nonoverlapping(ptr.cast::<u8>(), dst, kept);
-        dst.add(kept).write_bytes(0, newsize - kept);
+        dst.add(kept)
+            .write_bytes(0, newsize - kept);
         explicit_bzero(ptr, oldsize);
         free(ptr);
     }
@@ -74,7 +85,14 @@ mod tests {
     }
 
     unsafe fn bytes<'a>(block: NonNull<c_void>, len: usize) -> &'a [u8] {
-        unsafe { core::slice::from_raw_parts(block.as_ptr().cast::<u8>(), len) }
+        unsafe {
+            core::slice::from_raw_parts(
+                block
+                    .as_ptr()
+                    .cast::<u8>(),
+                len,
+            )
+        }
     }
 
     #[test]

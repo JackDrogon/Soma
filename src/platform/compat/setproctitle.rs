@@ -22,10 +22,7 @@ pub unsafe extern "C" fn setproctitle(mut fmt: *const ::core::ffi::c_char, mut c
         &raw mut title as *mut ::core::ffi::c_char,
     );
     if used >= ::core::mem::size_of::<[::core::ffi::c_char; 16]>() as ::core::ffi::c_int {
-        cp = strrchr(
-            &raw mut name as *mut ::core::ffi::c_char,
-            ' ' as ::core::ffi::c_int,
-        );
+        cp = strrchr(&raw mut name as *mut ::core::ffi::c_char, ' ' as ::core::ffi::c_int);
         if !cp.is_null() {
             *cp = '\0' as ::core::ffi::c_char;
         }

@@ -1,5 +1,5 @@
 use crate::app::server_client::server_client_how_many;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -8,7 +8,7 @@ use crate::mux::window::window_pane_set_mode;
 
 pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 pub use crate::mux::window::window_mode;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
@@ -28,219 +28,131 @@ const _: [*const window_mode; 6] = [
 
 use crate::app::paste::paste_is_empty;
 use crate::command::arguments::{args_get, args_has};
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 pub use crate::platform::libc_bindings::{u_char, u_int};
 use crate::ui::sort::{sort_order, sort_order_from_string};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_choose_tree_entry: cmd_entry = cmd_entry {
-    name: b"choose-tree\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_choose_tree_entry: cmd_entry = cmd_entry {
+    name: c"choose-tree",
+    alias: None,
     args: args_parse {
-        template: b"F:f:GhK:kNO:rst:wyZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_choose_tree_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"F:f:GhK:kNO:rst:wyZ",
+        lower: 0,
+        upper: 1,
+        cb: Some(cmd_choose_tree_args_parse),
     },
-    usage: b"[-GhkNrswZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-GhkNrswZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_choose_client_entry: cmd_entry = cmd_entry {
-    name: b"choose-client\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_choose_client_entry: cmd_entry = cmd_entry {
+    name: c"choose-client",
+    alias: None,
     args: args_parse {
-        template: b"F:f:hiK:kNO:rt:yZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_choose_tree_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"F:f:hiK:kNO:rt:yZ",
+        lower: 0,
+        upper: 1,
+        cb: Some(cmd_choose_tree_args_parse),
     },
-    usage: b"[-hikNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-hikNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_choose_buffer_entry: cmd_entry = cmd_entry {
-    name: b"choose-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_choose_buffer_entry: cmd_entry = cmd_entry {
+    name: c"choose-buffer",
+    alias: None,
     args: args_parse {
-        template: b"F:f:K:kNO:rt:yZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_choose_tree_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"F:f:K:kNO:rt:yZ",
+        lower: 0,
+        upper: 1,
+        cb: Some(cmd_choose_tree_args_parse),
     },
-    usage: b"[-kNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-kNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_choose_tree_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_customize_mode_entry: cmd_entry = cmd_entry {
-    name: b"customize-mode\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_customize_mode_entry: cmd_entry = cmd_entry {
+    name: c"customize-mode",
+    alias: None,
     args: args_parse {
-        template: b"F:f:kNt:yZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"F:f:kNt:yZ",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-kNZ] [-F format] [-f filter] [-t target-pane]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-kNZ] [-F format] [-f filter] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_switch_mode_entry: cmd_entry = cmd_entry {
-    name: b"switch-mode\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_switch_mode_entry: cmd_entry = cmd_entry {
+    name: c"switch-mode",
+    alias: None,
     args: args_parse {
-        template: b"F:kst:wZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_choose_tree_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"F:kst:wZ",
+        lower: 0,
+        upper: 1,
+        cb: Some(cmd_choose_tree_args_parse),
     },
-    usage: b"[-kswZ] [-F format] [-t target-pane] [command]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-kswZ] [-F format] [-t target-pane] [command]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_display_panes_entry: cmd_entry = cmd_entry {
-    name: b"display-panes\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"displayp\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_display_panes_entry: cmd_entry = cmd_entry {
+    name: c"display-panes",
+    alias: Some(c"displayp"),
     args: args_parse {
-        template: b"d:kNs:t:Z\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_choose_tree_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"d:kNs:t:Z",
+        lower: 0,
+        upper: 1,
+        cb: Some(cmd_choose_tree_args_parse),
     },
-    usage: b"[-kNZ] [-d duration] [-s source-window] [-t target-pane] [template]\0".as_ptr()
-        as *const ::core::ffi::c_char,
+    usage: c"[-kNZ] [-d duration] [-s source-window] [-t target-pane] [template]",
     source: cmd_entry_flag {
-        flag: 's' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b's'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_choose_tree_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_choose_tree_exec),
 };
-unsafe extern "C" fn cmd_choose_tree_args_parse(
-    _args: *mut args,
+unsafe fn cmd_choose_tree_args_parse(
+    _args: *mut Args,
     _idx: u_int,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
@@ -251,7 +163,7 @@ unsafe extern "C" fn cmd_choose_tree_exec(
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wp: *mut window_pane = (*target).wp;
     let mut mode: *const window_mode = ::core::ptr::null::<window_mode>();
@@ -280,13 +192,6 @@ unsafe extern "C" fn cmd_choose_tree_exec(
     } else {
         mode = &raw const window_tree_mode;
     }
-    window_pane_set_mode(
-        wp,
-        ::core::ptr::null_mut::<window_pane>(),
-        mode,
-        item,
-        target,
-        args,
-    );
+    window_pane_set_mode(wp, ::core::ptr::null_mut::<window_pane>(), mode, item, target, args);
     return cmd_retval::CMD_RETURN_NORMAL;
 }

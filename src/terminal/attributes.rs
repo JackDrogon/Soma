@@ -37,7 +37,10 @@ impl fmt::Display for CellAttributes {
             return f.write_str("none");
         }
         let mut separator = "";
-        for (name, attribute) in ATTRIBUTE_NAMES.iter().chain([&NO_ATTRIBUTES]) {
+        for (name, attribute) in ATTRIBUTE_NAMES
+            .iter()
+            .chain([&NO_ATTRIBUTES])
+        {
             if self.contains(*attribute) {
                 write!(f, "{separator}{name}")?;
                 separator = ",";
@@ -112,10 +115,7 @@ mod tests {
         }
 
         assert_eq!(CellAttributes::empty().to_string(), "none");
-        assert_eq!(
-            (CellAttributes::BRIGHT | CellAttributes::NO_ATTRIBUTES).to_string(),
-            "bright,noattr"
-        );
+        assert_eq!((CellAttributes::BRIGHT | CellAttributes::NO_ATTRIBUTES).to_string(), "bright,noattr");
         // Bits without a name print nothing, as tmux's empty `%s`s did.
         assert_eq!(CellAttributes::from_bits_retain(0x8000).to_string(), "");
     }
@@ -138,15 +138,9 @@ mod tests {
 
     #[test]
     fn malformed_lists_are_rejected() {
-        for text in [
-            &b""[..],
-            b",bright",
-            b"bright,",
-            b"bright,,unknown",
-            b"noattr",
-            b"none,dim",
-            b"bright\tdim",
-        ] {
+        for text in
+            [&b""[..], b",bright", b"bright,", b"bright,,unknown", b"noattr", b"none,dim", b"bright\tdim"]
+        {
             assert_eq!(from_string(text), None, "{text:?}");
         }
     }

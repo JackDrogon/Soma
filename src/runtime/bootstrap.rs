@@ -15,14 +15,18 @@ thread_local! {
 
 pub(crate) fn block_signals() -> io::Result<()> {
     ORIGINAL_MASK.with(|saved| {
-        if saved.get().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "bootstrap mask already saved",
-            ));
+        if saved
+            .get()
+            .is_some()
+        {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "bootstrap mask already saved"));
         }
-        let mut all = sigset_t { __val: [0; 16] };
-        let mut previous = sigset_t { __val: [0; 16] };
+        let mut all = sigset_t {
+            __val: [0; 16],
+        };
+        let mut previous = sigset_t {
+            __val: [0; 16],
+        };
         if unsafe { sigfillset(&raw mut all) } == -1 {
             return Err(io::Error::last_os_error());
         }
@@ -36,9 +40,9 @@ pub(crate) fn block_signals() -> io::Result<()> {
 
 pub(crate) fn restore_signals() -> io::Result<()> {
     ORIGINAL_MASK.with(|saved| {
-        let previous = saved.get().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotConnected, "bootstrap mask was not saved")
-        })?;
+        let previous = saved
+            .get()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bootstrap mask was not saved"))?;
         if unsafe { sigprocmask(SIG_SETMASK, &previous, std::ptr::null_mut()) } == -1 {
             return Err(io::Error::last_os_error());
         }

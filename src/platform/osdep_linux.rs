@@ -37,10 +37,8 @@ pub unsafe extern "C" fn osdep_get_name(
         if ch == '\0' as ::core::ffi::c_int {
             break;
         }
-        buf = xrealloc(
-            buf as *mut ::core::ffi::c_void,
-            len.wrapping_add(2 as size_t),
-        ) as *mut ::core::ffi::c_char;
+        buf =
+            xrealloc(buf as *mut ::core::ffi::c_void, len.wrapping_add(2 as size_t)) as *mut ::core::ffi::c_char;
         let c2rust_fresh0 = len;
         len = len.wrapping_add(1);
         *buf.offset(c2rust_fresh0 as isize) = ch as ::core::ffi::c_char;
@@ -67,11 +65,7 @@ pub unsafe extern "C" fn osdep_get_cwd(mut fd: ::core::ffi::c_int) -> *mut ::cor
         b"/proc/%lld/cwd\0".as_ptr() as *const ::core::ffi::c_char,
         pgrp as ::core::ffi::c_longlong,
     );
-    n = readlink(
-        path,
-        &raw mut target as *mut ::core::ffi::c_char,
-        MAXPATHLEN as size_t,
-    );
+    n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
     free(path as *mut ::core::ffi::c_void);
     if n == -1 as ssize_t
         && ioctl(fd, TIOCGSID as ::core::ffi::c_ulong, &raw mut sid) != -1 as ::core::ffi::c_int
@@ -81,11 +75,7 @@ pub unsafe extern "C" fn osdep_get_cwd(mut fd: ::core::ffi::c_int) -> *mut ::cor
             b"/proc/%lld/cwd\0".as_ptr() as *const ::core::ffi::c_char,
             sid as ::core::ffi::c_longlong,
         );
-        n = readlink(
-            path,
-            &raw mut target as *mut ::core::ffi::c_char,
-            MAXPATHLEN as size_t,
-        );
+        n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
         free(path as *mut ::core::ffi::c_void);
     }
     if n > 0 as ssize_t {

@@ -1,8 +1,8 @@
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_string};
+use crate::command::cmd::{CMD_TABLE, cmd_find, cmd_get_args};
 pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd::{cmd_find, cmd_get_args, cmd_table};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_print_c_str};
 pub use crate::format::format_tree;
@@ -12,51 +12,32 @@ pub use crate::mux::window::{window_pane, winlink};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
+use std::ffi::CStr;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const LIST_COMMANDS_TEMPLATE: [::core::ffi::c_char; 91] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 91],
-        [::core::ffi::c_char; 91],
-    >(
+    ::core::mem::transmute::<[u8; 91], [::core::ffi::c_char; 91]>(
         *b"#{command_list_name}#{?command_list_alias, (#{command_list_alias}),} #{command_list_usage}\0",
     )
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_list_commands_entry: cmd_entry = cmd_entry {
-    name: b"list-commands\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"lscm\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_list_commands_entry: cmd_entry = cmd_entry {
+    name: c"list-commands",
+    alias: Some(c"lscm"),
     args: args_parse {
-        template: b"F:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"F:",
+        lower: 0,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-F format] [command]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_STARTSERVER | CMD_AFTERHOOK,
-    exec: Some(
-        cmd_list_commands
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-F format] [command]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::START_SERVER.union(CmdEntryFlags::AFTER_HOOK),
+    exec: legacy_exec!(cmd_list_commands),
 };
 unsafe extern "C" fn cmd_list_single_command(
     mut entry: *const cmd_entry,
@@ -67,19 +48,20 @@ unsafe extern "C" fn cmd_list_single_command(
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     format_add(ft, c"command_list_name".as_ptr(), |value| {
-        value.c_str((*entry).name)
+        value.c_str(
+            (*entry)
+                .name
+                .as_ptr(),
+        )
     });
-    if !(*entry).alias.is_null() {
-        s = (*entry).alias;
-    } else {
-        s = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
+    s = (*entry)
+        .alias
+        .unwrap_or(c"")
+        .as_ptr();
     format_add(ft, c"command_list_alias".as_ptr(), |value| value.c_str(s));
-    if !(*entry).usage.is_null() {
-        s = (*entry).usage;
-    } else {
-        s = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
+    s = (*entry)
+        .usage
+        .as_ptr();
     format_add(ft, c"command_list_usage".as_ptr(), |value| value.c_str(s));
     line = format_expand(ft, template);
     if *line as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -92,24 +74,15 @@ unsafe extern "C" fn cmd_list_commands(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
-    let mut entryp: *mut *const cmd_entry = ::core::ptr::null_mut::<*const cmd_entry>();
-    let mut entry: *const cmd_entry = ::core::ptr::null::<cmd_entry>();
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut command: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     template = args_get(args, 'F' as u_char);
     if template.is_null() {
         template = LIST_COMMANDS_TEMPLATE.as_ptr();
     }
-    ft = format_create(
-        io.core_handle(),
-        cmdq_get_client(item),
-        item,
-        FORMAT_NONE,
-        0 as ::core::ffi::c_int,
-    );
+    ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
     format_defaults(
         ft,
         ::core::ptr::null_mut::<client>(),
@@ -119,20 +92,17 @@ unsafe extern "C" fn cmd_list_commands(
     );
     command = args_string(args, 0 as u_int);
     if command.is_null() {
-        entryp = &raw mut cmd_table as *mut *const cmd_entry;
-        while !(*entryp).is_null() {
-            cmd_list_single_command(*entryp, ft, template, item);
-            entryp = entryp.offset(1);
+        for entry in CMD_TABLE {
+            cmd_list_single_command(entry, ft, template, item);
         }
     } else {
-        entry = cmd_find(command, &raw mut cause);
-        if !entry.is_null() {
-            cmd_list_single_command(entry, ft, template, item);
-        } else {
-            cmdq_error_fmt(item, |message| message.c_str(cause));
-            free(cause as *mut ::core::ffi::c_void);
-            format_free(ft);
-            return cmd_retval::CMD_RETURN_ERROR;
+        match cmd_find(CStr::from_ptr(command).to_bytes()) {
+            Ok(entry) => cmd_list_single_command(entry, ft, template, item),
+            Err(cause) => {
+                cmdq_error_fmt(item, |message| message.bytes(&cause));
+                format_free(ft);
+                return cmd_retval::CMD_RETURN_ERROR;
+            }
         }
     }
     format_free(ft);

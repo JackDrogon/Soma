@@ -12,20 +12,14 @@ use tokio::time::{Instant, timeout_at};
 use crate::app::core::{CoreHandle, CoreState, DeferredFree, FormatStartRequest};
 use crate::app::endpoint::EndpointReadyQueue;
 use crate::app::file::{file_dispatch, file_shutdown_begin};
-use crate::app::file_driver::{
-    FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel,
-};
+use crate::app::file_driver::{FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel};
 use crate::format::{format_job_dispatch, format_shutdown_jobs};
-use crate::ipc::transport::{
-    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel,
-};
+use crate::ipc::transport::{AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel};
 #[cfg(test)]
 use crate::mux::model::ModelRegistry;
 use crate::mux::model::{ClientFileKey, ModelHandle};
 use crate::process::job::{JobRegistry, job_dispatch, job_kill_all};
-use crate::process::job_driver::{
-    JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel,
-};
+use crate::process::job_driver::{JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel};
 use crate::runtime::RoleSignalReceivers;
 use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
@@ -76,20 +70,37 @@ impl RoleDriver {
     }
 
     pub(crate) async fn wait_for_progress(&mut self) -> io::Result<()> {
-        let Self { io, signals } = self;
+        let Self {
+            io,
+            signals,
+        } = self;
         if io.core_turn_requested
-            || io.core.deferred_free_turn_cutoff(1) != 0
-            || io.core.has_file_done()
-            || io.core.has_format_start()
+            || io
+                .core
+                .deferred_free_turn_cutoff(1)
+                != 0
+            || io
+                .core
+                .has_file_done()
+            || io
+                .core
+                .has_format_start()
         {
             io.core_turn_requested = false;
             return Ok(());
         }
-        let has_tasks = !io.tasks.is_empty();
+        let has_tasks = !io
+            .tasks
+            .is_empty();
         poll_fn(|context| {
             let signal = signals.poll_progress(context);
-            let deadline = io.core.deadlines_mut().poll_ready(context);
-            let pending_work = io.core.poll_pending_work(context);
+            let deadline = io
+                .core
+                .deadlines_mut()
+                .poll_ready(context);
+            let pending_work = io
+                .core
+                .poll_pending_work(context);
             let task = if has_tasks {
                 io.poll_task_completion(context)
             } else {
@@ -100,8 +111,12 @@ impl RoleDriver {
             let tty = io.poll_tty(context);
             let job = io.poll_job(context);
             let file = io.poll_file(context);
-            let endpoint = io.endpoint_ready.poll_ready(context);
-            let peer = io.peer_ready.poll_ready(context);
+            let endpoint = io
+                .endpoint_ready
+                .poll_ready(context);
+            let peer = io
+                .peer_ready
+                .poll_ready(context);
             let any_ready = deadline.is_ready()
                 || pending_work.is_ready()
                 || signal.is_ready()
@@ -119,11 +134,7 @@ impl RoleDriver {
                     return Poll::Ready(Err(error));
                 }
             }
-            if any_ready {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
+            if any_ready { Poll::Ready(Ok(())) } else { Poll::Pending }
         })
         .await
     }
@@ -132,20 +143,26 @@ impl RoleDriver {
         &mut self,
         mut dispatch: impl FnMut(&mut IoContext<'_>, core::ffi::c_int),
     ) -> io::Result<usize> {
-        let Self { io, signals } = self;
-        Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| {
-            dispatch(&mut io.context(), signum)
-        }))
+        let Self {
+            io,
+            signals,
+        } = self;
+        Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| dispatch(&mut io.context(), signum)))
     }
 
     #[cfg(test)]
     pub(crate) fn has_pending_signals(&self) -> bool {
-        self.signals.has_pending()
+        self.signals
+            .has_pending()
     }
 
     pub(crate) fn dispatch_io_turn(&mut self) -> io::Result<(usize, usize)> {
-        let data = self.io.dispatch_data_bounded(DATA_DISPATCH_QUANTUM)?;
-        let joined = self.io.reap_completed_bounded(JOIN_DISPATCH_QUANTUM)?;
+        let data = self
+            .io
+            .dispatch_data_bounded(DATA_DISPATCH_QUANTUM)?;
+        let joined = self
+            .io
+            .reap_completed_bounded(JOIN_DISPATCH_QUANTUM)?;
         Ok((data, joined))
     }
 
@@ -156,10 +173,18 @@ impl RoleDriver {
         &mut self,
         mut dispatch: impl FnMut(&mut RoleDriver, ResourceEpoch),
     ) -> usize {
-        let cutoff = self.io.peer_ready.len().min(PEER_DISPATCH_QUANTUM);
+        let cutoff = self
+            .io
+            .peer_ready
+            .len()
+            .min(PEER_DISPATCH_QUANTUM);
         let mut dispatched = 0;
         while dispatched < cutoff {
-            let Some(source) = self.io.peer_ready.pop() else {
+            let Some(source) = self
+                .io
+                .peer_ready
+                .pop()
+            else {
                 break;
             };
             dispatch(self, source);
@@ -174,10 +199,18 @@ impl RoleDriver {
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < DATA_DISPATCH_QUANTUM {
-            let Some(event) = self.io.take_tty_event() else {
+            let Some(event) = self
+                .io
+                .take_tty_event()
+            else {
                 break;
             };
-            dispatch(&mut self.io.context(), event);
+            dispatch(
+                &mut self
+                    .io
+                    .context(),
+                event,
+            );
             dispatched += 1;
         }
         dispatched
@@ -189,10 +222,18 @@ impl RoleDriver {
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < DATA_DISPATCH_QUANTUM {
-            let Some(event) = self.io.take_job_event() else {
+            let Some(event) = self
+                .io
+                .take_job_event()
+            else {
                 break;
             };
-            dispatch(&mut self.io.context(), event);
+            dispatch(
+                &mut self
+                    .io
+                    .context(),
+                event,
+            );
             dispatched += 1;
         }
         dispatched
@@ -206,13 +247,26 @@ impl RoleDriver {
         &mut self,
         mut dispatch: impl FnMut(&mut IoContext<'_>, ResourceEpoch),
     ) -> usize {
-        let cutoff = self.io.endpoint_ready.len().min(DATA_DISPATCH_QUANTUM);
+        let cutoff = self
+            .io
+            .endpoint_ready
+            .len()
+            .min(DATA_DISPATCH_QUANTUM);
         let mut dispatched = 0;
         while dispatched < cutoff {
-            let Some(source) = self.io.endpoint_ready.pop() else {
+            let Some(source) = self
+                .io
+                .endpoint_ready
+                .pop()
+            else {
                 break;
             };
-            dispatch(&mut self.io.context(), source);
+            dispatch(
+                &mut self
+                    .io
+                    .context(),
+                source,
+            );
             dispatched += 1;
         }
         dispatched
@@ -224,10 +278,18 @@ impl RoleDriver {
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < DATA_DISPATCH_QUANTUM {
-            let Some(event) = self.io.take_file_event() else {
+            let Some(event) = self
+                .io
+                .take_file_event()
+            else {
                 break;
             };
-            dispatch(&mut self.io.context(), event);
+            dispatch(
+                &mut self
+                    .io
+                    .context(),
+                event,
+            );
             dispatched += 1;
         }
         dispatched
@@ -237,7 +299,12 @@ impl RoleDriver {
         self.io
             .pending_accepted_input
             .take()
-            .or_else(|| self.io.accepted_input_receiver.try_recv().ok())
+            .or_else(|| {
+                self.io
+                    .accepted_input_receiver
+                    .try_recv()
+                    .ok()
+            })
     }
 
     pub(crate) fn dispatch_deadline_turn(
@@ -245,13 +312,27 @@ impl RoleDriver {
         mut dispatch: impl FnMut(&mut IoContext<'_>, DueDeadline),
     ) -> usize {
         let now = Instant::now();
-        let revision_cutoff = self.io.core.deadlines_mut().revision_cutoff();
+        let revision_cutoff = self
+            .io
+            .core
+            .deadlines_mut()
+            .revision_cutoff();
         let mut dispatched = 0;
         while dispatched < DEADLINE_DISPATCH_QUANTUM {
-            let Some(due) = self.io.core.deadlines_mut().pop_due(now, revision_cutoff) else {
+            let Some(due) = self
+                .io
+                .core
+                .deadlines_mut()
+                .pop_due(now, revision_cutoff)
+            else {
                 break;
             };
-            dispatch(&mut self.io.context(), due);
+            dispatch(
+                &mut self
+                    .io
+                    .context(),
+                due,
+            );
             dispatched += 1;
         }
         dispatched
@@ -266,7 +347,11 @@ impl RoleDriver {
             .core
             .deferred_free_turn_cutoff(DEADLINE_DISPATCH_QUANTUM);
         let mut dispatched = 0;
-        while let Some(deferred) = self.io.core.pop_deferred_free(&mut remaining) {
+        while let Some(deferred) = self
+            .io
+            .core
+            .pop_deferred_free(&mut remaining)
+        {
             dispatch(&mut self.io_context(), deferred);
             dispatched += 1;
         }
@@ -274,7 +359,10 @@ impl RoleDriver {
     }
 
     pub(crate) fn has_deferred_frees(&self) -> bool {
-        self.io.core.deferred_free_turn_cutoff(1) != 0
+        self.io
+            .core
+            .deferred_free_turn_cutoff(1)
+            != 0
     }
 
     /// Snapshots this turn's file-completion cutoff. Reentrant enqueues wait
@@ -286,11 +374,15 @@ impl RoleDriver {
     }
 
     pub(crate) fn pop_file_done(&mut self, remaining: &mut usize) -> Option<ClientFileKey> {
-        self.io.core.pop_file_done(remaining)
+        self.io
+            .core
+            .pop_file_done(remaining)
     }
 
     pub(crate) fn has_pending_file_done(&self) -> bool {
-        self.io.core.has_file_done()
+        self.io
+            .core
+            .has_file_done()
     }
 
     /// Snapshots this turn's format-start cutoff. Reentrant enqueues wait for
@@ -302,20 +394,26 @@ impl RoleDriver {
     }
 
     pub(crate) fn pop_format_start(&mut self, remaining: &mut usize) -> Option<FormatStartRequest> {
-        self.io.core.pop_format_start(remaining)
+        self.io
+            .core
+            .pop_format_start(remaining)
     }
 
     pub(crate) fn has_pending_format_start(&self) -> bool {
-        self.io.core.has_format_start()
+        self.io
+            .core
+            .has_format_start()
     }
 
     #[cfg(test)]
     fn signal_count_for_test(&self, signum: core::ffi::c_int) -> usize {
-        self.signals.delivery_count_for_test(signum)
+        self.signals
+            .delivery_count_for_test(signum)
     }
 
     pub(crate) fn io_context(&mut self) -> IoContext<'_> {
-        self.io.context()
+        self.io
+            .context()
     }
 
     pub(crate) fn try_spawn_io_task<F>(
@@ -326,9 +424,16 @@ impl RoleDriver {
     where
         F: Future<Output = IoTaskExit> + 'static,
     {
-        self.io.resources.try_reserve_task(metadata)?;
-        let handle = self.io.tasks.spawn_local(watch(future));
-        self.io.resources.track_reserved_task(handle.id(), metadata);
+        self.io
+            .resources
+            .try_reserve_task(metadata)?;
+        let handle = self
+            .io
+            .tasks
+            .spawn_local(watch(future));
+        self.io
+            .resources
+            .track_reserved_task(handle.id(), metadata);
         Ok(handle)
     }
 
@@ -337,29 +442,43 @@ impl RoleDriver {
         id: PendingContinuationId,
         source: ResourceEpoch,
     ) -> Result<(), ContinuationRegistrationError> {
-        self.io.try_register_continuation(id, source)
+        self.io
+            .try_register_continuation(id, source)
     }
 
     pub(crate) fn try_register_continuation_set(
         &mut self,
         sources: &[ResourceEpoch],
     ) -> Result<PendingContinuationId, ContinuationRegistrationError> {
-        self.io.try_register_continuation_set(sources)
+        self.io
+            .try_register_continuation_set(sources)
     }
 
     pub(crate) fn take_continuation_outcome(
         &mut self,
         id: PendingContinuationId,
     ) -> Option<ContinuationOutcome> {
-        self.io.take_continuation_outcome(id)
+        self.io
+            .take_continuation_outcome(id)
     }
 
     pub(crate) async unsafe fn close_pending_owners(&mut self) -> io::Result<()> {
-        let core = self.io.core.handle();
+        let core = self
+            .io
+            .core
+            .handle();
         core.begin_shutdown();
         format_shutdown_jobs(core);
-        file_shutdown_begin(&mut self.io.context());
-        job_kill_all(&mut self.io.context());
+        file_shutdown_begin(
+            &mut self
+                .io
+                .context(),
+        );
+        job_kill_all(
+            &mut self
+                .io
+                .context(),
+        );
 
         let deadline = Instant::now() + SHUTDOWN_OWNER_DEADLINE;
         loop {
@@ -371,11 +490,20 @@ impl RoleDriver {
             file_dispatch(self, &mut file_remaining);
 
             let model_empty = core.with_registry(|registry| {
-                registry.client_file_keys_all().next().is_none()
-                    && registry.format_job_keys_all().next().is_none()
+                registry
+                    .client_file_keys_all()
+                    .next()
+                    .is_none()
+                    && registry
+                        .format_job_keys_all()
+                        .next()
+                        .is_none()
             });
             if model_empty
-                && self.io.jobs.is_empty()
+                && self
+                    .io
+                    .jobs
+                    .is_empty()
                 && !self.has_pending_file_done()
                 && !self.has_pending_format_start()
             {
@@ -412,30 +540,52 @@ impl RoleDriver {
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::record_shutdown_phase(
             "before",
-            crate::runtime::census::collect(&mut self.io.context()),
+            crate::runtime::census::collect(
+                &mut self
+                    .io
+                    .context(),
+            ),
         );
-        self.io.tasks.abort_all();
-        while !self.io.tasks.is_empty() {
+        self.io
+            .tasks
+            .abort_all();
+        while !self
+            .io
+            .tasks
+            .is_empty()
+        {
             let joined = self
                 .io
                 .tasks
                 .join_next_with_id()
                 .await
                 .expect("nonempty JoinSet returned no task");
-            self.io.observe_join(joined)?;
-            while self.io.dispatch_data_bounded(DATA_DISPATCH_QUANTUM)? != 0 {}
+            self.io
+                .observe_join(joined)?;
+            while self
+                .io
+                .dispatch_data_bounded(DATA_DISPATCH_QUANTUM)?
+                != 0
+            {}
         }
         self.io
             .fail_pending_continuations(ContinuationFailure::Shutdown);
-        if self.io.resources.tracked_task_count() != 0 {
-            return Err(io::Error::other(
-                "task metadata remained after JoinSet shutdown",
-            ));
+        if self
+            .io
+            .resources
+            .tracked_task_count()
+            != 0
+        {
+            return Err(io::Error::other("task metadata remained after JoinSet shutdown"));
         }
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::record_shutdown_phase(
             "joined",
-            crate::runtime::census::collect(&mut self.io.context()),
+            crate::runtime::census::collect(
+                &mut self
+                    .io
+                    .context(),
+            ),
         );
         Ok(())
     }
@@ -449,10 +599,7 @@ impl RoleDriver {
 /// answered until the driver itself has been dropped.
 pub(crate) fn record_shutdown_completed() {
     #[cfg(soma_internal_resource_probe)]
-    crate::runtime::probe::record_shutdown_phase(
-        "after",
-        crate::runtime::census::collect_after_owners(),
-    );
+    crate::runtime::probe::record_shutdown_phase("after", crate::runtime::census::collect_after_owners());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -467,7 +614,8 @@ impl PendingContinuationId {
     }
 
     pub(crate) const fn get(self) -> u64 {
-        self.0.get()
+        self.0
+            .get()
     }
 }
 
@@ -525,7 +673,10 @@ impl PendingContinuation {
         if sources.is_empty() {
             return Err(ContinuationRegistrationError::EmptySourceSet);
         }
-        for (index, source) in sources.iter().enumerate() {
+        for (index, source) in sources
+            .iter()
+            .enumerate()
+        {
             if sources[..index].contains(source) {
                 return Err(ContinuationRegistrationError::DuplicateSource);
             }
@@ -539,10 +690,9 @@ impl PendingContinuation {
             let (failure, resolved) = match resources.barrier_state(*source) {
                 Ok(ResourceBarrierState::Pending) => (None, false),
                 Ok(ResourceBarrierState::Ready) => (None, true),
-                Ok(ResourceBarrierState::Faulted(fault)) => (
-                    Some(continuation_failure(fault)),
-                    !resources.has_task(*source),
-                ),
+                Ok(ResourceBarrierState::Faulted(fault)) => {
+                    (Some(continuation_failure(fault)), !resources.has_task(*source))
+                }
                 Err(_) => return Err(ContinuationRegistrationError::StaleSource),
             };
             pending_sources.push(PendingContinuationSource {
@@ -570,7 +720,9 @@ impl PendingContinuation {
             return;
         };
         if let ContinuationOutcome::Failed(failure) = outcome
-            && pending.failure.is_none()
+            && pending
+                .failure
+                .is_none()
         {
             pending.failure = Some(failure);
         }
@@ -586,7 +738,10 @@ impl PendingContinuation {
         else {
             return;
         };
-        if pending.failure.is_some() {
+        if pending
+            .failure
+            .is_some()
+        {
             pending.resolved = true;
             self.finish_if_resolved();
         }
@@ -597,7 +752,10 @@ impl PendingContinuation {
             if pending.resolved {
                 continue;
             }
-            if pending.failure.is_none() {
+            if pending
+                .failure
+                .is_none()
+            {
                 pending.failure = Some(failure);
             }
             pending.resolved = !resources.has_task(pending.source);
@@ -606,7 +764,14 @@ impl PendingContinuation {
     }
 
     fn finish_if_resolved(&mut self) {
-        if self.outcome.is_some() || self.sources.iter().any(|source| !source.resolved) {
+        if self
+            .outcome
+            .is_some()
+            || self
+                .sources
+                .iter()
+                .any(|source| !source.resolved)
+        {
             return;
         }
         self.outcome = Some(
@@ -635,14 +800,13 @@ fn next_continuation_id(
     mut candidate: u64,
 ) -> Result<(PendingContinuationId, u64), ContinuationRegistrationError> {
     for _ in 0..=continuations.len() {
-        let id = PendingContinuationId::new(candidate)
-            .ok_or(ContinuationRegistrationError::IdentifierExhausted)?;
-        candidate = if candidate == 1 {
-            u64::MAX
-        } else {
-            candidate - 1
-        };
-        if !continuations.iter().any(|pending| pending.id == id) {
+        let id =
+            PendingContinuationId::new(candidate).ok_or(ContinuationRegistrationError::IdentifierExhausted)?;
+        candidate = if candidate == 1 { u64::MAX } else { candidate - 1 };
+        if !continuations
+            .iter()
+            .any(|pending| pending.id == id)
+        {
             return Ok((id, candidate));
         }
     }
@@ -719,7 +883,9 @@ impl IoState {
     pub(crate) fn context(&mut self) -> IoContext<'_> {
         IoContext {
             resources: &mut self.resources,
-            core: self.core.handle(),
+            core: self
+                .core
+                .handle(),
             data_sender: &self.data_sender,
             #[cfg(any(test, soma_internal_resource_probe))]
             data_receiver: &self.data_receiver,
@@ -737,97 +903,119 @@ impl IoState {
         }
     }
 
-    fn poll_task_completion(
-        &mut self,
-        context: &mut std::task::Context<'_>,
-    ) -> Poll<io::Result<()>> {
-        match self.tasks.poll_join_next_with_id(context) {
+    fn poll_task_completion(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        match self
+            .tasks
+            .poll_join_next_with_id(context)
+        {
             Poll::Ready(Some(joined)) => Poll::Ready(self.observe_join(joined)),
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::other(
-                "nonempty JoinSet became empty without a completion",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::other("nonempty JoinSet became empty without a completion")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_data(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        match self.data_receiver.poll_recv(context) {
+        match self
+            .data_receiver
+            .poll_recv(context)
+        {
             Poll::Ready(Some(fact)) => {
                 self.observe_data(fact);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "native data entry closed",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_accepted(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self.pending_accepted_input.is_some() {
+        if self
+            .pending_accepted_input
+            .is_some()
+        {
             return Poll::Pending;
         }
-        match self.accepted_input_receiver.poll_recv(context) {
+        match self
+            .accepted_input_receiver
+            .poll_recv(context)
+        {
             Poll::Ready(Some(accepted)) => {
                 self.pending_accepted_input = Some(accepted);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "listener handoff route closed",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener handoff route closed")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_tty(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self.pending_tty_event.is_some() {
+        if self
+            .pending_tty_event
+            .is_some()
+        {
             return Poll::Ready(Ok(()));
         }
-        match self.tty_event_receiver.poll_recv(context) {
+        match self
+            .tty_event_receiver
+            .poll_recv(context)
+        {
             Poll::Ready(Some(event)) => {
                 self.pending_tty_event = Some(event);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "TTY driver route closed",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "TTY driver route closed")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_job(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self.pending_job_event.is_some() {
+        if self
+            .pending_job_event
+            .is_some()
+        {
             return Poll::Ready(Ok(()));
         }
-        match self.job_event_receiver.poll_recv(context) {
+        match self
+            .job_event_receiver
+            .poll_recv(context)
+        {
             Poll::Ready(Some(event)) => {
                 self.pending_job_event = Some(event);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "job driver route closed",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "job driver route closed")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
 
     fn poll_file(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self.pending_file_event.is_some() {
+        if self
+            .pending_file_event
+            .is_some()
+        {
             return Poll::Ready(Ok(()));
         }
-        match self.file_event_receiver.poll_recv(context) {
+        match self
+            .file_event_receiver
+            .poll_recv(context)
+        {
             Poll::Ready(Some(event)) => {
                 self.pending_file_event = Some(event);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "file driver route closed",
-            ))),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "file driver route closed")))
+            }
             Poll::Pending => Poll::Pending,
         }
     }
@@ -835,25 +1023,34 @@ impl IoState {
     fn take_tty_event(&mut self) -> Option<TtyDriverEvent> {
         self.pending_tty_event
             .take()
-            .or_else(|| self.tty_event_receiver.try_recv().ok())
+            .or_else(|| {
+                self.tty_event_receiver
+                    .try_recv()
+                    .ok()
+            })
     }
 
     fn take_job_event(&mut self) -> Option<JobDriverEvent> {
         self.pending_job_event
             .take()
-            .or_else(|| self.job_event_receiver.try_recv().ok())
+            .or_else(|| {
+                self.job_event_receiver
+                    .try_recv()
+                    .ok()
+            })
     }
 
     fn take_file_event(&mut self) -> Option<FileDriverEvent> {
         self.pending_file_event
             .take()
-            .or_else(|| self.file_event_receiver.try_recv().ok())
+            .or_else(|| {
+                self.file_event_receiver
+                    .try_recv()
+                    .ok()
+            })
     }
 
-    fn observe_join(
-        &mut self,
-        joined: Result<(tokio::task::Id, IoTaskExit), JoinError>,
-    ) -> io::Result<()> {
+    fn observe_join(&mut self, joined: Result<(tokio::task::Id, IoTaskExit), JoinError>) -> io::Result<()> {
         match joined {
             Ok((task, exit)) => {
                 let source = self
@@ -861,16 +1058,16 @@ impl IoState {
                     .task_metadata(task)
                     .ok_or_else(|| io::Error::other("joined task has no metadata"))?
                     .source();
-                match self.resources.observe_task_exit(task, exit) {
+                match self
+                    .resources
+                    .observe_task_exit(task, exit)
+                {
                     Ok(ObservedTaskExit::Current {
                         metadata,
                         terminal_ready,
                     }) => {
                         if terminal_ready {
-                            self.settle_continuations(
-                                metadata.source(),
-                                ContinuationOutcome::Completed,
-                            );
+                            self.settle_continuations(metadata.source(), ContinuationOutcome::Completed);
                         } else {
                             self.resolve_failed_continuations(metadata.source());
                         }
@@ -917,17 +1114,20 @@ impl IoState {
                         source: metadata.source(),
                         cause: TtyTerminalCause::Failed(io::ErrorKind::Other, None),
                     };
-                    match self.tty_event_sender.try_send(event) {
+                    match self
+                        .tty_event_sender
+                        .try_send(event)
+                    {
                         Ok(()) => {}
                         Err(tokio::sync::mpsc::error::TrySendError::Full(event))
-                            if self.pending_tty_event.is_none() =>
+                            if self
+                                .pending_tty_event
+                                .is_none() =>
                         {
                             self.pending_tty_event = Some(event);
                         }
                         Err(_) => {
-                            return Err(io::Error::other(
-                                "failed to publish active TTY task failure",
-                            ));
+                            return Err(io::Error::other("failed to publish active TTY task failure"));
                         }
                     }
                 }
@@ -945,7 +1145,10 @@ impl IoState {
     }
 
     fn observe_data(&mut self, fact: crate::runtime::flow::DataFact) {
-        match self.resources.observe_data(fact) {
+        match self
+            .resources
+            .observe_data(fact)
+        {
             Ok(Some(observation)) if observation.terminal_ready => {
                 self.settle_continuations(observation.source, ContinuationOutcome::Completed);
             }
@@ -960,17 +1163,17 @@ impl IoState {
     fn dispatch_data_bounded(&mut self, limit: usize) -> io::Result<usize> {
         let mut dispatched = 0;
         while dispatched < limit {
-            match self.data_receiver.try_recv_entry() {
+            match self
+                .data_receiver
+                .try_recv_entry()
+            {
                 TryDataEntry::Ready(fact) => {
                     self.observe_data(fact);
                     dispatched += 1;
                 }
                 TryDataEntry::Empty => break,
                 TryDataEntry::Closed => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "native data entry closed",
-                    ));
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed"));
                 }
             }
         }
@@ -979,8 +1182,15 @@ impl IoState {
 
     fn reap_completed_bounded(&mut self, limit: usize) -> io::Result<usize> {
         let mut reaped = 0;
-        while reaped < limit && !self.tasks.is_empty() {
-            let Some(joined) = self.tasks.try_join_next_with_id() else {
+        while reaped < limit
+            && !self
+                .tasks
+                .is_empty()
+        {
+            let Some(joined) = self
+                .tasks
+                .try_join_next_with_id()
+            else {
                 break;
             };
             self.observe_join(joined)?;
@@ -994,14 +1204,19 @@ impl IoState {
         id: PendingContinuationId,
         source: ResourceEpoch,
     ) -> Result<(), ContinuationRegistrationError> {
-        if self.continuations.iter().any(|pending| pending.id == id) {
+        if self
+            .continuations
+            .iter()
+            .any(|pending| pending.id == id)
+        {
             return Err(ContinuationRegistrationError::Duplicate);
         }
         let pending = PendingContinuation::try_new(id, &[source], &self.resources)?;
         self.continuations
             .try_reserve(1)
             .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations.push(pending);
+        self.continuations
+            .push(pending);
         Ok(())
     }
 
@@ -1014,22 +1229,26 @@ impl IoState {
         self.continuations
             .try_reserve(1)
             .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations.push(pending);
+        self.continuations
+            .push(pending);
         self.next_continuation_id = next_id;
         Ok(id)
     }
 
-    fn next_continuation_id(
-        &self,
-    ) -> Result<(PendingContinuationId, u64), ContinuationRegistrationError> {
+    fn next_continuation_id(&self) -> Result<(PendingContinuationId, u64), ContinuationRegistrationError> {
         next_continuation_id(&self.continuations, self.next_continuation_id)
     }
 
     fn settle_continuations(&mut self, source: ResourceEpoch, outcome: ContinuationOutcome) {
-        let resolved =
-            matches!(outcome, ContinuationOutcome::Completed) || !self.resources.has_task(source);
+        let resolved = matches!(outcome, ContinuationOutcome::Completed)
+            || !self
+                .resources
+                .has_task(source);
         for continuation in &mut self.continuations {
-            if continuation.outcome.is_none() {
+            if continuation
+                .outcome
+                .is_none()
+            {
                 continuation.observe(source, outcome, resolved);
             }
         }
@@ -1037,7 +1256,10 @@ impl IoState {
 
     fn resolve_failed_continuations(&mut self, source: ResourceEpoch) {
         for continuation in &mut self.continuations {
-            if continuation.outcome.is_none() {
+            if continuation
+                .outcome
+                .is_none()
+            {
                 continuation.resolve_recorded_failure(source);
             }
         }
@@ -1046,21 +1268,28 @@ impl IoState {
     fn fail_pending_continuations(&mut self, failure: ContinuationFailure) {
         let resources = &self.resources;
         for continuation in &mut self.continuations {
-            if continuation.outcome.is_none() {
+            if continuation
+                .outcome
+                .is_none()
+            {
                 continuation.fail_unresolved(failure, resources);
             }
         }
     }
 
-    fn take_continuation_outcome(
-        &mut self,
-        id: PendingContinuationId,
-    ) -> Option<ContinuationOutcome> {
+    fn take_continuation_outcome(&mut self, id: PendingContinuationId) -> Option<ContinuationOutcome> {
         let index = self
             .continuations
             .iter()
-            .position(|continuation| continuation.id == id && continuation.outcome.is_some())?;
-        self.continuations.swap_remove(index).outcome
+            .position(|continuation| {
+                continuation.id == id
+                    && continuation
+                        .outcome
+                        .is_some()
+            })?;
+        self.continuations
+            .swap_remove(index)
+            .outcome
     }
 }
 
@@ -1113,7 +1342,12 @@ impl IoContext<'_> {
     pub(crate) fn census_flow(&self, census: &mut crate::runtime::census::ResourceCensus) {
         use crate::runtime::census::OwnerFamily;
 
-        self.data_sender.census(census, self.data_receiver.queued());
+        self.data_sender
+            .census(
+                census,
+                self.data_receiver
+                    .queued(),
+            );
         census.cover(OwnerFamily::PublicFlow);
     }
 
@@ -1122,23 +1356,28 @@ impl IoContext<'_> {
     }
 
     pub(crate) fn data_entry(&self) -> DataEntrySender {
-        self.data_sender.clone()
+        self.data_sender
+            .clone()
     }
 
     pub(crate) fn accepted_input(&self) -> AcceptedInputSender {
-        self.accepted_input_sender.clone()
+        self.accepted_input_sender
+            .clone()
     }
 
     pub(crate) fn tty_events(&self) -> TtyEventSender {
-        self.tty_event_sender.clone()
+        self.tty_event_sender
+            .clone()
     }
 
     pub(crate) fn job_events(&self) -> JobEventSender {
-        self.job_event_sender.clone()
+        self.job_event_sender
+            .clone()
     }
 
     pub(crate) fn file_events(&self) -> FileEventSender {
-        self.file_event_sender.clone()
+        self.file_event_sender
+            .clone()
     }
 
     /// The queue a fused endpoint's readiness waker reports to.
@@ -1159,9 +1398,13 @@ impl IoContext<'_> {
     where
         F: Future<Output = IoTaskExit> + 'static,
     {
-        self.resources.try_reserve_task(metadata)?;
-        let handle = self.tasks.spawn_local(watch(future));
-        self.resources.track_reserved_task(handle.id(), metadata);
+        self.resources
+            .try_reserve_task(metadata)?;
+        let handle = self
+            .tasks
+            .spawn_local(watch(future));
+        self.resources
+            .track_reserved_task(handle.id(), metadata);
         Ok(handle)
     }
 
@@ -1170,14 +1413,19 @@ impl IoContext<'_> {
         id: PendingContinuationId,
         source: ResourceEpoch,
     ) -> Result<(), ContinuationRegistrationError> {
-        if self.continuations.iter().any(|pending| pending.id == id) {
+        if self
+            .continuations
+            .iter()
+            .any(|pending| pending.id == id)
+        {
             return Err(ContinuationRegistrationError::Duplicate);
         }
         let pending = PendingContinuation::try_new(id, &[source], self.resources)?;
         self.continuations
             .try_reserve(1)
             .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations.push(pending);
+        self.continuations
+            .push(pending);
         Ok(())
     }
 
@@ -1190,7 +1438,8 @@ impl IoContext<'_> {
         self.continuations
             .try_reserve(1)
             .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations.push(pending);
+        self.continuations
+            .push(pending);
         *self.next_continuation_id = next_id;
         Ok(id)
     }
@@ -1202,8 +1451,15 @@ impl IoContext<'_> {
         let index = self
             .continuations
             .iter()
-            .position(|continuation| continuation.id == id && continuation.outcome.is_some())?;
-        self.continuations.swap_remove(index).outcome
+            .position(|continuation| {
+                continuation.id == id
+                    && continuation
+                        .outcome
+                        .is_some()
+            })?;
+        self.continuations
+            .swap_remove(index)
+            .outcome
     }
 
     pub(crate) fn remove_pending_continuation(&mut self, id: PendingContinuationId) {
@@ -1212,7 +1468,8 @@ impl IoContext<'_> {
             .iter()
             .position(|continuation| continuation.id == id)
         {
-            self.continuations.swap_remove(index);
+            self.continuations
+                .swap_remove(index);
         }
     }
 }
@@ -1235,12 +1492,11 @@ mod tests {
 
     use super::*;
     use crate::runtime::flow::{
-        DATA_ENTRY_MESSAGE_CAPACITY, DestructiveReadResult, ResourceFlowProducer, TaskResiduals,
-        TerminalCause,
+        DATA_ENTRY_MESSAGE_CAPACITY, DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause,
     };
     use crate::runtime::io::{
-        HandoffEndpoint, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault,
-        ResourceLifecycle, ResourceOperationError, TransportTaskResource, UnregisteredResource,
+        HandoffEndpoint, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault, ResourceLifecycle,
+        ResourceOperationError, TransportTaskResource, UnregisteredResource,
     };
 
     const SIGNAL_CHILD_ENV: &str = "SOMA_WP3B_ROLE_SIGNAL_CHILD";
@@ -1275,8 +1531,14 @@ mod tests {
                 ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
             )
             .expect("failed to register continuation stream");
-        let source = context.resources().source(resource).unwrap();
-        let lease = context.resources().try_lease_transport(resource).unwrap();
+        let source = context
+            .resources()
+            .source(resource)
+            .unwrap();
+        let lease = context
+            .resources()
+            .try_lease_transport(resource)
+            .unwrap();
         (source, lease)
     }
 
@@ -1344,12 +1606,27 @@ mod tests {
         let mut io = IoState::default();
         {
             let mut context = io.context();
-            assert_eq!(context.resources().tracked_task_count(), 0);
-            assert_eq!(context.resources_mut().tracked_task_count(), 0);
+            assert_eq!(
+                context
+                    .resources()
+                    .tracked_task_count(),
+                0
+            );
+            assert_eq!(
+                context
+                    .resources_mut()
+                    .tracked_task_count(),
+                0
+            );
         }
 
         let context = io.context();
-        assert_eq!(context.resources().tracked_task_count(), 0);
+        assert_eq!(
+            context
+                .resources()
+                .tracked_task_count(),
+            0
+        );
     }
 
     #[test]
@@ -1357,21 +1634,18 @@ mod tests {
         assert_eq!(PendingContinuationId::new(0), None);
         let continuation = PendingContinuationId::new(7).expect("nonzero continuation ID");
         assert_eq!(continuation.get(), 7);
-        assert_eq!(
-            CoreStep::Pending(continuation),
-            CoreStep::Pending(continuation)
-        );
+        assert_eq!(CoreStep::Pending(continuation), CoreStep::Pending(continuation));
     }
 
     #[test]
-    fn continuation_sets_validate_atomically_allocate_unique_ids_and_register_late()
-    -> io::Result<()> {
+    fn continuation_sets_validate_atomically_allocate_unique_ids_and_register_late() -> io::Result<()> {
         run_role(|| async {
             let mut io = IoState::default();
             let (first, _first_lease) = register_stream(&mut io, 200);
             let (second, _second_lease) = register_stream(&mut io, 201);
             let caller_id = PendingContinuationId::new(u64::MAX).unwrap();
-            io.try_register_continuation(caller_id, first).unwrap();
+            io.try_register_continuation(caller_id, first)
+                .unwrap();
 
             assert_eq!(
                 io.try_register_continuation_set(&[]),
@@ -1395,7 +1669,12 @@ mod tests {
                 io.try_register_continuation_set(&[first, stale]),
                 Err(ContinuationRegistrationError::StaleSource)
             );
-            assert_eq!(io.continuations.len(), 2, "failed registration was partial");
+            assert_eq!(
+                io.continuations
+                    .len(),
+                2,
+                "failed registration was partial"
+            );
 
             let (late, late_lease) = register_stream(&mut io, 202);
             io.context()
@@ -1408,10 +1687,7 @@ mod tests {
             let late_id = io
                 .try_register_continuation_set(&[late])
                 .expect("joined source rejected late registration");
-            assert_eq!(
-                io.take_continuation_outcome(late_id),
-                Some(ContinuationOutcome::Completed)
-            );
+            assert_eq!(io.take_continuation_outcome(late_id), Some(ContinuationOutcome::Completed));
             assert_eq!(io.take_continuation_outcome(late_id), None);
             Ok(())
         })?
@@ -1429,35 +1705,30 @@ mod tests {
             let (release_first, first_released) = oneshot::channel();
             let (release_second, second_released) = oneshot::channel();
             io.context()
-                .try_spawn_io_task(
-                    TaskMetadata::new(first, IoTaskKind::Transport),
-                    async move {
-                        let _lease = first_lease;
-                        let _ = first_released.await;
-                        task_exit(first)
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(first, IoTaskKind::Transport), async move {
+                    let _lease = first_lease;
+                    let _ = first_released.await;
+                    task_exit(first)
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn first continuation task"));
             io.context()
-                .try_spawn_io_task(
-                    TaskMetadata::new(second, IoTaskKind::Transport),
-                    async move {
-                        let _lease = second_lease;
-                        let _ = second_released.await;
-                        task_exit(second)
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(second, IoTaskKind::Transport), async move {
+                    let _lease = second_lease;
+                    let _ = second_released.await;
+                    task_exit(second)
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn second continuation task"));
 
-            release_second.send(()).unwrap();
+            release_second
+                .send(())
+                .unwrap();
             observe_next_task(&mut io).await;
             assert_eq!(io.take_continuation_outcome(id), None);
-            release_first.send(()).unwrap();
+            release_first
+                .send(())
+                .unwrap();
             observe_next_task(&mut io).await;
-            assert_eq!(
-                io.take_continuation_outcome(id),
-                Some(ContinuationOutcome::Completed)
-            );
+            assert_eq!(io.take_continuation_outcome(id), Some(ContinuationOutcome::Completed));
             assert_eq!(io.take_continuation_outcome(id), None);
 
             let (cancelled, cancelled_lease) = register_stream(&mut io, 212);
@@ -1467,22 +1738,16 @@ mod tests {
                 .expect("failed to register failing continuation set");
             let cancelled_task = io
                 .context()
-                .try_spawn_io_task(
-                    TaskMetadata::new(cancelled, IoTaskKind::Transport),
-                    async move {
-                        let _lease = cancelled_lease;
-                        pending::<IoTaskExit>().await
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(cancelled, IoTaskKind::Transport), async move {
+                    let _lease = cancelled_lease;
+                    pending::<IoTaskExit>().await
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn cancelled sibling"));
             io.context()
-                .try_spawn_io_task(
-                    TaskMetadata::new(panicked, IoTaskKind::Transport),
-                    async move {
-                        let _lease = panicked_lease;
-                        panic!("injected continuation-set panic")
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(panicked, IoTaskKind::Transport), async move {
+                    let _lease = panicked_lease;
+                    panic!("injected continuation-set panic")
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn panicked sibling"));
 
             observe_next_task(&mut io).await;
@@ -1512,20 +1777,13 @@ mod tests {
                 .expect("failed to register shutdown continuation");
             let shutdown_task = io
                 .context()
-                .try_spawn_io_task(
-                    TaskMetadata::new(shutdown_source, IoTaskKind::Transport),
-                    async move {
-                        let _lease = shutdown_lease;
-                        pending::<IoTaskExit>().await
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(shutdown_source, IoTaskKind::Transport), async move {
+                    let _lease = shutdown_lease;
+                    pending::<IoTaskExit>().await
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn shutdown continuation task"));
             io.fail_pending_continuations(ContinuationFailure::Shutdown);
-            assert_eq!(
-                io.take_continuation_outcome(shutdown_id),
-                None,
-                "shutdown crossed a live task barrier"
-            );
+            assert_eq!(io.take_continuation_outcome(shutdown_id), None, "shutdown crossed a live task barrier");
             shutdown_task.abort();
             observe_next_task(&mut io).await;
             assert_eq!(
@@ -1574,36 +1832,41 @@ mod tests {
                 }
             }
 
-            driver.wait_for_progress().await?;
+            driver
+                .wait_for_progress()
+                .await?;
             let mut trace = Vec::new();
-            assert_eq!(
-                driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?,
-                SIGNAL_DISPATCH_QUANTUM
-            );
+            assert_eq!(driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?, SIGNAL_DISPATCH_QUANTUM);
             assert_eq!(&trace[..3], &[SIGHUP, SIGINT, SIGUSR1]);
-            assert!(trace[3..].iter().all(|signum| *signum == SIGUSR2));
+            assert!(
+                trace[3..]
+                    .iter()
+                    .all(|signum| *signum == SIGUSR2)
+            );
             assert!(driver.has_pending_signals());
 
-            driver.wait_for_progress().await?;
-            assert_eq!(
-                driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?,
-                8
-            );
+            driver
+                .wait_for_progress()
+                .await?;
+            assert_eq!(driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?, 8);
             assert_eq!(
                 &trace[SIGNAL_DISPATCH_QUANTUM..],
-                &[
-                    SIGTERM, SIGCONT, SIGWINCH, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2,
-                ]
+                &[SIGTERM, SIGCONT, SIGWINCH, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2,]
             );
             assert!(!driver.has_pending_signals());
 
             assert_eq!(unsafe { kill(getpid(), SIGCHLD) }, 0);
-            driver.wait_for_progress().await?;
+            driver
+                .wait_for_progress()
+                .await?;
+            assert_eq!(driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?, 1);
             assert_eq!(
-                driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?,
+                trace
+                    .iter()
+                    .filter(|signum| **signum == SIGCHLD)
+                    .count(),
                 1
             );
-            assert_eq!(trace.iter().filter(|signum| **signum == SIGCHLD).count(), 1);
 
             prove_signal_and_endpoint_fairness(&mut driver).await?;
             Ok(())
@@ -1626,11 +1889,13 @@ mod tests {
         const TURN_LIMIT: usize = 16;
         const CHUNK: &[u8] = b"native endpoint progress";
 
-        let baseline_tasks = driver.io_context().resources().tracked_task_count();
+        let baseline_tasks = driver
+            .io_context()
+            .resources()
+            .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
-        let endpoint = unsafe {
-            NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true)
-        };
+        let endpoint =
+            unsafe { NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true) };
         unsafe { (*endpoint).open(&mut driver.io_context()) };
         let service = |_io: &mut IoContext<'_>, source: ResourceEpoch| unsafe {
             if (*endpoint).is_source(source) {
@@ -1643,7 +1908,11 @@ mod tests {
             .await
             .expect("an opened endpoint did not queue itself")?;
         driver.dispatch_endpoint_turn(service);
-        assert!(unsafe { (*endpoint).ingress.is_empty() });
+        assert!(unsafe {
+            (*endpoint)
+                .ingress
+                .is_empty()
+        });
 
         let mut delivered = 0;
         let mut dispatched = 0;
@@ -1668,41 +1937,37 @@ mod tests {
                     .expect("fairness round stopped making progress")?;
 
                 let signals = driver.dispatch_signal_turn(|_io, signum| {
-                    assert_eq!(
-                        signum, SIGUSR2,
-                        "fairness round dispatched a foreign signal"
-                    );
+                    assert_eq!(signum, SIGUSR2, "fairness round dispatched a foreign signal");
                 })?;
                 dispatched += signals;
 
-                let before = unsafe { (*endpoint).ingress.len() };
+                let before = unsafe {
+                    (*endpoint)
+                        .ingress
+                        .len()
+                };
                 driver.dispatch_endpoint_turn(service);
                 driver.dispatch_io_turn()?;
-                let ingress = unsafe { (*endpoint).ingress.len() };
+                let ingress = unsafe {
+                    (*endpoint)
+                        .ingress
+                        .len()
+                };
 
                 if turn == 1 {
                     assert_eq!(
                         signals, SIGNAL_DISPATCH_QUANTUM,
                         "a saturating backlog ignored the signal dispatch quantum"
                     );
-                    assert!(
-                        driver.has_pending_signals(),
-                        "the round's backlog drained in a single turn"
-                    );
-                    assert!(
-                        ingress > before,
-                        "a queued signal backlog blocked a ready native data fact"
-                    );
+                    assert!(driver.has_pending_signals(), "the round's backlog drained in a single turn");
+                    assert!(ingress > before, "a queued signal backlog blocked a ready native data fact");
                 }
                 if ingress == written.len() && dispatched == delivered {
                     round_settled = true;
                     break;
                 }
             }
-            assert!(
-                round_settled,
-                "endpoint ingress and signal backlog did not both settle in bounded turns"
-            );
+            assert!(round_settled, "endpoint ingress and signal backlog did not both settle in bounded turns");
             assert_eq!(
                 unsafe { &(*endpoint).ingress }.as_slice(),
                 written.as_slice(),
@@ -1710,10 +1975,7 @@ mod tests {
             );
         }
 
-        assert_eq!(
-            dispatched, delivered,
-            "signal facts were lost while the endpoint route ran"
-        );
+        assert_eq!(dispatched, delivered, "signal facts were lost while the endpoint route ran");
         assert!(!driver.has_pending_signals());
 
         // The native owner really retires: with no task to join the close set
@@ -1724,21 +1986,17 @@ mod tests {
                 .expect("failed to close native endpoint"),
             CoreStep::Complete
         );
-        assert!(
-            unsafe { (*endpoint).source() }.is_none(),
-            "closed endpoint kept a native source"
-        );
+        assert!(unsafe { (*endpoint).source() }.is_none(), "closed endpoint kept a native source");
         assert_eq!(
-            driver.io_context().resources().tracked_task_count(),
+            driver
+                .io_context()
+                .resources()
+                .tracked_task_count(),
             baseline_tasks,
             "closed endpoint left a tracked task behind"
         );
         let mut byte = [0; 1];
-        assert_eq!(
-            peer.read(&mut byte)?,
-            0,
-            "endpoint close left the peer descriptor open"
-        );
+        assert_eq!(peer.read(&mut byte)?, 0, "endpoint close left the peer descriptor open");
         drop(unsafe { Box::from_raw(endpoint) });
         Ok(())
     }
@@ -1786,29 +2044,32 @@ mod tests {
                 let mut context = driver.io_context();
                 let resource = context
                     .resources_mut()
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .unwrap();
-                context.resources().source(resource).unwrap()
+                context
+                    .resources()
+                    .source(resource)
+                    .unwrap()
             };
             let restore_started = Rc::new(Cell::new(false));
             let attempted = Rc::clone(&restore_started);
             assert!(
                 driver
-                    .try_spawn_io_task(
-                        TaskMetadata::new(source, IoTaskKind::TtyRestore),
-                        async move {
-                            attempted.set(true);
-                            task_exit(source)
-                        },
-                    )
+                    .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::TtyRestore), async move {
+                        attempted.set(true);
+                        task_exit(source)
+                    },)
                     .is_err(),
                 "invalid restore task was spawned without a tracked slot"
             );
             assert!(!restore_started.get());
-            assert_eq!(driver.io.resources.tracked_task_count(), 0);
+            assert_eq!(
+                driver
+                    .io
+                    .resources
+                    .tracked_task_count(),
+                0
+            );
 
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease, entry) = {
@@ -1820,7 +2081,10 @@ mod tests {
                         ModelLink::Job(crate::runtime::identity::JobId::new(90).unwrap()),
                     )
                     .expect("failed to register saturated job stream");
-                let source = context.resources().source(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
                 let lease = context
                     .resources()
                     .try_lease_transport(resource)
@@ -1832,30 +2096,38 @@ mod tests {
                 .try_register_continuation(continuation, source)
                 .expect("failed to register saturated continuation");
             driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::Transport),
-                    async move {
-                        assert!(lease.stream().is_some());
-                        let mut producer = ResourceFlowProducer::new(source, entry);
-                        for byte in 0..DATA_ENTRY_MESSAGE_CAPACITY {
-                            producer
-                                .try_read_ready(1, |storage| {
-                                    storage[0] = byte as u8;
-                                    DestructiveReadResult::Read(1)
-                                })
-                                .expect("failed to saturate native data entry");
-                        }
-                        IoTaskExit::new(
-                            source,
-                            producer.read_fence(TerminalCause::Drained),
-                            producer.write_fence(TerminalCause::Drained),
-                            TaskResiduals::default(),
-                        )
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                    assert!(
+                        lease
+                            .stream()
+                            .is_some()
+                    );
+                    let mut producer = ResourceFlowProducer::new(source, entry);
+                    for byte in 0..DATA_ENTRY_MESSAGE_CAPACITY {
+                        producer
+                            .try_read_ready(1, |storage| {
+                                storage[0] = byte as u8;
+                                DestructiveReadResult::Read(1)
+                            })
+                            .expect("failed to saturate native data entry");
+                    }
+                    IoTaskExit::new(
+                        source,
+                        producer.read_fence(TerminalCause::Drained),
+                        producer.write_fence(TerminalCause::Drained),
+                        TaskResiduals::default(),
+                    )
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn saturated native job"));
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
             assert_eq!(
                 driver.take_continuation_outcome(continuation),
@@ -1865,10 +2137,7 @@ mod tests {
             let (data, joined) = driver.dispatch_io_turn()?;
             assert_eq!(data, DATA_ENTRY_MESSAGE_CAPACITY - 1);
             assert_eq!(joined, 0);
-            assert_eq!(
-                driver.take_continuation_outcome(continuation),
-                Some(ContinuationOutcome::Completed)
-            );
+            assert_eq!(driver.take_continuation_outcome(continuation), Some(ContinuationOutcome::Completed));
             assert_eq!(
                 driver
                     .io_context()
@@ -1890,8 +2159,14 @@ mod tests {
                         ModelLink::Job(crate::runtime::identity::JobId::new(91).unwrap()),
                     )
                     .unwrap();
-                let source = context.resources().source(resource).unwrap();
-                let lease = context.resources().try_lease_transport(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
+                let lease = context
+                    .resources()
+                    .try_lease_transport(resource)
+                    .unwrap();
                 (resource, source, lease)
             };
             let panic_runs = Rc::new(Cell::new(0));
@@ -1901,25 +2176,29 @@ mod tests {
                 .try_register_continuation(continuation, source)
                 .unwrap();
             driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::Transport),
-                    async move {
-                        let _lease = lease;
-                        task_runs.set(task_runs.get() + 1);
-                        panic!("injected native job panic")
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                    let _lease = lease;
+                    task_runs.set(task_runs.get() + 1);
+                    panic!("injected native job panic")
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn panic fixture"));
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
+            assert_eq!(panic_runs.get(), 1, "panicked task was replayed or restarted");
             assert_eq!(
-                panic_runs.get(),
-                1,
-                "panicked task was replayed or restarted"
-            );
-            assert_eq!(
-                driver.io.resources.lifecycle(resource).unwrap(),
+                driver
+                    .io
+                    .resources
+                    .lifecycle(resource)
+                    .unwrap(),
                 ResourceLifecycle::Faulted(ResourceFault::TaskFailed(TaskFailure::Panicked))
             );
             assert_eq!(
@@ -1938,8 +2217,14 @@ mod tests {
                         ModelLink::Job(crate::runtime::identity::JobId::new(96).unwrap()),
                     )
                     .unwrap();
-                let source = context.resources().source(resource).unwrap();
-                let lease = context.resources().try_lease_transport(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
+                let lease = context
+                    .resources()
+                    .try_lease_transport(resource)
+                    .unwrap();
                 (resource, source, lease)
             };
             let continuation = PendingContinuationId::new(4).unwrap();
@@ -1947,20 +2232,28 @@ mod tests {
                 .try_register_continuation(continuation, source)
                 .unwrap();
             let cancelled = driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::Transport),
-                    async move {
-                        let _lease = lease;
-                        pending::<IoTaskExit>().await
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                    let _lease = lease;
+                    pending::<IoTaskExit>().await
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn cancellation fixture"));
             cancelled.abort();
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
             assert_eq!(
-                driver.io.resources.lifecycle(resource).unwrap(),
+                driver
+                    .io
+                    .resources
+                    .lifecycle(resource)
+                    .unwrap(),
                 ResourceLifecycle::Faulted(ResourceFault::TaskFailed(TaskFailure::Cancelled))
             );
             assert_eq!(
@@ -1978,20 +2271,23 @@ mod tests {
                         ModelLink::Job(crate::runtime::identity::JobId::new(92).unwrap()),
                     )
                     .unwrap();
-                let source = context.resources().source(resource).unwrap();
-                let lease = context.resources().try_lease_transport(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
+                let lease = context
+                    .resources()
+                    .try_lease_transport(resource)
+                    .unwrap();
                 (resource, source, lease)
             };
             let (release, released) = oneshot::channel();
             driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::Transport),
-                    async move {
-                        let _lease = lease;
-                        let _ = released.await;
-                        task_exit(source)
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                    let _lease = lease;
+                    let _ = released.await;
+                    task_exit(source)
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn lease fixture"));
             driver
                 .io_context()
@@ -1999,15 +2295,30 @@ mod tests {
                 .begin_quiesce(resource, QuiesceIntent::Handoff)
                 .unwrap();
             assert!(matches!(
-                driver.io_context().resources_mut().finish_quiesce(resource),
+                driver
+                    .io_context()
+                    .resources_mut()
+                    .finish_quiesce(resource),
                 Err(ResourceOperationError::TaskBarrierPending)
             ));
-            release.send(()).expect("lease fixture stopped receiving");
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            release
+                .send(())
+                .expect("lease fixture stopped receiving");
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
             assert!(matches!(
-                driver.io_context().resources_mut().finish_quiesce(resource),
+                driver
+                    .io_context()
+                    .resources_mut()
+                    .finish_quiesce(resource),
                 Ok(QuiesceOutcome::HandedOff(HandoffEndpoint::Stream(_)))
             ));
 
@@ -2017,13 +2328,16 @@ mod tests {
                 let mut context = driver.io_context();
                 let resource = context
                     .resources_mut()
-                    .try_register(
-                        UnregisteredResource::fd(OwnedFd::from(descriptor)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)), ModelLink::Role)
                     .unwrap();
-                let source = context.resources().source(resource).unwrap();
-                let registration = context.resources().try_lease_pollable(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
+                let registration = context
+                    .resources()
+                    .try_lease_pollable(resource)
+                    .unwrap();
                 context
                     .resources_mut()
                     .begin_quiesce(resource, QuiesceIntent::Suspend)
@@ -2031,19 +2345,26 @@ mod tests {
                 (resource, source, registration)
             };
             driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::TtyRestore),
-                    async move {
-                        let _registration = registration;
-                        task_exit(source)
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::TtyRestore), async move {
+                    let _registration = registration;
+                    task_exit(source)
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn tracked restore fixture"));
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
             assert!(matches!(
-                driver.io_context().resources_mut().finish_quiesce(resource),
+                driver
+                    .io_context()
+                    .resources_mut()
+                    .finish_quiesce(resource),
                 Ok(QuiesceOutcome::Suspended)
             ));
 
@@ -2057,8 +2378,14 @@ mod tests {
                         ModelLink::Job(crate::runtime::identity::JobId::new(93).unwrap()),
                     )
                     .unwrap();
-                let source = context.resources().source(resource).unwrap();
-                let lease = context.resources().try_lease_transport(resource).unwrap();
+                let source = context
+                    .resources()
+                    .source(resource)
+                    .unwrap();
+                let lease = context
+                    .resources()
+                    .try_lease_transport(resource)
+                    .unwrap();
                 (resource, source, lease)
             };
             let continuation = PendingContinuationId::new(3).unwrap();
@@ -2066,28 +2393,36 @@ mod tests {
                 .try_register_continuation(continuation, source)
                 .unwrap();
             driver
-                .try_spawn_io_task(
-                    TaskMetadata::new(source, IoTaskKind::Transport),
-                    async move {
-                        let _lease = lease;
-                        task_exit(source)
-                    },
-                )
+                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                    let _lease = lease;
+                    task_exit(source)
+                })
                 .unwrap_or_else(|_| panic!("failed to spawn stale fixture"));
             driver
                 .io_context()
                 .resources_mut()
                 .advance_epoch_for_test(resource)
                 .unwrap();
-            while driver.io.resources.tracked_task_count() != 0 {
-                driver.wait_for_progress().await?;
+            while driver
+                .io
+                .resources
+                .tracked_task_count()
+                != 0
+            {
+                driver
+                    .wait_for_progress()
+                    .await?;
             }
             assert_eq!(
                 driver.take_continuation_outcome(continuation),
                 Some(ContinuationOutcome::Failed(ContinuationFailure::Stale))
             );
             assert_eq!(
-                driver.io.resources.lifecycle(resource).unwrap(),
+                driver
+                    .io
+                    .resources
+                    .lifecycle(resource)
+                    .unwrap(),
                 ResourceLifecycle::Active,
                 "stale exit rewrote the current epoch"
             );
@@ -2100,13 +2435,24 @@ mod tests {
             }
             impl Drop for RuntimeDropProbe {
                 fn drop(&mut self) {
-                    self.drops.set(self.drops.get() + 1);
+                    self.drops
+                        .set(
+                            self.drops
+                                .get()
+                                + 1,
+                        );
                     self.runtime_present
                         .set(tokio::runtime::Handle::try_current().is_ok());
                     unsafe {
-                        self.model.with_registry(|_| {
-                            self.model_accesses.set(self.model_accesses.get() + 1)
-                        });
+                        self.model
+                            .with_registry(|_| {
+                                self.model_accesses
+                                    .set(
+                                        self.model_accesses
+                                            .get()
+                                            + 1,
+                                    )
+                            });
                     }
                 }
             }
@@ -2114,11 +2460,14 @@ mod tests {
             let drops = Rc::new(Cell::new(0));
             let runtime_present = Rc::new(Cell::new(false));
             let model_accesses = Rc::new(Cell::new(0));
-            let model = driver.io_context().model_handle();
-            let model_address =
-                unsafe { model.with_registry(|registry| registry as *mut ModelRegistry) };
+            let model = driver
+                .io_context()
+                .model_handle();
+            let model_address = unsafe { model.with_registry(|registry| registry as *mut ModelRegistry) };
             driver = std::hint::black_box(driver);
-            let moved_model = driver.io_context().model_handle();
+            let moved_model = driver
+                .io_context()
+                .model_handle();
             assert_eq!(model, moved_model, "driver move changed the model handle");
             assert_eq!(
                 model_address,
@@ -2136,8 +2485,14 @@ mod tests {
                             ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
                         )
                         .unwrap();
-                    let source = context.resources().source(resource).unwrap();
-                    let lease = context.resources().try_lease_transport(resource).unwrap();
+                    let source = context
+                        .resources()
+                        .source(resource)
+                        .unwrap();
+                    let lease = context
+                        .resources()
+                        .try_lease_transport(resource)
+                        .unwrap();
                     (source, lease)
                 };
                 let probe = RuntimeDropProbe {
@@ -2147,27 +2502,19 @@ mod tests {
                     model_accesses: Rc::clone(&model_accesses),
                 };
                 driver
-                    .try_spawn_io_task(
-                        TaskMetadata::new(source, IoTaskKind::Transport),
-                        async move {
-                            let _lease = lease;
-                            let _probe = probe;
-                            pending::<IoTaskExit>().await
-                        },
-                    )
+                    .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
+                        let _lease = lease;
+                        let _probe = probe;
+                        pending::<IoTaskExit>().await
+                    })
                     .unwrap_or_else(|_| panic!("failed to spawn shutdown fixture"));
             }
-            driver.shutdown().await?;
+            driver
+                .shutdown()
+                .await?;
             assert_eq!(drops.get(), 2, "shutdown left live tasks in the LocalSet");
-            assert_eq!(
-                model_accesses.get(),
-                2,
-                "model owner dropped before native endpoint tasks"
-            );
-            assert!(
-                runtime_present.get(),
-                "task leases were dropped after the role runtime"
-            );
+            assert_eq!(model_accesses.get(), 2, "model owner dropped before native endpoint tasks");
+            assert!(runtime_present.get(), "task leases were dropped after the role runtime");
             Ok(())
         })?
     }
@@ -2220,10 +2567,7 @@ mod tests {
                 .args(["--exact", test, "--nocapture", "--test-threads=1"])
                 .status()
                 .expect("failed to launch isolated core-turn child");
-            assert!(
-                status.success(),
-                "isolated core-turn child failed: {status}"
-            );
+            assert!(status.success(), "isolated core-turn child failed: {status}");
         }
 
         #[test]
@@ -2239,7 +2583,9 @@ mod tests {
 
             run_role(|| async {
                 let mut driver = RoleDriver::start().expect("failed to start role driver");
-                driver.io_context().request_core_turn();
+                driver
+                    .io_context()
+                    .request_core_turn();
 
                 timeout(Duration::from_millis(20), driver.wait_for_progress())
                     .await

@@ -6,19 +6,17 @@ use crate::app::server_fn::{
 };
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
-use crate::terminal::colour::{AnsiColour, Colour};
-pub use crate::terminal::screen_write::screen_write_ctx;
+use crate::terminal::colour::Colour;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_cell, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
-    screen_write_preview, screen_write_putc, screen_write_puts, screen_write_start,
-    screen_write_stop,
+    screen_write_preview, screen_write_putc, screen_write_puts,
 };
 use crate::terminal::tty_keys::MouseEvent;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{
-    args_has, args_make_commands, args_make_commands_free, args_make_commands_prepare,
-    args_strtonum,
+    args_has, args_make_commands, args_make_commands_free, args_make_commands_prepare, args_strtonum,
 };
 pub use crate::command::cmd::cmd;
 use crate::command::cmd::{cmd_list_free, cmd_mouse_at};
@@ -28,8 +26,7 @@ use crate::command::cmd_queue::{
     cmdq_append, cmdq_error_fmt, cmdq_get_cmd, cmdq_get_command, cmdq_get_error, cmdq_get_source,
     cmdq_get_target,
 };
-pub use crate::config::options::options;
-use crate::config::options::{options_get_number, options_get_string};
+use crate::config::options::{OptionStore, options_get_number, options_get_string};
 use crate::format::draw::{format_draw, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free, format_single};
@@ -41,39 +38,35 @@ pub use crate::mux::window::{
     window, window_mode, window_mode_entry, window_pane, window_panes_zindex, winlink,
 };
 use crate::mux::window::{
-    window_find_by_id, window_get_pane_status, window_pane_at_index, window_pane_find_by_id,
-    window_pane_index, window_pane_is_visible, window_pane_reset_mode, window_unzoom, window_zoom,
-    winlink_find_by_window,
+    window_find_by_id, window_get_pane_status, window_pane_at_index, window_pane_find_by_id, window_pane_index,
+    window_pane_is_visible, window_pane_reset_mode, window_unzoom, window_zoom, winlink_find_by_window,
 };
 use crate::mux::{PaneId, SessionId, WindowId};
 use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
-pub use crate::terminal::screen::screen;
-use crate::terminal::screen::{screen_free, screen_init, screen_resize};
+pub use crate::terminal::screen::Screen;
+use crate::terminal::screen::{ScreenMode, screen_free, screen_init, screen_resize};
 use crate::terminal::style::style_apply;
 use crate::terminal::utf8::utf8_set;
 use crate::ui::window_clock::window_clock_table;
 
-pub use crate::terminal::screen_write::screen_write_citem;
-
 pub use crate::command::cmd_queue::cmdq_state;
 
 pub use crate::command::arguments::args_command_state;
-use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xsnprintf};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xsnprintf};
 
 pub use crate::config::key_string::Key;
 use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
 use std::time::Duration;
 use tokio::time::Instant;
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_panes_modedata {
     pub wp: *mut window_pane,
     pub session: *mut session,
     pub source_session: u_int,
     pub source_window: u_int,
-    pub screen: screen,
-    pub preview: *mut screen,
+    pub screen: Screen,
+    pub preview: *mut Screen,
     /// `DisplayPanes` is the display-panes mode timeout which resets this mode.
     pub timer_deadline_order: Option<DeadlineDispatchOrder>,
     pub state: *mut args_command_state,
@@ -93,7 +86,6 @@ pub struct window_panes_area {
     pub sy: u_int,
 }
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CELL_UD: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const CELL_LR: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const CELL_RD: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -131,13 +123,11 @@ pub static mut window_panes_mode: window_mode = window_mode {
                 *mut window_mode_entry,
                 *mut cmdq_item,
                 *mut cmd_find_state,
-                *mut args,
-            ) -> *mut screen,
+                *mut Args,
+            ) -> *mut Screen,
     ),
     free: Some(window_panes_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(
-        window_panes_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
-    ),
+    resize: Some(window_panes_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
     update: None,
     style_changed: None,
     key: Some(
@@ -196,29 +186,20 @@ unsafe extern "C" fn window_panes_get_source(
 }
 unsafe extern "C" fn window_panes_set_preview(mut data: *mut window_panes_modedata) {
     let mut wp: *mut window_pane = (*data).wp;
-    let mut src: *mut screen = &raw mut (*wp).base;
-    let mut dst: *mut screen = ::core::ptr::null_mut::<screen>();
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
-    let mut sx: u_int = (*(*src).grid).sx;
-    let mut sy: u_int = (*(*src).grid).sy;
-    dst = xmalloc(::core::mem::size_of::<screen>()) as *mut screen;
+    let mut src: *mut Screen = &raw mut (*wp).base;
+    let mut dst: *mut Screen = ::core::ptr::null_mut::<Screen>();
+    let mut ctx: ScreenWriter = ScreenWriter::default();
+    let mut sx: u_int = (*(*src).grid).width;
+    let mut sy: u_int = (*(*src).grid).height;
+    dst = Box::into_raw(Box::new(Screen::default()));
     (*data).preview = dst;
     screen_init(dst, sx, sy, 0 as u_int);
-    screen_write_start(&raw mut ctx, dst);
-    screen_write_fast_copy(&raw mut ctx, src, 0 as u_int, (*(*src).grid).hsize, sx, sy);
-    screen_write_stop(&raw mut ctx);
+    ctx = ScreenWriter::start(dst);
+    screen_write_fast_copy(&raw mut ctx, src, 0 as u_int, (*(*src).grid).history_size, sx, sy);
+    ctx.finish();
     (*dst).mode = (*src).mode;
-    (*dst).cx = (*src).cx;
-    (*dst).cy = (*src).cy;
+    (*dst).cursor_x = (*src).cursor_x;
+    (*dst).cursor_y = (*src).cursor_y;
 }
 unsafe extern "C" fn window_panes_free_areas(mut data: *mut window_panes_modedata) {
     free((*data).areas as *mut ::core::ffi::c_void);
@@ -236,13 +217,21 @@ unsafe extern "C" fn window_panes_add_area(
     let mut area: *mut window_panes_area = ::core::ptr::null_mut::<window_panes_area>();
     (*data).areas = xreallocarray(
         (*data).areas as *mut ::core::ffi::c_void,
-        (*data).areas_size.wrapping_add(1 as u_int) as size_t,
+        (*data)
+            .areas_size
+            .wrapping_add(1 as u_int) as size_t,
         ::core::mem::size_of::<window_panes_area>(),
     ) as *mut window_panes_area;
     let c2rust_fresh0 = (*data).areas_size;
-    (*data).areas_size = (*data).areas_size.wrapping_add(1);
-    area = (*data).areas.offset(c2rust_fresh0 as isize);
-    (*area).id = (*wp).id.get();
+    (*data).areas_size = (*data)
+        .areas_size
+        .wrapping_add(1);
+    area = (*data)
+        .areas
+        .offset(c2rust_fresh0 as isize);
+    (*area).id = (*wp)
+        .id
+        .get();
     (*area).x = x;
     (*area).y = y;
     (*area).sx = sx;
@@ -259,7 +248,10 @@ unsafe extern "C" fn window_panes_pane_floating(mut wp: *mut window_pane) -> ::c
     return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_panes_pane_visible(mut wp: *mut window_pane) -> ::core::ffi::c_int {
-    if !(*wp).saved_layout_cell.is_null() {
+    if !(*wp)
+        .saved_layout_cell
+        .is_null()
+    {
         return 1 as ::core::ffi::c_int;
     }
     return window_pane_is_visible(wp);
@@ -287,28 +279,55 @@ unsafe extern "C" fn window_panes_get_geometry(
     if lc.is_null() {
         lc = (*wp).layout_cell as *mut layout_cell;
     }
-    if lc.is_null()
-        || osx == 0 as u_int
-        || osy == 0 as u_int
-        || dsx == 0 as u_int
-        || dsy == 0 as u_int
-    {
+    if lc.is_null() || osx == 0 as u_int || osy == 0 as u_int || dsx == 0 as u_int || dsy == 0 as u_int {
         return 0 as ::core::ffi::c_int;
     }
     if osx <= dsx && osy <= dsy {
-        x = (*lc).g.xoff as u_int;
-        y = (*lc).g.yoff as u_int;
-        x2 = x.wrapping_add((*lc).g.sx);
-        y2 = y.wrapping_add((*lc).g.sy);
+        x = (*lc)
+            .g
+            .xoff as u_int;
+        y = (*lc)
+            .g
+            .yoff as u_int;
+        x2 = x.wrapping_add(
+            (*lc)
+                .g
+                .sx,
+        );
+        y2 = y.wrapping_add(
+            (*lc)
+                .g
+                .sy,
+        );
     } else {
-        x = ((*lc).g.xoff as u_int).wrapping_mul(dsx).wrapping_div(osx);
-        y = ((*lc).g.yoff as u_int).wrapping_mul(dsy).wrapping_div(osy);
-        x2 = ((*lc).g.xoff as u_int)
-            .wrapping_add((*lc).g.sx)
+        x = ((*lc)
+            .g
+            .xoff as u_int)
             .wrapping_mul(dsx)
             .wrapping_div(osx);
-        y2 = ((*lc).g.yoff as u_int)
-            .wrapping_add((*lc).g.sy)
+        y = ((*lc)
+            .g
+            .yoff as u_int)
+            .wrapping_mul(dsy)
+            .wrapping_div(osy);
+        x2 = ((*lc)
+            .g
+            .xoff as u_int)
+            .wrapping_add(
+                (*lc)
+                    .g
+                    .sx,
+            )
+            .wrapping_mul(dsx)
+            .wrapping_div(osx);
+        y2 = ((*lc)
+            .g
+            .yoff as u_int)
+            .wrapping_add(
+                (*lc)
+                    .g
+                    .sy,
+            )
             .wrapping_mul(dsy)
             .wrapping_div(osy);
     }
@@ -345,10 +364,7 @@ unsafe extern "C" fn window_panes_get_geometry(
     *syp = sy;
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_get_border_cell(
-    mut data: *mut window_panes_modedata,
-    mut gc: *mut Cell,
-) {
+unsafe extern "C" fn window_panes_get_border_cell(mut data: *mut window_panes_modedata, mut gc: *mut Cell) {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut wp: *mut window_pane = (*data).wp;
     let mut s: *mut session = (*data).session;
@@ -358,7 +374,9 @@ unsafe extern "C" fn window_panes_get_border_cell(
         ::core::mem::size_of::<Cell>(),
     );
     ft = format_create_defaults(
-        (*wp).model.expect("display-panes pane has no core owner"),
+        (*wp)
+            .model
+            .expect("display-panes pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         ::core::ptr::null_mut::<client>(),
         s,
@@ -373,34 +391,34 @@ unsafe extern "C" fn window_panes_get_border_cell(
     );
     format_free(ft);
 }
-unsafe extern "C" fn window_panes_map_x(
-    mut x: u_int,
-    mut osx: u_int,
-    mut dsx: u_int,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_map_x(mut x: u_int, mut osx: u_int, mut dsx: u_int) -> ::core::ffi::c_int {
     if osx <= dsx {
         return x as ::core::ffi::c_int;
     }
-    return x.wrapping_mul(dsx).wrapping_div(osx) as ::core::ffi::c_int;
+    return x
+        .wrapping_mul(dsx)
+        .wrapping_div(osx) as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_panes_map_y(
-    mut y: u_int,
-    mut osy: u_int,
-    mut dsy: u_int,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn window_panes_map_y(mut y: u_int, mut osy: u_int, mut dsy: u_int) -> ::core::ffi::c_int {
     if osy <= dsy {
         return y as ::core::ffi::c_int;
     }
-    return y.wrapping_mul(dsy).wrapping_div(osy) as ::core::ffi::c_int;
+    return y
+        .wrapping_mul(dsy)
+        .wrapping_div(osy) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_panes_next_tiled_cell(mut lc: *mut layout_cell) -> *mut layout_cell {
     let mut next: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    next = (*lc).entry.tqe_next;
+    next = (*lc)
+        .entry
+        .tqe_next;
     while !next.is_null() {
         if !(*next).flags & LAYOUT_CELL_FLOATING != 0 {
             return next;
         }
-        next = (*next).entry.tqe_next;
+        next = (*next)
+            .entry
+            .tqe_next;
     }
     return ::core::ptr::null_mut::<layout_cell>();
 }
@@ -413,9 +431,14 @@ unsafe extern "C" fn window_panes_mark_border(
     mut mask: u_char,
 ) {
     if x < dsx && y < dsy {
-        *map.offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) =
-            (*map.offset(y.wrapping_mul(dsx).wrapping_add(x) as isize) as ::core::ffi::c_int
-                | mask as ::core::ffi::c_int) as u_char;
+        *map.offset(
+            y.wrapping_mul(dsx)
+                .wrapping_add(x) as isize,
+        ) = (*map.offset(
+            y.wrapping_mul(dsx)
+                .wrapping_add(x) as isize,
+        ) as ::core::ffi::c_int
+            | mask as ::core::ffi::c_int) as u_char;
     }
 }
 unsafe extern "C" fn window_panes_mark_vline(
@@ -502,37 +525,87 @@ unsafe extern "C" fn window_panes_mark_borders_cell(
     let mut y: ::core::ffi::c_int = 0;
     let mut x2: ::core::ffi::c_int = 0;
     let mut y2: ::core::ffi::c_int = 0;
-    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
+    if (*lc)
+        .r#type
+        .0
+        == layout_type::LAYOUT_WINDOWPANE.0
+    {
         return;
     }
-    lcchild = (*lc).cells.tqh_first as *mut layout_cell;
+    lcchild = (*lc)
+        .cells
+        .tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
         window_panes_mark_borders_cell(map, lcchild, osx, osy, dsx, dsy);
         if (*lcchild).flags & LAYOUT_CELL_FLOATING == 0 {
             lcnext = window_panes_next_tiled_cell(lcchild);
             if !lcnext.is_null() {
-                if (*lc).r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
+                if (*lc)
+                    .r#type
+                    .0
+                    == layout_type::LAYOUT_LEFTRIGHT.0
+                {
                     x = window_panes_map_x(
-                        ((*lcchild).g.xoff as u_int).wrapping_add((*lcchild).g.sx),
+                        ((*lcchild)
+                            .g
+                            .xoff as u_int)
+                            .wrapping_add(
+                                (*lcchild)
+                                    .g
+                                    .sx,
+                            ),
                         osx,
                         dsx,
                     );
-                    y = window_panes_map_y((*lc).g.yoff as u_int, osy, dsy);
+                    y = window_panes_map_y(
+                        (*lc)
+                            .g
+                            .yoff as u_int,
+                        osy,
+                        dsy,
+                    );
                     y2 = window_panes_map_y(
-                        ((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy),
+                        ((*lc)
+                            .g
+                            .yoff as u_int)
+                            .wrapping_add(
+                                (*lc)
+                                    .g
+                                    .sy,
+                            ),
                         osy,
                         dsy,
                     );
                     window_panes_mark_vline(map, dsx, dsy, x, y, y2);
                 } else {
-                    x = window_panes_map_x((*lc).g.xoff as u_int, osx, dsx);
+                    x = window_panes_map_x(
+                        (*lc)
+                            .g
+                            .xoff as u_int,
+                        osx,
+                        dsx,
+                    );
                     x2 = window_panes_map_x(
-                        ((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx),
+                        ((*lc)
+                            .g
+                            .xoff as u_int)
+                            .wrapping_add(
+                                (*lc)
+                                    .g
+                                    .sx,
+                            ),
                         osx,
                         dsx,
                     );
                     y = window_panes_map_y(
-                        ((*lcchild).g.yoff as u_int).wrapping_add((*lcchild).g.sy),
+                        ((*lcchild)
+                            .g
+                            .yoff as u_int)
+                            .wrapping_add(
+                                (*lcchild)
+                                    .g
+                                    .sy,
+                            ),
                         osy,
                         dsy,
                     );
@@ -540,7 +613,9 @@ unsafe extern "C" fn window_panes_mark_borders_cell(
                 }
             }
         }
-        lcchild = (*lcchild).entry.tqe_next;
+        lcchild = (*lcchild)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn window_panes_mark_pane_status_borders(
@@ -563,7 +638,9 @@ unsafe extern "C" fn window_panes_mark_pane_status_borders(
     if status != PANE_STATUS_TOP && status != PANE_STATUS_BOTTOM {
         return;
     }
-    wp = (*w).panes.tqh_first;
+    wp = (*w)
+        .panes
+        .tqh_first;
     while !wp.is_null() {
         if window_panes_pane_visible(wp) != 0 {
             lc = (*wp).saved_layout_cell as *mut layout_cell;
@@ -571,13 +648,43 @@ unsafe extern "C" fn window_panes_mark_pane_status_borders(
                 lc = (*wp).layout_cell as *mut layout_cell;
             }
             if !(lc.is_null() || layout_add_horizontal_border(root, lc, status) == 0) {
-                x = window_panes_map_x((*lc).g.xoff as u_int, osx, dsx);
-                x2 = window_panes_map_x(((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx), osx, dsx);
+                x = window_panes_map_x(
+                    (*lc)
+                        .g
+                        .xoff as u_int,
+                    osx,
+                    dsx,
+                );
+                x2 = window_panes_map_x(
+                    ((*lc)
+                        .g
+                        .xoff as u_int)
+                        .wrapping_add(
+                            (*lc)
+                                .g
+                                .sx,
+                        ),
+                    osx,
+                    dsx,
+                );
                 if status == PANE_STATUS_TOP {
-                    y = window_panes_map_y((*lc).g.yoff as u_int, osy, dsy);
+                    y = window_panes_map_y(
+                        (*lc)
+                            .g
+                            .yoff as u_int,
+                        osy,
+                        dsy,
+                    );
                 } else {
                     y2 = window_panes_map_y(
-                        ((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy),
+                        ((*lc)
+                            .g
+                            .yoff as u_int)
+                            .wrapping_add(
+                                (*lc)
+                                    .g
+                                    .sy,
+                            ),
                         osy,
                         dsy,
                     );
@@ -586,7 +693,9 @@ unsafe extern "C" fn window_panes_mark_pane_status_borders(
                 window_panes_mark_hline(map, dsx, dsy, x, x2, y);
             }
         }
-        wp = (*wp).entry.tqe_next;
+        wp = (*wp)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn window_panes_get_floating_borders(
@@ -608,18 +717,62 @@ unsafe extern "C" fn window_panes_get_floating_borders(
     if lc.is_null() || !(*lc).flags & LAYOUT_CELL_FLOATING != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*lc).g.xoff == 0 as ::core::ffi::c_int {
+    if (*lc)
+        .g
+        .xoff
+        == 0 as ::core::ffi::c_int
+    {
         *xp = -1 as ::core::ffi::c_int;
     } else {
-        *xp = window_panes_map_x(((*lc).g.xoff - 1 as ::core::ffi::c_int) as u_int, osx, dsx);
+        *xp = window_panes_map_x(
+            ((*lc)
+                .g
+                .xoff
+                - 1 as ::core::ffi::c_int) as u_int,
+            osx,
+            dsx,
+        );
     }
-    if (*lc).g.yoff == 0 as ::core::ffi::c_int {
+    if (*lc)
+        .g
+        .yoff
+        == 0 as ::core::ffi::c_int
+    {
         *yp = -1 as ::core::ffi::c_int;
     } else {
-        *yp = window_panes_map_y(((*lc).g.yoff - 1 as ::core::ffi::c_int) as u_int, osy, dsy);
+        *yp = window_panes_map_y(
+            ((*lc)
+                .g
+                .yoff
+                - 1 as ::core::ffi::c_int) as u_int,
+            osy,
+            dsy,
+        );
     }
-    *x2p = window_panes_map_x(((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx), osx, dsx);
-    *y2p = window_panes_map_y(((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy), osy, dsy);
+    *x2p = window_panes_map_x(
+        ((*lc)
+            .g
+            .xoff as u_int)
+            .wrapping_add(
+                (*lc)
+                    .g
+                    .sx,
+            ),
+        osx,
+        dsx,
+    );
+    *y2p = window_panes_map_y(
+        ((*lc)
+            .g
+            .yoff as u_int)
+            .wrapping_add(
+                (*lc)
+                    .g
+                    .sy,
+            ),
+        osy,
+        dsy,
+    );
     return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_panes_clip_floating_pane(
@@ -657,8 +810,12 @@ unsafe extern "C" fn window_panes_clip_floating_pane(
     }
     bx = *xp as ::core::ffi::c_int;
     by = *yp as ::core::ffi::c_int;
-    bx2 = (bx as u_int).wrapping_add(*sxp).wrapping_sub(1 as u_int) as ::core::ffi::c_int;
-    by2 = (by as u_int).wrapping_add(*syp).wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+    bx2 = (bx as u_int)
+        .wrapping_add(*sxp)
+        .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+    by2 = (by as u_int)
+        .wrapping_add(*syp)
+        .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
     if x >= 0 as ::core::ffi::c_int && bx <= x {
         bx = x + 1 as ::core::ffi::c_int;
     }
@@ -719,24 +876,54 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
     let mut y: ::core::ffi::c_int = 0;
     let mut x2: ::core::ffi::c_int = 0;
     let mut y2: ::core::ffi::c_int = 0;
-    if (*lc).r#type.0 == layout_type::LAYOUT_WINDOWPANE.0 {
+    if (*lc)
+        .r#type
+        .0
+        == layout_type::LAYOUT_WINDOWPANE.0
+    {
         return;
     }
-    lcchild = (*lc).cells.tqh_first as *mut layout_cell;
+    lcchild = (*lc)
+        .cells
+        .tqh_first as *mut layout_cell;
     while !lcchild.is_null() {
         window_panes_mark_border_joins_cell(map, lcchild, osx, osy, dsx, dsy);
         if (*lcchild).flags & LAYOUT_CELL_FLOATING == 0 {
             lcnext = window_panes_next_tiled_cell(lcchild);
             if !lcnext.is_null() {
-                if (*lc).r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
+                if (*lc)
+                    .r#type
+                    .0
+                    == layout_type::LAYOUT_LEFTRIGHT.0
+                {
                     x = window_panes_map_x(
-                        ((*lcchild).g.xoff as u_int).wrapping_add((*lcchild).g.sx),
+                        ((*lcchild)
+                            .g
+                            .xoff as u_int)
+                            .wrapping_add(
+                                (*lcchild)
+                                    .g
+                                    .sx,
+                            ),
                         osx,
                         dsx,
                     );
-                    y = window_panes_map_y((*lc).g.yoff as u_int, osy, dsy);
+                    y = window_panes_map_y(
+                        (*lc)
+                            .g
+                            .yoff as u_int,
+                        osy,
+                        dsy,
+                    );
                     y2 = window_panes_map_y(
-                        ((*lc).g.yoff as u_int).wrapping_add((*lc).g.sy),
+                        ((*lc)
+                            .g
+                            .yoff as u_int)
+                            .wrapping_add(
+                                (*lc)
+                                    .g
+                                    .sy,
+                            ),
                         osy,
                         dsy,
                     );
@@ -746,8 +933,7 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                                 *map.offset(
                                     ((y - 1 as ::core::ffi::c_int) as u_int)
                                         .wrapping_mul(dsx)
-                                        .wrapping_add(x as u_int)
-                                        as isize,
+                                        .wrapping_add(x as u_int) as isize,
                                 ),
                             ) != 0
                         {
@@ -771,8 +957,9 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                         if (y2 as u_int) < dsy
                             && window_panes_border_has_horizontal(
                                 *map.offset(
-                                    (y2 as u_int).wrapping_mul(dsx).wrapping_add(x as u_int)
-                                        as isize,
+                                    (y2 as u_int)
+                                        .wrapping_mul(dsx)
+                                        .wrapping_add(x as u_int) as isize,
                                 ),
                             ) != 0
                         {
@@ -795,14 +982,34 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                         }
                     }
                 } else {
-                    x = window_panes_map_x((*lc).g.xoff as u_int, osx, dsx);
+                    x = window_panes_map_x(
+                        (*lc)
+                            .g
+                            .xoff as u_int,
+                        osx,
+                        dsx,
+                    );
                     x2 = window_panes_map_x(
-                        ((*lc).g.xoff as u_int).wrapping_add((*lc).g.sx),
+                        ((*lc)
+                            .g
+                            .xoff as u_int)
+                            .wrapping_add(
+                                (*lc)
+                                    .g
+                                    .sx,
+                            ),
                         osx,
                         dsx,
                     );
                     y = window_panes_map_y(
-                        ((*lcchild).g.yoff as u_int).wrapping_add((*lcchild).g.sy),
+                        ((*lcchild)
+                            .g
+                            .yoff as u_int)
+                            .wrapping_add(
+                                (*lcchild)
+                                    .g
+                                    .sy,
+                            ),
                         osy,
                         dsy,
                     );
@@ -813,8 +1020,7 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                                     (y as u_int)
                                         .wrapping_mul(dsx)
                                         .wrapping_add(x as u_int)
-                                        .wrapping_sub(1 as u_int)
-                                        as isize,
+                                        .wrapping_sub(1 as u_int) as isize,
                                 ),
                             ) != 0
                         {
@@ -838,8 +1044,9 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                         if (x2 as u_int) < dsx
                             && window_panes_border_has_vertical(
                                 *map.offset(
-                                    (y as u_int).wrapping_mul(dsx).wrapping_add(x2 as u_int)
-                                        as isize,
+                                    (y as u_int)
+                                        .wrapping_mul(dsx)
+                                        .wrapping_add(x2 as u_int) as isize,
                                 ),
                             ) != 0
                         {
@@ -864,11 +1071,13 @@ unsafe extern "C" fn window_panes_mark_border_joins_cell(
                 }
             }
         }
-        lcchild = (*lcchild).entry.tqe_next;
+        lcchild = (*lcchild)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn window_panes_draw_borders(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut w: *mut window,
     mut lc: *mut layout_cell,
     mut gc: *const Cell,
@@ -893,22 +1102,27 @@ unsafe extern "C" fn window_panes_draw_borders(
     while yy < dsy {
         xx = 0 as u_int;
         while xx < dsx {
-            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize) as ::core::ffi::c_int
+            if *map.offset(
+                yy.wrapping_mul(dsx)
+                    .wrapping_add(xx) as isize,
+            ) as ::core::ffi::c_int
                 != 0 as ::core::ffi::c_int
             {
                 cell_type = window_panes_border_cell_type(
-                    *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize),
+                    *map.offset(
+                        yy.wrapping_mul(dsx)
+                            .wrapping_add(xx) as isize,
+                    ),
                 );
                 memcpy(
                     &raw mut border_gc as *mut ::core::ffi::c_void,
                     gc as *const ::core::ffi::c_void,
                     ::core::mem::size_of::<Cell>(),
                 );
-                border_gc.attributes.insert(CellAttributes::CHARSET);
-                utf8_set(
-                    &raw mut border_gc.character,
-                    CELL_BORDERS[cell_type as usize] as u_char,
-                );
+                border_gc
+                    .attributes
+                    .insert(CellAttributes::CHARSET);
+                utf8_set(&raw mut border_gc.character, CELL_BORDERS[cell_type as usize] as u_char);
                 screen_write_cursormove(
                     ctx,
                     xx as ::core::ffi::c_int,
@@ -924,7 +1138,7 @@ unsafe extern "C" fn window_panes_draw_borders(
     free(map as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_panes_draw_floating_border(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut wp: *mut window_pane,
     mut gc: *const Cell,
     mut osx: u_int,
@@ -967,22 +1181,27 @@ unsafe extern "C" fn window_panes_draw_floating_border(
     while yy < dsy {
         xx = 0 as u_int;
         while xx < dsx {
-            if *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize) as ::core::ffi::c_int
+            if *map.offset(
+                yy.wrapping_mul(dsx)
+                    .wrapping_add(xx) as isize,
+            ) as ::core::ffi::c_int
                 != 0 as ::core::ffi::c_int
             {
                 cell_type = window_panes_border_cell_type(
-                    *map.offset(yy.wrapping_mul(dsx).wrapping_add(xx) as isize),
+                    *map.offset(
+                        yy.wrapping_mul(dsx)
+                            .wrapping_add(xx) as isize,
+                    ),
                 );
                 memcpy(
                     &raw mut border_gc as *mut ::core::ffi::c_void,
                     gc as *const ::core::ffi::c_void,
                     ::core::mem::size_of::<Cell>(),
                 );
-                border_gc.attributes.insert(CellAttributes::CHARSET);
-                utf8_set(
-                    &raw mut border_gc.character,
-                    CELL_BORDERS[cell_type as usize] as u_char,
-                );
+                border_gc
+                    .attributes
+                    .insert(CellAttributes::CHARSET);
+                utf8_set(&raw mut border_gc.character, CELL_BORDERS[cell_type as usize] as u_char);
                 screen_write_cursormove(
                     ctx,
                     xx as ::core::ffi::c_int,
@@ -998,7 +1217,7 @@ unsafe extern "C" fn window_panes_draw_floating_border(
     free(map as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_panes_clear_floating_area(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut wp: *mut window_pane,
     mut osx: u_int,
     mut osy: u_int,
@@ -1059,7 +1278,7 @@ unsafe extern "C" fn window_panes_clear_floating_area(
 }
 unsafe extern "C" fn window_panes_draw_format(
     mut data: *mut window_panes_modedata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut wp: *mut window_pane,
     mut x: u_int,
     mut y: u_int,
@@ -1080,17 +1299,14 @@ unsafe extern "C" fn window_panes_draw_format(
     if *format as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         return;
     }
-    window_panes_get_source(
-        data,
-        &raw mut s,
-        &raw mut wl,
-        ::core::ptr::null_mut::<*mut window>(),
-    );
+    window_panes_get_source(data, &raw mut s, &raw mut wl, ::core::ptr::null_mut::<*mut window>());
     if s.is_null() {
         return;
     }
     expanded = format_single(
-        (*wp).model.expect("display-panes pane has no core owner"),
+        (*wp)
+            .model
+            .expect("display-panes pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         format,
         ::core::ptr::null_mut::<client>(),
@@ -1099,26 +1315,14 @@ unsafe extern "C" fn window_panes_draw_format(
         wp,
     );
     if *expanded as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        screen_write_cursormove(
-            ctx,
-            x as ::core::ffi::c_int,
-            y as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
-        format_draw(
-            ctx,
-            gc,
-            sx,
-            expanded,
-            ::core::ptr::null_mut::<style_ranges>(),
-            0 as ::core::ffi::c_int,
-        );
+        screen_write_cursormove(ctx, x as ::core::ffi::c_int, y as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
+        format_draw(ctx, gc, sx, expanded, ::core::ptr::null_mut::<style_ranges>(), 0 as ::core::ffi::c_int);
     }
     free(expanded as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_panes_draw_number(
     mut data: *mut window_panes_modedata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut wp: *mut window_pane,
     mut pane: u_int,
     mut x: u_int,
@@ -1129,30 +1333,14 @@ unsafe extern "C" fn window_panes_draw_number(
     let mut s: *mut session = (*data).session;
     let mut w: *mut window = (*wp).window;
     let mut wl: *mut winlink = (*s).curw;
-    let mut oo: *mut options = (*(*(*data).wp).window).options;
+    let mut oo: *mut OptionStore = (*(*(*data).wp).window).options;
     let mut fgc: Cell = Cell::default();
     let mut bgc: Cell = Cell::default();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut buf: [::core::ffi::c_char; 16] = [0; 16];
-    let mut lbuf: [::core::ffi::c_char; 16] = [
-        0 as ::core::ffi::c_char,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    let mut lbuf: [::core::ffi::c_char; 16] =
+        [0 as ::core::ffi::c_char, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut llen: size_t = 0 as size_t;
@@ -1182,12 +1370,7 @@ unsafe extern "C" fn window_panes_draw_number(
     if (sx as size_t) < len {
         return;
     }
-    window_panes_get_source(
-        data,
-        &raw mut s,
-        &raw mut wl,
-        ::core::ptr::null_mut::<*mut window>(),
-    );
+    window_panes_get_source(data, &raw mut s, &raw mut wl, ::core::ptr::null_mut::<*mut window>());
     if !s.is_null() {
         if wl.is_null() {
             wl = (*s).curw;
@@ -1199,7 +1382,9 @@ unsafe extern "C" fn window_panes_draw_number(
         name = b"display-panes-colour\0".as_ptr() as *const ::core::ffi::c_char;
     }
     ft = format_create_defaults(
-        (*wp).model.expect("display-panes pane has no core owner"),
+        (*wp)
+            .model
+            .expect("display-panes pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         ::core::ptr::null_mut::<client>(),
         s,
@@ -1215,16 +1400,15 @@ unsafe extern "C" fn window_panes_draw_number(
     );
     bgc.background = fgc.foreground;
     format = 0 as u_int;
-    if *options_get_string(
-        oo,
-        b"display-panes-format\0".as_ptr() as *const ::core::ffi::c_char,
-    )
-    .offset(0isize) as ::core::ffi::c_int
+    if *options_get_string(oo, b"display-panes-format\0".as_ptr() as *const ::core::ffi::c_char).offset(0isize)
+        as ::core::ffi::c_int
         != '\0' as ::core::ffi::c_int
     {
         format = 1 as u_int;
     }
-    width = len.wrapping_mul(6 as size_t).wrapping_sub(1 as size_t);
+    width = len
+        .wrapping_mul(6 as size_t)
+        .wrapping_sub(1 as size_t);
     if (sx as size_t) < width
         || sy
             < (if format != 0 {
@@ -1234,12 +1418,19 @@ unsafe extern "C" fn window_panes_draw_number(
             }) as u_int
     {
         width = len;
-        if llen != 0 as size_t && sx as size_t >= len.wrapping_add(llen).wrapping_add(1 as size_t) {
+        if llen != 0 as size_t
+            && sx as size_t
+                >= len
+                    .wrapping_add(llen)
+                    .wrapping_add(1 as size_t)
+        {
             width = width.wrapping_add(llen.wrapping_add(1 as size_t));
         }
-        cx = (x as size_t)
-            .wrapping_add((sx as size_t).wrapping_sub(width).wrapping_div(2 as size_t))
-            as u_int;
+        cx = (x as size_t).wrapping_add(
+            (sx as size_t)
+                .wrapping_sub(width)
+                .wrapping_div(2 as size_t),
+        ) as u_int;
         cy = y.wrapping_add(sy.wrapping_div(2 as u_int));
         screen_write_cursormove(
             ctx,
@@ -1247,9 +1438,7 @@ unsafe extern "C" fn window_panes_draw_number(
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_puts(ctx, &raw mut fgc, |out| {
-            out.c_str(&raw const buf as *const ::core::ffi::c_char)
-        });
+        screen_write_puts(ctx, &raw mut fgc, |out| out.c_str(&raw const buf as *const ::core::ffi::c_char));
         if width > len {
             screen_write_puts(ctx, &raw mut fgc, |out| {
                 out.bytes(b" ");
@@ -1261,8 +1450,12 @@ unsafe extern "C" fn window_panes_draw_number(
         }
         return;
     }
-    px = (sx as size_t).wrapping_sub(width).wrapping_div(2 as size_t) as u_int;
-    py = sy.wrapping_sub(5 as u_int).wrapping_div(2 as u_int);
+    px = (sx as size_t)
+        .wrapping_sub(width)
+        .wrapping_div(2 as size_t) as u_int;
+    py = sy
+        .wrapping_sub(5 as u_int)
+        .wrapping_div(2 as u_int);
     ptr = &raw mut buf as *mut ::core::ffi::c_char;
     while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         if !((*ptr as ::core::ffi::c_int) < '0' as ::core::ffi::c_int
@@ -1273,12 +1466,13 @@ unsafe extern "C" fn window_panes_draw_number(
             while j < 5 as u_int {
                 i = 0 as u_int;
                 while i < 5 as u_int {
-                    if (*(&raw const window_clock_table))[idx as usize][j as usize][i as usize] != 0
-                    {
+                    if (*(&raw const window_clock_table))[idx as usize][j as usize][i as usize] != 0 {
                         screen_write_cursormove(
                             ctx,
-                            x.wrapping_add(px).wrapping_add(i) as ::core::ffi::c_int,
-                            y.wrapping_add(py).wrapping_add(j) as ::core::ffi::c_int,
+                            x.wrapping_add(px)
+                                .wrapping_add(i) as ::core::ffi::c_int,
+                            y.wrapping_add(py)
+                                .wrapping_add(j) as ::core::ffi::c_int,
                             0 as ::core::ffi::c_int,
                         );
                         screen_write_putc(ctx, &raw mut bgc, ' ' as u_char);
@@ -1299,21 +1493,21 @@ unsafe extern "C" fn window_panes_draw_number(
         cx = (x.wrapping_add(px) as size_t)
             .wrapping_sub(llen)
             .wrapping_sub(1 as size_t) as u_int;
-        cy = y.wrapping_add(py).wrapping_add(5 as u_int);
+        cy = y
+            .wrapping_add(py)
+            .wrapping_add(5 as u_int);
         screen_write_cursormove(
             ctx,
             cx as ::core::ffi::c_int,
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_puts(ctx, &raw mut fgc, |out| {
-            out.c_str(&raw const lbuf as *const ::core::ffi::c_char)
-        });
+        screen_write_puts(ctx, &raw mut fgc, |out| out.c_str(&raw const lbuf as *const ::core::ffi::c_char));
     }
 }
 unsafe extern "C" fn window_panes_draw_pane(
     mut data: *mut window_panes_modedata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut wp: *mut window_pane,
     mut root: *mut layout_cell,
     mut osx: u_int,
@@ -1321,7 +1515,7 @@ unsafe extern "C" fn window_panes_draw_pane(
     mut dsx: u_int,
     mut dsy: u_int,
 ) {
-    let mut s: *mut screen = &raw mut (*wp).base;
+    let mut s: *mut Screen = &raw mut (*wp).base;
     let mut pane: u_int = 0;
     let mut x: u_int = 0;
     let mut y: u_int = 0;
@@ -1330,32 +1524,13 @@ unsafe extern "C" fn window_panes_draw_pane(
     if window_panes_pane_visible(wp) == 0 {
         return;
     }
-    if window_panes_get_geometry(
-        wp,
-        root,
-        osx,
-        osy,
-        dsx,
-        dsy,
-        &raw mut x,
-        &raw mut y,
-        &raw mut sx,
-        &raw mut sy,
-    ) == 0
+    if window_panes_get_geometry(wp, root, osx, osy, dsx, dsy, &raw mut x, &raw mut y, &raw mut sx, &raw mut sy)
+        == 0
     {
         return;
     }
-    if window_panes_clip_floating_pane(
-        wp,
-        osx,
-        osy,
-        dsx,
-        dsy,
-        &raw mut x,
-        &raw mut y,
-        &raw mut sx,
-        &raw mut sy,
-    ) == 0
+    if window_panes_clip_floating_pane(wp, osx, osy, dsx, dsy, &raw mut x, &raw mut y, &raw mut sx, &raw mut sy)
+        == 0
     {
         return;
     }
@@ -1363,21 +1538,18 @@ unsafe extern "C" fn window_panes_draw_pane(
         return;
     }
     window_panes_add_area(data, wp, x, y, sx, sy);
-    screen_write_cursormove(
-        ctx,
-        x as ::core::ffi::c_int,
-        y as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    if !(*data).preview.is_null()
+    screen_write_cursormove(ctx, x as ::core::ffi::c_int, y as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
+    if !(*data)
+        .preview
+        .is_null()
         && wp == (*data).wp
-        && sx <= (*(*(*data).preview).grid).sx
-        && sy <= (*(*(*data).preview).grid).sy
+        && sx <= (*(*(*data).preview).grid).width
+        && sy <= (*(*(*data).preview).grid).height
     {
         s = (*data).preview;
     }
     if osx <= dsx && osy <= dsy {
-        screen_write_fast_copy(ctx, s, 0 as u_int, (*(*s).grid).hsize, sx, sy);
+        screen_write_fast_copy(ctx, s, 0 as u_int, (*(*s).grid).history_size, sx, sy);
     } else {
         screen_write_preview(ctx, s, sx, sy);
     }
@@ -1387,16 +1559,7 @@ unsafe extern "C" fn window_panes_draw_screen(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_panes_modedata = (*wme).data as *mut window_panes_modedata;
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
+    let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut root: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut border_gc: Cell = Cell::default();
     let mut osx: u_int = 0;
@@ -1419,55 +1582,74 @@ unsafe extern "C" fn window_panes_draw_screen(mut wme: *mut window_mode_entry) {
     if root.is_null() {
         return;
     }
-    osx = (*root).g.sx;
-    osy = (*root).g.sy;
-    sx = (*(*data).screen.grid).sx;
-    sy = (*(*data).screen.grid).sy;
+    osx = (*root)
+        .g
+        .sx;
+    osy = (*root)
+        .g
+        .sy;
+    sx = (*(*data)
+        .screen
+        .grid)
+        .width;
+    sy = (*(*data)
+        .screen
+        .grid)
+        .height;
     window_panes_free_areas(data);
-    screen_write_start(&raw mut ctx, &raw mut (*data).screen);
+    ctx = ScreenWriter::start(&raw mut (*data).screen);
     screen_write_clearscreen(&raw mut ctx, Colour::Default);
-    wp = (*w).panes.tqh_first;
+    wp = (*w)
+        .panes
+        .tqh_first;
     while !wp.is_null() {
         if window_panes_pane_floating(wp) == 0 {
             window_panes_draw_pane(data, &raw mut ctx, wp, root, osx, osy, sx, sy);
         }
-        wp = (*wp).entry.tqe_next;
+        wp = (*wp)
+            .entry
+            .tqe_next;
     }
     window_panes_get_border_cell(data, &raw mut border_gc);
     window_panes_draw_borders(&raw mut ctx, w, root, &raw mut border_gc, osx, osy, sx, sy);
-    wp = *(*((*w).z_index.tqh_last as *mut window_panes_zindex)).tqh_last;
+    wp = *(*((*w)
+        .z_index
+        .tqh_last as *mut window_panes_zindex))
+        .tqh_last;
     while !wp.is_null() {
         if window_panes_pane_floating(wp) != 0 {
             window_panes_clear_floating_area(&raw mut ctx, wp, osx, osy, sx, sy);
             window_panes_draw_pane(data, &raw mut ctx, wp, root, osx, osy, sx, sy);
-            window_panes_draw_floating_border(
-                &raw mut ctx,
-                wp,
-                &raw mut border_gc,
-                osx,
-                osy,
-                sx,
-                sy,
-            );
+            window_panes_draw_floating_border(&raw mut ctx, wp, &raw mut border_gc, osx, osy, sx, sy);
         }
-        wp = *(*((*wp).zentry.tqe_prev as *mut window_panes_zindex)).tqh_last;
+        wp = *(*((*wp)
+            .zentry
+            .tqe_prev as *mut window_panes_zindex))
+            .tqh_last;
     }
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
     (*(*data).wp).flags |= PANE_REDRAW;
 }
 unsafe fn window_panes_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
     let wp = (*wme).wp;
-    let core = (*wp).model.expect("panes mode pane has no core owner");
-    let pane = (*wp).key.expect("panes mode pane has no model key");
+    let core = (*wp)
+        .model
+        .expect("panes mode pane has no core owner");
+    let pane = (*wp)
+        .key
+        .expect("panes mode pane has no model key");
     let instance = (*wme)
         .instance
         .expect("panes mode has no instance identity");
-    (core, DeadlineOwner::UiMode { pane, instance })
+    (
+        core,
+        DeadlineOwner::UiMode {
+            pane,
+            instance,
+        },
+    )
 }
-pub(crate) unsafe fn window_panes_handle_deadline(
-    mut wme: *mut window_mode_entry,
-    due: DueDeadline,
-) {
+pub(crate) unsafe fn window_panes_handle_deadline(mut wme: *mut window_mode_entry, due: DueDeadline) {
     let (_, owner) = window_panes_deadline_owner(wme);
     if due.owner != owner || due.kind != DeadlineKind::DisplayPanes {
         return;
@@ -1478,8 +1660,8 @@ unsafe extern "C" fn window_panes_init(
     mut wme: *mut window_mode_entry,
     mut item: *mut cmdq_item,
     _fs: *mut cmd_find_state,
-    mut args: *mut args,
-) -> *mut screen {
+    mut args: *mut Args,
+) -> *mut Screen {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut w: *mut window = (*wp).window;
     let mut data: *mut window_panes_modedata;
@@ -1488,24 +1670,28 @@ unsafe extern "C" fn window_panes_init(
     let mut target: *mut cmd_find_state = ::core::ptr::null_mut::<cmd_find_state>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut sx: u_int = (*(*wp).base.grid).sx;
-    let mut sy: u_int = (*(*wp).base.grid).sy;
+    let mut sx: u_int = (*(*wp)
+        .base
+        .grid)
+        .width;
+    let mut sy: u_int = (*(*wp)
+        .base
+        .grid)
+        .height;
     let mut delay: u_int = 0;
     if item.is_null() {
-        return ::core::ptr::null_mut::<screen>();
+        return ::core::ptr::null_mut::<Screen>();
     }
     self_0 = cmdq_get_cmd(item);
     if self_0.is_null() {
-        return ::core::ptr::null_mut::<screen>();
+        return ::core::ptr::null_mut::<Screen>();
     }
     source = cmdq_get_source(item);
     target = cmdq_get_target(item);
     s = (*target).s;
     if args_has(args, 'd' as u_char) == 0 {
-        delay = options_get_number(
-            (*w).options,
-            b"display-panes-time\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as u_int;
+        delay = options_get_number((*w).options, b"display-panes-time\0".as_ptr() as *const ::core::ffi::c_char)
+            as u_int;
     } else {
         delay = args_strtonum(
             args,
@@ -1520,21 +1706,31 @@ unsafe extern "C" fn window_panes_init(
                 message.c_str(cause);
             });
             free(cause as *mut ::core::ffi::c_void);
-            return ::core::ptr::null_mut::<screen>();
+            return ::core::ptr::null_mut::<Screen>();
         }
     }
     let (core, deadline_owner) = window_panes_deadline_owner(wme);
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
-    let mut owner: Box<window_panes_modedata> = Box::new(::core::mem::zeroed());
-    owner.timer_deadline_order = Some(deadline_order);
-    data = Box::into_raw(owner);
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"out of memory\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
+    // Zeroed bytes are not a valid screen, so the data stays uninitialised
+    // until `screen_init` below writes it.
+    data = Box::into_raw(Box::<window_panes_modedata>::new_zeroed()).cast();
+    (*data).timer_deadline_order = Some(deadline_order);
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).wp = wp;
     (*data).session = s;
     screen_init(&raw mut (*data).screen, sx, sy, 0 as u_int);
-    (*data).screen.mode &= !MODE_CURSOR;
+    (*data)
+        .screen
+        .mode
+        .remove(ScreenMode::CURSOR);
     (*data).state = args_make_commands_prepare(
         core,
         self_0,
@@ -1545,11 +1741,19 @@ unsafe extern "C" fn window_panes_init(
         0 as ::core::ffi::c_int,
     );
     if args_has(args, 's' as u_char) != 0 {
-        (*data).source_session = (*(*source).s).id.get();
-        (*data).source_window = (*(*source).w).id.get();
+        (*data).source_session = (*(*source).s)
+            .id
+            .get();
+        (*data).source_window = (*(*source).w)
+            .id
+            .get();
     } else {
-        (*data).source_session = (*(*target).s).id.get();
-        (*data).source_window = (*(*target).w).id.get();
+        (*data).source_session = (*(*target).s)
+            .id
+            .get();
+        (*data).source_window = (*(*target).w)
+            .id
+            .get();
     }
     (*data).delay = delay;
     (*data).ignore_keys = args_has(args, 'N' as u_char);
@@ -1571,7 +1775,13 @@ unsafe extern "C" fn window_panes_init(
             deadline_order,
             Instant::now() + Duration::from_millis(u64::from((*data).delay)),
         )
-        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"out of memory\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     }
     window_panes_draw_screen(wme);
     return &raw mut (*data).screen;
@@ -1587,24 +1797,26 @@ unsafe extern "C" fn window_panes_free(mut wme: *mut window_mode_entry) {
     server_redraw_window(w);
     server_redraw_window_borders(w);
     server_status_window(w);
-    if !(*data).state.is_null() {
+    if !(*data)
+        .state
+        .is_null()
+    {
         args_make_commands_free((*data).state);
     }
     window_panes_free_areas(data);
-    if !(*data).preview.is_null() {
+    if !(*data)
+        .preview
+        .is_null()
+    {
         screen_free((*data).preview);
-        free((*data).preview as *mut ::core::ffi::c_void);
+        drop(Box::from_raw((*data).preview));
     }
     screen_free(&raw mut (*data).screen);
     drop(Box::from_raw(data));
 }
-unsafe extern "C" fn window_panes_resize(
-    mut wme: *mut window_mode_entry,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn window_panes_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
     let mut data: *mut window_panes_modedata = (*wme).data as *mut window_panes_modedata;
-    screen_resize(&raw mut (*data).screen, sx, sy, 0 as ::core::ffi::c_int);
+    screen_resize(&raw mut (*data).screen, sx, sy, false);
     window_panes_draw_screen(wme);
 }
 unsafe extern "C" fn window_panes_run_command(
@@ -1619,14 +1831,11 @@ unsafe extern "C" fn window_panes_run_command(
     xasprintf(
         &raw mut expanded,
         b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id.get(),
+        (*wp)
+            .id
+            .get(),
     );
-    cmdlist = args_make_commands(
-        (*data).state,
-        1 as ::core::ffi::c_int,
-        &raw mut expanded,
-        &raw mut error,
-    );
+    cmdlist = args_make_commands((*data).state, 1 as ::core::ffi::c_int, &raw mut expanded, &raw mut error);
     if cmdlist.is_null() {
         cmdq_append(c, cmdq_get_error(error));
         free(error as *mut ::core::ffi::c_void);
@@ -1646,9 +1855,19 @@ unsafe extern "C" fn window_panes_find_pane(
     let mut i: u_int = 0;
     i = (*data).areas_size;
     while i > 0 as u_int {
-        area = (*data).areas.offset(i.wrapping_sub(1 as u_int) as isize);
-        if !(x < (*area).x || x >= (*area).x.wrapping_add((*area).sx)) {
-            if !(y < (*area).y || y >= (*area).y.wrapping_add((*area).sy)) {
+        area = (*data)
+            .areas
+            .offset(i.wrapping_sub(1 as u_int) as isize);
+        if !(x < (*area).x
+            || x >= (*area)
+                .x
+                .wrapping_add((*area).sx))
+        {
+            if !(y < (*area).y
+                || y >= (*area)
+                    .y
+                    .wrapping_add((*area).sy))
+            {
                 return window_pane_find_by_id(PaneId::new((*area).id));
             }
         }
@@ -1664,7 +1883,10 @@ unsafe extern "C" fn window_panes_key_pane(
     let mut index: u_int = 0;
     if key >= Key::from_char('0') && key <= Key::from_char('9') {
         index = u64::from(key).wrapping_sub('0' as u64) as u_int;
-    } else if key.modifiers().is_empty() {
+    } else if key
+        .modifiers()
+        .is_empty()
+    {
         key = key.base();
         if key < Key::from_char('a') || key > Key::from_char('z') {
             return ::core::ptr::null_mut::<window_pane>();
@@ -1698,13 +1920,8 @@ unsafe extern "C" fn window_panes_get_target(
     if key.is_mouse() {
         if key != Key::MOUSEDOWN1_PANE
             || m.is_null()
-            || cmd_mouse_at(
-                (*wme).wp,
-                m,
-                &raw mut x,
-                &raw mut y,
-                0 as ::core::ffi::c_int,
-            ) != 0 as ::core::ffi::c_int
+            || cmd_mouse_at((*wme).wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+                != 0 as ::core::ffi::c_int
         {
             return ::core::ptr::null_mut::<window_pane>();
         }

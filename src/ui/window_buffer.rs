@@ -1,18 +1,18 @@
 pub use crate::app::paste::paste_buffer;
 use crate::app::paste::{
-    paste_buffer_data, paste_buffer_name, paste_buffer_order, paste_free, paste_get_name,
-    paste_is_empty, paste_replace,
+    paste_buffer_data, paste_buffer_name, paste_buffer_order, paste_free, paste_get_name, paste_is_empty,
+    paste_replace,
 };
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_get, args_has, args_string};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_create, format_defaults, format_defaults_paste_buffer, format_expand,
-    format_free, format_true,
+    format_add, format_create, format_defaults, format_defaults_paste_buffer, format_expand, format_free,
+    format_true,
 };
 use crate::mux::PaneId;
 pub use crate::mux::session::session;
@@ -20,27 +20,23 @@ pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
 pub use crate::mux::window::{window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_find_by_id, window_pane_reset_mode};
-use crate::terminal::colour::{AnsiColour, Colour};
 use crate::terminal::grid::{Cell, grid_default_cell};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::screen::Screen;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
-    screen_write_start, screen_write_stop,
 };
 use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::utf8::utf8_strvis;
 use crate::ui::menu::box_lines;
 pub use crate::ui::menu::menu_item;
 use crate::ui::mode_tree::{
-    mode_tree_add, mode_tree_build, mode_tree_down, mode_tree_draw, mode_tree_each_tagged,
-    mode_tree_free, mode_tree_get_current, mode_tree_key, mode_tree_resize, mode_tree_run_command,
-    mode_tree_start, mode_tree_up, mode_tree_zoom,
+    mode_tree_add, mode_tree_build, mode_tree_down, mode_tree_draw, mode_tree_each_tagged, mode_tree_free,
+    mode_tree_get_current, mode_tree_key, mode_tree_resize, mode_tree_run_command, mode_tree_start,
+    mode_tree_up, mode_tree_zoom,
 };
 use crate::ui::sort::sort_get_buffers;
 pub use crate::ui::sort::{sort_criteria, sort_order};
-
-pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::ui::mode_tree::mode_tree_data;
 
@@ -85,13 +81,10 @@ pub type spawn_finish_edit_cb =
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, VIS_TAB};
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const WINDOW_BUFFER_DEFAULT_COMMAND: [::core::ffi::c_char; 24] = unsafe {
-    ::core::mem::transmute::<[u8; 24], [::core::ffi::c_char; 24]>(*b"paste-buffer -p -b '%%'\0")
-};
+pub const WINDOW_BUFFER_DEFAULT_COMMAND: [::core::ffi::c_char; 24] =
+    unsafe { ::core::mem::transmute::<[u8; 24], [::core::ffi::c_char; 24]>(*b"paste-buffer -p -b '%%'\0") };
 pub const WINDOW_BUFFER_DEFAULT_FORMAT: [::core::ffi::c_char; 40] = unsafe {
-    ::core::mem::transmute::<[u8; 40], [::core::ffi::c_char; 40]>(
-        *b"#{t/p:buffer_created}: #{buffer_sample}\0",
-    )
+    ::core::mem::transmute::<[u8; 40], [::core::ffi::c_char; 40]>(*b"#{t/p:buffer_created}: #{buffer_sample}\0")
 };
 pub const WINDOW_BUFFER_DEFAULT_KEY_FORMAT: [::core::ffi::c_char; 83] = unsafe {
     ::core::mem::transmute::<[u8; 83], [::core::ffi::c_char; 83]>(
@@ -171,13 +164,11 @@ pub static mut window_buffer_mode: window_mode = window_mode {
                 *mut window_mode_entry,
                 *mut cmdq_item,
                 *mut cmd_find_state,
-                *mut args,
-            ) -> *mut screen,
+                *mut Args,
+            ) -> *mut Screen,
     ),
     free: Some(window_buffer_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(
-        window_buffer_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
-    ),
+    resize: Some(window_buffer_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
     update: Some(window_buffer_update as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
     style_changed: None,
     key: Some(
@@ -196,28 +187,28 @@ pub static mut window_buffer_mode: window_mode = window_mode {
     formats: None,
     get_screen: None,
 };
-static mut window_buffer_order_seq: [sort_order; 4] = [
-    sort_order::SORT_CREATION,
-    sort_order::SORT_NAME,
-    sort_order::SORT_SIZE,
-    sort_order::SORT_END,
-];
+static mut window_buffer_order_seq: [sort_order; 4] =
+    [sort_order::SORT_CREATION, sort_order::SORT_NAME, sort_order::SORT_SIZE, sort_order::SORT_END];
 unsafe extern "C" fn window_buffer_add_item(
     mut data: *mut window_buffer_modedata,
 ) -> *mut window_buffer_itemdata {
     let mut item: *mut window_buffer_itemdata = ::core::ptr::null_mut::<window_buffer_itemdata>();
     (*data).item_list = xreallocarray(
         (*data).item_list as *mut ::core::ffi::c_void,
-        (*data).item_size.wrapping_add(1 as u_int) as size_t,
+        (*data)
+            .item_size
+            .wrapping_add(1 as u_int) as size_t,
         ::core::mem::size_of::<*mut window_buffer_itemdata>(),
     ) as *mut *mut window_buffer_itemdata;
     let c2rust_fresh0 = (*data).item_size;
-    (*data).item_size = (*data).item_size.wrapping_add(1);
-    let c2rust_lvalue_ptr = &raw mut *(*data).item_list.offset(c2rust_fresh0 as isize);
-    *c2rust_lvalue_ptr = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_buffer_itemdata>(),
-    ) as *mut window_buffer_itemdata;
+    (*data).item_size = (*data)
+        .item_size
+        .wrapping_add(1);
+    let c2rust_lvalue_ptr = &raw mut *(*data)
+        .item_list
+        .offset(c2rust_fresh0 as isize);
+    *c2rust_lvalue_ptr =
+        xcalloc(1 as size_t, ::core::mem::size_of::<window_buffer_itemdata>()) as *mut window_buffer_itemdata;
     item = *c2rust_lvalue_ptr;
     return item;
 }
@@ -245,7 +236,11 @@ unsafe extern "C" fn window_buffer_build(
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_buffer_free_item(*(*data).item_list.offset(i as isize));
+        window_buffer_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -261,13 +256,21 @@ unsafe extern "C" fn window_buffer_build(
         i = i.wrapping_add(1);
     }
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
-        s = (*data).fs.s;
-        wl = (*data).fs.wl;
-        wp = (*data).fs.wp;
+        s = (*data)
+            .fs
+            .s;
+        wl = (*data)
+            .fs
+            .wl;
+        wp = (*data)
+            .fs
+            .wp;
     }
     i = 0 as u_int;
     while i < (*data).item_size {
-        item = *(*data).item_list.offset(i as isize);
+        item = *(*data)
+            .item_list
+            .offset(i as isize);
         pb = paste_get_name((*item).name);
         's_93: {
             if !pb.is_null() {
@@ -312,7 +315,7 @@ unsafe extern "C" fn window_buffer_build(
 unsafe extern "C" fn window_buffer_draw(
     _modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
@@ -324,8 +327,8 @@ unsafe extern "C" fn window_buffer_draw(
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut psize: size_t = 0;
     let mut i: u_int = 0;
-    let mut cx: u_int = (*(*ctx).s).cx;
-    let mut cy: u_int = (*(*ctx).s).cy;
+    let mut cx: u_int = (*(*ctx).screen).cursor_x;
+    let mut cy: u_int = (*(*ctx).screen).cursor_y;
     pb = paste_get_name((*item).name);
     if pb.is_null() {
         return;
@@ -335,9 +338,7 @@ unsafe extern "C" fn window_buffer_draw(
     i = 0 as u_int;
     while i < sy {
         start = end;
-        while end != pdata.offset(psize as isize)
-            && *end as ::core::ffi::c_int != '\n' as ::core::ffi::c_int
-        {
+        while end != pdata.offset(psize as isize) && *end as ::core::ffi::c_int != '\n' as ::core::ffi::c_int {
             end = end.offset(1);
         }
         buf = xreallocarray(
@@ -345,12 +346,7 @@ unsafe extern "C" fn window_buffer_draw(
             4 as size_t,
             (end.offset_from(start) + 1isize) as size_t,
         ) as *mut ::core::ffi::c_char;
-        utf8_strvis(
-            buf,
-            start,
-            end.offset_from(start) as size_t,
-            VIS_OCTAL | VIS_CSTYLE | VIS_TAB,
-        );
+        utf8_strvis(buf, start, end.offset_from(start) as size_t, VIS_OCTAL | VIS_CSTYLE | VIS_TAB);
         if *buf as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             screen_write_cursormove(
                 ctx,
@@ -358,9 +354,7 @@ unsafe extern "C" fn window_buffer_draw(
                 cy.wrapping_add(i) as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            screen_write_nputs(ctx, sx as ssize_t, &raw const grid_default_cell, |out| {
-                out.c_str(buf)
-            });
+            screen_write_nputs(ctx, sx as ssize_t, &raw const grid_default_cell, |out| out.c_str(buf));
         }
         if end == pdata.offset(psize as isize) {
             break;
@@ -457,7 +451,9 @@ unsafe extern "C" fn window_buffer_menu(
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut wp: *mut window_pane = (*data).wp;
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    wme = (*wp).modes.tqh_first;
+    wme = (*wp)
+        .modes
+        .tqh_first;
     if wme.is_null() || (*wme).data != modedata {
         return;
     }
@@ -485,9 +481,15 @@ unsafe extern "C" fn window_buffer_get_key(
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut key = Key::default();
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
-        s = (*data).fs.s;
-        wl = (*data).fs.wl;
-        wp = (*data).fs.wp;
+        s = (*data)
+            .fs
+            .s;
+        wl = (*data)
+            .fs
+            .wl;
+        wp = (*data)
+            .fs
+            .wp;
     }
     pb = paste_get_name((*item).name);
     if pb.is_null() {
@@ -511,11 +513,7 @@ unsafe extern "C" fn window_buffer_get_key(
     );
     format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, wp);
     format_defaults_paste_buffer(ft, pb);
-    format_add(
-        ft,
-        b"line\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{line}"),
-    );
+    format_add(ft, b"line\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{line}"));
     expanded = format_expand(ft, (*data).key_format);
     key = parse_key(::core::ffi::CStr::from_ptr(expanded).to_bytes()).unwrap_or(Key::UNKNOWN);
     free(expanded as *mut ::core::ffi::c_void);
@@ -524,25 +522,31 @@ unsafe extern "C" fn window_buffer_get_key(
 }
 unsafe extern "C" fn window_buffer_sort(mut sort_crit: *mut sort_criteria) {
     (*sort_crit).order_seq = &raw mut window_buffer_order_seq as *mut sort_order;
-    if (*sort_crit).order.0 == sort_order::SORT_END.0 {
-        (*sort_crit).order = *(*sort_crit).order_seq.offset(0isize);
+    if (*sort_crit)
+        .order
+        .0
+        == sort_order::SORT_END.0
+    {
+        (*sort_crit).order = *(*sort_crit)
+            .order_seq
+            .offset(0isize);
     }
 }
 static mut window_buffer_help_lines: [*const ::core::ffi::c_char; 8] = [
-    b"#[fg=themelightgrey]      Enter #[#{E:tree-mode-border-style},acs]x#[default] Paste selected %1\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    b"#[fg=themelightgrey]          p #[#{E:tree-mode-border-style},acs]x#[default] Paste selected %1\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    b"#[fg=themelightgrey]          P #[#{E:tree-mode-border-style},acs]x#[default] Paste tagged %1s\0"
-        .as_ptr() as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]      Enter #[#{E:tree-mode-border-style},acs]x#[default] Paste selected %1\0".as_ptr()
+        as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]          p #[#{E:tree-mode-border-style},acs]x#[default] Paste selected %1\0".as_ptr()
+        as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]          P #[#{E:tree-mode-border-style},acs]x#[default] Paste tagged %1s\0".as_ptr()
+        as *const ::core::ffi::c_char,
     b"#[fg=themelightgrey]          d #[#{E:tree-mode-border-style},acs]x#[default] Delete selected %1\0"
         .as_ptr() as *const ::core::ffi::c_char,
-    b"#[fg=themelightgrey]          D #[#{E:tree-mode-border-style},acs]x#[default] Delete tagged %1s\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    b"#[fg=themelightgrey]          e #[#{E:tree-mode-border-style},acs]x#[default] Open %1 in editor\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    b"#[fg=themelightgrey]          f #[#{E:tree-mode-border-style},acs]x#[default] Enter a filter\0"
-        .as_ptr() as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]          D #[#{E:tree-mode-border-style},acs]x#[default] Delete tagged %1s\0".as_ptr()
+        as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]          e #[#{E:tree-mode-border-style},acs]x#[default] Open %1 in editor\0".as_ptr()
+        as *const ::core::ffi::c_char,
+    b"#[fg=themelightgrey]          f #[#{E:tree-mode-border-style},acs]x#[default] Enter a filter\0".as_ptr()
+        as *const ::core::ffi::c_char,
     ::core::ptr::null::<::core::ffi::c_char>(),
 ];
 unsafe extern "C" fn window_buffer_help(
@@ -557,15 +561,12 @@ unsafe extern "C" fn window_buffer_init(
     mut wme: *mut window_mode_entry,
     _item: *mut cmdq_item,
     mut fs: *mut cmd_find_state,
-    mut args: *mut args,
-) -> *mut screen {
+    mut args: *mut Args,
+) -> *mut Screen {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_buffer_modedata = ::core::ptr::null_mut::<window_buffer_modedata>();
-    let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
-    data = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_buffer_modedata>(),
-    ) as *mut window_buffer_modedata;
+    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
+    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_buffer_modedata>()) as *mut window_buffer_modedata;
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).wp = wp;
     cmd_find_copy_state(&raw mut (*data).fs, fs);
@@ -601,7 +602,7 @@ unsafe extern "C" fn window_buffer_init(
                 as unsafe extern "C" fn(
                     *mut ::core::ffi::c_void,
                     *mut ::core::ffi::c_void,
-                    *mut screen_write_ctx,
+                    *mut ScreenWriter,
                     u_int,
                     u_int,
                 ) -> (),
@@ -615,18 +616,11 @@ unsafe extern "C" fn window_buffer_init(
                     ::core::ffi::c_int,
                 ) -> ::core::ffi::c_int,
         ),
-        Some(
-            window_buffer_menu
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> (),
-        ),
+        Some(window_buffer_menu as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> ()),
         None,
         Some(
             window_buffer_get_key
-                as unsafe extern "C" fn(
-                    *mut ::core::ffi::c_void,
-                    *mut ::core::ffi::c_void,
-                    u_int,
-                ) -> Key,
+                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void, u_int) -> Key,
         ),
         None,
         Some(window_buffer_sort as unsafe extern "C" fn(*mut sort_criteria) -> ()),
@@ -652,14 +646,21 @@ unsafe extern "C" fn window_buffer_free(mut wme: *mut window_mode_entry) {
     if data.is_null() {
         return;
     }
-    if !(*data).editor.is_null() {
+    if !(*data)
+        .editor
+        .is_null()
+    {
         spawn_cancel_editor((*data).editor);
         window_buffer_finish_edit((*data).edit);
     }
     mode_tree_free((*data).data);
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_buffer_free_item(*(*data).item_list.offset(i as isize));
+        window_buffer_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -668,11 +669,7 @@ unsafe extern "C" fn window_buffer_free(mut wme: *mut window_mode_entry) {
     free((*data).command as *mut ::core::ffi::c_void);
     free(data as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn window_buffer_resize(
-    mut wme: *mut window_mode_entry,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn window_buffer_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
     let mut data: *mut window_buffer_modedata = (*wme).data as *mut window_buffer_modedata;
     mode_tree_resize((*data).data, sx, sy);
 }
@@ -711,12 +708,7 @@ unsafe extern "C" fn window_buffer_do_paste(
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut item: *mut window_buffer_itemdata = itemdata as *mut window_buffer_itemdata;
     if !paste_get_name((*item).name).is_null() {
-        mode_tree_run_command(
-            c,
-            ::core::ptr::null_mut::<cmd_find_state>(),
-            (*data).command,
-            (*item).name,
-        );
+        mode_tree_run_command(c, ::core::ptr::null_mut::<cmd_find_state>(), (*data).command, (*item).name);
     }
 }
 unsafe extern "C" fn window_buffer_finish_edit(mut ed: *mut window_buffer_editdata) {
@@ -724,17 +716,8 @@ unsafe extern "C" fn window_buffer_finish_edit(mut ed: *mut window_buffer_editda
     free(ed as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_modedata) {
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
-    let mut s: *mut screen = (*(*data).wp).screen;
+    let mut ctx: ScreenWriter = ScreenWriter::default();
+    let mut s: *mut Screen = (*(*data).wp).screen;
     let mut gc: Cell = Cell::default();
     let mut text: [::core::ffi::c_char; 128] = [0; 128];
     let mut sx: u_int = 0;
@@ -746,11 +729,14 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
     let mut text_x: u_int = 0;
     let mut textlen: size_t = 0;
     let mut pid: pid_t = 0;
-    if (*data).editor.is_null() {
+    if (*data)
+        .editor
+        .is_null()
+    {
         return;
     }
-    sx = (*(*s).grid).sx;
-    sy = (*(*s).grid).sy;
+    sx = (*(*s).grid).width;
+    sy = (*(*s).grid).height;
     if sx == 0 as u_int || sy == 0 as u_int {
         return;
     }
@@ -775,8 +761,12 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
     if sx < box_w || sy < box_h {
         return;
     }
-    x = sx.wrapping_sub(box_w).wrapping_div(2 as u_int);
-    y = sy.wrapping_sub(box_h).wrapping_div(2 as u_int);
+    x = sx
+        .wrapping_sub(box_w)
+        .wrapping_div(2 as u_int);
+    y = sy
+        .wrapping_sub(box_h)
+        .wrapping_div(2 as u_int);
     text_x = (x as size_t).wrapping_add(
         (box_w as size_t)
             .wrapping_sub(textlen)
@@ -787,7 +777,7 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    screen_write_start(&raw mut ctx, s);
+    ctx = ScreenWriter::start(s);
     screen_write_cursormove(
         &raw mut ctx,
         x as ::core::ffi::c_int,
@@ -815,13 +805,10 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
         y.wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_nputs(
-        &raw mut ctx,
-        box_w.wrapping_sub(2 as u_int) as ssize_t,
-        &raw mut gc,
-        |out| out.c_str(&raw const text as *const ::core::ffi::c_char),
-    );
-    screen_write_stop(&raw mut ctx);
+    screen_write_nputs(&raw mut ctx, box_w.wrapping_sub(2 as u_int) as ssize_t, &raw mut gc, |out| {
+        out.c_str(&raw const text as *const ::core::ffi::c_char)
+    });
+    ctx.finish();
 }
 unsafe extern "C" fn window_buffer_edit_close_cb(
     mut buf: *mut ::core::ffi::c_char,
@@ -837,10 +824,11 @@ unsafe extern "C" fn window_buffer_edit_close_cb(
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     wp = window_pane_find_by_id(PaneId::new((*ed).wp_id));
     if !wp.is_null() {
-        wme = (*wp).modes.tqh_first;
+        wme = (*wp)
+            .modes
+            .tqh_first;
         if !wme.is_null()
-            && (*wme).mode
-                == &raw const window_buffer_mode as *const crate::mux::window::window_mode
+            && (*wme).mode == &raw const window_buffer_mode as *const crate::mux::window::window_mode
         {
             data = (*wme).data as *mut window_buffer_modedata;
             if std::ptr::addr_eq((*data).editor, (*ed).editor) {
@@ -872,10 +860,11 @@ unsafe extern "C" fn window_buffer_edit_close_cb(
     }
     wp = window_pane_find_by_id(PaneId::new((*ed).wp_id));
     if !wp.is_null() {
-        wme = (*wp).modes.tqh_first;
+        wme = (*wp)
+            .modes
+            .tqh_first;
         if !wme.is_null()
-            && (*wme).mode
-                == &raw const window_buffer_mode as *const crate::mux::window::window_mode
+            && (*wme).mode == &raw const window_buffer_mode as *const crate::mux::window::window_mode
         {
             data = (*wme).data as *mut window_buffer_modedata;
             mode_tree_build((*data).data);
@@ -895,7 +884,10 @@ unsafe extern "C" fn window_buffer_start_edit(
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut ed: *mut window_buffer_editdata = ::core::ptr::null_mut::<window_buffer_editdata>();
-    if !(*data).editor.is_null() {
+    if !(*data)
+        .editor
+        .is_null()
+    {
         return;
     }
     pb = paste_get_name((*item).name);
@@ -903,11 +895,10 @@ unsafe extern "C" fn window_buffer_start_edit(
         return;
     }
     buf = paste_buffer_data(pb, &raw mut len);
-    ed = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_buffer_editdata>(),
-    ) as *mut window_buffer_editdata;
-    (*ed).wp_id = (*(*data).wp).id.get();
+    ed = xcalloc(1 as size_t, ::core::mem::size_of::<window_buffer_editdata>()) as *mut window_buffer_editdata;
+    (*ed).wp_id = (*(*data).wp)
+        .id
+        .get();
     (*ed).name = xstrdup(paste_buffer_name(pb));
     (*ed).pb = pb;
     (*ed).editor = spawn_editor(
@@ -916,15 +907,14 @@ unsafe extern "C" fn window_buffer_start_edit(
         len,
         Some(
             window_buffer_edit_close_cb
-                as unsafe extern "C" fn(
-                    *mut ::core::ffi::c_char,
-                    size_t,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
+                as unsafe extern "C" fn(*mut ::core::ffi::c_char, size_t, *mut ::core::ffi::c_void) -> (),
         ),
         ed as *mut ::core::ffi::c_void,
     );
-    if (*ed).editor.is_null() {
+    if (*ed)
+        .editor
+        .is_null()
+    {
         window_buffer_finish_edit(ed);
     } else {
         (*data).editor = (*ed).editor;
@@ -946,11 +936,11 @@ unsafe extern "C" fn window_buffer_key(
     let mut finished: ::core::ffi::c_int = 0;
     if paste_is_empty() != 0 {
         finished = 1 as ::core::ffi::c_int;
-    } else if !(*data).editor.is_null() {
-        if key == Key::from_char('q')
-            || key == Key::from_char('\u{1b}')
-            || key == Key::from_char('\u{3}')
-        {
+    } else if !(*data)
+        .editor
+        .is_null()
+    {
+        if key == Key::from_char('q') || key == Key::from_char('\u{1b}') || key == Key::from_char('\u{3}') {
             finished = 1 as ::core::ffi::c_int;
         } else {
             finished = 0 as ::core::ffi::c_int;

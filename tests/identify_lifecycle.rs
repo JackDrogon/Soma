@@ -12,10 +12,7 @@ fn new_run_root(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    output_root.join(format!(
-        "identify-lifecycle-{label}-{}-{nonce}",
-        std::process::id()
-    ))
+    output_root.join(format!("identify-lifecycle-{label}-{}-{nonce}", std::process::id()))
 }
 
 fn run_identify_lifecycle(run_root: &Path, negative_control: bool) -> Output {
@@ -45,7 +42,9 @@ fn raw_identify_peers_release_owned_descriptors_and_leave_server_live() {
     let output = run_identify_lifecycle(&run_root, false);
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "identify-lifecycle runner failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         run_root.display(),
@@ -60,7 +59,9 @@ fn retained_owned_descriptor_is_a_red_negative_control() {
     let output = run_identify_lifecycle(&run_root, true);
 
     assert_eq!(
-        output.status.code(),
+        output
+            .status
+            .code(),
         Some(1),
         "retained-FD negative control did not fail as designed\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         run_root.display(),
@@ -70,13 +71,7 @@ fn retained_owned_descriptor_is_a_red_negative_control() {
     let result = std::fs::read_to_string(run_root.join("evidence/result.json"))
         .expect("negative control did not preserve result.json");
     assert!(result.contains("\"outcome\": \"failed\""), "{result}");
-    assert!(
-        result.contains("negative-control-retained-owned-fd-peer-eof"),
-        "{result}"
-    );
-    assert!(
-        result.contains("descriptor or IPC peer remained owned after cleanup"),
-        "{result}"
-    );
+    assert!(result.contains("negative-control-retained-owned-fd-peer-eof"), "{result}");
+    assert!(result.contains("descriptor or IPC peer remained owned after cleanup"), "{result}");
     assert!(result.contains("\"cleanup_ok\": true"), "{result}");
 }

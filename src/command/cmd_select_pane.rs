@@ -1,18 +1,14 @@
 use crate::app::server::{clients as server_clients, marked_pane};
-use crate::app::server::{
-    server_check_marked, server_clear_marked, server_is_marked, server_set_marked,
-};
+use crate::app::server::{server_check_marked, server_clear_marked, server_is_marked, server_set_marked};
 pub use crate::app::server_client::client;
 use crate::app::server_fn::{
     server_redraw_client, server_redraw_window, server_redraw_window_borders, server_status_window,
 };
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{
-    cmd_find_from_pane, cmd_find_from_winlink, cmd_find_from_winlink_pane,
-};
+use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink, cmd_find_from_winlink_pane};
 use crate::platform::libc_bindings::free;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
@@ -20,20 +16,17 @@ pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_error_fmt, cmdq_get_current, cmdq_get_target, cmdq_insert_hook, cmdq_print_c_str,
 };
-pub use crate::config::options::options;
-use crate::config::options::{options_get_string, options_set_string};
+use crate::config::options::{OptionEntry, OptionStore, options_get_string, options_set_string_value};
 use crate::format::format_single_from_target;
 pub use crate::mux::session::session;
 use crate::mux::session::session_has;
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_count_panes, window_pane_find_down, window_pane_find_left, window_pane_find_right,
-    window_pane_find_up, window_pane_is_floating, window_pane_is_visible, window_panes,
-    window_pop_zoom, window_push_zoom, window_redraw_active_switch, window_set_active_pane,
+    window_pane_find_up, window_pane_is_floating, window_pane_is_visible, window_panes, window_pop_zoom,
+    window_push_zoom, window_redraw_active_switch, window_set_active_pane,
 };
 use crate::terminal::screen::screen_set_title;
-
-pub use crate::config::options::options_entry;
 
 use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
@@ -45,7 +38,7 @@ use crate::terminal::tty::tty_window_bigger;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 pub use crate::platform::libc_bindings::{u_char, u_int, uint64_t};
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
@@ -55,73 +48,54 @@ pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWSTATUS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWBORDERS: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_select_pane_entry: cmd_entry = cmd_entry {
-    name: b"select-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"selectp\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_select_pane_entry: cmd_entry = cmd_entry {
+    name: c"select-pane",
+    alias: Some(c"selectp"),
     args: args_parse {
-        template: b"DdegLlMmP:RT:t:UZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"DdegLlMmP:RT:t:UZ",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-DdeLlMmRUZ] [-T title] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-DdeLlMmRUZ] [-T title] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_select_pane_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_select_pane_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_last_pane_entry: cmd_entry = cmd_entry {
-    name: b"last-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"lastp\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_last_pane_entry: cmd_entry = cmd_entry {
+    name: c"last-pane",
+    alias: Some(c"lastp"),
     args: args_parse {
-        template: b"det:Z\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"det:Z",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-deZ] [-t target-window]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-deZ] [-t target-window]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_select_pane_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_select_pane_exec),
 };
 unsafe extern "C" fn cmd_select_pane_redraw(mut w: *mut window) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     c = server_clients.tqh_first;
     while !c.is_null() {
-        if !((*c).session.is_null() || (*c).flags & CLIENT_CONTROL as uint64_t != 0) {
+        if !((*c)
+            .session
+            .is_null()
+            || (*c).flags & CLIENT_CONTROL as uint64_t != 0)
+        {
             if (*(*(*c).session).curw).window == w && tty_window_bigger(&raw mut (*c).tty) != 0 {
                 server_redraw_client(c);
             } else {
@@ -133,7 +107,9 @@ unsafe extern "C" fn cmd_select_pane_redraw(mut w: *mut window) {
                 }
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn cmd_select_pane_marked_pane(
@@ -141,11 +117,11 @@ unsafe extern "C" fn cmd_select_pane_marked_pane(
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -172,56 +148,33 @@ unsafe extern "C" fn cmd_select_pane_marked_pane(
     mwp = marked_pane.wp;
     ep = event_payload_create();
     if !mwp.is_null() {
-        cmd_find_from_pane(&raw mut fs, mwp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(&raw mut fs, mwp, FindFlags::empty());
     } else if !lwp.is_null() {
-        cmd_find_from_pane(&raw mut fs, lwp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(&raw mut fs, lwp, FindFlags::empty());
     } else {
-        cmd_find_from_pane(&raw mut fs, wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(&raw mut fs, wp, FindFlags::empty());
     }
     event_payload_set_target(ep, &raw mut fs);
     if !mwp.is_null() {
         event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, mwp);
-        event_payload_set_pane(
-            ep,
-            b"new_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            mwp,
-        );
-        event_payload_set_window(
-            ep,
-            b"window\0".as_ptr() as *const ::core::ffi::c_char,
-            (*mwp).window,
-        );
+        event_payload_set_pane(ep, b"new_pane\0".as_ptr() as *const ::core::ffi::c_char, mwp);
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*mwp).window);
     } else if !lwp.is_null() {
         event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, lwp);
-        event_payload_set_window(
-            ep,
-            b"window\0".as_ptr() as *const ::core::ffi::c_char,
-            (*lwp).window,
-        );
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*lwp).window);
     } else {
         event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
-        event_payload_set_window(
-            ep,
-            b"window\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).window,
-        );
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wp).window);
     }
     if !lwp.is_null() {
-        event_payload_set_pane(
-            ep,
-            b"old_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            lwp,
-        );
+        event_payload_set_pane(ep, b"old_pane\0".as_ptr() as *const ::core::ffi::c_char, lwp);
     }
     event_payload_set_int(
         ep,
         b"marked\0".as_ptr() as *const ::core::ffi::c_char,
         !mwp.is_null() as ::core::ffi::c_int,
     );
-    events_fire(
-        b"marked-pane-changed\0".as_ptr() as *const ::core::ffi::c_char,
-        ep,
-    );
+    events_fire(b"marked-pane-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
     if !lwp.is_null() {
         (*lwp).flags |= PANE_REDRAW | PANE_STYLECHANGED | PANE_THEMECHANGED;
         server_redraw_window_borders((*lwp).window);
@@ -243,13 +196,13 @@ unsafe extern "C" fn cmd_select_pane_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut entry: *const cmd_entry = cmd_get_entry(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -262,18 +215,25 @@ unsafe extern "C" fn cmd_select_pane_exec(
     let mut s: *mut session = (*target).s;
     let mut wp: *mut window_pane = (*target).wp;
     let mut lastwp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut oo: *mut options = (*wp).options;
+    let mut oo: *mut OptionStore = (*wp).options;
     let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut style: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     let mut visible: ::core::ffi::c_int = 0;
     let mut Zflag: ::core::ffi::c_int = args_has(args, 'Z' as u_char);
     if entry == &raw const cmd_last_pane_entry || args_has(args, 'l' as u_char) != 0 {
-        lastwp = (*w).last_panes.tqh_first;
+        lastwp = (*w)
+            .last_panes
+            .tqh_first;
         if lastwp.is_null() && window_count_panes(w, 1 as ::core::ffi::c_int) == 2 as u_int {
-            lastwp = *(*((*(*w).active).entry.tqe_prev as *mut window_panes)).tqh_last;
+            lastwp = *(*((*(*w).active)
+                .entry
+                .tqe_prev as *mut window_panes))
+                .tqh_last;
             if lastwp.is_null() {
-                lastwp = (*(*w).active).entry.tqe_next;
+                lastwp = (*(*w).active)
+                    .entry
+                    .tqe_next;
             }
         }
         if lastwp.is_null() {
@@ -289,7 +249,11 @@ unsafe extern "C" fn cmd_select_pane_exec(
             server_redraw_window_borders((*lastwp).window);
             server_status_window((*lastwp).window);
         } else {
-            if !(*w).modal.is_null() && lastwp != (*w).modal {
+            if !(*w)
+                .modal
+                .is_null()
+                && lastwp != (*w).modal
+            {
                 visible = 1 as ::core::ffi::c_int;
             } else {
                 visible = window_pane_is_visible(lastwp);
@@ -299,7 +263,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
             }
             window_redraw_active_switch(w, lastwp);
             if window_set_active_pane(w, lastwp, 1 as ::core::ffi::c_int) != 0 {
-                cmd_find_from_winlink(current, wl, 0 as ::core::ffi::c_int);
+                cmd_find_from_winlink(current, wl, FindFlags::empty());
                 cmd_select_pane_redraw(w);
             }
             if visible == 0 && window_pop_zoom(w) != 0 {
@@ -313,13 +277,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
     }
     style = args_get(args, 'P' as u_char);
     if !style.is_null() {
-        o = options_set_string(
-            oo,
-            b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            style,
-        );
+        o = options_set_string_value(oo, c"window-style", false, ::core::ffi::CStr::from_ptr(style).to_bytes());
         if o.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"bad style: ");
@@ -327,20 +285,16 @@ unsafe extern "C" fn cmd_select_pane_exec(
             });
             return cmd_retval::CMD_RETURN_ERROR;
         }
-        options_set_string(
+        options_set_string_value(
             oo,
-            b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            style,
+            c"window-active-style",
+            false,
+            ::core::ffi::CStr::from_ptr(style).to_bytes(),
         );
         (*wp).flags |= PANE_REDRAW | PANE_STYLECHANGED | PANE_THEMECHANGED;
     }
     if args_has(args, 'g' as u_char) != 0 {
-        cmdq_print_c_str(
-            item,
-            options_get_string(oo, b"window-style\0".as_ptr() as *const ::core::ffi::c_char),
-        );
+        cmdq_print_c_str(item, options_get_string(oo, b"window-style\0".as_ptr() as *const ::core::ffi::c_char));
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'L' as u_char) != 0 {
@@ -377,21 +331,14 @@ unsafe extern "C" fn cmd_select_pane_exec(
     }
     if args_has(args, 'T' as u_char) != 0 {
         title = format_single_from_target(io.core_handle(), item, args_get(args, 'T' as u_char));
-        if screen_set_title(&raw mut (*wp).base, title, 0 as ::core::ffi::c_int) != 0 {
+        if screen_set_title(&raw mut (*wp).base, title, false) {
             ep = event_payload_create();
-            cmd_find_from_pane(&raw mut fs, wp, 0 as ::core::ffi::c_int);
+            cmd_find_from_pane(&raw mut fs, wp, FindFlags::empty());
             event_payload_set_target(ep, &raw mut fs);
             event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
-            event_payload_set_window(
-                ep,
-                b"window\0".as_ptr() as *const ::core::ffi::c_char,
-                (*wp).window,
-            );
+            event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wp).window);
             event_payload_set_string(ep, c"new_title".as_ptr(), |value| value.c_str(title));
-            events_fire(
-                b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
-                ep,
-            );
+            events_fire(b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
             server_redraw_window_borders((*wp).window);
             server_status_window((*wp).window);
         }
@@ -401,7 +348,11 @@ unsafe extern "C" fn cmd_select_pane_exec(
     if wp == (*w).active {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
-    if !(*w).modal.is_null() && wp != (*w).modal {
+    if !(*w)
+        .modal
+        .is_null()
+        && wp != (*w).modal
+    {
         visible = 1 as ::core::ffi::c_int;
     } else {
         visible = window_pane_is_visible(wp);
@@ -411,7 +362,7 @@ unsafe extern "C" fn cmd_select_pane_exec(
     }
     window_redraw_active_switch(w, wp);
     if window_set_active_pane(w, wp, 1 as ::core::ffi::c_int) != 0 {
-        cmd_find_from_winlink_pane(current, wl, wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_winlink_pane(current, wl, wp, FindFlags::empty());
     }
     cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-pane"));
     cmd_select_pane_redraw(w);

@@ -1,7 +1,7 @@
 use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
 use crate::app::server_fn::{server_kill_window, server_renumber_all, server_unlink_window};
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
@@ -18,79 +18,56 @@ use crate::mux::window::{winlinks_first, winlinks_next, winlinks_prev};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{u_char, u_int};
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_kill_window_entry: cmd_entry = cmd_entry {
-    name: b"kill-window\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"killw\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_kill_window_entry: cmd_entry = cmd_entry {
+    name: c"kill-window",
+    alias: Some(c"killw"),
     args: args_parse {
-        template: b"af:t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"af:t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-a] [-f filter] [-t target-window]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-a] [-f filter] [-t target-window]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_kill_window_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_kill_window_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_unlink_window_entry: cmd_entry = cmd_entry {
-    name: b"unlink-window\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"unlinkw\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_unlink_window_entry: cmd_entry = cmd_entry {
+    name: c"unlink-window",
+    alias: Some(c"unlinkw"),
     args: args_parse {
-        template: b"kt:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"kt:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-k] [-t target-window]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-k] [-t target-window]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_kill_window_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_kill_window_exec),
 };
 unsafe extern "C" fn cmd_kill_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wl: *mut winlink = (*target).wl;
     let mut w: *mut window = (*wl).window;
@@ -102,9 +79,7 @@ unsafe extern "C" fn cmd_kill_window_exec(
     }
     if cmd_get_entry(self_0) == &raw const cmd_unlink_window_entry {
         if args_has(args, 'k' as u_char) == 0 && session_is_linked(s, w) == 0 {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"window only linked to one session")
-            });
+            cmdq_error_fmt(item, |message| message.bytes(b"window only linked to one session"));
             return cmd_retval::CMD_RETURN_ERROR;
         }
         server_unlink_window(s, wl);
@@ -180,20 +155,8 @@ unsafe extern "C" fn cmd_kill_window_filter(
     if filter.is_null() {
         return 1 as ::core::ffi::c_int;
     }
-    ft = format_create(
-        core,
-        cmdq_get_client(item),
-        item,
-        FORMAT_NONE,
-        0 as ::core::ffi::c_int,
-    );
-    format_defaults(
-        ft,
-        ::core::ptr::null_mut::<client>(),
-        s,
-        wl,
-        ::core::ptr::null_mut::<window_pane>(),
-    );
+    ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
+    format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, ::core::ptr::null_mut::<window_pane>());
     expanded = format_expand(ft, filter);
     flag = format_true(expanded);
     free(expanded as *mut ::core::ffi::c_void);

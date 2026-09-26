@@ -14,15 +14,20 @@ impl ResourceId {
         let Some(generation) = NonZeroU32::new(generation) else {
             return None;
         };
-        Some(Self { slot, generation })
+        Some(Self {
+            slot,
+            generation,
+        })
     }
 
     pub(crate) const fn slot(self) -> u32 {
-        self.slot.get()
+        self.slot
+            .get()
     }
 
     pub(crate) const fn generation(self) -> u32 {
-        self.generation.get()
+        self.generation
+            .get()
     }
 }
 
@@ -38,7 +43,8 @@ impl JobId {
     }
 
     pub(crate) const fn get(self) -> u64 {
-        self.0.get()
+        self.0
+            .get()
     }
 }
 
@@ -56,11 +62,15 @@ impl IoEpoch {
     }
 
     pub(crate) const fn get(self) -> u64 {
-        self.0.get()
+        self.0
+            .get()
     }
 
     pub(crate) const fn checked_next(self) -> Option<Self> {
-        match self.get().checked_add(1) {
+        match self
+            .get()
+            .checked_add(1)
+        {
             Some(value) => Self::new(value),
             None => None,
         }
@@ -85,7 +95,9 @@ macro_rules! byte_offset {
 
             pub(crate) fn checked_advance(self, bytes: usize) -> Option<Self> {
                 let bytes = u64::try_from(bytes).ok()?;
-                self.get().checked_add(bytes).map(Self)
+                self.get()
+                    .checked_add(bytes)
+                    .map(Self)
             }
         }
     };
@@ -114,7 +126,12 @@ mod tests {
     fn io_epoch_is_nonzero_and_advances_independently() {
         assert_eq!(IoEpoch::new(0), None);
         assert_eq!(IoEpoch::INITIAL.get(), 1);
-        assert_eq!(IoEpoch::INITIAL.checked_next().map(IoEpoch::get), Some(2));
+        assert_eq!(
+            IoEpoch::INITIAL
+                .checked_next()
+                .map(IoEpoch::get),
+            Some(2)
+        );
 
         let exhausted = IoEpoch::new(u64::MAX).expect("maximum epoch is nonzero");
         assert_eq!(exhausted.checked_next(), None);
@@ -122,10 +139,18 @@ mod tests {
 
     #[test]
     fn byte_offset_types_start_at_zero_and_advance_independently() {
-        let source = SourceOffset::ZERO.checked_advance(1).unwrap();
-        let encoded = EncodedOffset::ZERO.checked_advance(2).unwrap();
-        let consumed = ConsumedOffset::ZERO.checked_advance(3).unwrap();
-        let physical = PhysicalOffset::ZERO.checked_advance(4).unwrap();
+        let source = SourceOffset::ZERO
+            .checked_advance(1)
+            .unwrap();
+        let encoded = EncodedOffset::ZERO
+            .checked_advance(2)
+            .unwrap();
+        let consumed = ConsumedOffset::ZERO
+            .checked_advance(3)
+            .unwrap();
+        let physical = PhysicalOffset::ZERO
+            .checked_advance(4)
+            .unwrap();
 
         assert_eq!(source.get(), 1);
         assert_eq!(encoded.get(), 2);

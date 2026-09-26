@@ -4,7 +4,7 @@ use crate::app::paste::{paste_buffer, paste_buffer_data, paste_get_name, paste_g
 pub use crate::app::server_client::client;
 use crate::platform::libc_bindings::{free, strerror};
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has, args_string};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
@@ -15,75 +15,40 @@ use crate::platform::xmalloc::xstrdup;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
+use crate::command::cmd::{CMD_BUFFER_USAGE, CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::{O_APPEND, O_TRUNC, size_t, u_char, u_int, uint64_t};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CMD_BUFFER_USAGE: [::core::ffi::c_char; 17] = unsafe {
-    ::core::mem::transmute::<[u8; 17], [::core::ffi::c_char; 17]>(*b"[-b buffer-name]\0")
-};
-#[unsafe(no_mangle)]
-pub static mut cmd_save_buffer_entry: cmd_entry = cmd_entry {
-    name: b"save-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"saveb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_save_buffer_entry: cmd_entry = cmd_entry {
+    name: c"save-buffer",
+    alias: Some(c"saveb"),
     args: args_parse {
-        template: b"ab:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 1 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"ab:",
+        lower: 1,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-a] [-b buffer-name] path\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_save_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-a] [-b buffer-name] path",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_save_buffer_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_show_buffer_entry: cmd_entry = cmd_entry {
-    name: b"show-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"showb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_show_buffer_entry: cmd_entry = cmd_entry {
+    name: c"show-buffer",
+    alias: Some(c"showb"),
     args: args_parse {
-        template: b"b:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"b:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: CMD_BUFFER_USAGE.as_ptr(),
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_save_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: CMD_BUFFER_USAGE,
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_save_buffer_exec),
 };
 unsafe fn cmd_save_buffer_done(
     _core: CoreHandle,
@@ -113,7 +78,7 @@ unsafe extern "C" fn cmd_save_buffer_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut c: *mut client = cmdq_get_client(item);
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut flags: ::core::ffi::c_int = 0;
@@ -139,7 +104,11 @@ unsafe extern "C" fn cmd_save_buffer_exec(
     }
     bufdata = paste_buffer_data(pb, &raw mut bufsize);
     if cmd_get_entry(self_0) == &raw const cmd_show_buffer_entry {
-        if !(*c).session.is_null() || (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
+        if !(*c)
+            .session
+            .is_null()
+            || (*c).flags & CLIENT_CONTROL as uint64_t != 0
+        {
             let bytes = if bufsize == 0 {
                 &[]
             } else {

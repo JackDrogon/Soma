@@ -3,73 +3,41 @@ pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
+pub use crate::command::cmd::cmd_entry_flag;
 use crate::command::cmd::cmd_get_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::SIGTERM;
 use crate::platform::libc_bindings::{getpid, kill};
-pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_kill_server_entry: cmd_entry = cmd_entry {
-    name: b"kill-server\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_kill_server_entry: cmd_entry = cmd_entry {
+    name: c"kill-server",
+    alias: None,
     args: args_parse {
-        template: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_kill_server_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_kill_server_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_start_server_entry: cmd_entry = cmd_entry {
-    name: b"start-server\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"start\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_start_server_entry: cmd_entry = cmd_entry {
+    name: c"start-server",
+    alias: Some(c"start"),
     args: args_parse {
-        template: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_STARTSERVER,
-    exec: Some(
-        cmd_kill_server_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::START_SERVER,
+    exec: legacy_exec!(cmd_kill_server_exec),
 };
 unsafe extern "C" fn cmd_kill_server_exec(
     mut self_0: *mut cmd,

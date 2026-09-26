@@ -1,5 +1,5 @@
 pub use crate::app::server_client::{client, key_event};
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -11,7 +11,7 @@ use crate::terminal::tty::tty_window_offset;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 pub use crate::mux::window::window_mode;
 use crate::ui::window_clock::window_clock_mode;
 use crate::ui::window_copy::{
@@ -22,83 +22,59 @@ use crate::ui::window_copy::{
 const _: [*const window_mode; 2] = [&raw const window_clock_mode, &raw const window_copy_mode];
 
 use crate::command::arguments::args_has;
+use crate::command::cmd::{CMD_TARGET_PANE_USAGE, CmdEntryFlags, legacy_exec};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry, cmd_mouse_pane};
 use crate::command::cmd_queue::{cmdq_get_source, cmdq_get_target};
 use crate::mux::window::window_pane_reset_mode_all;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_TARGET_PANE_USAGE: [::core::ffi::c_char; 17] = unsafe {
-    ::core::mem::transmute::<[u8; 17], [::core::ffi::c_char; 17]>(*b"[-t target-pane]\0")
-};
-#[unsafe(no_mangle)]
-pub static mut cmd_copy_mode_entry: cmd_entry = cmd_entry {
-    name: b"copy-mode\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_copy_mode_entry: cmd_entry = cmd_entry {
+    name: c"copy-mode",
+    alias: None,
     args: args_parse {
-        template: b"dekHMqSs:t:u\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"dekHMqSs:t:u",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-dekHMqSu] [-s src-pane] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
+    usage: c"[-dekHMqSu] [-s src-pane] [-t target-pane]",
     source: cmd_entry_flag {
-        flag: 's' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b's'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK | CMD_READONLY,
-    exec: Some(
-        cmd_copy_mode_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::READ_ONLY),
+    exec: legacy_exec!(cmd_copy_mode_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_clock_mode_entry: cmd_entry = cmd_entry {
-    name: b"clock-mode\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_clock_mode_entry: cmd_entry = cmd_entry {
+    name: c"clock-mode",
+    alias: None,
     args: args_parse {
-        template: b"t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: CMD_TARGET_PANE_USAGE.as_ptr(),
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: CMD_TARGET_PANE_USAGE,
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_copy_mode_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_copy_mode_exec),
 };
 unsafe extern "C" fn cmd_copy_mode_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut event: *mut key_event = cmdq_get_event(item);
     let mut source: *mut cmd_find_state = cmdq_get_source(item);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -116,11 +92,7 @@ unsafe extern "C" fn cmd_copy_mode_exec(
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'M' as u_char) != 0 {
-        wp = cmd_mouse_pane(
-            &raw mut (*event).m,
-            &raw mut s,
-            ::core::ptr::null_mut::<*mut winlink>(),
-        );
+        wp = cmd_mouse_pane(&raw mut (*event).m, &raw mut s, ::core::ptr::null_mut::<*mut winlink>());
         if wp.is_null() {
             return cmd_retval::CMD_RETURN_NORMAL;
         }
@@ -135,7 +107,7 @@ unsafe extern "C" fn cmd_copy_mode_exec(
             &raw const window_clock_mode,
             item,
             ::core::ptr::null_mut::<cmd_find_state>(),
-            ::core::ptr::null_mut::<args>(),
+            ::core::ptr::null_mut::<Args>(),
         );
         return cmd_retval::CMD_RETURN_NORMAL;
     }
@@ -145,7 +117,11 @@ unsafe extern "C" fn cmd_copy_mode_exec(
         swp = wp;
     }
     line_numbers = 1 as ::core::ffi::c_int;
-    if !event.is_null() && (*event).key.is_mouse() {
+    if !event.is_null()
+        && (*event)
+            .key
+            .is_mouse()
+    {
         line_numbers = 0 as ::core::ffi::c_int;
     }
     if window_pane_set_mode(
@@ -171,17 +147,14 @@ unsafe extern "C" fn cmd_copy_mode_exec(
         window_copy_pagedown(wp, 0 as ::core::ffi::c_int, args_has(args, 'e' as u_char));
     }
     if args_has(args, 'S' as u_char) != 0 {
-        tty_window_offset(
-            &raw mut (*c).tty,
-            &raw mut tty_ox,
-            &raw mut tty_oy,
-            &raw mut tty_sx,
-            &raw mut tty_sy,
-        );
+        tty_window_offset(&raw mut (*c).tty, &raw mut tty_ox, &raw mut tty_oy, &raw mut tty_sx, &raw mut tty_sy);
         window_copy_scroll(
             wp,
-            (*c).tty.mouse_slider_mpos,
-            (*event).m.y,
+            (*c).tty
+                .mouse_slider_mpos,
+            (*event)
+                .m
+                .y,
             tty_oy,
             args_has(args, 'e' as u_char),
         );

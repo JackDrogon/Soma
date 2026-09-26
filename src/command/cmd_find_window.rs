@@ -1,7 +1,4 @@
-pub use crate::command::arguments::args;
-use crate::command::arguments::{
-    args_create, args_free, args_has, args_set, args_string, args_type, args_value,
-};
+use crate::command::arguments::{ArgValue, Args, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
@@ -9,58 +6,47 @@ use crate::command::cmd_queue::cmdq_get_target;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::window::window_pane;
 use crate::mux::window::window_pane_set_mode;
-use crate::platform::xmalloc::{xasprintf, xcalloc};
+use crate::platform::libc_bindings::free;
+use crate::platform::xmalloc::xasprintf;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 use crate::ui::window_tree::window_tree_mode;
 
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-#[unsafe(no_mangle)]
-pub static mut cmd_find_window_entry: cmd_entry = cmd_entry {
-    name: b"find-window\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"findw\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub use crate::platform::libc_bindings::{u_char, u_int};
+pub static cmd_find_window_entry: cmd_entry = cmd_entry {
+    name: c"find-window",
+    alias: Some(c"findw"),
     args: args_parse {
-        template: b"CiNrt:TZ\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 1 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"CiNrt:TZ",
+        lower: 1,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-CiNrTZ] [-t target-pane] match-string\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-CiNrTZ] [-t target-pane] match-string",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_find_window_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_find_window_exec),
 };
 unsafe extern "C" fn cmd_find_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
-    let mut new_args: *mut args = ::core::ptr::null_mut::<args>();
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wp: *mut window_pane = (*target).wp;
     let mut s: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     let mut suffix: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut star: *const ::core::ffi::c_char = b"*\0".as_ptr() as *const ::core::ffi::c_char;
-    let mut filter: *mut args_value = ::core::ptr::null_mut::<args_value>();
+    let mut filter: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut C: ::core::ffi::c_int = 0;
     let mut N: ::core::ffi::c_int = 0;
     let mut T: ::core::ffi::c_int = 0;
@@ -82,13 +68,11 @@ unsafe extern "C" fn cmd_find_window_exec(
         N = T;
         C = N;
     }
-    filter = xcalloc(1 as size_t, ::core::mem::size_of::<args_value>()) as *mut args_value;
-    (*filter).r#type = args_type::ARGS_STRING;
     if C != 0 && N != 0 && T != 0 {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
-            b"#{||:#{C%s:%s},#{||:#{m%s:%s%s%s,#{window_name}},#{m%s:%s%s%s,#{pane_title}}}}\0"
-                .as_ptr() as *const ::core::ffi::c_char,
+            &raw mut filter,
+            b"#{||:#{C%s:%s},#{||:#{m%s:%s%s%s,#{window_name}},#{m%s:%s%s%s,#{pane_title}}}}\0".as_ptr()
+                as *const ::core::ffi::c_char,
             suffix,
             s,
             suffix,
@@ -102,9 +86,8 @@ unsafe extern "C" fn cmd_find_window_exec(
         );
     } else if C != 0 && N != 0 {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
-            b"#{||:#{C%s:%s},#{m%s:%s%s%s,#{window_name}}}\0".as_ptr()
-                as *const ::core::ffi::c_char,
+            &raw mut filter,
+            b"#{||:#{C%s:%s},#{m%s:%s%s%s,#{window_name}}}\0".as_ptr() as *const ::core::ffi::c_char,
             suffix,
             s,
             suffix,
@@ -114,7 +97,7 @@ unsafe extern "C" fn cmd_find_window_exec(
         );
     } else if C != 0 && T != 0 {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
+            &raw mut filter,
             b"#{||:#{C%s:%s},#{m%s:%s%s%s,#{pane_title}}}\0".as_ptr() as *const ::core::ffi::c_char,
             suffix,
             s,
@@ -125,7 +108,7 @@ unsafe extern "C" fn cmd_find_window_exec(
         );
     } else if N != 0 && T != 0 {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
+            &raw mut filter,
             b"#{||:#{m%s:%s%s%s,#{window_name}},#{m%s:%s%s%s,#{pane_title}}}\0".as_ptr()
                 as *const ::core::ffi::c_char,
             suffix,
@@ -138,15 +121,10 @@ unsafe extern "C" fn cmd_find_window_exec(
             star,
         );
     } else if C != 0 {
-        xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
-            b"#{C%s:%s}\0".as_ptr() as *const ::core::ffi::c_char,
-            suffix,
-            s,
-        );
+        xasprintf(&raw mut filter, b"#{C%s:%s}\0".as_ptr() as *const ::core::ffi::c_char, suffix, s);
     } else if N != 0 {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
+            &raw mut filter,
             b"#{m%s:%s%s%s,#{window_name}}\0".as_ptr() as *const ::core::ffi::c_char,
             suffix,
             star,
@@ -155,7 +133,7 @@ unsafe extern "C" fn cmd_find_window_exec(
         );
     } else {
         xasprintf(
-            &raw mut (*filter).c2rust_unnamed.string,
+            &raw mut filter,
             b"#{m%s:%s%s%s,#{pane_title}}\0".as_ptr() as *const ::core::ffi::c_char,
             suffix,
             star,
@@ -163,24 +141,19 @@ unsafe extern "C" fn cmd_find_window_exec(
             star,
         );
     }
-    new_args = args_create();
+    let mut new_args = Args::default();
     if args_has(args, 'Z' as u_char) != 0 {
-        args_set(
-            new_args,
-            'Z' as u_char,
-            ::core::ptr::null_mut::<args_value>(),
-            0 as ::core::ffi::c_int,
-        );
+        new_args.set('Z' as u_char, None, false);
     }
-    args_set(new_args, 'f' as u_char, filter, 0 as ::core::ffi::c_int);
+    new_args.set('f' as u_char, Some(ArgValue::from(::core::ffi::CStr::from_ptr(filter))), false);
+    free(filter as *mut ::core::ffi::c_void);
     window_pane_set_mode(
         wp,
         ::core::ptr::null_mut::<window_pane>(),
         &raw const window_tree_mode,
         item,
         target,
-        new_args,
+        &raw mut new_args,
     );
-    args_free(new_args);
     return cmd_retval::CMD_RETURN_NORMAL;
 }

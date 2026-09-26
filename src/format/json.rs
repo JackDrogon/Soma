@@ -96,7 +96,10 @@ static mut JSON_FIELD_TREES: BTreeMap<usize, BTreeMap<CStrKey, *mut json_node>> 
 static mut JSON_FIELD_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
 unsafe extern "C" fn json_fields_next(mut elm: *mut json_node) -> *mut json_node {
-    let Some(head) = (*(&raw mut JSON_FIELD_OWNER)).get(&(elm as usize)).copied() else {
+    let Some(head) = (*(&raw mut JSON_FIELD_OWNER))
+        .get(&(elm as usize))
+        .copied()
+    else {
         return ::core::ptr::null_mut();
     };
     let Some(tree) = (*(&raw mut JSON_FIELD_TREES)).get(&head) else {
@@ -108,10 +111,7 @@ unsafe extern "C" fn json_fields_next(mut elm: *mut json_node) -> *mut json_node
         .map(|(_, ptr)| *ptr)
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_insert(
-    mut head: *mut json_fields,
-    mut elm: *mut json_node,
-) -> *mut json_node {
+unsafe extern "C" fn json_fields_insert(mut head: *mut json_fields, mut elm: *mut json_node) -> *mut json_node {
     let tree = (*(&raw mut JSON_FIELD_TREES))
         .entry(head as usize)
         .or_default();
@@ -128,23 +128,21 @@ unsafe extern "C" fn json_fields_first(mut head: *mut json_fields) -> *mut json_
     let Some(tree) = (*(&raw mut JSON_FIELD_TREES)).get(&(head as usize)) else {
         return ::core::ptr::null_mut();
     };
-    let ptr = tree.values().next();
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
+    let ptr = tree
+        .values()
+        .next();
+    return ptr
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_find(
-    mut head: *mut json_fields,
-    mut elm: *mut json_node,
-) -> *mut json_node {
+unsafe extern "C" fn json_fields_find(mut head: *mut json_fields, mut elm: *mut json_node) -> *mut json_node {
     return (*(&raw mut JSON_FIELD_TREES))
         .get(&(head as usize))
         .and_then(|tree| tree.get(&CStrKey((*elm).key)))
         .copied()
         .unwrap_or(::core::ptr::null_mut());
 }
-unsafe extern "C" fn json_fields_remove(
-    mut head: *mut json_fields,
-    mut elm: *mut json_node,
-) -> *mut json_node {
+unsafe extern "C" fn json_fields_remove(mut head: *mut json_fields, mut elm: *mut json_node) -> *mut json_node {
     (*(&raw mut JSON_FIELD_OWNER)).remove(&(elm as usize));
     let trees = &raw mut JSON_FIELD_TREES;
     let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
@@ -204,49 +202,81 @@ pub unsafe extern "C" fn json_find(
             tqe_prev: ::core::ptr::null_mut::<*mut json_node>(),
         },
     };
-    if (*jn).r#type.0 != json_node_type::NODE_OBJECT.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_OBJECT.0
+    {
         return ::core::ptr::null_mut::<json_node>();
     }
     tmp.key = key as *mut ::core::ffi::c_char;
-    return json_fields_find(&raw mut (*node).c2rust_unnamed.fields, &raw mut tmp);
+    return json_fields_find(
+        &raw mut (*node)
+            .c2rust_unnamed
+            .fields,
+        &raw mut tmp,
+    );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn json_array_first(mut jn: *mut json_node) -> *mut json_node {
-    if (*jn).r#type.0 != json_node_type::NODE_ARRAY.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_ARRAY.0
+    {
         return ::core::ptr::null_mut::<json_node>();
     }
-    return (*jn).c2rust_unnamed.members.tqh_first;
+    return (*jn)
+        .c2rust_unnamed
+        .members
+        .tqh_first;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn json_array_next(mut member: *mut json_node) -> *mut json_node {
     if member.is_null()
-        || (*member).parent.is_null()
-        || (*(*member).parent).r#type.0 != json_node_type::NODE_ARRAY.0
+        || (*member)
+            .parent
+            .is_null()
+        || (*(*member).parent)
+            .r#type
+            .0
+            != json_node_type::NODE_ARRAY.0
     {
         return ::core::ptr::null_mut::<json_node>();
     }
-    return (*member).aentry.tqe_next;
+    return (*member)
+        .aentry
+        .tqe_next;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn json_get_string(
     mut jn: *mut json_node,
     mut s: *mut *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    if (*jn).r#type.0 != json_node_type::NODE_STRING.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_STRING.0
+    {
         return -1 as ::core::ffi::c_int;
     }
-    *s = (*jn).c2rust_unnamed.str;
+    *s = (*jn)
+        .c2rust_unnamed
+        .str;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn json_get_number(
-    mut jn: *mut json_node,
-    mut i: *mut int64_t,
-) -> ::core::ffi::c_int {
-    if (*jn).r#type.0 != json_node_type::NODE_NUMBER.0 {
+pub unsafe extern "C" fn json_get_number(mut jn: *mut json_node, mut i: *mut int64_t) -> ::core::ffi::c_int {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_NUMBER.0
+    {
         return -1 as ::core::ffi::c_int;
     }
-    *i = (*jn).c2rust_unnamed.num;
+    *i = (*jn)
+        .c2rust_unnamed
+        .num;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -254,10 +284,16 @@ pub unsafe extern "C" fn json_get_boolean(
     mut jn: *mut json_node,
     mut b: *mut ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    if (*jn).r#type.0 != json_node_type::NODE_BOOLEAN.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_BOOLEAN.0
+    {
         return -1 as ::core::ffi::c_int;
     }
-    *b = (*jn).c2rust_unnamed.boolean;
+    *b = (*jn)
+        .c2rust_unnamed
+        .boolean;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -265,7 +301,11 @@ pub unsafe extern "C" fn json_get_object(
     mut jn: *mut json_node,
     mut o: *mut *mut json_node,
 ) -> ::core::ffi::c_int {
-    if (*jn).r#type.0 != json_node_type::NODE_OBJECT.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_OBJECT.0
+    {
         return -1 as ::core::ffi::c_int;
     }
     *o = jn;
@@ -276,7 +316,11 @@ pub unsafe extern "C" fn json_get_array(
     mut jn: *mut json_node,
     mut a: *mut *mut json_node,
 ) -> ::core::ffi::c_int {
-    if (*jn).r#type.0 != json_node_type::NODE_ARRAY.0 {
+    if (*jn)
+        .r#type
+        .0
+        != json_node_type::NODE_ARRAY.0
+    {
         return -1 as ::core::ffi::c_int;
     }
     *a = jn;
@@ -293,25 +337,23 @@ pub unsafe extern "C" fn json_find_string(
     field = json_find(jn, key) as *mut json_node;
     if field.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if (*field).r#type.0 != json_node_type::NODE_STRING.0 {
+    if (*field)
+        .r#type
+        .0
+        != json_node_type::NODE_STRING.0
+    {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" expected a string\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" expected a string\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    *out = (*field).c2rust_unnamed.str;
+    *out = (*field)
+        .c2rust_unnamed
+        .str;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -325,25 +367,23 @@ pub unsafe extern "C" fn json_find_number(
     field = json_find(jn, key) as *mut json_node;
     if field.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if (*field).r#type.0 != json_node_type::NODE_NUMBER.0 {
+    if (*field)
+        .r#type
+        .0
+        != json_node_type::NODE_NUMBER.0
+    {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" expected a number\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" expected a number\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    *out = (*field).c2rust_unnamed.num;
+    *out = (*field)
+        .c2rust_unnamed
+        .num;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -357,25 +397,23 @@ pub unsafe extern "C" fn json_find_boolean(
     field = json_find(jn, key) as *mut json_node;
     if field.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if (*field).r#type.0 != json_node_type::NODE_BOOLEAN.0 {
+    if (*field)
+        .r#type
+        .0
+        != json_node_type::NODE_BOOLEAN.0
+    {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" expected a boolean\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" expected a boolean\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    *out = (*field).c2rust_unnamed.boolean;
+    *out = (*field)
+        .c2rust_unnamed
+        .boolean;
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -389,21 +427,17 @@ pub unsafe extern "C" fn json_find_object(
     field = json_find(jn, key) as *mut json_node;
     if field.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if (*field).r#type.0 != json_node_type::NODE_OBJECT.0 {
+    if (*field)
+        .r#type
+        .0
+        != json_node_type::NODE_OBJECT.0
+    {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" expected an object\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" expected an object\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
@@ -421,21 +455,17 @@ pub unsafe extern "C" fn json_find_array(
     field = json_find(jn, key) as *mut json_node;
     if field.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" not found\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
-    if (*field).r#type.0 != json_node_type::NODE_ARRAY.0 {
+    if (*field)
+        .r#type
+        .0
+        != json_node_type::NODE_ARRAY.0
+    {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"key \"%s\" expected an array\0".as_ptr() as *const ::core::ffi::c_char,
-                key,
-            );
+            xasprintf(cause, b"key \"%s\" expected an array\0".as_ptr() as *const ::core::ffi::c_char, key);
         }
         return -1 as ::core::ffi::c_int;
     }
@@ -453,11 +483,7 @@ unsafe extern "C" fn json_error(
         return;
     }
     if loc.is_null() || *loc as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        xasprintf(
-            cause,
-            b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            reason,
-        );
+        xasprintf(cause, b"%s\0".as_ptr() as *const ::core::ffi::c_char, reason);
         return;
     }
     i = 0 as ::core::ffi::c_int;
@@ -540,20 +566,10 @@ unsafe extern "C" fn json_tokenize_input(
             }
             input = input.offset(1);
         }
-        json_add_token(
-            tokens,
-            json_token_type::TOK_EOF,
-            start,
-            loc,
-            0 as ::core::ffi::c_int,
-        );
+        json_add_token(tokens, json_token_type::TOK_EOF, start, loc, 0 as ::core::ffi::c_int);
         return tokens;
     }
-    json_error(
-        cause,
-        b"tokenization error\0".as_ptr() as *const ::core::ffi::c_char,
-        loc,
-    );
+    json_error(cause, b"tokenization error\0".as_ptr() as *const ::core::ffi::c_char, loc);
     json_destroy_tokens(tokens);
     return ::core::ptr::null_mut::<json_tokens>();
 }
@@ -570,11 +586,14 @@ unsafe extern "C" fn json_tokenize_value(
     prev = (*tokens)
         .toks
         .offset(((*tokens).size - 1 as ::core::ffi::c_int) as isize);
-    if (*prev).r#type.0 == json_token_type::TOK_QUOTE.0 {
+    if (*prev)
+        .r#type
+        .0
+        == json_token_type::TOK_QUOTE.0
+    {
         while *loc.offset(scan as isize) as ::core::ffi::c_int != '"' as ::core::ffi::c_int {
             if *loc.offset(scan as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-                || (*loc.offset(scan as isize) as u_char as ::core::ffi::c_int)
-                    < 0x20 as ::core::ffi::c_int
+                || (*loc.offset(scan as isize) as u_char as ::core::ffi::c_int) < 0x20 as ::core::ffi::c_int
             {
                 return -1 as ::core::ffi::c_int;
             }
@@ -608,7 +627,11 @@ unsafe extern "C" fn json_tokenize_value(
                 }
             }
         }
-    } else if (*prev).r#type.0 == json_token_type::TOK_COLON.0 {
+    } else if (*prev)
+        .r#type
+        .0
+        == json_token_type::TOK_COLON.0
+    {
         loop {
             if *loc.offset(scan as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
                 return -1 as ::core::ffi::c_int;
@@ -637,9 +660,8 @@ unsafe extern "C" fn json_create_tokens() -> *mut json_tokens {
     tokens = xmalloc(::core::mem::size_of::<json_tokens>()) as *mut json_tokens;
     (*tokens).size = 0 as ::core::ffi::c_int;
     (*tokens).capacity = 1024 as ::core::ffi::c_int;
-    (*tokens).toks =
-        xmalloc(((*tokens).capacity as size_t).wrapping_mul(::core::mem::size_of::<json_token>()))
-            as *mut json_token;
+    (*tokens).toks = xmalloc(((*tokens).capacity as size_t).wrapping_mul(::core::mem::size_of::<json_token>()))
+        as *mut json_token;
     return tokens;
 }
 unsafe extern "C" fn json_destroy_tokens(mut tokens: *mut json_tokens) {
@@ -664,7 +686,9 @@ unsafe extern "C" fn json_add_token(
     }
     let c2rust_fresh0 = (*tokens).size;
     (*tokens).size += 1;
-    tok = (*tokens).toks.offset(c2rust_fresh0 as isize);
+    tok = (*tokens)
+        .toks
+        .offset(c2rust_fresh0 as isize);
     (*tok).r#type = r#type;
     (*tok).offset = loc.offset_from(input) as ::core::ffi::c_int;
     (*tok).len = len;
@@ -683,10 +707,22 @@ unsafe extern "C" fn json_create_node(
     }
     (*node).r#type = r#type;
     if r#type.0 == json_node_type::NODE_OBJECT.0 {
-        (*node).c2rust_unnamed.fields.anchor = 0;
+        (*node)
+            .c2rust_unnamed
+            .fields
+            .anchor = 0;
     } else if r#type.0 == json_node_type::NODE_ARRAY.0 {
-        (*node).c2rust_unnamed.members.tqh_first = ::core::ptr::null_mut::<json_node>();
-        (*node).c2rust_unnamed.members.tqh_last = &raw mut (*node).c2rust_unnamed.members.tqh_first;
+        (*node)
+            .c2rust_unnamed
+            .members
+            .tqh_first = ::core::ptr::null_mut::<json_node>();
+        (*node)
+            .c2rust_unnamed
+            .members
+            .tqh_last = &raw mut (*node)
+            .c2rust_unnamed
+            .members
+            .tqh_first;
     }
     if !val.is_null() {
         json_assign_value(node, val);
@@ -703,64 +739,127 @@ pub unsafe extern "C" fn json_destroy_node(mut node: *mut json_node) {
     }
     match (*node).r#type {
         json_node_type::NODE_STRING => {
-            free((*node).c2rust_unnamed.str as *mut ::core::ffi::c_void);
+            free(
+                (*node)
+                    .c2rust_unnamed
+                    .str as *mut ::core::ffi::c_void,
+            );
         }
         json_node_type::NODE_OBJECT => {
-            field = json_fields_first(&raw mut (*node).c2rust_unnamed.fields);
+            field = json_fields_first(
+                &raw mut (*node)
+                    .c2rust_unnamed
+                    .fields,
+            );
             while !field.is_null() && {
                 field1 = json_fields_next(field);
                 1 as ::core::ffi::c_int != 0
             } {
-                json_fields_remove(&raw mut (*node).c2rust_unnamed.fields, field);
+                json_fields_remove(
+                    &raw mut (*node)
+                        .c2rust_unnamed
+                        .fields,
+                    field,
+                );
                 json_destroy_node(field);
                 field = field1;
             }
         }
         json_node_type::NODE_ARRAY => {
-            while !(*node).c2rust_unnamed.members.tqh_first.is_null() {
-                member = (*node).c2rust_unnamed.members.tqh_first as *mut json_node;
-                if !(*member).aentry.tqe_next.is_null() {
-                    (*(*member).aentry.tqe_next).aentry.tqe_prev = (*member).aentry.tqe_prev;
+            while !(*node)
+                .c2rust_unnamed
+                .members
+                .tqh_first
+                .is_null()
+            {
+                member = (*node)
+                    .c2rust_unnamed
+                    .members
+                    .tqh_first as *mut json_node;
+                if !(*member)
+                    .aentry
+                    .tqe_next
+                    .is_null()
+                {
+                    (*(*member)
+                        .aentry
+                        .tqe_next)
+                        .aentry
+                        .tqe_prev = (*member)
+                        .aentry
+                        .tqe_prev;
                 } else {
-                    (*node).c2rust_unnamed.members.tqh_last =
-                        (*member).aentry.tqe_prev as *mut *mut json_node;
+                    (*node)
+                        .c2rust_unnamed
+                        .members
+                        .tqh_last = (*member)
+                        .aentry
+                        .tqe_prev as *mut *mut json_node;
                 }
-                *(*member).aentry.tqe_prev = (*member).aentry.tqe_next;
+                *(*member)
+                    .aentry
+                    .tqe_prev = (*member)
+                    .aentry
+                    .tqe_next;
                 json_destroy_node(member);
             }
         }
         json_node_type::NODE_NUMBER | json_node_type::NODE_BOOLEAN | _ => {}
     }
-    if !(*node).key.is_null() {
+    if !(*node)
+        .key
+        .is_null()
+    {
         free((*node).key as *mut ::core::ffi::c_void);
     }
     free(node as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn json_assign_value(
-    mut node: *mut json_node,
-    mut val: *mut ::core::ffi::c_void,
-) {
+unsafe extern "C" fn json_assign_value(mut node: *mut json_node, mut val: *mut ::core::ffi::c_void) {
     let mut child: *mut json_node = val as *mut json_node;
     match (*node).r#type {
         json_node_type::NODE_STRING => {
-            (*node).c2rust_unnamed.str = val as *mut ::core::ffi::c_char;
+            (*node)
+                .c2rust_unnamed
+                .str = val as *mut ::core::ffi::c_char;
         }
         json_node_type::NODE_NUMBER => {
-            (*node).c2rust_unnamed.num = *(val as *mut int64_t);
+            (*node)
+                .c2rust_unnamed
+                .num = *(val as *mut int64_t);
         }
         json_node_type::NODE_BOOLEAN => {
-            (*node).c2rust_unnamed.boolean = *(val as *mut ::core::ffi::c_int);
+            (*node)
+                .c2rust_unnamed
+                .boolean = *(val as *mut ::core::ffi::c_int);
         }
         json_node_type::NODE_OBJECT => {
-            json_fields_insert(&raw mut (*node).c2rust_unnamed.fields, child);
+            json_fields_insert(
+                &raw mut (*node)
+                    .c2rust_unnamed
+                    .fields,
+                child,
+            );
         }
         json_node_type::NODE_ARRAY => {
-            (*child).aentry.tqe_next = ::core::ptr::null_mut::<json_node>();
-            (*child).aentry.tqe_prev =
-                (*node).c2rust_unnamed.members.tqh_last as *mut *mut json_node;
-            *(*node).c2rust_unnamed.members.tqh_last = child as *mut json_node;
-            (*node).c2rust_unnamed.members.tqh_last =
-                &raw mut (*child).aentry.tqe_next as *mut *mut json_node;
+            (*child)
+                .aentry
+                .tqe_next = ::core::ptr::null_mut::<json_node>();
+            (*child)
+                .aentry
+                .tqe_prev = (*node)
+                .c2rust_unnamed
+                .members
+                .tqh_last as *mut *mut json_node;
+            *(*node)
+                .c2rust_unnamed
+                .members
+                .tqh_last = child as *mut json_node;
+            (*node)
+                .c2rust_unnamed
+                .members
+                .tqh_last = &raw mut (*child)
+                .aentry
+                .tqe_next as *mut *mut json_node;
         }
         _ => {
             fatalx(b"unknown node type\0".as_ptr() as *const ::core::ffi::c_char);
@@ -773,7 +872,11 @@ unsafe extern "C" fn json_parse_tokens(
 ) -> *mut json_node {
     let mut tok: *mut json_token = (**tokens).toks;
     let mut jn: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    if (*tok).r#type.0 == json_token_type::TOK_OPENOBJECT.0 {
+    if (*tok)
+        .r#type
+        .0
+        == json_token_type::TOK_OPENOBJECT.0
+    {
         jn = json_parse_object(
             &raw mut tok,
             pctx,
@@ -781,11 +884,17 @@ unsafe extern "C" fn json_parse_tokens(
             ::core::ptr::null_mut::<json_node>(),
         );
         if !jn.is_null() {
-            if (*tok).r#type.0 != json_token_type::TOK_EOF.0 {
+            if (*tok)
+                .r#type
+                .0
+                != json_token_type::TOK_EOF.0
+            {
                 json_error(
                     (*pctx).cause,
                     b"unexpected trailing data\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*pctx).input.offset((*tok).offset as isize),
+                    (*pctx)
+                        .input
+                        .offset((*tok).offset as isize),
                 );
             } else {
                 json_destroy_tokens(*tokens);
@@ -797,7 +906,9 @@ unsafe extern "C" fn json_parse_tokens(
         json_error(
             (*pctx).cause,
             b"expected object\0".as_ptr() as *const ::core::ffi::c_char,
-            (*pctx).input.offset((*tok).offset as isize),
+            (*pctx)
+                .input
+                .offset((*tok).offset as isize),
         );
     }
     if !jn.is_null() {
@@ -813,26 +924,38 @@ unsafe extern "C" fn json_parse_key(
 ) -> *mut ::core::ffi::c_char {
     let mut len: ::core::ffi::c_int = 0;
     let mut loc: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut start: *const ::core::ffi::c_char = (*pctx).input.offset((**tok).offset as isize);
+    let mut start: *const ::core::ffi::c_char = (*pctx)
+        .input
+        .offset((**tok).offset as isize);
     let mut key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if (**tok).r#type.0 == json_token_type::TOK_QUOTE.0 {
+    if (**tok)
+        .r#type
+        .0
+        == json_token_type::TOK_QUOTE.0
+    {
         *tok = (*tok).offset(1);
-        loc = (*pctx).input.offset((**tok).offset as isize);
+        loc = (*pctx)
+            .input
+            .offset((**tok).offset as isize);
         len = (**tok).len;
-        if (**tok).r#type.0 == json_token_type::TOK_VALUE.0 {
+        if (**tok)
+            .r#type
+            .0
+            == json_token_type::TOK_VALUE.0
+        {
             *tok = (*tok).offset(1);
-            if (**tok).r#type.0 == json_token_type::TOK_QUOTE.0 {
+            if (**tok)
+                .r#type
+                .0
+                == json_token_type::TOK_QUOTE.0
+            {
                 key = xstrndup(loc, len as size_t);
                 *tok = (*tok).offset(1);
                 return key;
             }
         }
     }
-    json_error(
-        (*pctx).cause,
-        b"invalid key\0".as_ptr() as *const ::core::ffi::c_char,
-        start,
-    );
+    json_error((*pctx).cause, b"invalid key\0".as_ptr() as *const ::core::ffi::c_char, start);
     return ::core::ptr::null_mut::<::core::ffi::c_char>();
 }
 unsafe extern "C" fn json_parse_object(
@@ -845,7 +968,11 @@ unsafe extern "C" fn json_parse_object(
     let mut field: *mut json_node = ::core::ptr::null_mut::<json_node>();
     let mut fkey: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut valstr: *mut u_char = ::core::ptr::null_mut::<u_char>();
-    if (**tok).r#type.0 != json_token_type::TOK_OPENOBJECT.0 {
+    if (**tok)
+        .r#type
+        .0
+        != json_token_type::TOK_OPENOBJECT.0
+    {
         return ::core::ptr::null_mut::<json_node>();
     }
     (*pctx).depth += 1;
@@ -853,14 +980,20 @@ unsafe extern "C" fn json_parse_object(
         json_error(
             (*pctx).cause,
             b"parse depth exceeded\0".as_ptr() as *const ::core::ffi::c_char,
-            (*pctx).input.offset((**tok).offset as isize),
+            (*pctx)
+                .input
+                .offset((**tok).offset as isize),
         );
         return ::core::ptr::null_mut::<json_node>();
     }
     *tok = (*tok).offset(1);
     object = json_create_node(parent, json_node_type::NODE_OBJECT, key, NULL);
     '_fail: {
-        while (**tok).r#type.0 != json_token_type::TOK_CLOSEOBJECT.0 {
+        while (**tok)
+            .r#type
+            .0
+            != json_token_type::TOK_CLOSEOBJECT.0
+        {
             fkey = json_parse_key(tok, pctx);
             if fkey.is_null() {
                 break '_fail;
@@ -869,14 +1002,22 @@ unsafe extern "C" fn json_parse_object(
                 json_error(
                     (*pctx).cause,
                     b"duplicate key\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*pctx).input.offset((**tok).offset as isize),
+                    (*pctx)
+                        .input
+                        .offset((**tok).offset as isize),
                 );
                 break '_fail;
-            } else if (**tok).r#type.0 != json_token_type::TOK_COLON.0 {
+            } else if (**tok)
+                .r#type
+                .0
+                != json_token_type::TOK_COLON.0
+            {
                 json_error(
                     (*pctx).cause,
                     b"missing colon\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*pctx).input.offset((**tok).offset as isize),
+                    (*pctx)
+                        .input
+                        .offset((**tok).offset as isize),
                 );
                 break '_fail;
             } else {
@@ -886,19 +1027,18 @@ unsafe extern "C" fn json_parse_object(
                         field = json_parse_string(tok, pctx, fkey, object);
                     }
                     json_token_type::TOK_VALUE => {
-                        valstr = (*pctx).input.offset((**tok).offset as isize) as *mut u_char;
+                        valstr = (*pctx)
+                            .input
+                            .offset((**tok).offset as isize) as *mut u_char;
                         if *valstr as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-                            && *(*__ctype_b_loc())
-                                .offset(*valstr.offset(1isize) as ::core::ffi::c_int as isize)
+                            && *(*__ctype_b_loc()).offset(*valstr.offset(1isize) as ::core::ffi::c_int as isize)
                                 as ::core::ffi::c_int
-                                & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int
-                                    as ::core::ffi::c_ushort
+                                & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
                                     as ::core::ffi::c_int
                                 != 0
                             || *(*__ctype_b_loc()).offset(*valstr as ::core::ffi::c_int as isize)
                                 as ::core::ffi::c_int
-                                & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int
-                                    as ::core::ffi::c_ushort
+                                & C2Rust_Unnamed::_ISdigit.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
                                     as ::core::ffi::c_int
                                 != 0
                         {
@@ -916,9 +1056,10 @@ unsafe extern "C" fn json_parse_object(
                     _ => {
                         json_error(
                             (*pctx).cause,
-                            b"unexpected value when parsing object\0".as_ptr()
-                                as *const ::core::ffi::c_char,
-                            (*pctx).input.offset((**tok).offset as isize),
+                            b"unexpected value when parsing object\0".as_ptr() as *const ::core::ffi::c_char,
+                            (*pctx)
+                                .input
+                                .offset((**tok).offset as isize),
                         );
                         break '_fail;
                     }
@@ -927,22 +1068,38 @@ unsafe extern "C" fn json_parse_object(
                     break '_fail;
                 }
                 json_assign_value(object, field as *mut ::core::ffi::c_void);
-                if (**tok).r#type.0 == json_token_type::TOK_COMMA.0 {
-                    if (*(*tok).offset(1isize)).r#type.0 == json_token_type::TOK_CLOSEOBJECT.0 {
+                if (**tok)
+                    .r#type
+                    .0
+                    == json_token_type::TOK_COMMA.0
+                {
+                    if (*(*tok).offset(1isize))
+                        .r#type
+                        .0
+                        == json_token_type::TOK_CLOSEOBJECT.0
+                    {
                         json_error(
                             (*pctx).cause,
                             b"invalid object\0".as_ptr() as *const ::core::ffi::c_char,
-                            (*pctx).input.offset((**tok).offset as isize),
+                            (*pctx)
+                                .input
+                                .offset((**tok).offset as isize),
                         );
                         break '_fail;
                     } else {
                         *tok = (*tok).offset(1);
                     }
-                } else if (**tok).r#type.0 != json_token_type::TOK_CLOSEOBJECT.0 {
+                } else if (**tok)
+                    .r#type
+                    .0
+                    != json_token_type::TOK_CLOSEOBJECT.0
+                {
                     json_error(
                         (*pctx).cause,
                         b"invalid object\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*pctx).input.offset((**tok).offset as isize),
+                        (*pctx)
+                            .input
+                            .offset((**tok).offset as isize),
                     );
                     break '_fail;
                 }
@@ -967,44 +1124,63 @@ unsafe extern "C" fn json_parse_array(
 ) -> *mut json_node {
     let mut array: *mut json_node = ::core::ptr::null_mut::<json_node>();
     let mut member: *mut json_node = ::core::ptr::null_mut::<json_node>();
-    if (**tok).r#type.0 != json_token_type::TOK_OPENARRAY.0 {
+    if (**tok)
+        .r#type
+        .0
+        != json_token_type::TOK_OPENARRAY.0
+    {
         return ::core::ptr::null_mut::<json_node>();
     }
     *tok = (*tok).offset(1);
     array = json_create_node(parent, json_node_type::NODE_ARRAY, key, NULL);
     '_fail: {
-        while (**tok).r#type.0 != json_token_type::TOK_CLOSEARRAY.0 {
+        while (**tok)
+            .r#type
+            .0
+            != json_token_type::TOK_CLOSEARRAY.0
+        {
             match (**tok).r#type {
                 json_token_type::TOK_OPENOBJECT => {
-                    member = json_parse_object(
-                        tok,
-                        pctx,
-                        ::core::ptr::null::<::core::ffi::c_char>(),
-                        array,
-                    );
+                    member = json_parse_object(tok, pctx, ::core::ptr::null::<::core::ffi::c_char>(), array);
                     if member.is_null() {
                         break '_fail;
                     }
                     json_assign_value(array, member as *mut ::core::ffi::c_void);
-                    if (**tok).r#type.0 == json_token_type::TOK_COMMA.0 {
-                        if (*(*tok).offset(1isize)).r#type.0 == json_token_type::TOK_CLOSEARRAY.0 {
+                    if (**tok)
+                        .r#type
+                        .0
+                        == json_token_type::TOK_COMMA.0
+                    {
+                        if (*(*tok).offset(1isize))
+                            .r#type
+                            .0
+                            == json_token_type::TOK_CLOSEARRAY.0
+                        {
                             json_error(
                                 (*pctx).cause,
                                 b"invalid array\0".as_ptr() as *const ::core::ffi::c_char,
-                                (*pctx).input.offset((**tok).offset as isize),
+                                (*pctx)
+                                    .input
+                                    .offset((**tok).offset as isize),
                             );
                             break '_fail;
                         } else {
                             *tok = (*tok).offset(1);
                         }
                     } else {
-                        if (**tok).r#type.0 == json_token_type::TOK_CLOSEARRAY.0 {
+                        if (**tok)
+                            .r#type
+                            .0
+                            == json_token_type::TOK_CLOSEARRAY.0
+                        {
                             continue;
                         }
                         json_error(
                             (*pctx).cause,
                             b"invalid array\0".as_ptr() as *const ::core::ffi::c_char,
-                            (*pctx).input.offset((**tok).offset as isize),
+                            (*pctx)
+                                .input
+                                .offset((**tok).offset as isize),
                         );
                         break '_fail;
                     }
@@ -1013,7 +1189,9 @@ unsafe extern "C" fn json_parse_array(
                     json_error(
                         (*pctx).cause,
                         b"invalid array member\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*pctx).input.offset((**tok).offset as isize),
+                        (*pctx)
+                            .input
+                            .offset((**tok).offset as isize),
                     );
                     break '_fail;
                 }
@@ -1032,16 +1210,32 @@ unsafe extern "C" fn json_parse_string(
     mut parent: *mut json_node,
 ) -> *mut json_node {
     let mut loc: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut start: *const ::core::ffi::c_char = (*pctx).input.offset((**tok).offset as isize);
+    let mut start: *const ::core::ffi::c_char = (*pctx)
+        .input
+        .offset((**tok).offset as isize);
     let mut str: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut len: ::core::ffi::c_int = 0;
-    if (**tok).r#type.0 == json_token_type::TOK_QUOTE.0 {
+    if (**tok)
+        .r#type
+        .0
+        == json_token_type::TOK_QUOTE.0
+    {
         *tok = (*tok).offset(1);
-        if (**tok).r#type.0 == json_token_type::TOK_VALUE.0 {
-            loc = (*pctx).input.offset((**tok).offset as isize);
+        if (**tok)
+            .r#type
+            .0
+            == json_token_type::TOK_VALUE.0
+        {
+            loc = (*pctx)
+                .input
+                .offset((**tok).offset as isize);
             len = (**tok).len;
             *tok = (*tok).offset(1);
-            if (**tok).r#type.0 == json_token_type::TOK_QUOTE.0 {
+            if (**tok)
+                .r#type
+                .0
+                == json_token_type::TOK_QUOTE.0
+            {
                 *tok = (*tok).offset(1);
                 str = xstrndup(loc, len as size_t);
                 return json_create_node(
@@ -1053,11 +1247,7 @@ unsafe extern "C" fn json_parse_string(
             }
         }
     }
-    json_error(
-        (*pctx).cause,
-        b"invalid string\0".as_ptr() as *const ::core::ffi::c_char,
-        start,
-    );
+    json_error((*pctx).cause, b"invalid string\0".as_ptr() as *const ::core::ffi::c_char, start);
     return ::core::ptr::null_mut::<json_node>();
 }
 unsafe extern "C" fn json_parse_number(
@@ -1066,7 +1256,9 @@ unsafe extern "C" fn json_parse_number(
     mut key: *const ::core::ffi::c_char,
     mut parent: *mut json_node,
 ) -> *mut json_node {
-    let mut start: *const ::core::ffi::c_char = (*pctx).input.offset((**tok).offset as isize);
+    let mut start: *const ::core::ffi::c_char = (*pctx)
+        .input
+        .offset((**tok).offset as isize);
     let mut endptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut num: int64_t = 0;
     let mut len: ::core::ffi::c_int = (**tok).len;
@@ -1090,11 +1282,7 @@ unsafe extern "C" fn json_parse_number(
             );
         }
     }
-    json_error(
-        (*pctx).cause,
-        b"invalid number\0".as_ptr() as *const ::core::ffi::c_char,
-        start,
-    );
+    json_error((*pctx).cause, b"invalid number\0".as_ptr() as *const ::core::ffi::c_char, start);
     return ::core::ptr::null_mut::<json_node>();
 }
 unsafe extern "C" fn json_parse_boolean(
@@ -1105,29 +1293,20 @@ unsafe extern "C" fn json_parse_boolean(
 ) -> *mut json_node {
     let mut len: ::core::ffi::c_int = (**tok).len;
     let mut boolean: ::core::ffi::c_int = 0;
-    let mut start: *const ::core::ffi::c_char = (*pctx).input.offset((**tok).offset as isize);
-    if strncmp(
-        start,
-        b"true\0".as_ptr() as *const ::core::ffi::c_char,
-        len as size_t,
-    ) == 0 as ::core::ffi::c_int
+    let mut start: *const ::core::ffi::c_char = (*pctx)
+        .input
+        .offset((**tok).offset as isize);
+    if strncmp(start, b"true\0".as_ptr() as *const ::core::ffi::c_char, len as size_t) == 0 as ::core::ffi::c_int
         && len == 4 as ::core::ffi::c_int
     {
         boolean = 1 as ::core::ffi::c_int;
-    } else if strncmp(
-        start,
-        b"false\0".as_ptr() as *const ::core::ffi::c_char,
-        len as size_t,
-    ) == 0 as ::core::ffi::c_int
+    } else if strncmp(start, b"false\0".as_ptr() as *const ::core::ffi::c_char, len as size_t)
+        == 0 as ::core::ffi::c_int
         && len == 5 as ::core::ffi::c_int
     {
         boolean = 0 as ::core::ffi::c_int;
     } else {
-        json_error(
-            (*pctx).cause,
-            b"invalid boolean\0".as_ptr() as *const ::core::ffi::c_char,
-            start,
-        );
+        json_error((*pctx).cause, b"invalid boolean\0".as_ptr() as *const ::core::ffi::c_char, start);
         return ::core::ptr::null_mut::<json_node>();
     }
     *tok = (*tok).offset(1);
@@ -1145,14 +1324,31 @@ unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
     match (*node).r#type {
         json_node_type::NODE_STRING => {
             buffer.push(b'"');
-            buffer.extend_from_slice(CStr::from_ptr((*node).c2rust_unnamed.str).to_bytes());
+            buffer.extend_from_slice(
+                CStr::from_ptr(
+                    (*node)
+                        .c2rust_unnamed
+                        .str,
+                )
+                .to_bytes(),
+            );
             buffer.push(b'"');
         }
         json_node_type::NODE_NUMBER => {
-            buffer.extend_from_slice((*node).c2rust_unnamed.num.to_string().as_bytes());
+            buffer.extend_from_slice(
+                (*node)
+                    .c2rust_unnamed
+                    .num
+                    .to_string()
+                    .as_bytes(),
+            );
         }
         json_node_type::NODE_BOOLEAN => {
-            if (*node).c2rust_unnamed.boolean != 0 {
+            if (*node)
+                .c2rust_unnamed
+                .boolean
+                != 0
+            {
                 buffer.extend_from_slice(b"true");
             } else {
                 buffer.extend_from_slice(b"false");
@@ -1160,7 +1356,11 @@ unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
         }
         json_node_type::NODE_OBJECT => {
             buffer.push(b'{');
-            field = json_fields_first(&raw mut (*node).c2rust_unnamed.fields);
+            field = json_fields_first(
+                &raw mut (*node)
+                    .c2rust_unnamed
+                    .fields,
+            );
             while !field.is_null() {
                 if comma != 0 {
                     buffer.push(b',');
@@ -1176,14 +1376,19 @@ unsafe fn json_string_append(buffer: &mut Vec<u8>, node: *mut json_node) {
         }
         json_node_type::NODE_ARRAY => {
             buffer.push(b'[');
-            member = (*node).c2rust_unnamed.members.tqh_first as *mut json_node;
+            member = (*node)
+                .c2rust_unnamed
+                .members
+                .tqh_first as *mut json_node;
             while !member.is_null() {
                 if comma != 0 {
                     buffer.push(b',');
                 }
                 json_string_append(buffer, member);
                 comma = 1 as ::core::ffi::c_int;
-                member = (*member).aentry.tqe_next;
+                member = (*member)
+                    .aentry
+                    .tqe_next;
             }
             buffer.push(b']');
         }
@@ -1198,7 +1403,12 @@ pub unsafe extern "C" fn json_to_string(node: *mut json_node) -> *mut ::core::ff
 
     let mut buffer = Vec::new();
     json_string_append(&mut buffer, node);
-    return xmemdup(buffer.as_ptr().cast(), buffer.len());
+    return xmemdup(
+        buffer
+            .as_ptr()
+            .cast(),
+        buffer.len(),
+    );
 }
 
 #[cfg(test)]
@@ -1209,17 +1419,26 @@ mod tests {
     static JSON_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn emit(input: &[u8]) -> Vec<u8> {
-        let _guard = JSON_TEST_LOCK.lock().unwrap();
+        let _guard = JSON_TEST_LOCK
+            .lock()
+            .unwrap();
         assert_eq!(input.last(), Some(&0));
 
         unsafe {
             let mut cause = ::core::ptr::null_mut();
-            let node = json_parse(input.as_ptr().cast(), &raw mut cause);
+            let node = json_parse(
+                input
+                    .as_ptr()
+                    .cast(),
+                &raw mut cause,
+            );
             if node.is_null() {
                 let message = if cause.is_null() {
                     "unknown parse error".to_string()
                 } else {
-                    CStr::from_ptr(cause).to_string_lossy().into_owned()
+                    CStr::from_ptr(cause)
+                        .to_string_lossy()
+                        .into_owned()
                 };
                 free(cause.cast());
                 panic!("failed to parse test input: {message}");
@@ -1227,7 +1446,9 @@ mod tests {
 
             let output = json_to_string(node);
             assert!(!output.is_null());
-            let bytes = CStr::from_ptr(output).to_bytes().to_vec();
+            let bytes = CStr::from_ptr(output)
+                .to_bytes()
+                .to_vec();
             free(output.cast());
             json_destroy_node(node);
             bytes
@@ -1237,9 +1458,7 @@ mod tests {
     #[test]
     fn emits_strings_and_booleans_without_changing_escapes() {
         assert_eq!(
-            emit(
-                b"{\"text\":\"quote\\\" slash\\\\ newline\\n\",\"truthy\":true,\"falsey\":false}\0"
-            ),
+            emit(b"{\"text\":\"quote\\\" slash\\\\ newline\\n\",\"truthy\":true,\"falsey\":false}\0"),
             b"{\"falsey\":false,\"text\":\"quote\\\" slash\\\\ newline\\n\",\"truthy\":true}"
         );
     }

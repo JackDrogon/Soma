@@ -60,11 +60,7 @@ pub unsafe extern "C" fn xreallocarray(ptr: *mut c_void, nmemb: usize, size: usi
     // SAFETY: the caller guarantees `ptr`.
     let new_ptr = unsafe { reallocarray(ptr, nmemb, size) };
     if new_ptr.is_null() {
-        crate::fatal!(
-            Errno::last(),
-            "xreallocarray: allocating {} bytes",
-            size.wrapping_mul(nmemb)
-        );
+        crate::fatal!(Errno::last(), "xreallocarray: allocating {} bytes", size.wrapping_mul(nmemb));
     }
     new_ptr
 }
@@ -84,11 +80,7 @@ pub unsafe extern "C" fn xrecallocarray(
     // SAFETY: the caller guarantees `ptr`.
     match unsafe { recallocarray(ptr, oldnmemb, nmemb, size) } {
         Ok(new_ptr) => new_ptr.as_ptr(),
-        Err(error) => crate::fatal!(
-            error,
-            "xrecallocarray: allocating {} bytes",
-            size.wrapping_mul(nmemb)
-        ),
+        Err(error) => crate::fatal!(error, "xrecallocarray: allocating {} bytes", size.wrapping_mul(nmemb)),
     }
 }
 
@@ -141,11 +133,7 @@ pub unsafe extern "C" fn xasprintf(ret: *mut *mut c_char, fmt: *const c_char, ar
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xvasprintf(
-    ret: *mut *mut c_char,
-    fmt: *const c_char,
-    ap: VaList,
-) -> c_int {
+pub unsafe extern "C" fn xvasprintf(ret: *mut *mut c_char, fmt: *const c_char, ap: VaList) -> c_int {
     // SAFETY: the caller guarantees a writable `ret` and matching arguments.
     let i = unsafe { vasprintf(ret, fmt, ap.clone()) };
     if i == -1 || unsafe { (*ret).is_null() } {
@@ -155,23 +143,13 @@ pub unsafe extern "C" fn xvasprintf(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xsnprintf(
-    str: *mut c_char,
-    len: usize,
-    fmt: *const c_char,
-    args: ...
-) -> c_int {
+pub unsafe extern "C" fn xsnprintf(str: *mut c_char, len: usize, fmt: *const c_char, args: ...) -> c_int {
     // SAFETY: forwarded.
     unsafe { xvsnprintf(str, len, fmt, args.clone()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xvsnprintf(
-    str: *mut c_char,
-    len: usize,
-    fmt: *const c_char,
-    ap: VaList,
-) -> c_int {
+pub unsafe extern "C" fn xvsnprintf(str: *mut c_char, len: usize, fmt: *const c_char, ap: VaList) -> c_int {
     if len > INT_MAX as usize {
         crate::fatalx!("xsnprintf: len > INT_MAX");
     }

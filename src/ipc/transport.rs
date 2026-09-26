@@ -16,9 +16,7 @@ use tokio::time::{Duration, sleep};
 
 use crate::app::endpoint::EndpointReadyQueue;
 use crate::runtime::channel::{self, Queued};
-use crate::runtime::flow::{
-    IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
-};
+use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause};
 use crate::runtime::io::{CoreStream, TransportTaskResource};
 use crate::runtime::witness::{Descriptor, Payload};
 
@@ -89,7 +87,10 @@ pub(crate) async fn run_listener(
                 };
                 match permit {
                     Ok(permit) => {
-                        permit.send(AcceptedInput { source, connection });
+                        permit.send(AcceptedInput {
+                            source,
+                            connection,
+                        });
                     }
                     Err(_) => {
                         break TerminalCause::Failed(crate::runtime::flow::IoFailure::from_parts(
@@ -112,9 +113,7 @@ pub(crate) async fn run_listener(
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::Interrupted
-                        | io::ErrorKind::ConnectionAborted
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
                 ) => {}
             Err(error) => {
                 panic!("server listener accept failed: {error}");
@@ -196,11 +195,7 @@ struct Received {
 }
 
 impl PeerLink {
-    pub(crate) fn new(
-        source: ResourceEpoch,
-        stream: CoreStream,
-        ready: &Arc<EndpointReadyQueue>,
-    ) -> Self {
+    pub(crate) fn new(source: ResourceEpoch, stream: CoreStream, ready: &Arc<EndpointReadyQueue>) -> Self {
         let link = Self {
             stream,
             waker: ready.waker(source),
@@ -219,19 +214,26 @@ impl PeerLink {
     }
 
     pub(crate) fn request_service(&self) {
-        self.waker.wake_by_ref();
+        self.waker
+            .wake_by_ref();
     }
 
     /// Encode `message` onto the write queue (upstream `imsg_compose`) and ask
     /// for the write.
     pub(crate) fn queue(&mut self, message: PeerMessage) -> Result<(), EncodeError> {
-        self.outgoing.push_back(self.codec.encode(message)?);
+        self.outgoing
+            .push_back(
+                self.codec
+                    .encode(message)?,
+            );
         self.request_service();
         Ok(())
     }
 
     pub(crate) fn has_pending_output(&self) -> bool {
-        !self.outgoing.is_empty()
+        !self
+            .outgoing
+            .is_empty()
     }
 
     /// At most one `recvmsg`, into the receive buffer (upstream
@@ -250,7 +252,9 @@ impl PeerLink {
             self.recv_buffer = vec![0; RECV_BUFFER_LEN].into_boxed_slice();
             self.grow_recv_buffer = false;
         }
-        let stream = self.stream.get();
+        let stream = self
+            .stream
+            .get();
         let buffer = &mut self.recv_buffer;
         let capacity = buffer.len();
         let mut context = Context::from_waker(&self.waker);
@@ -262,7 +266,9 @@ impl PeerLink {
             |received| {
                 received.bytes != 0
                     && received.bytes < capacity
-                    && received.descriptors.is_empty()
+                    && received
+                        .descriptors
+                        .is_empty()
                     && !received.truncated
             },
         ) {
@@ -284,7 +290,10 @@ impl PeerLink {
             capacity,
             descriptors: ReceivedDescriptors::new(received.descriptors, received.truncated),
         });
-        if stream.poll_read_ready(&mut context).is_ready() {
+        if stream
+            .poll_read_ready(&mut context)
+            .is_ready()
+        {
             self.request_service();
         }
         Ok(PeerRead::Received)
@@ -294,17 +303,17 @@ impl PeerLink {
     /// or `None` once the read is used up. A frame split across reads stays
     /// in the codec until the read that completes it.
     pub(crate) fn next_message(&mut self) -> io::Result<Option<PeerMessage>> {
-        let Some(batch) = self.read_batch.as_mut() else {
+        let Some(batch) = self
+            .read_batch
+            .as_mut()
+        else {
             return Ok(None);
         };
         let mut message = None;
         while message.is_none() && !batch.is_drained() {
             let progress = self
                 .codec
-                .decode(
-                    &self.recv_buffer[batch.consumed..batch.len],
-                    &mut batch.descriptors,
-                )
+                .decode(&self.recv_buffer[batch.consumed..batch.len], &mut batch.descriptors)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "malformed peer frame"))?;
             batch.consume(progress.consumed());
             message = progress.into_message();
@@ -321,10 +330,15 @@ impl PeerLink {
     /// write that left frames queued -- the gather stops before a descriptor
     /// -- queues the peer for the next turn.
     pub(crate) fn write(&mut self) -> io::Result<()> {
-        if self.outgoing.is_empty() {
+        if self
+            .outgoing
+            .is_empty()
+        {
             return Ok(());
         }
-        let stream = self.stream.get();
+        let stream = self
+            .stream
+            .get();
         let mut context = Context::from_waker(&self.waker);
         let written = match poll_send(stream, &mut context, &self.outgoing) {
             Poll::Pending => return Ok(()),
@@ -335,7 +349,13 @@ impl PeerLink {
             Poll::Ready(result) => result?,
         };
         retire_written(&mut self.outgoing, written)?;
-        if !self.outgoing.is_empty() && stream.poll_write_ready(&mut context).is_ready() {
+        if !self
+            .outgoing
+            .is_empty()
+            && stream
+                .poll_write_ready(&mut context)
+                .is_ready()
+        {
             self.request_service();
         }
         Ok(())
@@ -344,7 +364,13 @@ impl PeerLink {
     /// Half-close the socket: the other side reads the end of the stream after
     /// the last frame already written.
     pub(crate) fn shutdown_write(&self) -> io::Result<()> {
-        shutdown(self.stream.get().as_fd(), Shutdown::Write).map_err(errno_to_io)
+        shutdown(
+            self.stream
+                .get()
+                .as_fd(),
+            Shutdown::Write,
+        )
+        .map_err(errno_to_io)
     }
 }
 
@@ -391,13 +417,8 @@ fn poll_socket<T>(
 fn recv(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<Received> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
-    let received = recvmsg(
-        stream.as_fd(),
-        &mut [IoSliceMut::new(buffer)],
-        &mut ancillary,
-        RecvFlags::empty(),
-    )
-    .map_err(errno_to_io)?;
+    let received = recvmsg(stream.as_fd(), &mut [IoSliceMut::new(buffer)], &mut ancillary, RecvFlags::empty())
+        .map_err(errno_to_io)?;
     // The kernel created these descriptors for this role during the
     // `recvmsg` above, so this is where they are acquired. Wrapping each
     // one before it is bound to a frame is what makes the census count it
@@ -412,7 +433,9 @@ fn recv(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<Received> {
     Ok(Received {
         bytes: received.bytes,
         descriptors,
-        truncated: received.flags.contains(ReturnFlags::CTRUNC),
+        truncated: received
+            .flags
+            .contains(ReturnFlags::CTRUNC),
     })
 }
 
@@ -424,11 +447,21 @@ fn poll_send(
 ) -> Poll<io::Result<usize>> {
     let gathered = gather_len(frames);
     let mut iov = [IoSlice::new(&[]); PEER_WRITE_BATCH];
-    for (slot, frame) in iov.iter_mut().zip(frames.iter().take(gathered)) {
+    for (slot, frame) in iov
+        .iter_mut()
+        .zip(
+            frames
+                .iter()
+                .take(gathered),
+        )
+    {
         *slot = IoSlice::new(frame.remaining_bytes());
     }
     let iov = &iov[..gathered];
-    let bytes: usize = iov.iter().map(|slice| slice.len()).sum();
+    let bytes: usize = iov
+        .iter()
+        .map(|slice| slice.len())
+        .sum();
     let descriptor = frames
         .front()
         .and_then(|frame| frame.descriptor_for_next_write());
@@ -441,28 +474,18 @@ fn poll_send(
     )
 }
 
-fn send(
-    stream: &UnixStream,
-    iov: &[IoSlice<'_>],
-    descriptor: Option<BorrowedFd<'_>>,
-) -> io::Result<usize> {
+fn send(stream: &UnixStream, iov: &[IoSlice<'_>], descriptor: Option<BorrowedFd<'_>>) -> io::Result<usize> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let descriptors = descriptor.map(|descriptor| [descriptor]);
     let mut ancillary = SendAncillaryBuffer::new(&mut space);
     if let Some(descriptors) = &descriptors
         && !ancillary.push(SendAncillaryMessage::ScmRights(descriptors))
     {
-        return Err(io::Error::other(
-            "SCM_RIGHTS control buffer rejected descriptor",
-        ));
+        return Err(io::Error::other("SCM_RIGHTS control buffer rejected descriptor"));
     }
-    let written =
-        sendmsg(stream.as_fd(), iov, &mut ancillary, SendFlags::empty()).map_err(errno_to_io)?;
+    let written = sendmsg(stream.as_fd(), iov, &mut ancillary, SendFlags::empty()).map_err(errno_to_io)?;
     if written == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "peer sendmsg made no progress",
-        ));
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "peer sendmsg made no progress"));
     }
     Ok(written)
 }
@@ -473,8 +496,15 @@ fn send(
 /// whose first byte it must accompany.
 fn gather_len(frames: &VecDeque<EncodedPeerFrame>) -> usize {
     let mut len = 0;
-    for frame in frames.iter().take(PEER_WRITE_BATCH) {
-        if len != 0 && frame.descriptor_for_next_write().is_some() {
+    for frame in frames
+        .iter()
+        .take(PEER_WRITE_BATCH)
+    {
+        if len != 0
+            && frame
+                .descriptor_for_next_write()
+                .is_some()
+        {
             break;
         }
         len += 1;
@@ -489,7 +519,11 @@ fn retire_written(frames: &mut VecDeque<EncodedPeerFrame>, mut written: usize) -
         let frame = frames
             .front_mut()
             .ok_or_else(|| io::Error::other("peer sendmsg exceeded gathered frames"))?;
-        let step = written.min(frame.remaining_bytes().len());
+        let step = written.min(
+            frame
+                .remaining_bytes()
+                .len(),
+        );
         frame
             .advance(step)
             .map_err(|_| io::Error::other("peer sendmsg exceeded frame"))?;
@@ -532,14 +566,9 @@ mod tests {
 
     static LISTENER_TEST_ID: AtomicUsize = AtomicUsize::new(0);
     const RESET_CHILD_ENV: &str = "SOMA_WP8_PEER_RESET_CHILD";
-    const RESET_CHILD_TEST: &str =
-        "ipc::transport::tests::real_socketpair_tail_precedes_reset_child";
+    const RESET_CHILD_TEST: &str = "ipc::transport::tests::real_socketpair_tail_precedes_reset_child";
 
-    fn frame(
-        message_type: u32,
-        payload: &[u8],
-        descriptor: Option<Descriptor<OwnedFd>>,
-    ) -> PeerMessage {
+    fn frame(message_type: u32, payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
         PeerMessage::try_copy(
             PeerMessageHeader {
                 message_type,
@@ -602,7 +631,9 @@ mod tests {
         let resource = resources
             .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
             .expect("failed to register the peer root");
-        let source = resources.source(resource).unwrap();
+        let source = resources
+            .source(resource)
+            .unwrap();
         let ready = Arc::default();
         let stream = resources
             .try_borrow_stream(resource)
@@ -620,18 +651,28 @@ mod tests {
         async fn serviced(&self) {
             timeout(
                 Duration::from_secs(2),
-                poll_fn(|context| self.ready.poll_ready(context)),
+                poll_fn(|context| {
+                    self.ready
+                        .poll_ready(context)
+                }),
             )
             .await
             .expect("the peer was never queued for service");
-            assert_eq!(self.ready.pop(), Some(self.source));
+            assert_eq!(
+                self.ready
+                    .pop(),
+                Some(self.source)
+            );
         }
 
         /// Whether the link stays off the queue for a while.
         async fn stays_idle(&self) -> bool {
             timeout(
                 Duration::from_millis(50),
-                poll_fn(|context| self.ready.poll_ready(context)),
+                poll_fn(|context| {
+                    self.ready
+                        .poll_ready(context)
+                }),
             )
             .await
             .is_err()
@@ -641,9 +682,16 @@ mod tests {
         /// waker, so each retry waits for the link to be queued.
         async fn read_some(&mut self) {
             loop {
-                match self.link.read().expect("peer read failed") {
+                match self
+                    .link
+                    .read()
+                    .expect("peer read failed")
+                {
                     PeerRead::Received => return,
-                    PeerRead::NotReady => self.serviced().await,
+                    PeerRead::NotReady => {
+                        self.serviced()
+                            .await
+                    }
                     PeerRead::Eof => panic!("unexpected EOF"),
                 }
             }
@@ -652,7 +700,11 @@ mod tests {
         /// Every frame the last read completed.
         fn decoded(&mut self) -> Vec<PeerMessage> {
             let mut messages = Vec::new();
-            while let Some(message) = self.link.next_message().expect("malformed peer frame") {
+            while let Some(message) = self
+                .link
+                .next_message()
+                .expect("malformed peer frame")
+            {
                 messages.push(message);
             }
             messages
@@ -661,7 +713,8 @@ mod tests {
         async fn receive(&mut self, count: usize) -> Vec<PeerMessage> {
             let mut messages = Vec::new();
             while messages.len() < count {
-                self.read_some().await;
+                self.read_some()
+                    .await;
                 messages.extend(self.decoded());
             }
             messages
@@ -671,7 +724,11 @@ mod tests {
             self.link
                 .outgoing
                 .iter()
-                .map(|frame| frame.remaining_bytes().len())
+                .map(|frame| {
+                    frame
+                        .remaining_bytes()
+                        .len()
+                })
                 .sum()
         }
 
@@ -679,17 +736,24 @@ mod tests {
         async fn write_some(&mut self) {
             let before = self.pending_bytes();
             loop {
-                self.link.write().expect("peer write failed");
+                self.link
+                    .write()
+                    .expect("peer write failed");
                 if self.pending_bytes() != before {
                     return;
                 }
-                self.serviced().await;
+                self.serviced()
+                    .await;
             }
         }
 
         async fn flush(&mut self) {
-            while self.link.has_pending_output() {
-                self.write_some().await;
+            while self
+                .link
+                .has_pending_output()
+            {
+                self.write_some()
+                    .await;
             }
         }
     }
@@ -697,7 +761,11 @@ mod tests {
     fn message_types(messages: &[PeerMessage]) -> Vec<u32> {
         messages
             .iter()
-            .map(|message| message.header().message_type)
+            .map(|message| {
+                message
+                    .header()
+                    .message_type
+            })
             .collect()
     }
 
@@ -707,12 +775,7 @@ mod tests {
         let mut bytes = [0_u8; 1024];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = RecvAncillaryBuffer::new(&mut space);
-        match recvmsg(
-            peer.as_fd(),
-            &mut [IoSliceMut::new(&mut bytes)],
-            &mut control,
-            RecvFlags::DONTWAIT,
-        ) {
+        match recvmsg(peer.as_fd(), &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::DONTWAIT) {
             Ok(result) => {
                 let mut descriptors = Vec::new();
                 for message in control.drain() {
@@ -733,37 +796,20 @@ mod tests {
         if !descriptors.is_empty() {
             assert!(control.push(SendAncillaryMessage::ScmRights(descriptors)));
         }
-        let sent = sendmsg(
-            peer.as_fd(),
-            &[IoSlice::new(bytes)],
-            &mut control,
-            SendFlags::empty(),
-        )
-        .expect("plain sendmsg failed");
+        let sent = sendmsg(peer.as_fd(), &[IoSlice::new(bytes)], &mut control, SendFlags::empty())
+            .expect("plain sendmsg failed");
         assert_eq!(sent, bytes.len());
     }
 
     #[test]
     fn a_write_gathers_queued_frames_up_to_the_next_descriptor() {
-        let mut frames: VecDeque<_> = [
-            encoded(1, b"a", false),
-            encoded(2, b"b", false),
-            encoded(3, b"c", true),
-            encoded(4, b"d", false),
-        ]
-        .into();
-        assert_eq!(
-            gather_len(&frames),
-            2,
-            "a descriptor must start its own write"
-        );
+        let mut frames: VecDeque<_> =
+            [encoded(1, b"a", false), encoded(2, b"b", false), encoded(3, b"c", true), encoded(4, b"d", false)]
+                .into();
+        assert_eq!(gather_len(&frames), 2, "a descriptor must start its own write");
 
         frames.drain(..2);
-        assert_eq!(
-            gather_len(&frames),
-            2,
-            "a descriptor frame leads and carries followers"
-        );
+        assert_eq!(gather_len(&frames), 2, "a descriptor frame leads and carries followers");
 
         let many: VecDeque<_> = (0..PEER_WRITE_BATCH as u32 + 5)
             .map(|index| encoded(index, b"x", false))
@@ -773,27 +819,27 @@ mod tests {
 
     #[test]
     fn a_partial_gathered_write_retires_only_the_frames_it_finished() {
-        let mut frames: VecDeque<_> = [
-            encoded(1, b"aaaa", false),
-            encoded(2, b"bbbb", false),
-            encoded(3, b"cccc", false),
-        ]
-        .into();
-        let frame_len = frames[0].bytes().len();
+        let mut frames: VecDeque<_> =
+            [encoded(1, b"aaaa", false), encoded(2, b"bbbb", false), encoded(3, b"cccc", false)].into();
+        let frame_len = frames[0]
+            .bytes()
+            .len();
 
         // The whole first frame and part of the second.
         retire_written(&mut frames, frame_len + 3).unwrap();
         assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].remaining_bytes().len(), frame_len - 3);
+        assert_eq!(
+            frames[0]
+                .remaining_bytes()
+                .len(),
+            frame_len - 3
+        );
 
         // The rest of the second and all of the third.
         retire_written(&mut frames, 2 * frame_len - 3).unwrap();
         assert!(frames.is_empty());
 
-        assert!(
-            retire_written(&mut frames, 1).is_err(),
-            "bytes beyond the queue are a bug"
-        );
+        assert!(retire_written(&mut frames, 1).is_err(), "bytes beyond the queue are a bug");
     }
 
     #[test]
@@ -829,25 +875,37 @@ mod tests {
             let mut descriptor_reads = Vec::new();
             timeout(Duration::from_secs(5), async {
                 while received.len() < expected.len() {
-                    if fused.ready.pop().is_some() {
-                        fused.link.write().expect("peer write failed");
+                    if fused
+                        .ready
+                        .pop()
+                        .is_some()
+                    {
+                        fused
+                            .link
+                            .write()
+                            .expect("peer write failed");
                     }
                     let Some((bytes, descriptors)) = plain_recv(&peer) else {
                         tokio::task::yield_now().await;
                         continue;
                     };
                     let range = received.len()..received.len() + bytes.len();
-                    descriptor_reads.extend(descriptors.iter().map(|_| range.clone()));
+                    descriptor_reads.extend(
+                        descriptors
+                            .iter()
+                            .map(|_| range.clone()),
+                    );
                     received.extend_from_slice(&bytes);
                 }
             })
             .await
             .expect("the peer did not write every frame");
-            assert_eq!(
-                received, expected,
-                "gathered writes changed the byte stream"
+            assert_eq!(received, expected, "gathered writes changed the byte stream");
+            assert!(
+                !fused
+                    .link
+                    .has_pending_output()
             );
-            assert!(!fused.link.has_pending_output());
 
             // Each descriptor arrives, in order, with the first byte of its own frame.
             let frame_len = wire(0, &payload, false).len();
@@ -856,11 +914,11 @@ mod tests {
                 .map(|index| index * frame_len)
                 .collect();
             assert_eq!(descriptor_reads.len(), descriptor_starts.len());
-            for (read, start) in descriptor_reads.iter().zip(&descriptor_starts) {
-                assert!(
-                    read.contains(start),
-                    "descriptor {read:?} missed its frame at {start}"
-                );
+            for (read, start) in descriptor_reads
+                .iter()
+                .zip(&descriptor_starts)
+            {
+                assert!(read.contains(start), "descriptor {read:?} missed its frame at {start}");
             }
         });
     }
@@ -876,17 +934,32 @@ mod tests {
             let first = wire(21, b"split across reads", false);
             let second = wire(22, b"whole", false);
 
-            peer.write_all(&first[..WIRE_HEADER_LEN - 3]).unwrap();
-            fused.read_some().await;
-            assert!(fused.decoded().is_empty());
+            peer.write_all(&first[..WIRE_HEADER_LEN - 3])
+                .unwrap();
+            fused
+                .read_some()
+                .await;
+            assert!(
+                fused
+                    .decoded()
+                    .is_empty()
+            );
             peer.write_all(&first[WIRE_HEADER_LEN - 3..WIRE_HEADER_LEN + 4])
                 .unwrap();
-            fused.read_some().await;
-            assert!(fused.decoded().is_empty());
+            fused
+                .read_some()
+                .await;
+            assert!(
+                fused
+                    .decoded()
+                    .is_empty()
+            );
             peer.write_all(&[&first[WIRE_HEADER_LEN + 4..], &second[..]].concat())
                 .unwrap();
 
-            let messages = fused.receive(2).await;
+            let messages = fused
+                .receive(2)
+                .await;
             assert_eq!(message_types(&messages), [21, 22]);
             assert_eq!(messages[0].payload(), b"split across reads");
             assert_eq!(messages[1].payload(), b"whole");
@@ -904,10 +977,23 @@ mod tests {
                 .unwrap();
             drop(peer);
 
-            assert_eq!(message_types(&fused.receive(2).await), [31, 32]);
+            assert_eq!(
+                message_types(
+                    &fused
+                        .receive(2)
+                        .await
+                ),
+                [31, 32]
+            );
             loop {
-                fused.serviced().await;
-                match fused.link.read().expect("peer read failed") {
+                fused
+                    .serviced()
+                    .await;
+                match fused
+                    .link
+                    .read()
+                    .expect("peer read failed")
+                {
                     PeerRead::Eof => break,
                     PeerRead::NotReady => {}
                     PeerRead::Received => panic!("bytes after the close"),
@@ -931,17 +1017,31 @@ mod tests {
                     .expect("frame encoding failed");
                 expected.extend_from_slice(&wire(message_type, b"last", false));
             }
-            fused.flush().await;
-            fused.link.shutdown_write().expect("half-close failed");
+            fused
+                .flush()
+                .await;
+            fused
+                .link
+                .shutdown_write()
+                .expect("half-close failed");
 
-            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut received = Vec::new();
             peer.read_to_end(&mut received)
                 .expect("the half-closed stream never ended");
             assert_eq!(received, expected);
 
-            peer.write_all(&wire(44, b"reply", false)).unwrap();
-            assert_eq!(message_types(&fused.receive(1).await), [44]);
+            peer.write_all(&wire(44, b"reply", false))
+                .unwrap();
+            assert_eq!(
+                message_types(
+                    &fused
+                        .receive(1)
+                        .await
+                ),
+                [44]
+            );
         });
     }
 
@@ -958,13 +1058,20 @@ mod tests {
             peer.write_all(&[wire(51, b"ok", false), malformed].concat())
                 .unwrap();
 
-            fused.read_some().await;
+            fused
+                .read_some()
+                .await;
             let first = fused
                 .link
                 .next_message()
                 .expect("the frame before the malformed one was rejected")
                 .expect("the frame before the malformed one was lost");
-            assert_eq!(first.header().message_type, 51);
+            assert_eq!(
+                first
+                    .header()
+                    .message_type,
+                51
+            );
             let error = fused
                 .link
                 .next_message()
@@ -994,23 +1101,32 @@ mod tests {
 
             // Take the service a new peer asks for, so only a re-queue after
             // the write can show up below.
-            fused.serviced().await;
-            fused.write_some().await;
+            fused
+                .serviced()
+                .await;
+            fused
+                .write_some()
+                .await;
             let written = total - fused.pending_bytes();
+            assert!(written < total, "the socket took everything, so the write was not short");
             assert!(
-                written < total,
-                "the socket took everything, so the write was not short"
-            );
-            assert!(
-                fused.stays_idle().await,
+                fused
+                    .stays_idle()
+                    .await,
                 "a short write queued the peer again instead of waiting"
             );
 
             // Draining the reader makes room, which is a new edge.
             let mut drained = vec![0; written];
-            peer.read_exact(&mut drained).unwrap();
-            fused.serviced().await;
-            fused.link.write().expect("peer write failed");
+            peer.read_exact(&mut drained)
+                .unwrap();
+            fused
+                .serviced()
+                .await;
+            fused
+                .link
+                .write()
+                .expect("peer write failed");
             assert!(fused.pending_bytes() < total - written);
         });
     }
@@ -1048,18 +1164,10 @@ mod tests {
             ])
             .arg(root)
             .arg(executable)
-            .args([
-                "--exact",
-                RESET_CHILD_TEST,
-                "--nocapture",
-                "--test-threads=1",
-            ])
+            .args(["--exact", RESET_CHILD_TEST, "--nocapture", "--test-threads=1"])
             .status()
             .expect("failed to launch isolated peer reset child");
-        assert!(
-            status.success(),
-            "isolated peer reset child failed: {status}"
-        );
+        assert!(status.success(), "isolated peer reset child failed: {status}");
     }
 
     #[test]
@@ -1069,19 +1177,23 @@ mod tests {
         }
 
         run_local(|| async {
-            let (mut stream, mut peer) =
-                StdUnixStream::pair().expect("failed to create socketpair");
+            let (mut stream, mut peer) = StdUnixStream::pair().expect("failed to create socketpair");
             let payload = b"tail\0before\xffreset";
             let incoming = wire(21, payload, false);
 
             // The peer leaves reverse-direction data unread, so its close must be
             // observed as the kernel's real ECONNRESET after the queued frame.
-            stream.write_all(b"peer-unread").unwrap();
-            peer.write_all(&incoming).unwrap();
+            stream
+                .write_all(b"peer-unread")
+                .unwrap();
+            peer.write_all(&incoming)
+                .unwrap();
             drop(peer);
             let mut fused = fuse(stream);
 
-            let messages = fused.receive(1).await;
+            let messages = fused
+                .receive(1)
+                .await;
             assert_eq!(
                 messages[0].header(),
                 PeerMessageHeader {
@@ -1092,21 +1204,27 @@ mod tests {
                 }
             );
             assert_eq!(messages[0].payload(), payload);
-            assert!(messages[0].descriptor().is_none());
+            assert!(
+                messages[0]
+                    .descriptor()
+                    .is_none()
+            );
 
             let error = loop {
-                fused.serviced().await;
-                match fused.link.read() {
+                fused
+                    .serviced()
+                    .await;
+                match fused
+                    .link
+                    .read()
+                {
                     Ok(PeerRead::NotReady) => {}
                     Ok(other) => panic!("the reset was read as {other:?}"),
                     Err(error) => break error,
                 }
             };
             assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
-            assert_eq!(
-                error.raw_os_error(),
-                Some(rustix::io::Errno::CONNRESET.raw_os_error())
-            );
+            assert_eq!(error.raw_os_error(), Some(rustix::io::Errno::CONNRESET.raw_os_error()));
         });
     }
 
@@ -1149,17 +1267,14 @@ mod tests {
             let (passed, mut passed_peer) = StdUnixStream::pair().unwrap();
             fused
                 .link
-                .queue(frame(
-                    11,
-                    b"out",
-                    Some(Descriptor::owned(OwnedFd::from(passed))),
-                ))
+                .queue(frame(11, b"out", Some(Descriptor::owned(OwnedFd::from(passed)))))
                 .expect("the descriptor frame was rejected");
             assert_eq!(live_counts().descriptors - outbound_baseline, 1);
 
-            fused.flush().await;
-            let (outbound, mut received_fds) =
-                plain_recv(&peer).expect("the descriptor frame was not written");
+            fused
+                .flush()
+                .await;
+            let (outbound, mut received_fds) = plain_recv(&peer).expect("the descriptor frame was not written");
             assert_eq!(outbound, wire(11, b"out", true));
             assert_eq!(
                 live_counts().descriptors - outbound_baseline,
@@ -1169,7 +1284,11 @@ mod tests {
 
             // Reaching zero closed one copy, not the descriptor: the copy the
             // kernel made outlived the owner that was counted.
-            let received = StdUnixStream::from(received_fds.pop().expect("missing passed fd"));
+            let received = StdUnixStream::from(
+                received_fds
+                    .pop()
+                    .expect("missing passed fd"),
+            );
             assert!(
                 passed_descriptor_is_open(&mut passed_peer),
                 "the passed descriptor was closed instead of handed over"
@@ -1186,14 +1305,19 @@ mod tests {
             // frame the role holds the only copy left.
             drop(inbound_fd);
 
-            let inbound = fused.receive(1).await.pop().unwrap();
+            let inbound = fused
+                .receive(1)
+                .await
+                .pop()
+                .unwrap();
             assert_eq!(inbound.payload(), b"in");
-            assert!(inbound.descriptor().is_some());
-            assert_eq!(live_counts().descriptors - inbound_baseline, 1);
             assert!(
-                passed_descriptor_is_open(&mut inbound_peer),
-                "the role holds the only remaining copy"
+                inbound
+                    .descriptor()
+                    .is_some()
             );
+            assert_eq!(live_counts().descriptors - inbound_baseline, 1);
+            assert!(passed_descriptor_is_open(&mut inbound_peer), "the role holds the only remaining copy");
 
             drop(inbound);
             assert_eq!(live_counts().descriptors - inbound_baseline, 0);
@@ -1215,12 +1339,16 @@ mod tests {
             plain_send(&peer, &wire(14, b"stdin", true), &[first.as_fd()]);
             plain_send(&peer, &wire(15, b"stdout", true), &[second.as_fd()]);
 
-            let messages = fused.receive(2).await;
+            let messages = fused
+                .receive(2)
+                .await;
             assert_eq!(message_types(&messages), [14, 15]);
             assert!(
                 messages
                     .iter()
-                    .all(|message| message.descriptor().is_some())
+                    .all(|message| message
+                        .descriptor()
+                        .is_some())
             );
         });
     }
@@ -1237,20 +1365,26 @@ mod tests {
             let pairs: Vec<_> = (0..3)
                 .map(|_| StdUnixStream::pair().expect("failed to create descriptor"))
                 .collect();
-            let passed: Vec<_> = pairs.iter().map(|(fd, _)| fd.as_fd()).collect();
+            let passed: Vec<_> = pairs
+                .iter()
+                .map(|(fd, _)| fd.as_fd())
+                .collect();
             plain_send(&peer, &wire(13, b"fds", true), &passed);
             // The sender is done with its copies.
-            let mut others: Vec<_> = pairs.into_iter().map(|(_, other)| other).collect();
+            let mut others: Vec<_> = pairs
+                .into_iter()
+                .map(|(_, other)| other)
+                .collect();
 
-            let mut message = fused.receive(1).await.pop().unwrap();
+            let mut message = fused
+                .receive(1)
+                .await
+                .pop()
+                .unwrap();
             let kept = message
                 .take_descriptor()
                 .expect("the frame bound no descriptor");
-            assert_eq!(
-                live_counts().descriptors - baseline,
-                1,
-                "only the bound descriptor may still be held"
-            );
+            assert_eq!(live_counts().descriptors - baseline, 1, "only the bound descriptor may still be held");
             assert_passed_descriptor_closed(&mut others[1]);
             assert_passed_descriptor_closed(&mut others[2]);
             assert!(passed_descriptor_is_open(&mut others[0]));
@@ -1263,10 +1397,7 @@ mod tests {
     /// Bytes and storage counted on this thread beyond `baseline`.
     fn counted_payload(baseline: (usize, usize)) -> (usize, usize) {
         let counts = live_counts();
-        (
-            counts.payload_bytes - baseline.0,
-            counts.payload_storage - baseline.1,
-        )
+        (counts.payload_bytes - baseline.0, counts.payload_storage - baseline.1)
     }
 
     fn payload_baseline() -> (usize, usize) {
@@ -1288,8 +1419,13 @@ mod tests {
                 .unwrap();
 
             let baseline = payload_baseline();
-            fused.read_some().await;
-            let first = fused.link.next_message().unwrap();
+            fused
+                .read_some()
+                .await;
+            let first = fused
+                .link
+                .next_message()
+                .unwrap();
             assert!(first.is_some());
             let frame_len = WIRE_HEADER_LEN + payload.len();
             // A read this small never grows the receive buffer.
@@ -1323,9 +1459,20 @@ mod tests {
             let mut fused = fuse(stream);
             let mut received = Vec::new();
 
-            peer.write_all(&wire(1, b"small", false)).unwrap();
-            received.extend(message_types(&fused.receive(1).await));
-            assert_eq!(fused.link.recv_buffer.len(), INITIAL_RECV_BUFFER_LEN);
+            peer.write_all(&wire(1, b"small", false))
+                .unwrap();
+            received.extend(message_types(
+                &fused
+                    .receive(1)
+                    .await,
+            ));
+            assert_eq!(
+                fused
+                    .link
+                    .recv_buffer
+                    .len(),
+                INITIAL_RECV_BUFFER_LEN
+            );
 
             let payload = vec![b'b'; 1000];
             let frames = 2..40;
@@ -1334,19 +1481,35 @@ mod tests {
                 .flat_map(|message_type| wire(message_type, &payload, false))
                 .collect();
             assert!(burst.len() > INITIAL_RECV_BUFFER_LEN);
-            peer.write_all(&burst).unwrap();
-            fused.read_some().await;
+            peer.write_all(&burst)
+                .unwrap();
+            fused
+                .read_some()
+                .await;
             received.extend(message_types(&fused.decoded()));
             assert_eq!(
-                fused.link.recv_buffer.len(),
+                fused
+                    .link
+                    .recv_buffer
+                    .len(),
                 INITIAL_RECV_BUFFER_LEN,
                 "the read that filled the buffer must still land in it"
             );
-            fused.read_some().await;
+            fused
+                .read_some()
+                .await;
             received.extend(message_types(&fused.decoded()));
-            assert_eq!(fused.link.recv_buffer.len(), RECV_BUFFER_LEN);
+            assert_eq!(
+                fused
+                    .link
+                    .recv_buffer
+                    .len(),
+                RECV_BUFFER_LEN
+            );
 
-            let expected: Vec<u32> = std::iter::once(1).chain(frames).collect();
+            let expected: Vec<u32> = std::iter::once(1)
+                .chain(frames)
+                .collect();
             assert_eq!(received, expected, "frames were lost or reordered");
         });
     }
@@ -1362,14 +1525,20 @@ mod tests {
                 .join(format!("wp4-listener-{}-{id}.sock", std::process::id()));
             let _ = std::fs::remove_file(&path);
             let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            listener.set_nonblocking(true).unwrap();
+            listener
+                .set_nonblocking(true)
+                .unwrap();
             let listener = tokio::net::UnixListener::from_std(listener).unwrap();
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
                 .unwrap();
-            let source = resources.source(resource).unwrap();
-            let lease = resources.try_lease_transport(resource).unwrap();
+            let source = resources
+                .source(resource)
+                .unwrap();
+            let lease = resources
+                .try_lease_transport(resource)
+                .unwrap();
             let (accepted, mut accepted_receiver) = accepted_input_channel();
             let (cancel, cancel_receiver) = watch::channel(false);
             let (data, _data_receiver) = data_entry();
@@ -1393,7 +1562,10 @@ mod tests {
             tokio::task::yield_now().await;
             assert_eq!(accepted_receiver.len(), 1);
 
-            let first_accepted = accepted_receiver.recv().await.unwrap();
+            let first_accepted = accepted_receiver
+                .recv()
+                .await
+                .unwrap();
             assert_eq!(first_accepted.source, source);
             let second_accepted = timeout(Duration::from_secs(2), accepted_receiver.recv())
                 .await

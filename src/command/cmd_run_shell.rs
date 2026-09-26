@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
 use crate::command::arguments::{
     args_count, args_get, args_has, args_make_commands, args_make_commands_free, args_string,
@@ -36,7 +36,7 @@ use crate::mux::window::{window_pane_find_by_id, window_pane_set_mode};
 use crate::ui::status::status_message_set;
 use crate::ui::window_copy::{window_copy_add, window_view_mode};
 
-pub use crate::environment::environ;
+pub use crate::environment::Environment;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -48,7 +48,7 @@ pub use crate::command::arguments::args_command_state;
 
 pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 pub use crate::platform::libc_bindings::{__suseconds_t, time_t, u_char, u_int};
 
@@ -66,51 +66,30 @@ pub struct cmd_run_shell_data {
     pub wp_id: ::core::ffi::c_int,
     pub flags: ::core::ffi::c_int,
 }
-pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const JOB_SHOWSTDERR: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_run_shell_entry: cmd_entry = cmd_entry {
-    name: b"run-shell\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"run\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_run_shell_entry: cmd_entry = cmd_entry {
+    name: c"run-shell",
+    alias: Some(c"run"),
     args: args_parse {
-        template: b"bd:Ct:Es:c:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_run_shell_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"bd:Ct:Es:c:",
+        lower: 0,
+        upper: -1,
+        cb: Some(cmd_run_shell_args_parse),
     },
-    usage:
-        b"[-bCE] [-c start-directory] [-d delay] [-t target-pane] [shell-command [argument ...]]\0"
-            .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-bCE] [-c start-directory] [-d delay] [-t target-pane] [shell-command [argument ...]]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: CMD_FIND_CANFAIL,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::CAN_FAIL,
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_run_shell_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_run_shell_exec),
 };
-unsafe extern "C" fn cmd_run_shell_args_parse(
-    mut args: *mut args,
+unsafe fn cmd_run_shell_args_parse(
+    mut args: *mut Args,
     _idx: u_int,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
@@ -123,7 +102,7 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
     let mut cdata: *mut cmd_run_shell_data = job_get_data(job) as *mut cmd_run_shell_data;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -136,24 +115,32 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
         wp = window_pane_find_by_id(PaneId::new((*cdata).wp_id as u_int));
     }
     if wp.is_null() {
-        if !(*cdata).item.is_null() {
+        if !(*cdata)
+            .item
+            .is_null()
+        {
             cmdq_print_c_str((*cdata).item, msg);
             return;
         }
-        if !(*cdata).client.is_null() && !(*(*cdata).client).session.is_null() {
+        if !(*cdata)
+            .client
+            .is_null()
+            && !(*(*cdata).client)
+                .session
+                .is_null()
+        {
             wp = (*(*(*(*(*cdata).client).session).curw).window).active;
         }
-        if wp.is_null()
-            && cmd_find_from_nothing(&raw mut fs, 0 as ::core::ffi::c_int)
-                == 0 as ::core::ffi::c_int
-        {
+        if wp.is_null() && cmd_find_from_nothing(&raw mut fs, FindFlags::empty()) == 0 as ::core::ffi::c_int {
             wp = fs.wp;
         }
         if wp.is_null() {
             return;
         }
     }
-    wme = (*wp).modes.tqh_first;
+    wme = (*wp)
+        .modes
+        .tqh_first;
     if wme.is_null() || (*wme).mode != &raw const window_view_mode {
         window_pane_set_mode(
             wp,
@@ -161,7 +148,7 @@ unsafe extern "C" fn cmd_run_shell_print(mut job: *mut job, mut msg: *const ::co
             &raw const window_view_mode,
             ::core::ptr::null_mut::<cmdq_item>(),
             ::core::ptr::null_mut::<cmd_find_state>(),
-            ::core::ptr::null_mut::<args>(),
+            ::core::ptr::null_mut::<Args>(),
         );
     }
     window_copy_add(wp, 1 as ::core::ffi::c_int, |line| line.c_str(msg));
@@ -171,7 +158,7 @@ unsafe extern "C" fn cmd_run_shell_exec(
     mut item: *mut cmdq_item,
     io: &mut IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
@@ -201,7 +188,13 @@ unsafe extern "C" fn cmd_run_shell_exec(
     let core = io.core_handle();
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| fatalx(b"run-shell deadline order exhausted\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"run-shell deadline order exhausted\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     let mut owner = Box::new(cmd_run_shell_data {
         core,
         key: None,
@@ -248,7 +241,9 @@ unsafe extern "C" fn cmd_run_shell_exec(
         );
     }
     if args_has(args, 't' as u_char) != 0 && !wp.is_null() {
-        (*cdata).wp_id = (*wp).id.get() as ::core::ffi::c_int;
+        (*cdata).wp_id = (*wp)
+            .id
+            .get() as ::core::ffi::c_int;
     } else {
         (*cdata).wp_id = -1 as ::core::ffi::c_int;
     }
@@ -259,7 +254,10 @@ unsafe extern "C" fn cmd_run_shell_exec(
         (*cdata).client = tc;
         (*cdata).flags |= JOB_NOWAIT;
     }
-    if !(*cdata).client.is_null() {
+    if !(*cdata)
+        .client
+        .is_null()
+    {
         (*(*cdata).client).references += 1;
     }
     if args_has(args, 'c' as u_char) != 0 {
@@ -272,10 +270,7 @@ unsafe extern "C" fn cmd_run_shell_exec(
     }
     (*cdata).s = s;
     if !s.is_null() {
-        session_add_ref(
-            s,
-            b"cmd_run_shell_exec\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_add_ref(s, b"cmd_run_shell_exec\0".as_ptr() as *const ::core::ffi::c_char);
     }
     let start_delay = if delay.is_null() {
         Duration::ZERO
@@ -284,16 +279,26 @@ unsafe extern "C" fn cmd_run_shell_exec(
         let microseconds = ((d - seconds as ::core::ffi::c_double)
             * 1000000 as ::core::ffi::c_uint as ::core::ffi::c_double)
             as __suseconds_t;
-        let total_microseconds =
-            (i128::from(seconds) * 1_000_000 + i128::from(microseconds)).max(0);
-        let total_microseconds = u64::try_from(total_microseconds)
-            .unwrap_or_else(|_| fatalx(b"run-shell delay too large\0".as_ptr().cast()));
+        let total_microseconds = (i128::from(seconds) * 1_000_000 + i128::from(microseconds)).max(0);
+        let total_microseconds = u64::try_from(total_microseconds).unwrap_or_else(|_| {
+            fatalx(
+                b"run-shell delay too large\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
         Duration::from_micros(total_microseconds)
     };
     let key = core.with_registry(|registry| {
         let key = registry
             .try_insert_run_shell(owner)
-            .unwrap_or_else(|_| fatalx(b"run-shell registry full\0".as_ptr().cast()));
+            .unwrap_or_else(|_| {
+                fatalx(
+                    b"run-shell registry full\0"
+                        .as_ptr()
+                        .cast(),
+                )
+            });
         registry
             .run_shell_mut(key)
             .expect("newly registered run-shell disappeared")
@@ -307,7 +312,13 @@ unsafe extern "C" fn cmd_run_shell_exec(
         (*cdata).deadline_order,
         Instant::now() + start_delay,
     )
-    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    .unwrap_or_else(|_| {
+        fatalx(
+            b"out of memory\0"
+                .as_ptr()
+                .cast(),
+        )
+    });
     if wait == 0 {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
@@ -321,29 +332,34 @@ pub(crate) unsafe fn cmd_run_shell_handle_deadline(io: &mut IoContext<'_>, due: 
     if due.kind != DeadlineKind::RunShell {
         return;
     }
-    let cdata = io.core_handle().with_registry(|registry| {
-        registry
-            .run_shell_mut(key)
-            .map(|owner| owner as *mut cmd_run_shell_data)
-    });
+    let cdata = io
+        .core_handle()
+        .with_registry(|registry| {
+            registry
+                .run_shell_mut(key)
+                .map(|owner| owner as *mut cmd_run_shell_data)
+        });
     if let Some(cdata) = cdata {
         cmd_run_shell_start(cdata, io);
     }
 }
 
-unsafe fn cmd_run_shell_start(
-    mut cdata: *mut cmd_run_shell_data,
-    io: &mut crate::app::driver::IoContext<'_>,
-) {
+unsafe fn cmd_run_shell_start(mut cdata: *mut cmd_run_shell_data, io: &mut crate::app::driver::IoContext<'_>) {
     let mut c: *mut client = (*cdata).client;
     let mut cmd: *const ::core::ffi::c_char = (*cdata).cmd;
     let mut item: *mut cmdq_item = (*cdata).item;
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
     let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
     let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if (*cdata).state.is_null() {
+    if (*cdata)
+        .state
+        .is_null()
+    {
         if cmd.is_null() {
-            if !(*cdata).item.is_null() {
+            if !(*cdata)
+                .item
+                .is_null()
+            {
                 cmdq_continue((*cdata).item);
             }
             cmd_run_shell_free(cdata as *mut ::core::ffi::c_void);
@@ -354,7 +370,7 @@ unsafe fn cmd_run_shell_start(
             cmd,
             0 as ::core::ffi::c_int,
             ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            ::core::ptr::null_mut::<environ>(),
+            ::core::ptr::null_mut::<Environment>(),
             (*cdata).s,
             (*cdata).cwd,
             None,
@@ -367,7 +383,10 @@ unsafe fn cmd_run_shell_start(
         )
         .is_null()
         {
-            if (*cdata).item.is_null() {
+            if (*cdata)
+                .item
+                .is_null()
+            {
                 status_message_set(
                     c,
                     -1 as ::core::ffi::c_int,
@@ -397,7 +416,10 @@ unsafe fn cmd_run_shell_start(
         &raw mut error,
     );
     if cmdlist.is_null() {
-        if (*cdata).item.is_null() {
+        if (*cdata)
+            .item
+            .is_null()
+        {
             *error = toupper(*error as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
             status_message_set(
                 c,
@@ -420,7 +442,10 @@ unsafe fn cmd_run_shell_start(
         cmdq_insert_after(item, new_item);
         cmd_list_free(cmdlist);
     }
-    if !(*cdata).item.is_null() {
+    if !(*cdata)
+        .item
+        .is_null()
+    {
         cmdq_continue((*cdata).item);
     }
     cmd_run_shell_free(cdata as *mut ::core::ffi::c_void);
@@ -435,29 +460,35 @@ unsafe fn cmd_run_shell_callback(mut job: *mut job, _io: &mut crate::app::driver
     let output = job_take_output(job);
     // Upstream: evbuffer_readline per line, then the unterminated tail only
     // when it is non-empty. Empty output prints nothing.
-    let mut lines = output.split(|byte| *byte == b'\n').peekable();
+    let mut lines = output
+        .split(|byte| *byte == b'\n')
+        .peekable();
     while let Some(line) = lines.next() {
-        if line.is_empty() && lines.peek().is_none() {
+        if line.is_empty()
+            && lines
+                .peek()
+                .is_none()
+        {
             break;
         }
         let mut terminated = Vec::with_capacity(line.len() + 1);
         terminated.extend_from_slice(line);
         terminated.push(0);
-        cmd_run_shell_print(job, terminated.as_ptr().cast());
+        cmd_run_shell_print(
+            job,
+            terminated
+                .as_ptr()
+                .cast(),
+        );
     }
     status = job_get_status(job);
     if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         retcode = (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int;
         if retcode != 0 as ::core::ffi::c_int {
-            xasprintf(
-                &raw mut msg,
-                b"'%s' returned %d\0".as_ptr() as *const ::core::ffi::c_char,
-                cmd,
-                retcode,
-            );
+            xasprintf(&raw mut msg, b"'%s' returned %d\0".as_ptr() as *const ::core::ffi::c_char, cmd, retcode);
         }
-    } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-        as ::core::ffi::c_schar as ::core::ffi::c_int
+    } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
+        as ::core::ffi::c_int
         >> 1 as ::core::ffi::c_int
         > 0 as ::core::ffi::c_int
     {
@@ -477,7 +508,11 @@ unsafe fn cmd_run_shell_callback(mut job: *mut job, _io: &mut crate::app::driver
     }
     free(msg as *mut ::core::ffi::c_void);
     if !item.is_null() {
-        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null() {
+        if !cmdq_get_client(item).is_null()
+            && (*cmdq_get_client(item))
+                .session
+                .is_null()
+        {
             (*cmdq_get_client(item)).retval = retcode;
         }
         cmdq_continue(item);
@@ -486,18 +521,26 @@ unsafe fn cmd_run_shell_callback(mut job: *mut job, _io: &mut crate::app::driver
 unsafe extern "C" fn cmd_run_shell_free(mut data: *mut ::core::ffi::c_void) {
     let mut cdata: *mut cmd_run_shell_data = data as *mut cmd_run_shell_data;
     let core = (*cdata).core;
-    let key = (*cdata).key.expect("registered run-shell has no model key");
+    let key = (*cdata)
+        .key
+        .expect("registered run-shell has no model key");
     core.remove_deadline_owner(DeadlineOwner::RunShell(key));
-    if !(*cdata).s.is_null() {
-        session_remove_ref(
-            (*cdata).s,
-            b"cmd_run_shell_free\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+    if !(*cdata)
+        .s
+        .is_null()
+    {
+        session_remove_ref((*cdata).s, b"cmd_run_shell_free\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    if !(*cdata).client.is_null() {
+    if !(*cdata)
+        .client
+        .is_null()
+    {
         server_client_unref((*cdata).client);
     }
-    if !(*cdata).state.is_null() {
+    if !(*cdata)
+        .state
+        .is_null()
+    {
         args_make_commands_free((*cdata).state);
     }
     free((*cdata).cwd as *mut ::core::ffi::c_void);
@@ -505,9 +548,6 @@ unsafe extern "C" fn cmd_run_shell_free(mut data: *mut ::core::ffi::c_void) {
     let owner = core
         .with_registry(|registry| registry.remove_run_shell(key))
         .expect("run-shell registry entry disappeared before final free");
-    assert_eq!(
-        owner.as_ref() as *const cmd_run_shell_data,
-        cdata as *const cmd_run_shell_data
-    );
+    assert_eq!(owner.as_ref() as *const cmd_run_shell_data, cdata as *const cmd_run_shell_data);
     drop(owner);
 }

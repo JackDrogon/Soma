@@ -16,21 +16,26 @@ fn product_has_no_native_terminfo_dependency() {
             .output()
             .unwrap_or_else(|error| panic!("failed to run {tool}: {error}"));
         assert!(
-            output.status.success(),
+            output
+                .status
+                .success(),
             "{tool} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let listing = String::from_utf8(output.stdout).expect("non-UTF-8 ELF tool output");
         for library in ["libncurses", "libtinfo", "Cellar/ncurses"] {
-            assert!(
-                !listing.contains(library),
-                "native dependency {library}: {listing}"
-            );
+            assert!(!listing.contains(library), "native dependency {library}: {listing}");
         }
         if tool == "nm" {
             for line in listing.lines() {
-                let symbol = line.split_whitespace().last().unwrap_or_default();
-                let symbol = symbol.split('@').next().unwrap_or_default();
+                let symbol = line
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or_default();
+                let symbol = symbol
+                    .split('@')
+                    .next()
+                    .unwrap_or_default();
                 assert!(
                     !matches!(
                         symbol,

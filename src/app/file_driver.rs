@@ -7,8 +7,8 @@ use tokio::sync::watch;
 
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals,
-    TerminalCause, TransitBytes,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
+    TransitBytes,
 };
 use crate::runtime::io::PollableTaskResource;
 
@@ -88,9 +88,19 @@ impl FileTransport {
     }
 
     pub(crate) async fn run(mut self) -> IoTaskExit {
-        let terminal = match self.mode.take().expect("file task has no mode") {
-            FileTaskMode::Read => self.read_all().await,
-            FileTaskMode::Write(mut output) => self.write_all(&mut output).await,
+        let terminal = match self
+            .mode
+            .take()
+            .expect("file task has no mode")
+        {
+            FileTaskMode::Read => {
+                self.read_all()
+                    .await
+            }
+            FileTaskMode::Write(mut output) => {
+                self.write_all(&mut output)
+                    .await
+            }
         };
         let error = match terminal {
             TerminalCause::Failed(failure) => failure.raw_os_error(),
@@ -105,15 +115,20 @@ impl FileTransport {
             .await;
         IoTaskExit::new(
             self.source,
-            self.producer.read_fence(terminal),
-            self.producer.write_fence(terminal),
+            self.producer
+                .read_fence(terminal),
+            self.producer
+                .write_fence(terminal),
             TaskResiduals::default(),
         )
     }
 
     async fn read_all(&mut self) -> TerminalCause {
         loop {
-            if *self.cancel.borrow() {
+            if *self
+                .cancel
+                .borrow()
+            {
                 return TerminalCause::Cancelled;
             }
             tokio::select! {
@@ -132,9 +147,8 @@ impl FileTransport {
             match self
                 .resource
                 .registration
-                .try_io(Interest::READABLE, |lease| {
-                    read(lease, &mut bytes).map_err(errno_to_io)
-                }) {
+                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))
+            {
                 Ok(0) => return TerminalCause::Eof,
                 Ok(length) => {
                     bytes.truncate(length);
@@ -147,17 +161,11 @@ impl FileTransport {
                         .await
                         .is_err()
                     {
-                        return TerminalCause::Failed(IoFailure::from_parts(
-                            io::ErrorKind::BrokenPipe,
-                            None,
-                        ));
+                        return TerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, None));
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                }
                 Err(error) => return failed(&error),
             }
         }
@@ -166,10 +174,16 @@ impl FileTransport {
     async fn write_all(&mut self, output: &mut FileOutputReceiver) -> TerminalCause {
         // The chunk leaves the owner's queue to get here, so while the task
         // holds it nothing else in the role counts these bytes.
-        while let Some(bytes) = output.recv().await {
+        while let Some(bytes) = output
+            .recv()
+            .await
+        {
             let mut pending = PendingWrite::hold(bytes);
             while !pending.is_drained() {
-                if *self.cancel.borrow() {
+                if *self
+                    .cancel
+                    .borrow()
+                {
                     return TerminalCause::Cancelled;
                 }
                 tokio::select! {
@@ -187,18 +201,18 @@ impl FileTransport {
                 match self
                     .resource
                     .registration
-                    .try_io(Interest::WRITABLE, |lease| {
-                        write(lease, pending.remaining()).map_err(errno_to_io)
-                    }) {
+                    .try_io(Interest::WRITABLE, |lease| write(lease, pending.remaining()).map_err(errno_to_io))
+                {
                     Ok(0) => {
-                        return TerminalCause::Failed(IoFailure::from_parts(
-                            io::ErrorKind::WriteZero,
-                            None,
-                        ));
+                        return TerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::WriteZero, None));
                     }
                     Ok(written) => {
                         pending.advance(written);
-                        if self.producer.report_write(written).await.is_err()
+                        if self
+                            .producer
+                            .report_write(written)
+                            .await
+                            .is_err()
                             || self
                                 .events
                                 .send(FileDriverEvent::WriteProgress {
@@ -215,10 +229,7 @@ impl FileTransport {
                         }
                     }
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => return failed(&error),
                 }
             }
@@ -250,14 +261,8 @@ mod tests {
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
     use crate::runtime::witness::live_counts;
 
-    fn pollable_fixture() -> (
-        IoResources,
-        ResourceEpoch,
-        PollableTaskResource,
-        StdUnixStream,
-    ) {
-        let (endpoint, peer) =
-            StdUnixStream::pair().expect("failed to create file task socketpair");
+    fn pollable_fixture() -> (IoResources, ResourceEpoch, PollableTaskResource, StdUnixStream) {
+        let (endpoint, peer) = StdUnixStream::pair().expect("failed to create file task socketpair");
         endpoint
             .set_nonblocking(true)
             .expect("failed to make file task endpoint nonblocking");
@@ -268,8 +273,12 @@ mod tests {
                 ModelLink::Job(JobId::new(1).unwrap()),
             )
             .expect("failed to register file task endpoint");
-        let source = resources.source(resource).unwrap();
-        let lease = resources.try_lease_pollable(resource).unwrap();
+        let source = resources
+            .source(resource)
+            .unwrap();
+        let lease = resources
+            .try_lease_pollable(resource)
+            .unwrap();
         (resources, source, lease, peer)
     }
 
@@ -291,8 +300,10 @@ mod tests {
                 )
                 .run(),
             );
-            peer.write_all(b"file-read").unwrap();
-            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            peer.write_all(b"file-read")
+                .unwrap();
+            peer.shutdown(std::net::Shutdown::Write)
+                .unwrap();
 
             let mut bytes = Vec::new();
             loop {
@@ -301,12 +312,20 @@ mod tests {
                     .expect("file read event timed out")
                     .expect("file read event channel closed")
                 {
-                    FileDriverEvent::Data { bytes: chunk, .. } => bytes.extend_from_slice(&chunk),
-                    FileDriverEvent::Done { error, .. } => {
+                    FileDriverEvent::Data {
+                        bytes: chunk,
+                        ..
+                    } => bytes.extend_from_slice(&chunk),
+                    FileDriverEvent::Done {
+                        error,
+                        ..
+                    } => {
                         assert_eq!(error, None);
                         break;
                     }
-                    FileDriverEvent::WriteProgress { .. } => panic!("read task wrote data"),
+                    FileDriverEvent::WriteProgress {
+                        ..
+                    } => panic!("read task wrote data"),
                 }
             }
             assert_eq!(bytes, b"file-read");
@@ -353,7 +372,10 @@ mod tests {
             let chunk = vec![b'f'; 4 * 1024 * 1024];
             let length = chunk.len();
             assert_eq!(chunk.capacity(), length);
-            output.send(chunk).await.expect("failed to queue the chunk");
+            output
+                .send(chunk)
+                .await
+                .expect("failed to queue the chunk");
 
             let baseline = live_counts();
             let task = tokio::task::spawn_local(
@@ -367,12 +389,10 @@ mod tests {
                 )
                 .run(),
             );
-            let unwritten = tokio::time::timeout(
-                Duration::from_secs(5),
-                settle_held_payload(baseline.payload_bytes),
-            )
-            .await
-            .expect("the file write task did not park");
+            let unwritten =
+                tokio::time::timeout(Duration::from_secs(5), settle_held_payload(baseline.payload_bytes))
+                    .await
+                    .expect("the file write task did not park");
             assert!(
                 (1..length).contains(&unwritten),
                 "the task must hold the tail the descriptor refused: {unwritten}"
@@ -414,7 +434,10 @@ mod tests {
                 )
                 .run(),
             );
-            output.send(b"file-write".to_vec()).await.unwrap();
+            output
+                .send(b"file-write".to_vec())
+                .await
+                .unwrap();
             drop(output);
 
             loop {
@@ -423,21 +446,31 @@ mod tests {
                     .expect("file write event timed out")
                     .expect("file write event channel closed")
                 {
-                    FileDriverEvent::Done { error, .. } => {
+                    FileDriverEvent::Done {
+                        error,
+                        ..
+                    } => {
                         assert_eq!(error, None);
                         break;
                     }
-                    FileDriverEvent::WriteProgress { .. } => {}
-                    FileDriverEvent::Data { .. } => panic!("write task read data"),
+                    FileDriverEvent::WriteProgress {
+                        ..
+                    } => {}
+                    FileDriverEvent::Data {
+                        ..
+                    } => panic!("write task read data"),
                 }
             }
             tokio::time::timeout(Duration::from_secs(2), task)
                 .await
                 .expect("file write task did not join")
                 .expect("file write task panicked");
-            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut bytes = [0; 32];
-            let length = peer.read(&mut bytes).unwrap();
+            let length = peer
+                .read(&mut bytes)
+                .unwrap();
             assert_eq!(&bytes[..length], b"file-write");
         })
         .expect("failed to create file write runtime");

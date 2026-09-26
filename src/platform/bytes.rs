@@ -24,9 +24,7 @@ use std::fmt;
 ///
 /// `build` cannot fail on its own: failures are recorded in the writer so call
 /// sites read as a plain sequence of appends.
-pub(crate) fn try_build_bytes(
-    build: impl FnOnce(&mut ByteWriter),
-) -> Result<Vec<u8>, TryReserveError> {
+pub(crate) fn try_build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Result<Vec<u8>, TryReserveError> {
     let mut writer = ByteWriter {
         message: Vec::new(),
         failure: None,
@@ -45,7 +43,10 @@ pub(crate) fn try_build_bytes(
 /// ended the message here. Sinks that keep that contract apply this rule
 /// explicitly instead of relying on a later `CStr` conversion.
 pub(crate) fn c_string_bytes(message: &[u8]) -> &[u8] {
-    match message.iter().position(|&byte| byte == 0) {
+    match message
+        .iter()
+        .position(|&byte| byte == 0)
+    {
         Some(end) => &message[..end],
         None => message,
     }
@@ -59,9 +60,7 @@ pub(crate) fn c_string_bytes(message: &[u8]) -> &[u8] {
 /// out exposes exactly the bytes `xvasprintf` used to produce. The buffer stays
 /// owned by the caller, which keeps the pointer's lifetime visible at the call
 /// site rather than handing another allocation to C.
-pub(crate) fn try_build_c_string(
-    build: impl FnOnce(&mut ByteWriter),
-) -> Result<Vec<u8>, TryReserveError> {
+pub(crate) fn try_build_c_string(build: impl FnOnce(&mut ByteWriter)) -> Result<Vec<u8>, TryReserveError> {
     let message = try_build_bytes(build)?;
     let view = c_string_bytes(&message);
 
@@ -83,10 +82,9 @@ pub(crate) fn try_build_c_string(
 /// requirements the caller has to meet.
 pub(crate) unsafe fn build_c_string_or_fatal(build: impl FnOnce(&mut ByteWriter)) -> CString {
     // A refused reservation is the ENOMEM `vasprintf` reported.
-    let message = try_build_c_string(build)
-        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
-    CString::from_vec_with_nul(message)
-        .expect("try_build_c_string ends the message at its first NUL")
+    let message =
+        try_build_c_string(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
+    CString::from_vec_with_nul(message).expect("try_build_c_string ends the message at its first NUL")
 }
 
 /// Accumulates one message; see the module documentation for the contract.
@@ -101,14 +99,21 @@ impl ByteWriter {
     /// Appends raw bytes. Non-UTF-8 and embedded NUL are kept as-is; deciding
     /// where the message ends belongs to the sink, not here.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        if self.failure.is_some() {
+        if self
+            .failure
+            .is_some()
+        {
             return;
         }
-        if let Err(cause) = self.message.try_reserve(bytes.len()) {
+        if let Err(cause) = self
+            .message
+            .try_reserve(bytes.len())
+        {
             self.failure = Some(cause);
             return;
         }
-        self.message.extend_from_slice(bytes);
+        self.message
+            .extend_from_slice(bytes);
     }
 
     /// Appends a NUL-terminated string's bytes, the old `%s`.
@@ -131,7 +136,9 @@ impl ByteWriter {
         let taken = if precision < 0 {
             available.len()
         } else {
-            available.len().min(precision as usize)
+            available
+                .len()
+                .min(precision as usize)
         };
         self.bytes(&available[..taken]);
     }
@@ -149,7 +156,11 @@ impl ByteWriter {
     /// there ask this. It applies [`c_string_bytes`]' rule rather than plain
     /// emptiness, because the sink stops at the first NUL too.
     pub(crate) fn is_c_string_empty(&self) -> bool {
-        matches!(self.message.first(), None | Some(0))
+        matches!(
+            self.message
+                .first(),
+            None | Some(0)
+        )
     }
 
     /// Formats literals and numbers. Raw bytes must use [`Self::bytes`],
@@ -165,7 +176,10 @@ impl ByteWriter {
     /// exercised without needing the machine to actually run out of memory.
     #[cfg(test)]
     pub(crate) fn fail_allocation_for_test(&mut self) {
-        if let Err(cause) = self.message.try_reserve(usize::MAX) {
+        if let Err(cause) = self
+            .message
+            .try_reserve(usize::MAX)
+        {
             self.failure = Some(cause);
         }
     }
@@ -289,10 +303,7 @@ mod tests {
             writer.c_str(value.as_ptr());
         });
 
-        assert_eq!(
-            native,
-            c_reference!(b"%s=%s\0", name.as_ptr(), value.as_ptr())
-        );
+        assert_eq!(native, c_reference!(b"%s=%s\0", name.as_ptr(), value.as_ptr()));
     }
 
     #[test]
@@ -310,12 +321,7 @@ mod tests {
         });
         assert_eq!(
             exported,
-            c_reference!(
-                b"%s=\"%s\"; export %s;\0",
-                name.as_ptr(),
-                escaped.as_ptr(),
-                name.as_ptr()
-            )
+            c_reference!(b"%s=\"%s\"; export %s;\0", name.as_ptr(), escaped.as_ptr(), name.as_ptr())
         );
 
         let removed = built(|writer| unsafe {
@@ -344,11 +350,7 @@ mod tests {
                 unsafe { writer.c_str(value.as_ptr()) };
             });
 
-            assert_eq!(
-                native,
-                c_reference!(b"%d: %s\0", index as c_int, value.as_ptr()),
-                "index {index}"
-            );
+            assert_eq!(native, c_reference!(b"%d: %s\0", index as c_int, value.as_ptr()), "index {index}");
         }
     }
 
@@ -415,11 +417,7 @@ mod tests {
                 write!(writer, "{line}: ");
                 unsafe { writer.c_str(printed.as_ptr()) };
             });
-            assert_eq!(
-                without_file,
-                c_reference!(b"%u: %s\0", line, printed.as_ptr()),
-                "line {line}"
-            );
+            assert_eq!(without_file, c_reference!(b"%u: %s\0", line, printed.as_ptr()), "line {line}");
         }
     }
 
@@ -427,11 +425,9 @@ mod tests {
     fn job_summary_matches_c() {
         let command = CString::new("echo hi").unwrap();
 
-        for (descriptor, pid, status) in [
-            (-1 as c_int, 0 as c_long, 0 as c_int),
-            (12, 4242, 256),
-            (c_int::MAX, c_long::MIN, c_int::MIN),
-        ] {
+        for (descriptor, pid, status) in
+            [(-1 as c_int, 0 as c_long, 0 as c_int), (12, 4242, 256), (c_int::MAX, c_long::MIN, c_int::MIN)]
+        {
             let native = built(|writer| {
                 write!(writer, "Job {}: ", 5u32);
                 writer.bytes(command.as_bytes());
@@ -477,10 +473,7 @@ mod tests {
             writer.c_str(argument.as_ptr());
         });
 
-        assert_eq!(
-            native,
-            c_reference!(b"invalid option: %s\0", argument.as_ptr())
-        );
+        assert_eq!(native, c_reference!(b"invalid option: %s\0", argument.as_ptr()));
     }
 
     /// The `"%s: %s"` shape, as `cmd_source_file` and `cmd_load_buffer` build it
@@ -496,10 +489,7 @@ mod tests {
             writer.c_str(path.as_ptr());
         });
 
-        assert_eq!(
-            native,
-            c_reference!(b"%s: %s\0", reason.as_ptr(), path.as_ptr())
-        );
+        assert_eq!(native, c_reference!(b"%s: %s\0", reason.as_ptr(), path.as_ptr()));
     }
 
     /// The `"%s %s not found"` shape from `cmd_server_access`, where both strings
@@ -516,10 +506,7 @@ mod tests {
             writer.bytes(b" not found");
         });
 
-        assert_eq!(
-            native,
-            c_reference!(b"%s %s not found\0", kind.as_ptr(), name.as_ptr())
-        );
+        assert_eq!(native, c_reference!(b"%s %s not found\0", kind.as_ptr(), name.as_ptr()));
     }
 
     /// The one `%d` among the error formats, from `cmd_break_pane`. The index is a
@@ -529,11 +516,7 @@ mod tests {
         for index in [0 as c_int, 9, -1, c_int::MIN, c_int::MAX] {
             let native = built(|writer| write!(writer, "index in use: {index}"));
 
-            assert_eq!(
-                native,
-                c_reference!(b"index in use: %d\0", index),
-                "index {index}"
-            );
+            assert_eq!(native, c_reference!(b"index in use: %d\0", index), "index {index}");
         }
     }
 
@@ -550,7 +533,14 @@ mod tests {
 
         assert_eq!(message, b"head\0");
         assert_eq!(
-            unsafe { CStr::from_ptr(message.as_ptr().cast::<c_char>()) }.to_bytes(),
+            unsafe {
+                CStr::from_ptr(
+                    message
+                        .as_ptr()
+                        .cast::<c_char>(),
+                )
+            }
+            .to_bytes(),
             b"head"
         );
     }
@@ -573,10 +563,7 @@ mod tests {
             writer.bytes(b"tail");
         });
 
-        assert!(
-            failure.is_err(),
-            "a failed allocation must not produce a message"
-        );
+        assert!(failure.is_err(), "a failed allocation must not produce a message");
     }
 
     /// The `"%s\n"` shape used by `file_print` / `file_error` callers in
@@ -600,13 +587,22 @@ mod tests {
         let value = b"head\0tail\0";
 
         let native = built(|writer| unsafe {
-            writer.c_str(value.as_ptr().cast());
+            writer.c_str(
+                value
+                    .as_ptr()
+                    .cast(),
+            );
             writer.bytes(b"\n");
         });
 
         assert_eq!(
             native,
-            c_reference!(b"%s\n\0", value.as_ptr().cast::<c_char>())
+            c_reference!(
+                b"%s\n\0",
+                value
+                    .as_ptr()
+                    .cast::<c_char>()
+            )
         );
         assert_eq!(native, b"head\n");
     }
@@ -629,9 +625,6 @@ mod tests {
             write!(writer, " {}", 1u32);
         });
 
-        assert!(
-            failure.is_err(),
-            "a failed allocation must not produce a message"
-        );
+        assert!(failure.is_err(), "a failed allocation must not produce a message");
     }
 }

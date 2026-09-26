@@ -2,7 +2,7 @@ use std::ffi::CStr;
 
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_print;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_get, args_has, args_string, args_strtonum};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
@@ -10,8 +10,7 @@ use crate::command::cmd_find::cmd_find_best_client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_get_target_client, cmdq_print_c_str,
-    cmdq_print_fmt,
+    cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_get_target_client, cmdq_print_c_str, cmdq_print_fmt,
 };
 pub use crate::format::format_tree;
 pub use crate::format::json::json_node;
@@ -24,57 +23,40 @@ use crate::ui::status::status_message_set;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{UINT_MAX, u_char, u_int, uint64_t};
 use crate::platform::xmalloc::xstrdup;
-pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CFLAG: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CANFAIL: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const FORMAT_VERBOSE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const DISPLAY_MESSAGE_TEMPLATE: [::core::ffi::c_char; 96] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 96],
-        [::core::ffi::c_char; 96],
-    >(
+    ::core::mem::transmute::<[u8; 96], [::core::ffi::c_char; 96]>(
         *b"[#{session_name}] #{window_index}:#{window_name}, current pane #{pane_index} - (%H:%M %d-%b-%y)\0",
     )
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_display_message_entry: cmd_entry = cmd_entry {
-    name: b"display-message\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"display\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_display_message_entry: cmd_entry = cmd_entry {
+    name: c"display-message",
+    alias: Some(c"display"),
     args: args_parse {
-        template: b"aCc:d:jlINpt:F:v\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"aCc:d:jlINpt:F:v",
+        lower: 0,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: CMD_FIND_CANFAIL,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::CAN_FAIL,
     },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG | CMD_CLIENT_CANFAIL,
-    exec: Some(
-        cmd_display_message_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK
+        .union(CmdEntryFlags::CLIENT_C_FLAG)
+        .union(CmdEntryFlags::CLIENT_CAN_FAIL),
+    exec: legacy_exec!(cmd_display_message_exec),
 };
 /// What C's `cmdq_print` printed for a format key with no value: the tree
 /// passed NULL to `%s`, which this platform's `printf` renders as `(null)`. An
@@ -86,7 +68,7 @@ unsafe extern "C" fn cmd_display_message_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
@@ -119,9 +101,7 @@ unsafe extern "C" fn cmd_display_message_exec(
         }
     }
     if args_has(args, 'F' as u_char) != 0 && count != 0 as u_int {
-        cmdq_error_fmt(item, |message| {
-            message.bytes(b"only one of -F or argument must be given")
-        });
+        cmdq_error_fmt(item, |message| message.bytes(b"only one of -F or argument must be given"));
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if args_has(args, 'd' as u_char) != 0 {
@@ -163,13 +143,7 @@ unsafe extern "C" fn cmd_display_message_exec(
     } else {
         flags = 0 as ::core::ffi::c_int;
     }
-    ft = format_create(
-        io.core_handle(),
-        cmdq_get_client(item),
-        item,
-        FORMAT_NONE,
-        flags,
-    );
+    ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, flags);
     format_defaults(ft, c, s, wl, wp);
     if args_has(args, 'a' as u_char) != 0 && args_has(args, 'j' as u_char) == 0 {
         format_each(ft, |key, value| {
@@ -209,14 +183,7 @@ unsafe extern "C" fn cmd_display_message_exec(
         output.extend_from_slice(std::ffi::CStr::from_ptr(msg).to_bytes());
         server_client_print(tc, 0 as ::core::ffi::c_int, &output);
     } else if !tc.is_null() {
-        status_message_set(
-            tc,
-            delay,
-            0 as ::core::ffi::c_int,
-            Nflag,
-            Cflag,
-            |message| message.c_str(msg),
-        );
+        status_message_set(tc, delay, 0 as ::core::ffi::c_int, Nflag, Cflag, |message| message.c_str(msg));
     }
     free(msg as *mut ::core::ffi::c_void);
     format_free(ft);

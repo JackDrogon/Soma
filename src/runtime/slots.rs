@@ -45,79 +45,127 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
             return Ok(key);
         }
 
-        let Some(slot) = slot_number(self.slots.len()) else {
+        let Some(slot) = slot_number(
+            self.slots
+                .len(),
+        ) else {
             return Err(value);
         };
-        if self.slots.try_reserve(1).is_err() {
+        if self
+            .slots
+            .try_reserve(1)
+            .is_err()
+        {
             return Err(value);
         }
         let key = K::from_parts(slot, 1).expect("slot identities are nonzero");
-        self.slots.push(Slot {
-            generation: 1,
-            value: Some(value),
-        });
+        self.slots
+            .push(Slot {
+                generation: 1,
+                value: Some(value),
+            });
         Ok(key)
     }
 
     pub(crate) fn get(&self, key: K) -> Option<&T> {
-        let slot = self.slots.get(slot_index(key)?)?;
+        let slot = self
+            .slots
+            .get(slot_index(key)?)?;
         (slot.generation == key.generation())
-            .then_some(slot.value.as_ref())
+            .then_some(
+                slot.value
+                    .as_ref(),
+            )
             .flatten()
     }
 
     pub(crate) fn get_mut(&mut self, key: K) -> Option<&mut T> {
-        let slot = self.slots.get_mut(slot_index(key)?)?;
+        let slot = self
+            .slots
+            .get_mut(slot_index(key)?)?;
         (slot.generation == key.generation())
-            .then_some(slot.value.as_mut())
+            .then_some(
+                slot.value
+                    .as_mut(),
+            )
             .flatten()
     }
 
     pub(crate) fn remove(&mut self, key: K) -> Option<T> {
-        let slot = self.slots.get_mut(slot_index(key)?)?;
+        let slot = self
+            .slots
+            .get_mut(slot_index(key)?)?;
         if slot.generation != key.generation() {
             return None;
         }
-        slot.value.take()
+        slot.value
+            .take()
     }
 
     /// Whether `key` was issued and its value has since been removed, whether
     /// or not the slot has been reused.
     pub(crate) fn is_removed(&self, key: K) -> bool {
         slot_index(key)
-            .and_then(|index| self.slots.get(index))
+            .and_then(|index| {
+                self.slots
+                    .get(index)
+            })
             .is_some_and(|slot| {
                 slot.generation > key.generation()
-                    || (slot.generation == key.generation() && slot.value.is_none())
+                    || (slot.generation == key.generation()
+                        && slot
+                            .value
+                            .is_none())
             })
     }
 
     pub(crate) fn len(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| slot.value.is_some())
+            .filter(|slot| {
+                slot.value
+                    .is_some()
+            })
             .count()
     }
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = K> + '_ {
-        self.slots.iter().enumerate().filter_map(|(index, slot)| {
-            slot.value.as_ref()?;
-            K::from_parts(slot_number(index)?, slot.generation)
-        })
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                slot.value
+                    .as_ref()?;
+                K::from_parts(slot_number(index)?, slot.generation)
+            })
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
-        self.slots.iter().filter_map(|slot| slot.value.as_ref())
+        self.slots
+            .iter()
+            .filter_map(|slot| {
+                slot.value
+                    .as_ref()
+            })
     }
 
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.slots.iter_mut().filter_map(|slot| slot.value.as_mut())
+        self.slots
+            .iter_mut()
+            .filter_map(|slot| {
+                slot.value
+                    .as_mut()
+            })
     }
 
     fn reusable_slot_index(&self) -> Option<usize> {
         self.slots
             .iter()
-            .position(|slot| slot.value.is_none() && slot.generation != u32::MAX)
+            .position(|slot| {
+                slot.value
+                    .is_none()
+                    && slot.generation != u32::MAX
+            })
     }
 
     #[cfg(test)]
@@ -125,7 +173,10 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
         let Some(slot) = slot
             .checked_sub(1)
             .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| self.slots.get_mut(index))
+            .and_then(|index| {
+                self.slots
+                    .get_mut(index)
+            })
         else {
             return false;
         };
@@ -135,11 +186,17 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
 }
 
 fn slot_index<K: GenerationalKey>(key: K) -> Option<usize> {
-    usize::try_from(key.slot().checked_sub(1)?).ok()
+    usize::try_from(
+        key.slot()
+            .checked_sub(1)?,
+    )
+    .ok()
 }
 
 fn slot_number(index: usize) -> Option<u32> {
-    u32::try_from(index).ok()?.checked_add(1)
+    u32::try_from(index)
+        .ok()?
+        .checked_add(1)
 }
 
 pub(super) struct ResourceSlots<T> {
@@ -156,41 +213,50 @@ impl<T> Default for ResourceSlots<T> {
 
 impl<T> ResourceSlots<T> {
     pub(super) fn reserve(&mut self, value: T) -> Result<ResourceId, ()> {
-        self.try_reserve(value).map_err(drop)
+        self.try_reserve(value)
+            .map_err(drop)
     }
 
     pub(super) fn try_reserve(&mut self, value: T) -> Result<ResourceId, T> {
-        self.slots.try_insert(value)
+        self.slots
+            .try_insert(value)
     }
 
     pub(super) fn get(&self, id: ResourceId) -> Option<&T> {
-        self.slots.get(id)
+        self.slots
+            .get(id)
     }
 
     pub(super) fn get_mut(&mut self, id: ResourceId) -> Option<&mut T> {
-        self.slots.get_mut(id)
+        self.slots
+            .get_mut(id)
     }
 
     pub(super) fn take(&mut self, id: ResourceId) -> Option<T> {
-        self.slots.remove(id)
+        self.slots
+            .remove(id)
     }
 
     pub(super) fn is_removed(&self, id: ResourceId) -> bool {
-        self.slots.is_removed(id)
+        self.slots
+            .is_removed(id)
     }
 
     pub(super) fn len(&self) -> usize {
-        self.slots.len()
+        self.slots
+            .len()
     }
 
     #[cfg(any(test, soma_internal_resource_probe))]
     pub(super) fn values(&self) -> impl Iterator<Item = &T> {
-        self.slots.values()
+        self.slots
+            .values()
     }
 
     #[cfg(test)]
     fn set_generation_for_test(&mut self, slot: u32, generation: u32) -> bool {
-        self.slots.set_generation_for_test(slot, generation)
+        self.slots
+            .set_generation_for_test(slot, generation)
     }
 }
 
@@ -212,11 +278,10 @@ impl GenerationalKey for ResourceId {
 mod tests {
     use super::*;
 
-    fn reserve_resource(
-        slots: &mut ResourceSlots<&'static str>,
-        value: &'static str,
-    ) -> ResourceId {
-        slots.reserve(value).expect("resource reservation failed")
+    fn reserve_resource(slots: &mut ResourceSlots<&'static str>, value: &'static str) -> ResourceId {
+        slots
+            .reserve(value)
+            .expect("resource reservation failed")
     }
 
     #[test]
@@ -225,7 +290,9 @@ mod tests {
         let first = reserve_resource(&mut slots, "first");
         assert_eq!(slots.len(), 1);
         assert_eq!(slots.get(first), Some(&"first"));
-        *slots.get_mut(first).expect("resource disappeared") = "updated";
+        *slots
+            .get_mut(first)
+            .expect("resource disappeared") = "updated";
         assert_eq!(slots.take(first), Some("updated"));
 
         let reused = reserve_resource(&mut slots, "reused");

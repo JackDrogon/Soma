@@ -1,66 +1,48 @@
 use crate::app::paste::paste_buffer;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_print_c_str};
 pub use crate::format::format_tree;
-use crate::format::{
-    format_create, format_defaults_paste_buffer, format_expand, format_free, format_true,
-};
+use crate::format::{format_create, format_defaults_paste_buffer, format_expand, format_free, format_true};
 use crate::ui::sort::{sort_criteria, sort_get_buffers, sort_order, sort_order_from_string};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const LIST_BUFFERS_TEMPLATE: [::core::ffi::c_char; 57] = unsafe {
     ::core::mem::transmute::<[u8; 57], [::core::ffi::c_char; 57]>(
         *b"#{buffer_name}: #{buffer_size} bytes: \"#{buffer_sample}\"\0",
     )
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_list_buffers_entry: cmd_entry = cmd_entry {
-    name: b"list-buffers\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"lsb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_list_buffers_entry: cmd_entry = cmd_entry {
+    name: c"list-buffers",
+    alias: Some(c"lsb"),
     args: args_parse {
-        template: b"F:f:O:r\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"F:f:O:r",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-F format] [-f filter] [-O order]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_list_buffers_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-F format] [-f filter] [-O order]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_list_buffers_exec),
 };
 unsafe extern "C" fn cmd_list_buffers_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut l: *mut *mut paste_buffer = ::core::ptr::null_mut::<*mut paste_buffer>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -81,7 +63,12 @@ unsafe extern "C" fn cmd_list_buffers_exec(
     }
     filter = args_get(args, 'f' as u_char);
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
-    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0 {
+    if sort_crit
+        .order
+        .0
+        == sort_order::SORT_END.0
+        && args_has(args, 'O' as u_char) != 0
+    {
         cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -89,13 +76,7 @@ unsafe extern "C" fn cmd_list_buffers_exec(
     l = sort_get_buffers(&raw mut n, &raw mut sort_crit);
     i = 0 as u_int;
     while i < n {
-        ft = format_create(
-            io.core_handle(),
-            cmdq_get_client(item),
-            item,
-            FORMAT_NONE,
-            0 as ::core::ffi::c_int,
-        );
+        ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
         format_defaults_paste_buffer(ft, *l.offset(i as isize));
         if !filter.is_null() {
             expanded = format_expand(ft, filter);

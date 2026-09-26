@@ -80,7 +80,9 @@ mod tests {
                 sleep(Duration::from_millis(5)).await;
 
                 writer.write_all(b"a")?;
-                let mut readiness = async_reader.readable().await?;
+                let mut readiness = async_reader
+                    .readable()
+                    .await?;
 
                 let mut drained = [0; 1];
                 drain_reader.read_exact(&mut drained)?;
@@ -89,16 +91,24 @@ mod tests {
                 let mut empty = [0; 1];
                 assert!(
                     readiness
-                        .try_io(|stream| stream.get_ref().read(&mut empty))
+                        .try_io(|stream| stream
+                            .get_ref()
+                            .read(&mut empty))
                         .is_err()
                 );
                 drop(readiness);
 
                 writer.write_all(b"b")?;
                 loop {
-                    let mut readiness = async_reader.readable().await?;
+                    let mut readiness = async_reader
+                        .readable()
+                        .await?;
                     let mut received = [0; 1];
-                    match readiness.try_io(|stream| stream.get_ref().read(&mut received)) {
+                    match readiness.try_io(|stream| {
+                        stream
+                            .get_ref()
+                            .read(&mut received)
+                    }) {
                         Ok(result) => {
                             assert_eq!(result?, 1);
                             assert_eq!(received, [b'b']);

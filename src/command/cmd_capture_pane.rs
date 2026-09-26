@@ -1,7 +1,7 @@
 use crate::app::core::CoreHandle;
 use crate::app::file::{file_can_print, file_print_buffer, file_print_fmt};
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::args_strtonum_and_expand;
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd_queue::cmdq_get_client;
@@ -9,14 +9,14 @@ pub use crate::command::cmd_queue::cmdq_item;
 use crate::control::control_write_fmt;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::window_pane;
-use crate::terminal::grid::{Cell, CellFlags, grid, grid_line, osc133_data};
+use crate::terminal::grid::{Cell, CellFlags, Grid, Line, LineFlags, Osc133Marks};
 pub use crate::terminal::hyperlinks::Hyperlinks;
 use crate::terminal::input::input_pending;
-pub use crate::terminal::screen::screen;
+pub use crate::terminal::screen::Screen;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::app::paste::paste_set;
 use crate::app::server_fn::server_redraw_window;
@@ -27,8 +27,8 @@ use crate::mux::window::window_pane_reset_mode_all;
 use crate::platform::xmalloc::{xasprintf, xrealloc, xreallocarray, xstrdup};
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::{
-    grid_cell_attr_string, grid_cell_flags_string, grid_clear_history, grid_get_cell,
-    grid_get_line, grid_line_flags_string, grid_line_time, grid_peek_line, grid_string_cells,
+    grid_cell_attr_string, grid_cell_flags_string, grid_clear_history, grid_get_cell, grid_get_line,
+    grid_line_flags_string, grid_line_time, grid_peek_line, grid_string_cells,
 };
 use crate::terminal::hyperlinks::hyperlinks_get;
 use crate::terminal::screen::screen_reset_hyperlinks;
@@ -39,88 +39,49 @@ pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{INT_MIN, SHRT_MAX, size_t, u_char, u_int, uint64_t};
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 use crate::platform::libc_bindings::{free, memcpy, snprintf, strcmp, strlen};
-pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_LINE_EXTENDED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_LINE_DEAD: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_LINE_SECOND_PROMPT: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_LINE_START_COMMAND: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_LINE_START_OUTPUT: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_LINE_END_OUTPUT: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_LINE_HYPERLINK: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const GRID_LINE_OSC133_FLAGS: ::core::ffi::c_int = GRID_LINE_START_PROMPT
-    | GRID_LINE_SECOND_PROMPT
-    | GRID_LINE_START_COMMAND
-    | GRID_LINE_START_OUTPUT
-    | GRID_LINE_END_OUTPUT;
 pub const GRID_STRING_WITH_SEQUENCES: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_STRING_ESCAPE_SEQUENCES: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_STRING_TRIM_SPACES: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const GRID_STRING_EMPTY_CELLS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_capture_pane_entry: cmd_entry = cmd_entry {
-    name: b"capture-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"capturep\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_capture_pane_entry: cmd_entry = cmd_entry {
+    name: c"capture-pane",
+    alias: Some(c"capturep"),
     args: args_parse {
-        template: b"ab:CeE:FHIJLMNpPqRS:Tt:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"ab:CeE:FHIJLMNpPqRS:Tt:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-aCeFHIJLMNpPqRT] [-b buffer-name] [-E end-line] [-S start-line] [-t target-pane]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-aCeFHIJLMNpPqRT] [-b buffer-name] [-E end-line] [-S start-line] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_capture_pane_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_capture_pane_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_clear_history_entry: cmd_entry = cmd_entry {
-    name: b"clear-history\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"clearhist\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_clear_history_entry: cmd_entry = cmd_entry {
+    name: c"clear-history",
+    alias: Some(c"clearhist"),
     args: args_parse {
-        template: b"Ht:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"Ht:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-H] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-H] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_capture_pane_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_capture_pane_exec),
 };
 unsafe extern "C" fn cmd_capture_pane_append(
     mut buf: *mut ::core::ffi::c_char,
@@ -130,23 +91,21 @@ unsafe extern "C" fn cmd_capture_pane_append(
 ) -> *mut ::core::ffi::c_char {
     buf = xrealloc(
         buf as *mut ::core::ffi::c_void,
-        (*len).wrapping_add(linelen).wrapping_add(1 as size_t),
+        (*len)
+            .wrapping_add(linelen)
+            .wrapping_add(1 as size_t),
     ) as *mut ::core::ffi::c_char;
-    memcpy(
-        buf.offset(*len as isize) as *mut ::core::ffi::c_void,
-        line as *const ::core::ffi::c_void,
-        linelen,
-    );
+    memcpy(buf.offset(*len as isize) as *mut ::core::ffi::c_void, line as *const ::core::ffi::c_void, linelen);
     *len = (*len).wrapping_add(linelen);
     return buf;
 }
 unsafe extern "C" fn cmd_capture_pane_cell(
-    mut s: *mut screen,
+    mut s: *mut Screen,
     mut xx: u_int,
     mut yy: u_int,
 ) -> *mut ::core::ffi::c_char {
-    let mut gd: *mut grid = (*s).grid;
-    let mut hl: *mut Hyperlinks = (*s).hyperlinks;
+    let mut gd: *mut Grid = (*s).grid;
+    let mut hl: *mut Hyperlinks = (*s).hyperlinks_ptr();
     let mut gc: Cell = Cell::default();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -160,42 +119,46 @@ unsafe extern "C" fn cmd_capture_pane_cell(
     grid_get_cell(gd, xx, yy, &raw mut gc);
     memcpy(
         &raw mut c as *mut ::core::ffi::c_char as *mut ::core::ffi::c_void,
-        gc.character.as_ptr() as *const ::core::ffi::c_void,
-        gc.character.len() as size_t,
+        gc.character
+            .as_ptr() as *const ::core::ffi::c_void,
+        gc.character
+            .len() as size_t,
     );
-    c[gc.character.len()] = '\0' as ::core::ffi::c_char;
+    c[gc.character
+        .len()] = '\0' as ::core::ffi::c_char;
     utf8_stravis(
         &raw mut data,
         &raw mut c as *mut ::core::ffi::c_char,
         VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
     );
-    if let Some(hyperlink) = gc.link.and_then(|link| hyperlinks_get(hl, link)) {
+    if let Some(hyperlink) = gc
+        .link
+        .and_then(|link| hyperlinks_get(hl, link))
+    {
         xasprintf(
             &raw mut link,
             b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            hyperlink.uri().as_ptr(),
+            hyperlink
+                .uri()
+                .as_ptr(),
         );
-        if !hyperlink.internal_id().is_empty() {
+        if !hyperlink
+            .internal_id()
+            .is_empty()
+        {
             xasprintf(
                 &raw mut linkid,
                 b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                hyperlink.internal_id().as_ptr(),
+                hyperlink
+                    .internal_id()
+                    .as_ptr(),
             );
         } else {
-            xasprintf(
-                &raw mut linkid,
-                b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            xasprintf(&raw mut linkid, b"NONE\0".as_ptr() as *const ::core::ffi::c_char);
         }
     } else {
-        xasprintf(
-            &raw mut link,
-            b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        xasprintf(
-            &raw mut linkid,
-            b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        xasprintf(&raw mut link, b"NONE\0".as_ptr() as *const ::core::ffi::c_char);
+        xasprintf(&raw mut linkid, b"NONE\0".as_ptr() as *const ::core::ffi::c_char);
     }
     flags = gc.flags;
     if matches!(gc.foreground, Colour::Palette(_)) {
@@ -225,17 +188,20 @@ unsafe extern "C" fn cmd_capture_pane_cell(
     );
     xasprintf(
         &raw mut line,
-        b"\t\tC %u,%u data=(%u,%u,%s) flags=%s[%x] attr=%s[%x] fg=%s bg=%s us=%s link=%s linkid=%s\n\0"
-            .as_ptr() as *const ::core::ffi::c_char,
+        b"\t\tC %u,%u data=(%u,%u,%s) flags=%s[%x] attr=%s[%x] fg=%s bg=%s us=%s link=%s linkid=%s\n\0".as_ptr()
+            as *const ::core::ffi::c_char,
         yy,
         xx,
-        gc.character.width() as ::core::ffi::c_int,
-        gc.character.len() as ::core::ffi::c_int,
+        gc.character
+            .width() as ::core::ffi::c_int,
+        gc.character
+            .len() as ::core::ffi::c_int,
         data,
-        grid_cell_flags_string(flags),
+        grid_cell_flags_string(flags).as_ptr(),
         flags.bits() as u_int,
-        grid_cell_attr_string(gc.attributes),
-        gc.attributes.bits() as ::core::ffi::c_int,
+        grid_cell_attr_string(gc.attributes).as_ptr(),
+        gc.attributes
+            .bits() as ::core::ffi::c_int,
         f,
         b,
         u,
@@ -254,30 +220,32 @@ unsafe extern "C" fn cmd_capture_pane_grid(
     mut wp: *mut window_pane,
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut s: *mut screen = &raw mut (*wp).base;
-    let mut gd: *mut grid = (*s).grid;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut od: *mut osc133_data = ::core::ptr::null_mut::<osc133_data>();
+    let mut s: *mut Screen = &raw mut (*wp).base;
+    let mut gd: *mut Grid = (*s).grid;
+    let mut gl: *mut Line = ::core::ptr::null_mut::<Line>();
+    let mut od: *mut Osc133Marks = ::core::ptr::null_mut::<Osc133Marks>();
     let mut buf: *mut ::core::ffi::c_char = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: [::core::ffi::c_char; 11] = [0; 11];
     let mut yy: u_int = 0;
     let mut xx: u_int = 0;
-    let mut total: u_int = (*gd).hsize.wrapping_add((*gd).sy);
+    let mut total: u_int = (*gd)
+        .history_size
+        .wrapping_add((*gd).height);
     xasprintf(
         &raw mut line,
         b"G %ux%u (%u/%u)\n\0".as_ptr() as *const ::core::ffi::c_char,
-        (*gd).sx,
-        (*gd).sy,
-        (*gd).hsize,
-        (*gd).hlimit,
+        (*gd).width,
+        (*gd).height,
+        (*gd).history_size,
+        (*gd).history_limit,
     );
     buf = cmd_capture_pane_append(buf, len, line, strlen(line));
     free(line as *mut ::core::ffi::c_void);
     yy = 0 as u_int;
     while yy < total {
         gl = grid_get_line(gd, yy);
-        if yy < (*gd).hsize {
+        if yy < (*gd).history_size {
             snprintf(
                 &raw mut p as *mut ::core::ffi::c_char,
                 ::core::mem::size_of::<[::core::ffi::c_char; 11]>(),
@@ -288,25 +256,30 @@ unsafe extern "C" fn cmd_capture_pane_grid(
                 &raw mut p as *mut ::core::ffi::c_char,
                 ::core::mem::size_of::<[::core::ffi::c_char; 11]>(),
                 b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                yy.wrapping_sub((*gd).hsize),
+                yy.wrapping_sub((*gd).history_size),
             );
         }
-        od = &raw mut (*gl).osc133_data;
-        if (*gl).flags as ::core::ffi::c_int & GRID_LINE_OSC133_FLAGS != 0 {
+        od = &raw mut (*gl).marks;
+        if (*gl)
+            .flags
+            .intersects(LineFlags::OSC133)
+        {
             xasprintf(
                 &raw mut line,
                 b"\tL %u (%s) flags=%s[%x] %u/%u osc133=%u,%u,%u,%u,%u\n\0".as_ptr()
                     as *const ::core::ffi::c_char,
                 yy,
                 &raw mut p as *mut ::core::ffi::c_char,
-                grid_line_flags_string((*gl).flags as ::core::ffi::c_int),
-                (*gl).flags as ::core::ffi::c_int,
-                (*gl).cellused as ::core::ffi::c_int,
-                (*gl).cellsize as ::core::ffi::c_int,
-                (*od).prompt_col as ::core::ffi::c_int,
-                (*od).cmd_col as ::core::ffi::c_int,
-                (*od).out_start_col as ::core::ffi::c_int,
-                (*od).out_end_col as ::core::ffi::c_int,
+                grid_line_flags_string((*gl).flags).as_ptr(),
+                (*gl)
+                    .flags
+                    .bits() as ::core::ffi::c_int,
+                (*gl).used_cell_count() as ::core::ffi::c_int,
+                (*gl).stored_cell_count() as ::core::ffi::c_int,
+                (*od).prompt_column as ::core::ffi::c_int,
+                (*od).command_column as ::core::ffi::c_int,
+                (*od).output_start_column as ::core::ffi::c_int,
+                (*od).output_end_column as ::core::ffi::c_int,
                 (*od).exit_status as ::core::ffi::c_int,
             );
         } else {
@@ -315,16 +288,18 @@ unsafe extern "C" fn cmd_capture_pane_grid(
                 b"\tL %u (%s) flags=%s[%x] %u/%u\n\0".as_ptr() as *const ::core::ffi::c_char,
                 yy,
                 &raw mut p as *mut ::core::ffi::c_char,
-                grid_line_flags_string((*gl).flags as ::core::ffi::c_int),
-                (*gl).flags as ::core::ffi::c_int,
-                (*gl).cellused as ::core::ffi::c_int,
-                (*gl).cellsize as ::core::ffi::c_int,
+                grid_line_flags_string((*gl).flags).as_ptr(),
+                (*gl)
+                    .flags
+                    .bits() as ::core::ffi::c_int,
+                (*gl).used_cell_count() as ::core::ffi::c_int,
+                (*gl).stored_cell_count() as ::core::ffi::c_int,
             );
         }
         buf = cmd_capture_pane_append(buf, len, line, strlen(line));
         free(line as *mut ::core::ffi::c_void);
         xx = 0 as u_int;
-        while xx < (*gd).sx {
+        while xx < (*gd).width {
             line = cmd_capture_pane_cell(s, xx, yy);
             buf = cmd_capture_pane_append(buf, len, line, strlen(line));
             free(line as *mut ::core::ffi::c_void);
@@ -335,7 +310,7 @@ unsafe extern "C" fn cmd_capture_pane_grid(
     return buf;
 }
 unsafe extern "C" fn cmd_capture_pane_pending(
-    mut args: *mut args,
+    mut args: *mut Args,
     mut wp: *mut window_pane,
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_char {
@@ -369,30 +344,42 @@ unsafe extern "C" fn cmd_capture_pane_pending(
             i = i.wrapping_add(1);
         }
     } else {
-        buf = cmd_capture_pane_append(buf, len, pending.as_ptr().cast(), pending.len());
+        buf = cmd_capture_pane_append(
+            buf,
+            len,
+            pending
+                .as_ptr()
+                .cast(),
+            pending.len(),
+        );
     }
     return buf;
 }
 unsafe extern "C" fn cmd_capture_pane_hyperlinks(
-    mut gd: *mut grid,
-    mut s: *mut screen,
+    mut gd: *mut Grid,
+    mut s: *mut Screen,
     mut py: u_int,
     mut links: *mut u_int,
     mut nlinks: *mut u_int,
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut gl: *const grid_line = grid_peek_line(gd, py);
+    let mut gl: *const Line = grid_peek_line(gd, py);
     let mut gc: Cell = Cell::default();
     let mut line: *mut ::core::ffi::c_char = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     *len = 0 as size_t;
-    if (*s).hyperlinks.is_null() || !((*gl).flags as ::core::ffi::c_int) & GRID_LINE_HYPERLINK != 0
+    if (*s)
+        .hyperlinks
+        .is_none()
+        || !(*gl)
+            .flags
+            .contains(LineFlags::HYPERLINK)
     {
         return line;
     }
     i = 0 as u_int;
-    while i < (*gl).cellused as u_int {
+    while i < (*gl).used_cell_count() {
         grid_get_cell(gd, i, py, &raw mut gc);
         if let Some(link) = gc.link {
             let raw_link = u32::from(link);
@@ -404,9 +391,11 @@ unsafe extern "C" fn cmd_capture_pane_hyperlinks(
                 j = j.wrapping_add(1);
             }
             if j == *nlinks {
-                if let Some(hyperlink) = hyperlinks_get((*s).hyperlinks, link) {
-                    let uri = hyperlink.uri().as_ptr();
-                    if *nlinks == (*gd).sx {
+                if let Some(hyperlink) = hyperlinks_get((*s).hyperlinks_ptr(), link) {
+                    let uri = hyperlink
+                        .uri()
+                        .as_ptr();
+                    if *nlinks == (*gd).width {
                         break;
                     }
                     let c2rust_fresh9 = *nlinks;
@@ -430,14 +419,14 @@ unsafe extern "C" fn cmd_capture_pane_hyperlinks(
 }
 unsafe extern "C" fn cmd_capture_pane_history(
     core: CoreHandle,
-    mut args: *mut args,
+    mut args: *mut Args,
     mut item: *mut cmdq_item,
     mut wp: *mut window_pane,
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_char {
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
-    let mut gl: *const grid_line = ::core::ptr::null::<grid_line>();
-    let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
+    let mut gl: *const Line = ::core::ptr::null::<Line>();
+    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
     let mut gc: *mut Cell = ::core::ptr::null_mut::<Cell>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut n: ::core::ffi::c_int = 0;
@@ -462,9 +451,16 @@ unsafe extern "C" fn cmd_capture_pane_history(
     let mut Sflag: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut Eflag: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut linelen: size_t = 0;
-    sx = (*(*wp).base.grid).sx;
+    sx = (*(*wp)
+        .base
+        .grid)
+        .width;
     if args_has(args, 'a' as u_char) != 0 {
-        gd = (*wp).base.saved_grid;
+        gd = (*wp)
+            .base
+            .saved_grid
+            .as_deref_mut()
+            .map_or(::core::ptr::null_mut(), ::core::ptr::from_mut);
         if gd.is_null() {
             if args_has(args, 'q' as u_char) == 0 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no alternate screen"));
@@ -474,19 +470,29 @@ unsafe extern "C" fn cmd_capture_pane_history(
         }
         s = &raw mut (*wp).base;
     } else if args_has(args, 'M' as u_char) != 0 {
-        wme = (*wp).modes.tqh_first;
-        if !wme.is_null() && (*(*wme).mode).get_screen.is_some() {
+        wme = (*wp)
+            .modes
+            .tqh_first;
+        if !wme.is_null()
+            && (*(*wme).mode)
+                .get_screen
+                .is_some()
+        {
             s = (*(*wme).mode)
                 .get_screen
                 .expect("non-null function pointer")(wme);
             gd = (*s).grid;
         } else {
             s = &raw mut (*wp).base;
-            gd = (*wp).base.grid;
+            gd = (*wp)
+                .base
+                .grid;
         }
     } else {
         s = &raw mut (*wp).base;
-        gd = (*wp).base.grid;
+        gd = (*wp)
+            .base
+            .grid;
     }
     Sflag = args_get(args, 'S' as u_char);
     if !Sflag.is_null()
@@ -504,22 +510,35 @@ unsafe extern "C" fn cmd_capture_pane_history(
             &raw mut cause,
         ) as ::core::ffi::c_int;
         if !cause.is_null() {
-            top = (*gd).hsize;
+            top = (*gd).history_size;
             free(cause as *mut ::core::ffi::c_void);
-        } else if n < 0 as ::core::ffi::c_int && -n as u_int > (*gd).hsize {
+        } else if n < 0 as ::core::ffi::c_int && -n as u_int > (*gd).history_size {
             top = 0 as u_int;
         } else {
-            top = (*gd).hsize.wrapping_add(n as u_int);
+            top = (*gd)
+                .history_size
+                .wrapping_add(n as u_int);
         }
-        if top > (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int) {
-            top = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
+        if top
+            > (*gd)
+                .history_size
+                .wrapping_add((*gd).height)
+                .wrapping_sub(1 as u_int)
+        {
+            top = (*gd)
+                .history_size
+                .wrapping_add((*gd).height)
+                .wrapping_sub(1 as u_int);
         }
     }
     Eflag = args_get(args, 'E' as u_char);
     if !Eflag.is_null()
         && strcmp(Eflag, b"-\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
-        bottom = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
+        bottom = (*gd)
+            .history_size
+            .wrapping_add((*gd).height)
+            .wrapping_sub(1 as u_int);
     } else {
         n = args_strtonum_and_expand(
             core,
@@ -531,15 +550,28 @@ unsafe extern "C" fn cmd_capture_pane_history(
             &raw mut cause,
         ) as ::core::ffi::c_int;
         if !cause.is_null() {
-            bottom = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
+            bottom = (*gd)
+                .history_size
+                .wrapping_add((*gd).height)
+                .wrapping_sub(1 as u_int);
             free(cause as *mut ::core::ffi::c_void);
-        } else if n < 0 as ::core::ffi::c_int && -n as u_int > (*gd).hsize {
+        } else if n < 0 as ::core::ffi::c_int && -n as u_int > (*gd).history_size {
             bottom = 0 as u_int;
         } else {
-            bottom = (*gd).hsize.wrapping_add(n as u_int);
+            bottom = (*gd)
+                .history_size
+                .wrapping_add(n as u_int);
         }
-        if bottom > (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int) {
-            bottom = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
+        if bottom
+            > (*gd)
+                .history_size
+                .wrapping_add((*gd).height)
+                .wrapping_sub(1 as u_int)
+        {
+            bottom = (*gd)
+                .history_size
+                .wrapping_add((*gd).height)
+                .wrapping_sub(1 as u_int);
         }
     }
     if bottom < top {
@@ -565,8 +597,7 @@ unsafe extern "C" fn cmd_capture_pane_history(
     show_time = args_has(args, 'I' as u_char);
     hyperlinks = args_has(args, 'H' as u_char);
     if hyperlinks != 0 {
-        links =
-            xreallocarray(NULL, (*gd).sx as size_t, ::core::mem::size_of::<u_int>()) as *mut u_int;
+        links = xreallocarray(NULL, (*gd).width as size_t, ::core::mem::size_of::<u_int>()) as *mut u_int;
     }
     i = top;
     while i <= bottom {
@@ -581,10 +612,10 @@ unsafe extern "C" fn cmd_capture_pane_history(
         } else {
             gl = grid_peek_line(gd, i);
             if number_lines != 0 {
-                if i >= (*gd).hsize {
-                    n = i.wrapping_sub((*gd).hsize) as ::core::ffi::c_int;
+                if i >= (*gd).history_size {
+                    n = i.wrapping_sub((*gd).history_size) as ::core::ffi::c_int;
                 } else {
-                    n = i as ::core::ffi::c_int - (*gd).hsize as ::core::ffi::c_int;
+                    n = i as ::core::ffi::c_int - (*gd).history_size as ::core::ffi::c_int;
                 }
                 n = snprintf(
                     &raw mut b as *mut ::core::ffi::c_char,
@@ -593,12 +624,7 @@ unsafe extern "C" fn cmd_capture_pane_history(
                     n,
                 );
                 if n >= 0 as ::core::ffi::c_int {
-                    buf = cmd_capture_pane_append(
-                        buf,
-                        len,
-                        &raw mut b as *mut ::core::ffi::c_char,
-                        n as size_t,
-                    );
+                    buf = cmd_capture_pane_append(buf, len, &raw mut b as *mut ::core::ffi::c_char, n as size_t);
                 }
             }
             if show_time != 0 {
@@ -609,43 +635,56 @@ unsafe extern "C" fn cmd_capture_pane_history(
                     grid_line_time(gl) as ::core::ffi::c_ulonglong,
                 );
                 if n >= 0 as ::core::ffi::c_int {
-                    buf = cmd_capture_pane_append(
-                        buf,
-                        len,
-                        &raw mut b as *mut ::core::ffi::c_char,
-                        n as size_t,
-                    );
+                    buf = cmd_capture_pane_append(buf, len, &raw mut b as *mut ::core::ffi::c_char, n as size_t);
                 }
             }
             if show_flags != 0 {
                 cp = &raw mut b as *mut ::core::ffi::c_char;
                 *cp = '\0' as ::core::ffi::c_char;
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_DEAD != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::DEAD)
+                {
                     let c2rust_fresh0 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh0 = 'D' as ::core::ffi::c_char;
                 }
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_HYPERLINK != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::HYPERLINK)
+                {
                     let c2rust_fresh1 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh1 = 'H' as ::core::ffi::c_char;
                 }
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_START_OUTPUT != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::START_OUTPUT)
+                {
                     let c2rust_fresh2 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh2 = 'O' as ::core::ffi::c_char;
                 }
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_START_PROMPT != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::START_PROMPT)
+                {
                     let c2rust_fresh3 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh3 = 'P' as ::core::ffi::c_char;
                 }
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::WRAPPED)
+                {
                     let c2rust_fresh4 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh4 = 'W' as ::core::ffi::c_char;
                 }
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_EXTENDED != 0 {
+                if (*gl)
+                    .flags
+                    .contains(LineFlags::EXTENDED)
+                {
                     let c2rust_fresh5 = cp;
                     cp = cp.offset(1);
                     *c2rust_fresh5 = 'X' as ::core::ffi::c_char;
@@ -667,7 +706,11 @@ unsafe extern "C" fn cmd_capture_pane_history(
                 );
             }
             buf = cmd_capture_pane_append(buf, len, line, linelen);
-            if join_lines == 0 || (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0 {
+            if join_lines == 0
+                || !(*gl)
+                    .flags
+                    .contains(LineFlags::WRAPPED)
+            {
                 let c2rust_fresh8 = *len;
                 *len = (*len).wrapping_add(1);
                 *buf.offset(c2rust_fresh8 as isize) = '\n' as ::core::ffi::c_char;
@@ -687,7 +730,7 @@ unsafe extern "C" fn cmd_capture_pane_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut c: *mut client = cmdq_get_client(item);
     let mut wp: *mut window_pane = (*cmdq_get_target(item)).wp;
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -696,7 +739,11 @@ unsafe extern "C" fn cmd_capture_pane_exec(
     let mut len: size_t = 0;
     if cmd_get_entry(self_0) == &raw const cmd_clear_history_entry {
         window_pane_reset_mode_all(wp);
-        grid_clear_history((*wp).base.grid);
+        grid_clear_history(
+            (*wp)
+                .base
+                .grid,
+        );
         if args_has(args, 'H' as u_char) != 0 {
             screen_reset_hyperlinks((*wp).screen);
         }

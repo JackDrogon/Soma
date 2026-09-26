@@ -1,661 +1,686 @@
-pub use crate::app::server_client::client;
-use crate::app::server_fn::server_redraw_window_borders;
-pub use crate::config::options::options;
-use crate::config::options::options_get_number;
-use crate::format::draw::format_draw;
-use crate::format::draw::style_ranges;
-use crate::mux::layout::layout_fix_panes;
-use crate::mux::session::session_has;
-pub use crate::mux::window::{
-    visible_range, visible_ranges, window, window_pane, window_pane_resize, window_panes,
-};
-use crate::mux::window::{
-    window_pane_clear_resizes, window_pane_is_floating, window_pane_scrollbar_overlay_visible,
-    window_pane_scrollbar_redraw, window_pane_send_resize,
-};
-use crate::mux::window_visible::{window_position_is_visible, window_visible_ranges};
-use crate::platform::bytes::{
-    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
-};
-use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
-pub use crate::terminal::grid::{Cell, grid, grid_cell_entry, grid_line, osc133_data};
-pub use crate::terminal::hyperlinks::Hyperlinks;
-pub use crate::terminal::screen::screen;
-use crate::terminal::tty::C2Rust_Unnamed_35 as C2Rust_Unnamed_38;
-pub use crate::terminal::tty::tty;
-use crate::terminal::tty::{
-    tty_cmd_alignmenttest, tty_cmd_cell, tty_cmd_cells, tty_cmd_clearcharacter,
-    tty_cmd_clearendofscreen, tty_cmd_clearscreen, tty_cmd_clearstartofscreen,
-    tty_cmd_deletecharacter, tty_cmd_deleteline, tty_cmd_insertcharacter, tty_cmd_insertline,
-    tty_cmd_rawstring, tty_cmd_redrawline, tty_cmd_reverseindex, tty_cmd_scrolldown,
-    tty_cmd_scrollup, tty_cmd_setselection, tty_cmd_syncstart, tty_write,
-};
-pub use crate::terminal::tty::{tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx};
-use crate::terminal::tty::{tty_default_colours, tty_update_window_offset, tty_window_offset};
-use crate::terminal::utf8::{
-    Utf8Char, utf8_append, utf8_copy, utf8_fromcstr, utf8_open, utf8_set, utf8_state,
-};
-use crate::terminal::utf8_combined::{
-    hanguljamo_check_state, hanguljamo_state, utf8_has_zwj, utf8_is_hangul_filler, utf8_is_vs,
-    utf8_is_zwj, utf8_should_combine,
-};
-use crate::ui::menu::box_lines;
-pub use crate::ui::menu::menu;
-use crate::ui::status::{status_at_line, status_line_size};
+use ::core::ffi::{CStr, c_char, c_int};
 use std::time::Duration;
+
+use nix::errno::Errno;
 use tokio::time::Instant;
 
-use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
+use crate::app::log::LogBytes;
+use crate::app::server_client::client;
+use crate::app::server_fn::server_redraw_window_borders;
 use crate::app::tmux::global_options;
-pub use crate::platform::libc_bindings::bitstr_t;
-use crate::platform::libc_bindings::{calloc, free, memcpy, memset};
-pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int, u_short, uint64_t};
-use crate::platform::xmalloc::{xcalloc, xmalloc};
+use crate::config::options::options_get_number;
+use crate::format::draw::format_draw;
+use crate::mux::layout::layout_fix_panes;
+use crate::mux::session::session_has;
+use crate::mux::window::{
+    PANE_REDRAW, PANE_REDRAWSCROLLBAR, visible_range, visible_ranges, window, window_pane,
+    window_pane_clear_resizes, window_pane_is_floating, window_pane_scrollbar_overlay_visible,
+    window_pane_scrollbar_redraw, window_pane_send_resize, window_panes,
+};
+use crate::mux::window_visible::{window_position_is_visible, window_visible_ranges};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
+use crate::platform::libc_bindings::{bitstr_t, calloc, free, size_t, ssize_t, u_char, u_int, uint64_t};
+use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::terminal::colour::{AnsiColour, Colour};
 use crate::terminal::grid::{
-    CellAttributes, CellFlags, grid_cells_equal, grid_clear_history, grid_default_cell,
-    grid_get_cell, grid_get_line,
+    Cell, CellAttributes, CellFlags, Grid, GridFlags, Line, LineFlags, grid_cells_equal, grid_clear_history,
+    grid_default_cell, grid_get_cell, grid_get_line,
 };
 use crate::terminal::grid_view::{
     grid_view_clear, grid_view_clear_history, grid_view_delete_cells, grid_view_delete_lines,
-    grid_view_delete_lines_region, grid_view_get_cell, grid_view_insert_cells,
-    grid_view_insert_lines, grid_view_insert_lines_region, grid_view_scroll_region_down,
-    grid_view_scroll_region_up, grid_view_set_cell, grid_view_set_cells, grid_view_set_padding,
+    grid_view_delete_lines_region, grid_view_get_cell, grid_view_insert_cells, grid_view_insert_lines,
+    grid_view_insert_lines_region, grid_view_scroll_region_down, grid_view_scroll_region_up, grid_view_set_cell,
+    grid_view_set_cells, grid_view_set_padding,
 };
+use crate::terminal::screen::Screen;
 use crate::terminal::screen::{
-    screen_alternate_off, screen_alternate_on, screen_check_selection, screen_mode_to_string,
-    screen_reset_tabs, screen_select_cell,
+    ScreenMode, screen_alternate_off, screen_alternate_on, screen_check_selection, screen_reset_tabs,
+    screen_select_cell,
 };
-use crate::terminal::tty_acs::{
-    tty_acs_double_borders, tty_acs_heavy_borders, tty_acs_rounded_borders,
+use crate::terminal::tty::{
+    CLIENT_REDRAWWINDOW, TtyCommand, TtyCommandArgument, TtyContextFlags, tty_cmd_alignmenttest, tty_cmd_cell,
+    tty_cmd_cells, tty_cmd_clearcharacter, tty_cmd_clearendofscreen, tty_cmd_clearscreen,
+    tty_cmd_clearstartofscreen, tty_cmd_deletecharacter, tty_cmd_deleteline, tty_cmd_insertcharacter,
+    tty_cmd_insertline, tty_cmd_rawstring, tty_cmd_redrawline, tty_cmd_reverseindex, tty_cmd_scrolldown,
+    tty_cmd_scrollup, tty_cmd_setselection, tty_cmd_syncstart, tty_ctx, tty_default_colours, tty_style_ctx,
+    tty_update_window_offset, tty_window_offset, tty_write,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen_write_cline {
-    pub data: *mut ::core::ffi::c_char,
-    pub items: C2Rust_Unnamed_12,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_12 {
-    pub tqh_first: *mut screen_write_citem,
-    pub tqh_last: *mut *mut screen_write_citem,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen_write_citem {
-    pub x: u_int,
-    pub wrapped: ::core::ffi::c_int,
-    pub r#type: C2Rust_Unnamed_14,
-    pub used: u_int,
-    pub bg: Colour,
-    pub gc: Cell,
-    pub entry: C2Rust_Unnamed_13,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_13 {
-    pub tqe_next: *mut screen_write_citem,
-    pub tqe_prev: *mut *mut screen_write_citem,
+use crate::terminal::tty_acs::{tty_acs_double_borders, tty_acs_heavy_borders, tty_acs_rounded_borders};
+use crate::terminal::utf8::{
+    Utf8Char, utf8_append, utf8_copy, utf8_fromcstr, utf8_open, utf8_state, utf8_strlen,
+};
+use crate::terminal::utf8_combined::{
+    hanguljamo_check_state, hanguljamo_state, utf8_has_zwj, utf8_is_hangul_filler, utf8_is_vs, utf8_is_zwj,
+    utf8_should_combine,
+};
+use crate::ui::menu::{box_lines, menu};
+use crate::ui::status::{status_at_line, status_line_size};
+/// One screen line's collected output (tmux `struct screen_write_cline`): the
+/// text bytes collected at each column, and the runs and clears waiting to be
+/// sent, in column order and never overlapping.
+#[derive(Default)]
+pub struct WriteLine {
+    /// One byte per column, allocated the first time text is collected here.
+    data: Vec<u8>,
+    items: Vec<CollectItem>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C2Rust_Unnamed_14(pub ::core::ffi::c_uint);
-impl C2Rust_Unnamed_14 {
-    pub const TEXT: Self = Self(0);
-    pub const CLEAR: Self = Self(1);
+/// A run of collected text or a clear on one line (tmux `struct
+/// screen_write_citem`), covering columns `x..x + used`.
+#[derive(Clone, Copy, Default)]
+struct CollectItem {
+    x: u_int,
+    used: u_int,
+    /// A text run that continues the line above, which wrapped into this one.
+    wrapped: bool,
+    kind: CollectKind,
+    /// The cell every character of a text run is drawn with.
+    cell: Cell,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct screen_write_ctx {
-    pub wp: *mut window_pane,
-    pub s: *mut screen,
-    pub flags: ::core::ffi::c_int,
-    pub init_ctx_cb: screen_write_init_ctx_cb,
-    pub arg: *mut ::core::ffi::c_void,
-    pub item: *mut screen_write_citem,
-    pub scrolled: u_int,
-    pub bg: Colour,
+/// `repr(u8)` makes all-zero memory `Text`, so a zeroed writer holds a valid
+/// pending item (see [`ScreenWriter`]).
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+enum CollectKind {
+    /// The characters are the line's collected bytes at the item's columns.
+    #[default]
+    Text,
+    Clear {
+        background: Colour,
+    },
 }
-pub type screen_write_init_ctx_cb =
-    Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_41 {
-    pub tqh_first: *mut screen_write_citem,
-    pub tqh_last: *mut *mut screen_write_citem,
-}
-pub use crate::platform::libc_bindings::UINT_MAX;
-pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const MODE_WRAP: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const MODE_ORIGIN: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const MODE_KEYS_EXTENDED: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
-pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
-pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
-pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_LINE_EXTENDED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_LINE_SECOND_PROMPT: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_LINE_START_COMMAND: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_LINE_START_OUTPUT: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_LINE_END_OUTPUT: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_LINE_OSC133_FLAGS: ::core::ffi::c_int = GRID_LINE_START_PROMPT
-    | GRID_LINE_SECOND_PROMPT
-    | GRID_LINE_START_COMMAND
-    | GRID_LINE_START_OUTPUT
-    | GRID_LINE_END_OUTPUT;
-pub const CELL_UD: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const CELL_LR: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const CELL_RD: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const CELL_LD: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
-pub const CELL_RU: ::core::ffi::c_int = 5 as ::core::ffi::c_int;
-pub const CELL_LU: ::core::ffi::c_int = 6 as ::core::ffi::c_int;
-pub const CELL_URD: ::core::ffi::c_int = 9 as ::core::ffi::c_int;
-pub const CELL_ULD: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
-pub const CELL_BORDERS: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0") };
-pub const SIMPLE_BORDERS: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" |-+++++++++.\0") };
-pub const PADDED_BORDERS: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"             \0") };
-pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const SCREEN_WRITE_SYNC: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const SCREEN_WRITE_OBSCURED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const SCREEN_WRITE_CHECKED_IF_OBSCURED: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const PANE_DROP: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const PANE_REDRAWSCROLLBAR: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
-pub const TTY_CTX_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const TTY_CTX_INVISIBLE_PANES: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const TTY_CTX_WINDOW_BIGGER: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const TTY_CTX_SYNC: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const TTY_CTX_OVERLAY_SYNC: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const TTY_CTX_CELL_INVALIDATE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const TTY_CTX_PANE_OBSCURED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWWINDOW: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut screen_write_citem_freelist: C2Rust_Unnamed_41 = C2Rust_Unnamed_41 {
-    tqh_first: ::core::ptr::null_mut::<screen_write_citem>(),
-    tqh_last: ::core::ptr::null_mut::<*mut screen_write_citem>(),
-};
-unsafe extern "C" fn screen_write_get_citem() -> *mut screen_write_citem {
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    ci = screen_write_citem_freelist.tqh_first;
-    if !ci.is_null() {
-        if !(*ci).entry.tqe_next.is_null() {
-            (*(*ci).entry.tqe_next).entry.tqe_prev = (*ci).entry.tqe_prev;
-        } else {
-            screen_write_citem_freelist.tqh_last = (*ci).entry.tqe_prev;
-        }
-        *(*ci).entry.tqe_prev = (*ci).entry.tqe_next;
-        memset(
-            ci as *mut ::core::ffi::c_void,
-            0 as ::core::ffi::c_int,
-            ::core::mem::size_of::<screen_write_citem>(),
-        );
-        return ci;
+
+bitflags::bitflags! {
+    /// What a writer has already done or found out (tmux `SCREEN_WRITE_*`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct WriterFlags: u8 {
+        /// Synchronized output has been started on the terminals written to.
+        const SYNC = 0x1;
+        /// The pane is off its window or under a floating pane.
+        const OBSCURED = 0x2;
+        /// `OBSCURED` has been worked out.
+        const CHECKED_IF_OBSCURED = 0x4;
     }
-    return xcalloc(1 as size_t, ::core::mem::size_of::<screen_write_citem>())
-        as *mut screen_write_citem;
 }
-unsafe extern "C" fn screen_write_free_citem(mut ci: *mut screen_write_citem) {
-    (*ci).entry.tqe_next = ::core::ptr::null_mut::<screen_write_citem>();
-    (*ci).entry.tqe_prev = screen_write_citem_freelist.tqh_last;
-    *screen_write_citem_freelist.tqh_last = ci;
-    screen_write_citem_freelist.tqh_last = &raw mut (*ci).entry.tqe_next;
+
+/// Fills in the `tty_ctx` of a writer that draws somewhere other than a pane
+/// (a popup, copy mode's backing screen), reading its callback data.
+pub type InitTtyContext = unsafe fn(*mut ScreenWriter, *mut tty_ctx);
+
+/// A writer onto one screen (tmux `struct screen_write_ctx`): it updates the
+/// grid and tells the terminals showing the screen what changed, collecting
+/// runs of plain text and line clears per line until it flushes them.
+///
+/// Start one with [`ScreenWriter::start`], [`ScreenWriter::start_pane`] or
+/// [`ScreenWriter::start_callback`] and end it with [`ScreenWriter::finish`],
+/// which flushes whatever is still collected. Ending is explicit rather than
+/// `Drop` because callers finish at chosen points, not at scope exit, and the
+/// input parser keeps its writer in a long-lived structure between parses.
+///
+/// The screen and pane are raw pointers rather than a borrow: writers live in
+/// long-lived structures (`InputParser`, format drawing's writer array) and
+/// are passed as `*mut` to callees that reach the same screen by other paths.
+#[derive(Clone, Copy)]
+pub struct ScreenWriter {
+    /// The pane shown on the terminals, or null for a screen drawn elsewhere.
+    pub pane: *mut window_pane,
+    pub screen: *mut Screen,
+    flags: WriterFlags,
+    init_tty_context: Option<InitTtyContext>,
+    /// Handed to `init_tty_context` through the writer.
+    pub callback_data: *mut ::core::ffi::c_void,
+    /// The text run being collected at the cursor; it moves onto its line's
+    /// list when it ends.
+    pending_item: CollectItem,
+    /// Lines scrolled since the last flush, sent to the terminals as one scroll.
+    scrolled: u_int,
+    /// The background the scrolled-in lines were cleared with.
+    background: Colour,
 }
-pub(crate) unsafe fn screen_write_handle_offset_due(w: *mut window, due: DueDeadline) {
-    let Some(key) = (*w).key else {
+
+impl Default for ScreenWriter {
+    /// A writer that has not been started: no screen and nothing collected.
+    fn default() -> Self {
+        Self {
+            pane: ::core::ptr::null_mut(),
+            screen: ::core::ptr::null_mut(),
+            flags: WriterFlags::empty(),
+            init_tty_context: None,
+            callback_data: ::core::ptr::null_mut(),
+            pending_item: CollectItem::default(),
+            scrolled: 0,
+            background: Colour::Default,
+        }
+    }
+}
+/// The pane's pending output is being thrown away (tmux `PANE_DROP`).
+const PANE_DROP: c_int = 0x2;
+
+// Box-drawing cell types (tmux `CELL_*`), indexes into the border tables.
+const CELL_UD: c_int = 1;
+const CELL_LR: c_int = 2;
+const CELL_RD: c_int = 3;
+const CELL_LD: c_int = 4;
+const CELL_RU: c_int = 5;
+const CELL_LU: c_int = 6;
+const CELL_URD: c_int = 9;
+const CELL_ULD: c_int = 10;
+/// ACS characters for each cell type, drawn with the alternate charset.
+const CELL_BORDERS: &[u8; 13] = b" xqlkmjwvtun~";
+const SIMPLE_BORDERS: &[u8; 13] = b" |-+++++++++.";
+const PADDED_BORDERS: &[u8; 13] = b"             ";
+
+/// Passed for a cursor coordinate that should stay where it is.
+const KEEP_POSITION: c_int = -1;
+
+/// A `tty_ctx` with every field empty, for [`screen_write_initctx`] to fill
+/// in, as the C `memset` left it.
+fn empty_tty_context() -> tty_ctx {
+    tty_ctx {
+        screen: ::core::ptr::null_mut(),
+        redraw: None,
+        set_client: None,
+        callback_data: ::core::ptr::null_mut(),
+        cell: ::core::ptr::null(),
+        flags: TtyContextFlags::empty(),
+        argument: TtyCommandArgument::None,
+        cursor_x: 0,
+        cursor_y: 0,
+        scroll_upper: 0,
+        scroll_lower: 0,
+        offset_x: 0,
+        offset_y: 0,
+        window_offset_x: 0,
+        window_offset_y: 0,
+        width: 0,
+        height: 0,
+        background: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
+        style: tty_style_ctx {
+            defaults: ::core::ptr::null(),
+            palette: ::core::ptr::null_mut(),
+            dim: 0,
+            hyperlinks: ::core::ptr::null_mut(),
+        },
+        visible_x: 0,
+        visible_y: 0,
+        visible_width: 0,
+        visible_height: 0,
+    }
+}
+
+/// The parts of a `width`-column span starting at window position `x`,`y`
+/// that no other pane covers (`window_visible_ranges`).
+///
+/// # Safety
+/// `pane` must be null or a live pane. The slice lives in a buffer shared by
+/// every call, so it must be dropped before `window_visible_ranges` runs again.
+unsafe fn uncovered_ranges<'a>(pane: *mut window_pane, x: c_int, y: c_int, width: u_int) -> &'a [visible_range] {
+    range_slice(window_visible_ranges(pane, x, y, width, ::core::ptr::null_mut()))
+}
+
+/// The entries of a `window_visible_ranges` result.
+///
+/// # Safety
+/// As for [`uncovered_ranges`]: the slice is only valid until the next
+/// `window_visible_ranges` call.
+unsafe fn range_slice<'a>(ranges: *const visible_ranges) -> &'a [visible_range] {
+    if (*ranges).used == 0 {
+        return &[];
+    }
+    // SAFETY: `ranges` holds `used` initialised entries; the caller keeps the
+    // buffer alive (see above).
+    unsafe { ::core::slice::from_raw_parts((*ranges).ranges, (*ranges).used as usize) }
+}
+
+/// Columns of a span that other panes leave visible.
+fn visible_width(ranges: &[visible_range]) -> u_int {
+    ranges
+        .iter()
+        .fold(0, |width: u_int, range| width.wrapping_add(range.nx))
+}
+
+pub(crate) unsafe fn screen_write_handle_offset_due(window: *mut window, due: DueDeadline) {
+    let Some(key) = (*window).key else {
         return;
     };
     if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowOffset {
         return;
     }
-    tty_update_window_offset(w);
+    tty_update_window_offset(window);
 }
-unsafe extern "C" fn screen_write_set_cursor(
-    mut ctx: *mut screen_write_ctx,
-    mut cx: ::core::ffi::c_int,
-    mut cy: ::core::ffi::c_int,
-) {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut s: *mut screen = (*ctx).s;
-    if cx != -1 as ::core::ffi::c_int
-        && cx as u_int == (*s).cx
-        && cy != -1 as ::core::ffi::c_int
-        && cy as u_int == (*s).cy
+/// Moves the cursor, clamped to the screen; [`KEEP_POSITION`] leaves a
+/// coordinate where it is. A pane's window then rechecks its offset shortly.
+unsafe fn screen_write_set_cursor(writer: *mut ScreenWriter, mut x: c_int, mut y: c_int) {
+    let pane = (*writer).pane;
+    let screen = (*writer).screen;
+    if x != KEEP_POSITION
+        && x as u_int == (*screen).cursor_x
+        && y != KEEP_POSITION
+        && y as u_int == (*screen).cursor_y
     {
         return;
     }
-    if cx != -1 as ::core::ffi::c_int {
-        if cx as u_int > (*(*s).grid).sx {
-            cx = (*(*s).grid).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+    if x != KEEP_POSITION {
+        if x as u_int > (*(*screen).grid).width {
+            // Wraps like C: a zero width becomes UINT_MAX, i.e. "do not move".
+            x = (*(*screen).grid)
+                .width
+                .wrapping_sub(1) as c_int;
         }
-        (*s).cx = cx as u_int;
+        (*screen).cursor_x = x as u_int;
     }
-    if cy != -1 as ::core::ffi::c_int {
-        if cy as u_int > (*(*s).grid).sy.wrapping_sub(1 as u_int) {
-            cy = (*(*s).grid).sy.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
+    if y != KEEP_POSITION {
+        // Wraps like C: a zero height becomes UINT_MAX, so this clamp never fires.
+        if y as u_int
+            > (*(*screen).grid)
+                .height
+                .wrapping_sub(1)
+        {
+            y = (*(*screen).grid)
+                .height
+                .wrapping_sub(1) as c_int;
         }
-        (*s).cy = cy as u_int;
+        (*screen).cursor_y = y as u_int;
     }
-    if wp.is_null() {
+    if pane.is_null() {
         return;
     }
-    w = (*wp).window as *mut window;
-    let model = (*w).model.expect("registered window has no model handle");
-    let key = (*w).key.expect("registered window has no model key");
+
+    let window = (*pane).window;
+    let model = (*window)
+        .model
+        .expect("registered window has no model handle");
+    let key = (*window)
+        .key
+        .expect("registered window has no model key");
     let owner = DeadlineOwner::Window(key);
     if !model.is_armed(owner, DeadlineKind::WindowOffset) {
-        let order = (*w)
+        let order = (*window)
             .offset_deadline_order
             .expect("registered window has no offset deadline order");
         model
-            .try_arm(
-                owner,
-                DeadlineKind::WindowOffset,
-                order,
-                Instant::now() + Duration::from_millis(10),
-            )
-            .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+            .try_arm(owner, DeadlineKind::WindowOffset, order, Instant::now() + Duration::from_millis(10))
+            .unwrap_or_else(|_| crate::fatalx!("out of memory"));
     }
 }
-unsafe extern "C" fn screen_write_redraw_cb(mut ttyctx: *const tty_ctx) {
-    let mut wp: *mut window_pane = (*ttyctx).arg as *mut window_pane;
-    if !wp.is_null() {
-        (*wp).flags |= PANE_REDRAW;
+
+/// `tty_ctx` redraw callback: the pane is redrawn whole later.
+unsafe fn screen_write_redraw_cb(tty_context: *const tty_ctx) {
+    let pane = (*tty_context).callback_data as *mut window_pane;
+    if !pane.is_null() {
+        (*pane).flags |= PANE_REDRAW;
     }
 }
-unsafe extern "C" fn screen_write_set_client_cb(
-    mut ttyctx: *mut tty_ctx,
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
-    let mut wp: *mut window_pane = (*ttyctx).arg as *mut window_pane;
-    if (*ttyctx).flags & TTY_CTX_INVISIBLE_PANES != 0 {
-        if session_has((*c).session, (*wp).window) != 0 {
-            return 1 as ::core::ffi::c_int;
-        }
-        return 0 as ::core::ffi::c_int;
+
+/// `tty_ctx` client callback: whether `client` should be sent the command
+/// (1), not (0), or the pane redrawn instead (-1). Places the pane on the
+/// client's terminal when it is sent.
+unsafe fn screen_write_set_client_cb(tty_context: *mut tty_ctx, client: *mut client) -> c_int {
+    let pane = (*tty_context).callback_data as *mut window_pane;
+    if (*tty_context)
+        .flags
+        .contains(TtyContextFlags::INVISIBLE_PANES)
+    {
+        return c_int::from(session_has((*client).session, (*pane).window) != 0);
     }
-    if (*(*(*c).session).curw).window != (*wp).window {
-        return 0 as ::core::ffi::c_int;
+    if (*(*(*client).session).curw).window != (*pane).window
+        || (*pane)
+            .layout_cell
+            .is_null()
+    {
+        return 0;
     }
-    if (*wp).layout_cell.is_null() {
-        return 0 as ::core::ffi::c_int;
+    if (*pane).flags & (PANE_REDRAW | PANE_DROP) != 0 {
+        return -1;
     }
-    if (*wp).flags & (PANE_REDRAW | PANE_DROP) != 0 {
-        return -1 as ::core::ffi::c_int;
-    }
-    if (*c).flags & CLIENT_REDRAWWINDOW as uint64_t != 0 {
-        log_debug(
-            b"%s: adding %%%u to deferred redraw\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_set_client_cb\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
+    if (*client).flags & CLIENT_REDRAWWINDOW as uint64_t != 0 {
+        crate::log_debug!(
+            "screen_write_set_client_cb: adding %{} to deferred redraw",
+            (*pane)
+                .id
+                .get()
         );
-        (*wp).flags |= PANE_REDRAW | PANE_REDRAWSCROLLBAR;
-        return -1 as ::core::ffi::c_int;
+        (*pane).flags |= PANE_REDRAW | PANE_REDRAWSCROLLBAR;
+        return -1;
     }
-    if tty_window_offset(
-        &raw mut (*c).tty,
-        &raw mut (*ttyctx).wox,
-        &raw mut (*ttyctx).woy,
-        &raw mut (*ttyctx).wsx,
-        &raw mut (*ttyctx).wsy,
-    ) != 0
-    {
-        (*ttyctx).flags |= TTY_CTX_WINDOW_BIGGER;
-    } else {
-        (*ttyctx).flags &= !TTY_CTX_WINDOW_BIGGER;
+
+    let bigger = tty_window_offset(
+        &raw mut (*client).tty,
+        &raw mut (*tty_context).visible_x,
+        &raw mut (*tty_context).visible_y,
+        &raw mut (*tty_context).visible_width,
+        &raw mut (*tty_context).visible_height,
+    );
+    (*tty_context)
+        .flags
+        .set(TtyContextFlags::WINDOW_BIGGER, bigger);
+    (*tty_context).window_offset_x = (*pane).xoff;
+    (*tty_context).offset_x = (*tty_context).window_offset_x;
+    (*tty_context).window_offset_y = (*pane).yoff;
+    (*tty_context).offset_y = (*tty_context).window_offset_y;
+    if status_at_line(client) == 0 {
+        // Wraps like C: a negative yoff cast to u_int is a large row, then shifted.
+        (*tty_context).offset_y =
+            ((*tty_context).offset_y as u_int).wrapping_add(status_line_size(client)) as c_int;
     }
-    (*ttyctx).rxoff = (*wp).xoff;
-    (*ttyctx).xoff = (*ttyctx).rxoff;
-    (*ttyctx).ryoff = (*wp).yoff;
-    (*ttyctx).yoff = (*ttyctx).ryoff;
-    if status_at_line(c) == 0 as ::core::ffi::c_int {
-        (*ttyctx).yoff =
-            ((*ttyctx).yoff as u_int).wrapping_add(status_line_size(c)) as ::core::ffi::c_int;
-    }
-    return 1 as ::core::ffi::c_int;
+    1
 }
-unsafe extern "C" fn screen_write_pane_is_obscured(
-    mut ctx: *mut screen_write_ctx,
-) -> ::core::ffi::c_int {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    if (*ctx).wp.is_null() {
-        return 0 as ::core::ffi::c_int;
+
+/// Whether the writer's pane is off its window or under a floating pane,
+/// worked out once per writer.
+unsafe fn screen_write_pane_is_obscured(writer: *mut ScreenWriter) -> bool {
+    let pane = (*writer).pane;
+    if pane.is_null() {
+        return false;
     }
-    if (*ctx).flags & SCREEN_WRITE_CHECKED_IF_OBSCURED != 0 {
-        if (*ctx).flags & SCREEN_WRITE_OBSCURED != 0 {
-            return 1 as ::core::ffi::c_int;
-        }
-        return 0 as ::core::ffi::c_int;
-    }
-    (*ctx).flags |= SCREEN_WRITE_CHECKED_IF_OBSCURED;
-    if (*(*ctx).wp).xoff < 0 as ::core::ffi::c_int
-        || (*(*ctx).wp).yoff < 0 as ::core::ffi::c_int
-        || ((*(*ctx).wp).xoff as u_int).wrapping_add((*(*ctx).wp).sx) > (*(*(*ctx).wp).window).sx
-        || ((*(*ctx).wp).yoff as u_int).wrapping_add((*(*ctx).wp).sy) > (*(*(*ctx).wp).window).sy
+    if (*writer)
+        .flags
+        .contains(WriterFlags::CHECKED_IF_OBSCURED)
     {
-        (*ctx).flags |= SCREEN_WRITE_OBSCURED;
-        return 1 as ::core::ffi::c_int;
+        return (*writer)
+            .flags
+            .contains(WriterFlags::OBSCURED);
     }
+    (*writer).flags |= WriterFlags::CHECKED_IF_OBSCURED;
+
+    // Wraps like C: a negative offset cast to u_int is a large coordinate.
+    let off_window = (*pane).xoff < 0
+        || (*pane).yoff < 0
+        || ((*pane).xoff as u_int).wrapping_add((*pane).sx) > (*(*pane).window).sx
+        || ((*pane).yoff as u_int).wrapping_add((*pane).sy) > (*(*pane).window).sy;
+    if off_window {
+        (*writer).flags |= WriterFlags::OBSCURED;
+        return true;
+    }
+
+    // Walk up the z-order: every pane before this one is drawn above it.
+    let mut above = pane;
     loop {
-        wp = *(*((*wp).zentry.tqe_prev as *mut window_panes)).tqh_last;
-        if wp.is_null() {
-            break;
+        above = *(*((*above)
+            .zentry
+            .tqe_prev as *mut window_panes))
+            .tqh_last;
+        if above.is_null() {
+            return false;
         }
-        if window_pane_is_floating(wp) != 0
-            && ((*wp).yoff >= (*(*ctx).wp).yoff
-                && (*wp).yoff <= (*(*ctx).wp).yoff + (*(*ctx).wp).sy as ::core::ffi::c_int
-                || (*wp).yoff + (*wp).sy as ::core::ffi::c_int >= (*(*ctx).wp).yoff
-                    && ((*wp).yoff as u_int).wrapping_add((*wp).sy)
-                        <= ((*(*ctx).wp).yoff as u_int).wrapping_add((*(*ctx).wp).sy))
-            && ((*wp).xoff >= (*(*ctx).wp).xoff
-                && (*wp).xoff <= (*(*ctx).wp).xoff + (*(*ctx).wp).sx as ::core::ffi::c_int
-                || (*wp).xoff + (*wp).sx as ::core::ffi::c_int >= (*(*ctx).wp).xoff
-                    && ((*wp).xoff as u_int).wrapping_add((*wp).sx)
-                        <= ((*(*ctx).wp).xoff as u_int).wrapping_add((*(*ctx).wp).sx))
-        {
-            (*ctx).flags |= SCREEN_WRITE_OBSCURED;
-            return 1 as ::core::ffi::c_int;
+        // Wraps like C: negative offsets cast to u_int before the edge sum.
+        let rows_overlap = (*above).yoff >= (*pane).yoff && (*above).yoff <= (*pane).yoff + (*pane).sy as c_int
+            || (*above).yoff + (*above).sy as c_int >= (*pane).yoff
+                && ((*above).yoff as u_int).wrapping_add((*above).sy)
+                    <= ((*pane).yoff as u_int).wrapping_add((*pane).sy);
+        let columns_overlap = (*above).xoff >= (*pane).xoff
+            && (*above).xoff <= (*pane).xoff + (*pane).sx as c_int
+            || (*above).xoff + (*above).sx as c_int >= (*pane).xoff
+                && ((*above).xoff as u_int).wrapping_add((*above).sx)
+                    <= ((*pane).xoff as u_int).wrapping_add((*pane).sx);
+        if window_pane_is_floating(above) != 0 && rows_overlap && columns_overlap {
+            (*writer).flags |= WriterFlags::OBSCURED;
+            return true;
         }
     }
-    return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn screen_write_should_draw_lines(
-    mut ctx: *mut screen_write_ctx,
-    mut y: u_int,
-    mut ny: u_int,
-) -> ::core::ffi::c_int {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut s: *mut screen = (*ctx).s;
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut bs: *mut bitstr_t = ::core::ptr::null_mut::<bitstr_t>();
-    if !wp.is_null() && (*wp).flags & (PANE_REDRAW | PANE_DROP) != 0 {
-        return 0 as ::core::ffi::c_int;
+
+/// Whether lines `y..y + count` should be drawn now. Under synchronized
+/// output they are not: a pane marks them dirty to draw when it ends.
+unsafe fn screen_write_should_draw_lines(writer: *mut ScreenWriter, mut y: u_int, mut count: u_int) -> bool {
+    let pane = (*writer).pane;
+    let screen = (*writer).screen;
+    let rows = (*(*screen).grid).height;
+    if !pane.is_null() && (*pane).flags & (PANE_REDRAW | PANE_DROP) != 0 {
+        return false;
     }
-    if (*s).mode & MODE_SYNC != 0 {
-        if !wp.is_null() && y < sy && ny != 0 as u_int {
-            bs = (*wp).sync_dirty;
-            if ny > sy.wrapping_sub(y) {
-                ny = sy.wrapping_sub(y);
-            }
-            if bs.is_null() || (*wp).sync_dirty_size != sy {
-                if !bs.is_null() && (*wp).sync_dirty_size != sy {
-                    y = 0 as u_int;
-                    ny = sy;
-                }
-                free(bs as *mut ::core::ffi::c_void);
-                (*wp).sync_dirty = calloc(
-                    (sy.wrapping_add(7 as u_int) >> 3 as ::core::ffi::c_int) as size_t,
-                    ::core::mem::size_of::<bitstr_t>(),
-                ) as *mut bitstr_t;
-                bs = (*wp).sync_dirty;
-                if bs.is_null() {
-                    fatal(b"bit_alloc failed\0".as_ptr() as *const ::core::ffi::c_char);
-                }
-                (*wp).sync_dirty_size = sy;
-            }
-            let mut _name: *mut bitstr_t = bs;
-            let mut _start: ::core::ffi::c_int = y as ::core::ffi::c_int;
-            let mut _stop: ::core::ffi::c_int =
-                y.wrapping_add(ny).wrapping_sub(1 as u_int) as ::core::ffi::c_int;
-            while _start <= _stop {
-                *_name.offset((_start >> 3 as ::core::ffi::c_int) as isize) = (*_name
-                    .offset((_start >> 3 as ::core::ffi::c_int) as isize)
-                    as ::core::ffi::c_int
-                    | (1 as ::core::ffi::c_int) << (_start & 0x7 as ::core::ffi::c_int))
-                    as bitstr_t;
-                _start += 1;
-            }
+    if !(*screen)
+        .mode
+        .contains(ScreenMode::SYNC)
+    {
+        return true;
+    }
+    if pane.is_null() || y >= rows || count == 0 {
+        return false;
+    }
+
+    // `y < rows` was checked above, so the remainder cannot wrap.
+    if count > rows - y {
+        count = rows - y;
+    }
+    let mut dirty = (*pane).sync_dirty;
+    if dirty.is_null() || (*pane).sync_dirty_size != rows {
+        // The screen was resized: everything has to be drawn again.
+        if !dirty.is_null() {
+            y = 0;
+            count = rows;
         }
-        return 0 as ::core::ffi::c_int;
+        free(dirty.cast());
+        dirty = calloc((rows + 7) as size_t >> 3, size_of::<bitstr_t>()).cast();
+        if dirty.is_null() {
+            crate::fatal!(Errno::last(), "bit_alloc failed");
+        }
+        (*pane).sync_dirty = dirty;
+        (*pane).sync_dirty_size = rows;
     }
-    return 1 as ::core::ffi::c_int;
+    for line in y..y + count {
+        *dirty.add(line as usize >> 3) |= 1 << (line & 7);
+    }
+    false
 }
-unsafe extern "C" fn screen_write_should_draw_line(
-    mut ctx: *mut screen_write_ctx,
-    mut y: u_int,
-) -> ::core::ffi::c_int {
-    return screen_write_should_draw_lines(ctx, y, 1 as u_int);
+
+unsafe fn screen_write_should_draw_line(writer: *mut ScreenWriter, y: u_int) -> bool {
+    screen_write_should_draw_lines(writer, y, 1)
 }
-unsafe extern "C" fn screen_write_initctx(
-    mut ctx: *mut screen_write_ctx,
-    mut ttyctx: *mut tty_ctx,
-    mut is_sync: ::core::ffi::c_int,
-    mut check_obscured: ::core::ffi::c_int,
+
+/// Fills in `tty_context` for a command sent from the writer's current
+/// state, starting synchronized output on the first command. `is_sync` asks
+/// for the command to be synchronized even on the active pane;
+/// `check_obscured` marks it when the pane is partly covered.
+///
+/// `tty_context` must not move afterwards: its style points at its own
+/// `defaults`.
+unsafe fn screen_write_initctx(
+    writer: *mut ScreenWriter,
+    tty_context: *mut tty_ctx,
+    is_sync: bool,
+    check_obscured: bool,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut palette: *mut ColourPalette = ::core::ptr::null_mut::<ColourPalette>();
-    memset(
-        ttyctx as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<tty_ctx>(),
-    );
-    (*ttyctx).s = s;
-    (*ttyctx).sx = (*(*s).grid).sx;
-    (*ttyctx).sy = (*(*s).grid).sy;
-    (*ttyctx).ocx = (*s).cx;
-    (*ttyctx).ocy = (*s).cy;
-    (*ttyctx).orlower = (*s).rlower;
-    (*ttyctx).orupper = (*s).rupper;
-    if check_obscured != 0 && screen_write_pane_is_obscured(ctx) != 0 {
-        (*ttyctx).flags |= TTY_CTX_PANE_OBSCURED;
+    let screen = (*writer).screen;
+    let pane = (*writer).pane;
+    *tty_context = empty_tty_context();
+    (*tty_context).screen = screen;
+    (*tty_context).width = (*(*screen).grid).width;
+    (*tty_context).height = (*(*screen).grid).height;
+    (*tty_context).cursor_x = (*screen).cursor_x;
+    (*tty_context).cursor_y = (*screen).cursor_y;
+    (*tty_context).scroll_lower = (*screen).scroll_lower;
+    (*tty_context).scroll_upper = (*screen).scroll_upper;
+    if check_obscured && screen_write_pane_is_obscured(writer) {
+        (*tty_context).flags |= TtyContextFlags::PANE_OBSCURED;
     }
-    memcpy(
-        &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
-    (*ttyctx).style_ctx.defaults = &raw mut (*ttyctx).defaults;
-    (*ttyctx).style_ctx.hyperlinks = (*(*ctx).s).hyperlinks;
-    if (*ctx).init_ctx_cb.is_some() {
-        (*ctx).init_ctx_cb.expect("non-null function pointer")(ctx, ttyctx);
-        if !(*ttyctx).style_ctx.palette.is_null() {
-            palette = (*ttyctx).style_ctx.palette;
-            if (*ttyctx).defaults.foreground == Colour::Default {
-                (*ttyctx).defaults.foreground = (*palette).foreground;
+    (*tty_context).defaults = grid_default_cell;
+    (*tty_context)
+        .style
+        .defaults = &raw mut (*tty_context).defaults;
+    (*tty_context)
+        .style
+        .hyperlinks = (*screen).hyperlinks_ptr();
+
+    if let Some(init_tty_context) = (*writer).init_tty_context {
+        init_tty_context(writer, tty_context);
+        let palette = (*tty_context)
+            .style
+            .palette;
+        if !palette.is_null() {
+            if (*tty_context)
+                .defaults
+                .foreground
+                == Colour::Default
+            {
+                (*tty_context)
+                    .defaults
+                    .foreground = (*palette).foreground;
             }
-            if (*ttyctx).defaults.background == Colour::Default {
-                (*ttyctx).defaults.background = (*palette).background;
+            if (*tty_context)
+                .defaults
+                .background
+                == Colour::Default
+            {
+                (*tty_context)
+                    .defaults
+                    .background = (*palette).background;
             }
         }
     } else {
-        (*ttyctx).redraw_cb =
-            Some(screen_write_redraw_cb as unsafe extern "C" fn(*const tty_ctx) -> ())
-                as tty_ctx_redraw_cb;
-        if !(*ctx).wp.is_null() {
+        (*tty_context).redraw = Some(screen_write_redraw_cb);
+        if !pane.is_null() {
             tty_default_colours(
-                &raw mut (*ttyctx).defaults,
-                (*ctx).wp,
-                &raw mut (*ttyctx).style_ctx.dim,
+                &raw mut (*tty_context).defaults,
+                pane,
+                &raw mut (*tty_context)
+                    .style
+                    .dim,
             );
-            (*ttyctx).style_ctx.palette = &raw mut (*(*ctx).wp).palette;
-            (*ttyctx).set_client_cb = Some(
-                screen_write_set_client_cb
-                    as unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
-            ) as tty_ctx_set_client_cb;
-            (*ttyctx).arg = (*ctx).wp as *mut ::core::ffi::c_void;
+            (*tty_context)
+                .style
+                .palette = &raw mut (*pane).palette;
+            (*tty_context).set_client = Some(screen_write_set_client_cb);
+            (*tty_context).callback_data = pane.cast();
         }
     }
-    if !(*ctx).flags & SCREEN_WRITE_SYNC != 0 {
-        if !(*ctx).wp.is_null()
-            && ((*ctx).wp != (*(*(*ctx).wp).window).active
-                || (*(*ctx).wp).screen != &raw mut (*(*ctx).wp).base)
-        {
-            (*ttyctx).flags |= TTY_CTX_SYNC;
-        } else {
-            if (*ctx).wp.is_null() {
-                (*ttyctx).flags |= TTY_CTX_OVERLAY_SYNC;
-            }
-            if is_sync != 0 {
-                (*ttyctx).flags |= TTY_CTX_SYNC;
-            }
-        }
-        tty_write(
-            Some(tty_cmd_syncstart as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            ttyctx,
-        );
-        (*ctx).flags |= SCREEN_WRITE_SYNC;
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_make_list(mut s: *mut screen) {
-    let mut y: u_int = 0;
-    (*s).write_list = xcalloc(
-        (*(*s).grid).sy as size_t,
-        ::core::mem::size_of::<screen_write_cline>(),
-    ) as *mut screen_write_cline;
-    y = 0 as u_int;
-    while y < (*(*s).grid).sy {
-        (*(*s).write_list.offset(y as isize)).items.tqh_first =
-            ::core::ptr::null_mut::<screen_write_citem>();
-        (*(*s).write_list.offset(y as isize)).items.tqh_last =
-            &raw mut (*(*s).write_list.offset(y as isize)).items.tqh_first;
-        y = y.wrapping_add(1);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_free_list(mut s: *mut screen) {
-    let mut cl: *mut screen_write_cline = ::core::ptr::null_mut::<screen_write_cline>();
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut ci1: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut y: u_int = 0;
-    y = 0 as u_int;
-    while y < (*(*s).grid).sy {
-        cl = (*s).write_list.offset(y as isize) as *mut screen_write_cline;
-        ci = (*cl).items.tqh_first;
-        while !ci.is_null() && {
-            ci1 = (*ci).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        } {
-            if !(*ci).entry.tqe_next.is_null() {
-                (*(*ci).entry.tqe_next).entry.tqe_prev = (*ci).entry.tqe_prev;
-            } else {
-                (*cl).items.tqh_last = (*ci).entry.tqe_prev;
-            }
-            *(*ci).entry.tqe_prev = (*ci).entry.tqe_next;
-            screen_write_free_citem(ci);
-            ci = ci1;
-        }
-        free((*cl).data as *mut ::core::ffi::c_void);
-        y = y.wrapping_add(1);
-    }
-    free((*s).write_list as *mut ::core::ffi::c_void);
-}
-unsafe extern "C" fn screen_write_init(mut ctx: *mut screen_write_ctx, mut s: *mut screen) {
-    memset(
-        ctx as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<screen_write_ctx>(),
-    );
-    (*ctx).s = s;
-    if (*(*ctx).s).write_list.is_null() {
-        screen_write_make_list((*ctx).s);
-    }
-    (*ctx).item = screen_write_get_citem() as *mut screen_write_citem;
-    (*ctx).scrolled = 0 as u_int;
-    (*ctx).bg = Colour::Default;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_start_pane(
-    mut ctx: *mut screen_write_ctx,
-    mut wp: *mut window_pane,
-    mut s: *mut screen,
-) {
-    if s.is_null() {
-        s = (*wp).screen;
-    }
-    screen_write_init(ctx, s);
-    (*ctx).wp = wp as *mut window_pane;
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: size %ux%u, pane %%%u (at %u,%u)\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_start_pane\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ctx).s).grid).sx,
-            (*(*(*ctx).s).grid).sy,
-            (*wp).id.get(),
-            (*wp).xoff,
-            (*wp).yoff,
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_start_callback(
-    mut ctx: *mut screen_write_ctx,
-    mut s: *mut screen,
-    mut cb: screen_write_init_ctx_cb,
-    mut arg: *mut ::core::ffi::c_void,
-) {
-    screen_write_init(ctx, s);
-    (*ctx).init_ctx_cb = cb;
-    (*ctx).arg = arg;
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: size %ux%u, with callback\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_start_callback\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ctx).s).grid).sx,
-            (*(*(*ctx).s).grid).sy,
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_start(mut ctx: *mut screen_write_ctx, mut s: *mut screen) {
-    screen_write_init(ctx, s);
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: size %ux%u, no pane\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_start\0".as_ptr() as *const ::core::ffi::c_char,
-            (*(*(*ctx).s).grid).sx,
-            (*(*(*ctx).s).grid).sy,
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_stop(mut ctx: *mut screen_write_ctx) {
-    screen_write_collect_end(ctx);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_stop\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    screen_write_free_citem((*ctx).item);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_reset(mut ctx: *mut screen_write_ctx) {
-    let mut s: *mut screen = (*ctx).s;
-    screen_reset_tabs(s);
-    screen_write_scrollregion(ctx, 0 as u_int, (*(*s).grid).sy.wrapping_sub(1 as u_int));
-    (*s).mode = MODE_CURSOR | MODE_WRAP;
-    if options_get_number(
-        global_options,
-        b"extended-keys\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 2 as ::core::ffi::c_longlong
+
+    if (*writer)
+        .flags
+        .contains(WriterFlags::SYNC)
     {
-        (*s).mode = (*s).mode & !EXTENDED_KEY_MODES | MODE_KEYS_EXTENDED;
+        return;
     }
-    screen_write_clearscreen(ctx, Colour::Default);
-    screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
+    if !pane.is_null() && (pane != (*(*pane).window).active || (*pane).screen != &raw mut (*pane).base) {
+        (*tty_context).flags |= TtyContextFlags::SYNC;
+    } else {
+        if pane.is_null() {
+            (*tty_context).flags |= TtyContextFlags::OVERLAY_SYNC;
+        }
+        if is_sync {
+            (*tty_context).flags |= TtyContextFlags::SYNC;
+        }
+    }
+    tty_write(tty_cmd_syncstart, tty_context);
+    (*writer).flags |= WriterFlags::SYNC;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_putc(
-    mut ctx: *mut screen_write_ctx,
-    mut gcp: *const Cell,
-    mut ch: u_char,
-) {
-    let mut gc: Cell = Cell::default();
-    memcpy(
-        &raw mut gc as *mut ::core::ffi::c_void,
-        gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
+/// What the writers collected for line `y` of `screen`.
+///
+/// # Safety
+/// `screen` must be live with a line list covering `y`, and nothing else may
+/// use that line while the reference is held.
+unsafe fn write_line<'a>(screen: *mut Screen, y: u_int) -> &'a mut WriteLine {
+    unsafe { &mut (&mut (*screen).write_list)[y as usize] }
+}
+
+/// Gives `s` one empty [`WriteLine`] per visible line, dropping whatever was
+/// collected before.
+pub(crate) unsafe fn screen_write_make_list(s: *mut Screen) {
+    let lines = (*(*s).grid).height as usize;
+    (*s).write_list = ::core::iter::repeat_with(WriteLine::default)
+        .take(lines)
+        .collect();
+}
+impl ScreenWriter {
+    /// A writer onto `s` with nothing collected, making the screen's line
+    /// lists if no writer has made them yet.
+    unsafe fn new(s: *mut Screen) -> Self {
+        if (*s)
+            .write_list
+            .is_empty()
+        {
+            screen_write_make_list(s);
+        }
+        Self {
+            screen: s,
+            ..Self::default()
+        }
+    }
+
+    /// A writer onto a pane's screen, or onto `s` shown in that pane when `s`
+    /// is not null.
+    pub unsafe fn start_pane(pane: *mut window_pane, mut s: *mut Screen) -> Self {
+        if s.is_null() {
+            s = (*pane).screen;
+        }
+        let writer = Self {
+            pane,
+            ..Self::new(s)
+        };
+        crate::log_debug!(
+            "screen_write_start_pane: size {}x{}, pane %{} (at {},{})",
+            (*(*s).grid).width,
+            (*(*s).grid).height,
+            (*pane)
+                .id
+                .get(),
+            (*pane).xoff as u_int,
+            (*pane).yoff as u_int,
+        );
+        writer
+    }
+
+    /// A writer onto `s` whose terminal context `init_tty_context` fills in.
+    pub unsafe fn start_callback(
+        s: *mut Screen,
+        init_tty_context: Option<InitTtyContext>,
+        callback_data: *mut ::core::ffi::c_void,
+    ) -> Self {
+        let writer = Self {
+            init_tty_context,
+            callback_data,
+            ..Self::new(s)
+        };
+        crate::log_debug!(
+            "screen_write_start_callback: size {}x{}, with callback",
+            (*(*s).grid).width,
+            (*(*s).grid).height,
+        );
+        writer
+    }
+
+    /// A writer onto `s` that no terminal shows.
+    pub unsafe fn start(s: *mut Screen) -> Self {
+        let writer = Self::new(s);
+        crate::log_debug!("screen_write_start: size {}x{}, no pane", (*(*s).grid).width, (*(*s).grid).height,);
+        writer
+    }
+
+    /// Ends the writer (tmux `screen_write_stop`): the run being collected
+    /// goes onto its line and everything collected is sent to the terminals.
+    pub unsafe fn finish(&mut self) {
+        screen_write_collect_end(self);
+        screen_write_collect_flush(self, false, "screen_write_stop");
+    }
+}
+/// Resets the screen's modes, tabs and scroll region and clears it.
+pub unsafe fn screen_write_reset(writer: *mut ScreenWriter) {
+    let screen = (*writer).screen;
+    screen_reset_tabs(screen);
+    screen_write_scrollregion(
+        writer,
+        0,
+        (*(*screen).grid)
+            .height
+            .wrapping_sub(1),
     );
-    utf8_set(&raw mut gc.character, ch);
-    screen_write_cell(ctx, &raw mut gc);
+    (*screen).mode = ScreenMode::CURSOR | ScreenMode::WRAP;
+    if options_get_number(global_options, c"extended-keys".as_ptr()) == 2 {
+        (*screen).mode = (*screen)
+            .mode
+            .difference(ScreenMode::EXTENDED_KEY_MODES)
+            | ScreenMode::EXTENDED_KEYS;
+    }
+    screen_write_clearscreen(writer, Colour::Default);
+    screen_write_set_cursor(writer, 0, 0);
+}
+/// Writes the single byte `character` with the look of `template`.
+pub unsafe fn screen_write_putc(writer: *mut ScreenWriter, template: *const Cell, character: u_char) {
+    let mut cell = *template;
+    cell.character = Utf8Char::from_byte(character);
+    screen_write_cell(writer, &cell);
 }
 /// What a screen writer reads next out of a formatted message.
 enum MessageUnit {
@@ -688,10 +713,10 @@ impl<'a> MessageUnits<'a> {
     /// `character` is handed to the UTF-8 decoder, which writes through it.
     unsafe fn next(&mut self, character: &mut Utf8Char) -> Option<MessageUnit> {
         loop {
-            let (&leader, continuation) = self.rest.split_first()?;
-            if leader <= 0x7f
-                || unsafe { utf8_open(character, leader) }.0 != utf8_state::UTF8_MORE.0
-            {
+            let (&leader, continuation) = self
+                .rest
+                .split_first()?;
+            if leader <= 0x7f || unsafe { utf8_open(character, leader) }.0 != utf8_state::UTF8_MORE.0 {
                 self.rest = continuation;
                 return Some(MessageUnit::Byte(leader));
             }
@@ -719,6 +744,11 @@ impl<'a> MessageUnits<'a> {
     }
 }
 
+/// Assembles a message, failing the way `xvasprintf` did when memory runs out.
+fn build_message(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
+    try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"))
+}
+
 /// Whether a lone byte is one the writers put on screen as a single column.
 fn prints_as_one_column(byte: u8) -> bool {
     byte == b'\t' || (0x1f < byte && byte < 0x7f)
@@ -733,141 +763,112 @@ fn prints_as_one_column(byte: u8) -> bool {
 /// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
 /// requirements the caller has to meet.
 pub(crate) unsafe fn screen_write_strlen(build: impl FnOnce(&mut ByteWriter)) -> size_t {
-    let message =
-        try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) });
+    let message = build_message(build);
 
     let mut character: Utf8Char = Utf8Char::EMPTY;
     let mut units = MessageUnits::new(&message);
-    let mut size: size_t = 0 as size_t;
+    let mut size: size_t = 0;
     while let Some(unit) = unsafe { units.next(&mut character) } {
         match unit {
-            MessageUnit::Character => size = size.wrapping_add(character.width() as size_t),
-            MessageUnit::Byte(byte) if prints_as_one_column(byte) => size = size.wrapping_add(1),
+            MessageUnit::Character => size += size_t::from(character.width()),
+            MessageUnit::Byte(byte) if prints_as_one_column(byte) => size += 1,
             MessageUnit::Byte(_) => {}
         }
     }
     size
 }
 /// Word-wraps one message into `lines` lines of `width` columns starting at
-/// column `cx`, and reports whether all of it fitted.
+/// `column`, and reports whether all of it fitted (1) or not (0).
 ///
 /// # Safety
 /// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
 /// requirements the caller has to meet.
 pub(crate) unsafe fn screen_write_text(
-    mut ctx: *mut screen_write_ctx,
-    mut cx: u_int,
-    mut width: u_int,
-    mut lines: u_int,
-    mut more: ::core::ffi::c_int,
-    mut gcp: *const Cell,
+    writer: *mut ScreenWriter,
+    column: u_int,
+    width: u_int,
+    lines: u_int,
+    more: c_int,
+    template: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
-) -> ::core::ffi::c_int {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cy: u_int = (*s).cy;
-    let mut i: u_int = 0;
-    let mut end: u_int = 0;
-    let mut next: u_int = 0;
-    let mut idx: u_int = 0 as u_int;
-    let mut at: u_int = 0;
-    let mut left: u_int = 0;
-    let mut text: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
-    let mut gc: Cell = Cell::default();
-    memcpy(
-        &raw mut gc as *mut ::core::ffi::c_void,
-        gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
-    // `utf8_fromcstr` still owns its result through the C allocator, so the
-    // message is handed over as a C string and the array is freed below.
-    let message = build_c_string_or_fatal(build);
-    text = utf8_fromcstr(message.as_ptr());
-    left = cx.wrapping_add(width).wrapping_sub((*s).cx);
+) -> c_int {
+    let screen = (*writer).screen;
+    let first_line = (*screen).cursor_y;
+    // Wraps like C: cy + ny - 1 is UINT_MAX ("do not move") when both are 0.
+    let last_line = first_line
+        .wrapping_add(lines)
+        .wrapping_sub(1);
+    let mut cell = *template;
+    let text = message_characters(&build_c_string_or_fatal(build));
+    let is_byte = |character: &Utf8Char, byte: u8| character.len() == 1 && character.first_byte() == byte;
+
+    let mut left = column
+        .wrapping_add(width)
+        .wrapping_sub((*screen).cursor_x);
+    let mut start = 0;
     loop {
-        at = 0 as u_int;
-        end = idx;
-        while (*text.offset(end as isize)).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-            if (*text.offset(end as isize)).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
-                    == '\n' as ::core::ffi::c_int
-            {
+        // Step 1: take the characters that fit, up to a newline.
+        let mut used: u_int = 0;
+        let mut end = start;
+        while !text[end].is_empty() && !is_byte(&text[end], b'\n') {
+            let character_width = u_int::from(text[end].width());
+            if used.wrapping_add(character_width) > left {
                 break;
             }
-            if at.wrapping_add((*text.offset(end as isize)).width() as u_int) > left {
-                break;
-            }
-            at = at.wrapping_add((*text.offset(end as isize)).width() as u_int);
-            end = end.wrapping_add(1);
+            used = used.wrapping_add(character_width);
+            end += 1;
         }
-        if (*text.offset(end as isize)).len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
-            next = end;
-        } else if (*text.offset(end as isize)).len() as ::core::ffi::c_int
-            == 1 as ::core::ffi::c_int
-            && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
-                == '\n' as ::core::ffi::c_int
-        {
-            next = end.wrapping_add(1 as u_int);
-        } else if (*text.offset(end as isize)).len() as ::core::ffi::c_int
-            == 1 as ::core::ffi::c_int
-            && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
-                == ' ' as ::core::ffi::c_int
-        {
-            next = end.wrapping_add(1 as u_int);
+
+        // Step 2: break the line after a newline or space, else at its last
+        // space; a line with no space is broken wherever it stopped fitting.
+        let next = if text[end].is_empty() {
+            end
+        } else if is_byte(&text[end], b'\n') || is_byte(&text[end], b' ') {
+            end + 1
         } else {
-            i = end;
-            while i > idx {
-                if (*text.offset(i as isize)).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                    && (*text.offset(i as isize)).first_byte() as ::core::ffi::c_int
-                        == ' ' as ::core::ffi::c_int
-                {
-                    break;
+            match (start + 1..=end)
+                .rev()
+                .find(|&i| is_byte(&text[i], b' '))
+            {
+                Some(space) => {
+                    end = space;
+                    space + 1
                 }
-                i = i.wrapping_sub(1);
+                None => end,
             }
-            if i != idx {
-                next = i.wrapping_add(1 as u_int);
-                end = i;
-            } else {
-                next = end;
-            }
+        };
+
+        // Step 3: write the line and move to the next one.
+        for character in &text[start..end] {
+            utf8_copy(&mut cell.character, character);
+            screen_write_cell(writer, &cell);
         }
-        i = idx;
-        while i < end {
-            utf8_copy(&raw mut gc.character, text.offset(i as isize));
-            screen_write_cell(ctx, &raw mut gc);
-            i = i.wrapping_add(1);
-        }
-        idx = next;
-        if (*s).cy == cy.wrapping_add(lines).wrapping_sub(1 as u_int)
-            || (*text.offset(idx as isize)).len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-        {
+        start = next;
+        if (*screen).cursor_y == last_line || text[start].is_empty() {
             break;
         }
-        screen_write_cursormove(
-            ctx,
-            cx as ::core::ffi::c_int,
-            (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
+        screen_write_cursormove(writer, column as c_int, ((*screen).cursor_y + 1) as c_int, 0);
         left = width;
     }
-    if (*s).cy == cy.wrapping_add(lines).wrapping_sub(1 as u_int)
-        && (more == 0 || (*s).cx == cx.wrapping_add(width))
-        || (*text.offset(idx as isize)).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int
-    {
-        free(text as *mut ::core::ffi::c_void);
-        return 0 as ::core::ffi::c_int;
+
+    let filled_last_line = (*screen).cursor_x == column.wrapping_add(width);
+    if (*screen).cursor_y == last_line && (more == 0 || filled_last_line) || !text[start].is_empty() {
+        return 0;
     }
-    free(text as *mut ::core::ffi::c_void);
-    if more == 0 || (*s).cx == cx.wrapping_add(width) {
-        screen_write_cursormove(
-            ctx,
-            cx as ::core::ffi::c_int,
-            (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
+    if more == 0 || filled_last_line {
+        screen_write_cursormove(writer, column as c_int, ((*screen).cursor_y + 1) as c_int, 0);
     }
-    return 1 as ::core::ffi::c_int;
+    1
+}
+
+/// The characters of `message` as `utf8_fromcstr` splits it, ending with its
+/// empty terminator.
+unsafe fn message_characters(message: &CStr) -> Vec<Utf8Char> {
+    let array = utf8_fromcstr(message.as_ptr());
+    // SAFETY: the array holds `utf8_strlen` characters and the terminator.
+    let characters = unsafe { ::core::slice::from_raw_parts(array, utf8_strlen(array) + 1) }.to_vec();
+    free(array.cast());
+    characters
 }
 /// Builds one message and writes it with no column bound.
 ///
@@ -875,11 +876,11 @@ pub(crate) unsafe fn screen_write_text(
 /// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
 /// requirements the caller has to meet.
 pub(crate) unsafe fn screen_write_puts(
-    ctx: *mut screen_write_ctx,
-    gcp: *const Cell,
+    writer: *mut ScreenWriter,
+    template: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
 ) {
-    screen_write_nputs(ctx, -1 as ssize_t, gcp, build);
+    screen_write_nputs(writer, -1, template, build);
 }
 
 /// Builds one message and writes it within `maxlen` columns.
@@ -887,655 +888,495 @@ pub(crate) unsafe fn screen_write_puts(
 /// # Safety
 /// Same requirement on `build` as [`screen_write_puts`].
 pub(crate) unsafe fn screen_write_nputs(
-    ctx: *mut screen_write_ctx,
+    writer: *mut ScreenWriter,
     maxlen: ssize_t,
-    gcp: *const Cell,
+    template: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
 ) {
-    let message =
-        try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) });
-    screen_write_nputs_bytes(ctx, maxlen, gcp, &message);
+    screen_write_nputs_bytes(writer, maxlen, template, &build_message(build));
 }
 
 /// Whether `maxlen` bounds the write and `wanted` more columns would cross it.
 /// A `maxlen` of zero or below is no bound at all.
 fn crosses_column_bound(maxlen: ssize_t, size: size_t, wanted: size_t) -> bool {
-    maxlen > 0 as ssize_t && size.wrapping_add(wanted) > maxlen as size_t
+    maxlen > 0 && size + wanted > maxlen as size_t
 }
 
 /// Writes an already-assembled message, the successor of `screen_write_vnputs`:
 /// the whole message exists before any of it reaches the screen, so this takes
 /// the finished bytes rather than a way to keep producing them.
 ///
-/// Writing starts from `gcp` and carries its own changes along: `\001` toggles
-/// the alternate character set, `\n` starts a new line, and a decoded character
-/// is printed through the same cell. A character that would cross `maxlen` is
-/// not printed at all; the remaining columns are padded with spaces so no half
-/// of a wide character is left behind.
+/// Writing starts from `template` and carries its own changes along: `\001`
+/// toggles the alternate character set, `\n` starts a new line, and a decoded
+/// character is printed through the same cell. A character that would cross
+/// `maxlen` is not printed at all; the remaining columns are padded with
+/// spaces so no half of a wide character is left behind.
 pub(crate) unsafe fn screen_write_nputs_bytes(
-    ctx: *mut screen_write_ctx,
+    writer: *mut ScreenWriter,
     maxlen: ssize_t,
-    gcp: *const Cell,
+    template: *const Cell,
     message: &[u8],
 ) {
-    let mut gc: Cell = Cell::default();
-    memcpy(
-        &raw mut gc as *mut ::core::ffi::c_void,
-        gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
+    let mut cell = *template;
 
     let mut units = MessageUnits::new(message);
-    let mut size: size_t = 0 as size_t;
-    while let Some(unit) = units.next(&mut gc.character) {
+    let mut size: size_t = 0;
+    while let Some(unit) = units.next(&mut cell.character) {
         match unit {
             MessageUnit::Character => {
-                let width = gc.character.width() as size_t;
+                let width = size_t::from(
+                    cell.character
+                        .width(),
+                );
                 if crosses_column_bound(maxlen, size, width) {
                     while size < maxlen as size_t {
-                        screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
-                        size = size.wrapping_add(1);
+                        screen_write_putc(writer, &cell, b' ');
+                        size += 1;
                     }
                     break;
                 }
-                size = size.wrapping_add(width);
-                screen_write_cell(ctx, &raw mut gc);
+                size += width;
+                screen_write_cell(writer, &cell);
             }
             MessageUnit::Byte(byte) => {
-                if crosses_column_bound(maxlen, size, 1 as size_t) {
+                if crosses_column_bound(maxlen, size, 1) {
                     break;
                 }
                 if byte == 0x01 {
-                    gc.attributes.toggle(CellAttributes::CHARSET);
+                    cell.attributes
+                        .toggle(CellAttributes::CHARSET);
                 } else if byte == b'\n' {
-                    screen_write_linefeed(ctx, 0 as ::core::ffi::c_int, Colour::Default);
-                    screen_write_carriagereturn(ctx);
+                    screen_write_linefeed(writer, 0, Colour::Default);
+                    screen_write_carriagereturn(writer);
                 } else if prints_as_one_column(byte) {
-                    size = size.wrapping_add(1);
-                    screen_write_putc(ctx, &raw mut gc, byte);
+                    size += 1;
+                    screen_write_putc(writer, &cell, byte);
                 }
             }
         }
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_fast_copy(
-    mut ctx: *mut screen_write_ctx,
-    mut src: *mut screen,
-    mut px: u_int,
-    mut py: u_int,
-    mut nx: u_int,
-    mut ny: u_int,
+/// Copies the `width` by `height` block of `source` at `x`,`y` (a history
+/// position) to the cursor, drawing each cell as it goes. The cursor is left
+/// where it was.
+pub unsafe fn screen_write_fast_copy(
+    writer: *mut ScreenWriter,
+    source: *mut Screen,
+    x: u_int,
+    y: u_int,
+    width: u_int,
+    height: u_int,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut gd: *mut grid = (*src).grid;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut sgl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: Cell = Cell::default();
-    let mut xx: u_int = 0;
-    let mut yy: u_int = 0;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    let mut xoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut yoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    if nx == 0 as u_int || ny == 0 as u_int {
+    let screen = (*writer).screen;
+    let pane = (*writer).pane;
+    let source_grid = (*source).grid;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    if width == 0 || height == 0 {
         return;
     }
-    if !wp.is_null() {
-        xoff = (*wp).xoff;
-        yoff = (*wp).yoff;
-    }
-    yy = py;
-    while yy < py.wrapping_add(ny) {
-        if yy >= (*gd).hsize.wrapping_add((*gd).sy) {
+    let (pane_x, pane_y) = pane_offset(pane);
+
+    let mut tty_context = empty_tty_context();
+    let mut cell = Cell::default();
+    for source_y in y..y.wrapping_add(height) {
+        if source_y >= (*source_grid).history_size + (*source_grid).height {
             break;
         }
-        (*s).cx = cx;
-        screen_write_initctx(
-            ctx,
-            &raw mut ttyctx,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
+        (*screen).cursor_x = cursor_x;
+        screen_write_initctx(writer, &mut tty_context, false, false);
+        let ranges = window_visible_ranges(
+            pane,
+            (pane_x as u_int).wrapping_add((*screen).cursor_x) as c_int,
+            (*screen)
+                .cursor_y
+                .wrapping_add(pane_y as u_int) as c_int,
+            width,
+            ::core::ptr::null_mut(),
         );
-        r = window_visible_ranges(
-            wp,
-            (xoff as u_int).wrapping_add((*s).cx) as ::core::ffi::c_int,
-            (*s).cy.wrapping_add(yoff as u_int) as ::core::ffi::c_int,
-            nx,
-            ::core::ptr::null_mut::<visible_ranges>(),
-        );
-        xx = px;
-        while xx < px.wrapping_add(nx) {
-            gl = grid_get_line(gd, yy);
-            sgl = grid_get_line((*s).grid, (*s).cy);
-            if xx >= (*gl).cellsize as u_int && (*s).cx >= (*sgl).cellsize as u_int {
+        for source_x in x..x.wrapping_add(width) {
+            let source_line = grid_get_line(source_grid, source_y);
+            let target_line = grid_get_line((*screen).grid, (*screen).cursor_y);
+            if source_x >= (*source_line).stored_cell_count()
+                && (*screen).cursor_x >= (*target_line).stored_cell_count()
+            {
                 break;
             }
-            grid_get_cell(gd, xx, yy, &raw mut gc);
-            if xx.wrapping_add(gc.character.width() as u_int) > px.wrapping_add(nx) {
+            grid_get_cell(source_grid, source_x, source_y, &mut cell);
+            if source_x.wrapping_add(u_int::from(
+                cell.character
+                    .width(),
+            )) > x.wrapping_add(width)
+            {
                 break;
             }
-            grid_view_set_cell((*s).grid, (*s).cx, (*s).cy, &raw mut gc);
-            if window_position_is_visible(r, (xoff as u_int).wrapping_add((*s).cx)) == 0 {
+            grid_view_set_cell((*screen).grid, (*screen).cursor_x, (*screen).cursor_y, &cell);
+            if window_position_is_visible(ranges, (pane_x as u_int).wrapping_add((*screen).cursor_x)) == 0 {
                 break;
             }
-            ttyctx.cell = &raw mut gc;
-            ttyctx.flags &= TTY_CTX_OVERLAY_SYNC | TTY_CTX_SYNC;
-            tty_write(
-                Some(tty_cmd_cell as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-                &raw mut ttyctx,
-            );
-            ttyctx.ocx = ttyctx.ocx.wrapping_add(1);
-            (*s).cx = (*s).cx.wrapping_add(1);
-            xx = xx.wrapping_add(1);
+            tty_context.cell = &cell;
+            tty_context.flags &= TtyContextFlags::OVERLAY_SYNC | TtyContextFlags::SYNC;
+            tty_write(tty_cmd_cell, &mut tty_context);
+            tty_context.cursor_x = tty_context
+                .cursor_x
+                .wrapping_add(1);
+            (*screen).cursor_x = (*screen)
+                .cursor_x
+                .wrapping_add(1);
         }
-        (*s).cy = (*s).cy.wrapping_add(1);
-        yy = yy.wrapping_add(1);
+        (*screen).cursor_y = (*screen)
+            .cursor_y
+            .wrapping_add(1);
     }
-    (*s).cx = cx;
-    (*s).cy = cy;
+    (*screen).cursor_x = cursor_x;
+    (*screen).cursor_y = cursor_y;
 }
-unsafe extern "C" fn screen_write_box_border_set(
-    mut lines: box_lines,
-    mut cell_type: ::core::ffi::c_int,
-    mut gc: *mut Cell,
-) {
+
+/// Where a pane sits in its window, or the origin for a writer with no pane.
+unsafe fn pane_offset(pane: *mut window_pane) -> (c_int, c_int) {
+    if pane.is_null() {
+        (0, 0)
+    } else {
+        ((*pane).xoff, (*pane).yoff)
+    }
+}
+
+/// Sets `cell` to the `cell_type` piece of a box drawn with `lines`.
+unsafe fn screen_write_box_border_set(lines: box_lines, cell_type: c_int, cell: &mut Cell) {
+    let index = cell_type as usize;
     match lines {
         box_lines::BOX_LINES_DOUBLE => {
-            (*gc).attributes.remove(CellAttributes::CHARSET);
-            utf8_copy(&raw mut (*gc).character, tty_acs_double_borders(cell_type));
+            cell.attributes
+                .remove(CellAttributes::CHARSET);
+            utf8_copy(&mut cell.character, tty_acs_double_borders(cell_type));
         }
         box_lines::BOX_LINES_HEAVY => {
-            (*gc).attributes.remove(CellAttributes::CHARSET);
-            utf8_copy(&raw mut (*gc).character, tty_acs_heavy_borders(cell_type));
+            cell.attributes
+                .remove(CellAttributes::CHARSET);
+            utf8_copy(&mut cell.character, tty_acs_heavy_borders(cell_type));
         }
         box_lines::BOX_LINES_ROUNDED => {
-            (*gc).attributes.remove(CellAttributes::CHARSET);
-            utf8_copy(&raw mut (*gc).character, tty_acs_rounded_borders(cell_type));
+            cell.attributes
+                .remove(CellAttributes::CHARSET);
+            utf8_copy(&mut cell.character, tty_acs_rounded_borders(cell_type));
         }
         box_lines::BOX_LINES_SIMPLE => {
-            (*gc).attributes.remove(CellAttributes::CHARSET);
-            utf8_set(
-                &raw mut (*gc).character,
-                SIMPLE_BORDERS[cell_type as usize] as u_char,
-            );
+            cell.attributes
+                .remove(CellAttributes::CHARSET);
+            cell.character = Utf8Char::from_byte(SIMPLE_BORDERS[index]);
         }
         box_lines::BOX_LINES_PADDED => {
-            (*gc).attributes.remove(CellAttributes::CHARSET);
-            utf8_set(
-                &raw mut (*gc).character,
-                PADDED_BORDERS[cell_type as usize] as u_char,
-            );
+            cell.attributes
+                .remove(CellAttributes::CHARSET);
+            cell.character = Utf8Char::from_byte(PADDED_BORDERS[index]);
         }
         box_lines::BOX_LINES_SINGLE | box_lines::BOX_LINES_DEFAULT => {
-            (*gc).attributes.insert(CellAttributes::CHARSET);
-            utf8_set(
-                &raw mut (*gc).character,
-                CELL_BORDERS[cell_type as usize] as u_char,
-            );
+            cell.attributes
+                .insert(CellAttributes::CHARSET);
+            cell.character = Utf8Char::from_byte(CELL_BORDERS[index]);
         }
-        box_lines::BOX_LINES_NONE | _ => {}
-    };
+        _ => {}
+    }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_hline(
-    mut ctx: *mut screen_write_ctx,
-    mut nx: u_int,
-    mut left: ::core::ffi::c_int,
-    mut right: ::core::ffi::c_int,
-    mut lines: box_lines,
-    mut border_gc: *const Cell,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut i: u_int = 0;
-    cx = (*s).cx;
-    cy = (*s).cy;
-    if !border_gc.is_null() {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            border_gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+
+/// The cell a line or box is drawn with: `template`, or the default cell.
+unsafe fn border_cell(template: *const Cell) -> Cell {
+    if template.is_null() {
+        grid_default_cell
     } else {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+        *template
     }
-    gc.attributes.insert(CellAttributes::CHARSET);
-    if left != 0 {
-        screen_write_box_border_set(lines, CELL_URD, &raw mut gc);
-    } else {
-        screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
-    }
-    screen_write_cell(ctx, &raw mut gc);
-    screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
-    i = 1 as u_int;
-    while i < nx.wrapping_sub(1 as u_int) {
-        screen_write_cell(ctx, &raw mut gc);
-        i = i.wrapping_add(1);
-    }
-    if right != 0 {
-        screen_write_box_border_set(lines, CELL_ULD, &raw mut gc);
-    } else {
-        screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
-    }
-    screen_write_cell(ctx, &raw mut gc);
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_vline(
-    mut ctx: *mut screen_write_ctx,
-    mut ny: u_int,
-    mut top: ::core::ffi::c_int,
-    mut bottom: ::core::ffi::c_int,
-    mut gcp: *const Cell,
+
+/// Draws a horizontal line `width` long from the cursor, with a tee at the
+/// `left` or `right` end joining a vertical border. The cursor stays put.
+pub unsafe fn screen_write_hline(
+    writer: *mut ScreenWriter,
+    width: u_int,
+    left: c_int,
+    right: c_int,
+    lines: box_lines,
+    border_template: *const Cell,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut i: u_int = 0;
-    cx = (*s).cx;
-    cy = (*s).cy;
-    if !gcp.is_null() {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            gcp as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
-    } else {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+    let screen = (*writer).screen;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let mut cell = border_cell(border_template);
+    cell.attributes
+        .insert(CellAttributes::CHARSET);
+
+    let first = if left != 0 { CELL_URD } else { CELL_LR };
+    screen_write_box_border_set(lines, first, &mut cell);
+    screen_write_cell(writer, &cell);
+    screen_write_box_border_set(lines, CELL_LR, &mut cell);
+    // Wraps like C: width 0 makes the end UINT_MAX, the same loop as `i < nx - 1`.
+    for _ in 1..width.wrapping_sub(1) {
+        screen_write_cell(writer, &cell);
     }
-    gc.attributes.insert(CellAttributes::CHARSET);
-    screen_write_putc(
-        ctx,
-        &raw mut gc,
-        (if top != 0 {
-            'w' as ::core::ffi::c_int
-        } else {
-            'x' as ::core::ffi::c_int
-        }) as u_char,
-    );
-    i = 1 as u_int;
-    while i < ny.wrapping_sub(1 as u_int) {
-        screen_write_set_cursor(
-            ctx,
-            cx as ::core::ffi::c_int,
-            cy.wrapping_add(i) as ::core::ffi::c_int,
-        );
-        screen_write_putc(ctx, &raw mut gc, 'x' as u_char);
-        i = i.wrapping_add(1);
+    let last = if right != 0 { CELL_ULD } else { CELL_LR };
+    screen_write_box_border_set(lines, last, &mut cell);
+    screen_write_cell(writer, &cell);
+
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
+}
+
+/// Draws a vertical ACS line `height` long down from the cursor, with a tee
+/// at the `top` or `bottom` end. The cursor stays put.
+pub unsafe fn screen_write_vline(
+    writer: *mut ScreenWriter,
+    height: u_int,
+    top: c_int,
+    bottom: c_int,
+    template: *const Cell,
+) {
+    let screen = (*writer).screen;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let mut cell = border_cell(template);
+    cell.attributes
+        .insert(CellAttributes::CHARSET);
+
+    screen_write_putc(writer, &cell, if top != 0 { b'w' } else { b'x' });
+    // Wraps like C: height 0 makes the end UINT_MAX, the same loop as `i < ny - 1`.
+    for i in 1..height.wrapping_sub(1) {
+        screen_write_set_cursor(writer, cursor_x as c_int, cursor_y.wrapping_add(i) as c_int);
+        screen_write_putc(writer, &cell, b'x');
     }
     screen_write_set_cursor(
-        ctx,
-        cx as ::core::ffi::c_int,
-        cy.wrapping_add(ny).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+        writer,
+        cursor_x as c_int,
+        // Wraps like C: cy + ny - 1 is UINT_MAX ("do not move") when both are 0.
+        cursor_y
+            .wrapping_add(height)
+            .wrapping_sub(1) as c_int,
     );
-    screen_write_putc(
-        ctx,
-        &raw mut gc,
-        (if bottom != 0 {
-            'v' as ::core::ffi::c_int
-        } else {
-            'x' as ::core::ffi::c_int
-        }) as u_char,
-    );
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
+    screen_write_putc(writer, &cell, if bottom != 0 { b'v' } else { b'x' });
+
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_menu(
-    mut ctx: *mut screen_write_ctx,
-    mut menu: *mut menu,
-    mut choice: ::core::ffi::c_int,
-    mut lines: box_lines,
-    mut menu_gc: *const Cell,
-    mut border_gc: *const Cell,
-    mut choice_gc: *const Cell,
+/// Draws `menu` in a box at the cursor, highlighting item `choice` (if not
+/// negative) with `choice_template`. The cursor stays put.
+pub unsafe fn screen_write_menu(
+    writer: *mut ScreenWriter,
+    menu: *mut menu,
+    choice: c_int,
+    lines: box_lines,
+    menu_template: *const Cell,
+    border_template: *const Cell,
+    choice_template: *const Cell,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut default_gc: Cell = Cell::default();
-    let mut gc: *const Cell = &raw mut default_gc;
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut i: u_int = 0;
-    let mut j: u_int = 0;
-    let mut width: u_int = (*menu).width;
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    cx = (*s).cx;
-    cy = (*s).cy;
-    memcpy(
-        &raw mut default_gc as *mut ::core::ffi::c_void,
-        menu_gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
-    screen_write_box(
-        ctx,
-        (*menu).width.wrapping_add(4 as u_int),
-        (*menu).count.wrapping_add(2 as u_int),
-        lines,
-        border_gc,
-        (*menu).title,
-    );
-    i = 0 as u_int;
-    while i < (*menu).count {
-        name = (*(*menu).items.offset(i as isize)).name;
+    let screen = (*writer).screen;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let width = (*menu).width;
+    let mut item_cell = *menu_template;
+
+    screen_write_box(writer, width + 4, (*menu).count + 2, lines, border_template, (*menu).title);
+    for i in 0..(*menu).count {
+        let row = (cursor_y + 1 + i) as c_int;
+        let name = (*(*menu)
+            .items
+            .add(i as usize))
+        .name;
         if name.is_null() {
-            screen_write_cursormove(
-                ctx,
-                cx as ::core::ffi::c_int,
-                cy.wrapping_add(1 as u_int).wrapping_add(i) as ::core::ffi::c_int,
-                0 as ::core::ffi::c_int,
-            );
-            screen_write_hline(
-                ctx,
-                width.wrapping_add(4 as u_int),
-                1 as ::core::ffi::c_int,
-                1 as ::core::ffi::c_int,
-                lines,
-                border_gc,
-            );
-        } else {
-            if choice >= 0 as ::core::ffi::c_int
-                && i == choice as u_int
-                && *name as ::core::ffi::c_int != '-' as ::core::ffi::c_int
-            {
-                gc = choice_gc;
-            }
-            screen_write_cursormove(
-                ctx,
-                cx.wrapping_add(1 as u_int) as ::core::ffi::c_int,
-                cy.wrapping_add(1 as u_int).wrapping_add(i) as ::core::ffi::c_int,
-                0 as ::core::ffi::c_int,
-            );
-            j = 0 as u_int;
-            while j < width.wrapping_add(2 as u_int) {
-                screen_write_putc(ctx, gc, ' ' as u_char);
-                j = j.wrapping_add(1);
-            }
-            screen_write_cursormove(
-                ctx,
-                cx.wrapping_add(2 as u_int) as ::core::ffi::c_int,
-                cy.wrapping_add(1 as u_int).wrapping_add(i) as ::core::ffi::c_int,
-                0 as ::core::ffi::c_int,
-            );
-            if *name as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
-                default_gc.attributes.insert(CellAttributes::DIM);
-                format_draw(
-                    ctx,
-                    gc,
-                    width,
-                    name.offset(1 as ::core::ffi::c_int as isize),
-                    ::core::ptr::null_mut::<style_ranges>(),
-                    0 as ::core::ffi::c_int,
-                );
-                default_gc.attributes.remove(CellAttributes::DIM);
-            } else {
-                format_draw(
-                    ctx,
-                    gc,
-                    width,
-                    name,
-                    ::core::ptr::null_mut::<style_ranges>(),
-                    0 as ::core::ffi::c_int,
-                );
-                gc = &raw mut default_gc;
-            }
+            // A separator: a line across the box joined to both sides.
+            screen_write_cursormove(writer, cursor_x as c_int, row, 0);
+            screen_write_hline(writer, width + 4, 1, 1, lines, border_template);
+            continue;
         }
-        i = i.wrapping_add(1);
+
+        // A name starting with '-' is a disabled item, never highlighted.
+        let disabled = *name as u8 == b'-';
+        let chosen = choice >= 0 && i == choice as u_int && !disabled;
+        let cell: *const Cell = if chosen { choice_template } else { &item_cell };
+        screen_write_cursormove(writer, (cursor_x + 1) as c_int, row, 0);
+        for _ in 0..width + 2 {
+            screen_write_putc(writer, cell, b' ');
+        }
+        screen_write_cursormove(writer, (cursor_x + 2) as c_int, row, 0);
+        if disabled {
+            item_cell
+                .attributes
+                .insert(CellAttributes::DIM);
+            format_draw(writer, &item_cell, width, name.add(1), ::core::ptr::null_mut(), 0);
+            item_cell
+                .attributes
+                .remove(CellAttributes::DIM);
+        } else {
+            format_draw(writer, cell, width, name, ::core::ptr::null_mut(), 0);
+        }
     }
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
+
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_box(
-    mut ctx: *mut screen_write_ctx,
-    mut nx: u_int,
-    mut ny: u_int,
-    mut lines: box_lines,
-    mut gcp: *const Cell,
-    mut title: *const ::core::ffi::c_char,
+
+/// Draws a `width` by `height` box from the cursor with `title` along its
+/// top edge. The cursor stays put.
+pub unsafe fn screen_write_box(
+    writer: *mut ScreenWriter,
+    width: u_int,
+    height: u_int,
+    lines: box_lines,
+    template: *const Cell,
+    title: *const c_char,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut i: u_int = 0;
-    cx = (*s).cx;
-    cy = (*s).cy;
-    if !gcp.is_null() {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            gcp as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
-    } else {
-        memcpy(
-            &raw mut gc as *mut ::core::ffi::c_void,
-            &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+    let screen = (*writer).screen;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let mut cell = border_cell(template);
+    cell.attributes
+        .insert(CellAttributes::CHARSET);
+    cell.flags
+        .insert(CellFlags::NO_PALETTE);
+
+    // Step 1: the top edge.
+    screen_write_box_border_set(lines, CELL_RD, &mut cell);
+    screen_write_cell(writer, &cell);
+    screen_write_box_border_set(lines, CELL_LR, &mut cell);
+    // Wraps like C: width 0 makes the end UINT_MAX, the same loop as `i < nx - 1`.
+    for _ in 1..width.wrapping_sub(1) {
+        screen_write_cell(writer, &cell);
     }
-    gc.attributes.insert(CellAttributes::CHARSET);
-    gc.flags.insert(CellFlags::NO_PALETTE);
-    screen_write_box_border_set(lines, CELL_RD, &raw mut gc);
-    screen_write_cell(ctx, &raw mut gc);
-    screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
-    i = 1 as u_int;
-    while i < nx.wrapping_sub(1 as u_int) {
-        screen_write_cell(ctx, &raw mut gc);
-        i = i.wrapping_add(1);
-    }
-    screen_write_box_border_set(lines, CELL_LD, &raw mut gc);
-    screen_write_cell(ctx, &raw mut gc);
+    screen_write_box_border_set(lines, CELL_LD, &mut cell);
+    screen_write_cell(writer, &cell);
+
+    // Step 2: the bottom edge.
     screen_write_set_cursor(
-        ctx,
-        cx as ::core::ffi::c_int,
-        cy.wrapping_add(ny).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+        writer,
+        cursor_x as c_int,
+        // Wraps like C: cy + ny - 1 is UINT_MAX ("do not move") when both are 0.
+        cursor_y
+            .wrapping_add(height)
+            .wrapping_sub(1) as c_int,
     );
-    screen_write_box_border_set(lines, CELL_RU, &raw mut gc);
-    screen_write_cell(ctx, &raw mut gc);
-    screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
-    i = 1 as u_int;
-    while i < nx.wrapping_sub(1 as u_int) {
-        screen_write_cell(ctx, &raw mut gc);
-        i = i.wrapping_add(1);
+    screen_write_box_border_set(lines, CELL_RU, &mut cell);
+    screen_write_cell(writer, &cell);
+    screen_write_box_border_set(lines, CELL_LR, &mut cell);
+    // Wraps like C: width 0 makes the end UINT_MAX, the same loop as `i < nx - 1`.
+    for _ in 1..width.wrapping_sub(1) {
+        screen_write_cell(writer, &cell);
     }
-    screen_write_box_border_set(lines, CELL_LU, &raw mut gc);
-    screen_write_cell(ctx, &raw mut gc);
-    screen_write_box_border_set(lines, CELL_UD, &raw mut gc);
-    i = 1 as u_int;
-    while i < ny.wrapping_sub(1 as u_int) {
-        screen_write_set_cursor(
-            ctx,
-            cx as ::core::ffi::c_int,
-            cy.wrapping_add(i) as ::core::ffi::c_int,
-        );
-        screen_write_cell(ctx, &raw mut gc);
-        screen_write_set_cursor(
-            ctx,
-            cx.wrapping_add(nx).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
-            cy.wrapping_add(i) as ::core::ffi::c_int,
-        );
-        screen_write_cell(ctx, &raw mut gc);
-        i = i.wrapping_add(1);
+    screen_write_box_border_set(lines, CELL_LU, &mut cell);
+    screen_write_cell(writer, &cell);
+
+    // Step 3: both sides.
+    screen_write_box_border_set(lines, CELL_UD, &mut cell);
+    // Wraps like C: cx + nx - 1 is UINT_MAX ("do not move") when both are 0.
+    let right_x = cursor_x
+        .wrapping_add(width)
+        .wrapping_sub(1);
+    // Wraps like C: height 0 makes the end UINT_MAX, the same loop as `i < ny - 1`.
+    for i in 1..height.wrapping_sub(1) {
+        let row = cursor_y.wrapping_add(i) as c_int;
+        screen_write_set_cursor(writer, cursor_x as c_int, row);
+        screen_write_cell(writer, &cell);
+        screen_write_set_cursor(writer, right_x as c_int, row);
+        screen_write_cell(writer, &cell);
     }
+
     if !title.is_null() {
-        gc.attributes.remove(CellAttributes::CHARSET);
-        screen_write_cursormove(
-            ctx,
-            cx.wrapping_add(2 as u_int) as ::core::ffi::c_int,
-            cy as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-        );
-        format_draw(
-            ctx,
-            &raw mut gc,
-            nx.wrapping_sub(4 as u_int),
-            title,
-            ::core::ptr::null_mut::<style_ranges>(),
-            0 as ::core::ffi::c_int,
-        );
+        cell.attributes
+            .remove(CellAttributes::CHARSET);
+        screen_write_cursormove(writer, (cursor_x + 2) as c_int, cursor_y as c_int, 0);
+        format_draw(writer, &cell, width.wrapping_sub(4), title, ::core::ptr::null_mut(), 0);
     }
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_preview(
-    mut ctx: *mut screen_write_ctx,
-    mut src: *mut screen,
-    mut nx: u_int,
-    mut ny: u_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut px: u_int = 0;
-    let mut py: u_int = 0;
-    cx = (*s).cx;
-    cy = (*s).cy;
-    if (*src).mode & MODE_CURSOR != 0 {
-        px = (*src).cx;
-        if px < nx.wrapping_div(3 as u_int) {
-            px = 0 as u_int;
-        } else {
-            px = px.wrapping_sub(nx.wrapping_div(3 as u_int));
+
+/// Copies a `width` by `height` view of `source` to the cursor: the part
+/// around its cursor, which is drawn reversed, or its top left corner.
+pub unsafe fn screen_write_preview(writer: *mut ScreenWriter, source: *mut Screen, width: u_int, height: u_int) {
+    let screen = (*writer).screen;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let shows_cursor = (*source)
+        .mode
+        .contains(ScreenMode::CURSOR);
+    let source_grid = (*source).grid;
+
+    // Keep the source cursor a third of the way into the view where the
+    // source is big enough.
+    let view_start = |cursor: u_int, view: u_int, size: u_int| {
+        let mut start = cursor.saturating_sub(view / 3);
+        if start.wrapping_add(view) > size {
+            start = size.saturating_sub(view);
         }
-        if px.wrapping_add(nx) > (*(*src).grid).sx {
-            if nx > (*(*src).grid).sx {
-                px = 0 as u_int;
-            } else {
-                px = (*(*src).grid).sx.wrapping_sub(nx);
-            }
-        }
-        py = (*src).cy;
-        if py < ny.wrapping_div(3 as u_int) {
-            py = 0 as u_int;
-        } else {
-            py = py.wrapping_sub(ny.wrapping_div(3 as u_int));
-        }
-        if py.wrapping_add(ny) > (*(*src).grid).sy {
-            if ny > (*(*src).grid).sy {
-                py = 0 as u_int;
-            } else {
-                py = (*(*src).grid).sy.wrapping_sub(ny);
-            }
-        }
+        start
+    };
+    let (x, y) = if shows_cursor {
+        (
+            view_start((*source).cursor_x, width, (*source_grid).width),
+            view_start((*source).cursor_y, height, (*source_grid).height),
+        )
     } else {
-        px = 0 as u_int;
-        py = 0 as u_int;
-    }
-    screen_write_fast_copy(ctx, src, px, (*(*src).grid).hsize.wrapping_add(py), nx, ny);
-    if (*src).mode & MODE_CURSOR != 0 {
-        grid_view_get_cell((*src).grid, (*src).cx, (*src).cy, &raw mut gc);
-        gc.attributes.insert(CellAttributes::REVERSE);
+        (0, 0)
+    };
+
+    screen_write_fast_copy(writer, source, x, (*source_grid).history_size + y, width, height);
+    if shows_cursor {
+        let mut cell = Cell::default();
+        grid_view_get_cell(source_grid, (*source).cursor_x, (*source).cursor_y, &mut cell);
+        cell.attributes
+            .insert(CellAttributes::REVERSE);
         screen_write_set_cursor(
-            ctx,
-            cx.wrapping_add((*src).cx.wrapping_sub(px)) as ::core::ffi::c_int,
-            cy.wrapping_add((*src).cy.wrapping_sub(py)) as ::core::ffi::c_int,
+            writer,
+            (cursor_x + ((*source).cursor_x - x)) as c_int,
+            (cursor_y + ((*source).cursor_y - y)) as c_int,
         );
-        screen_write_cell(ctx, &raw mut gc);
+        screen_write_cell(writer, &cell);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_mode_set(
-    mut ctx: *mut screen_write_ctx,
-    mut mode: ::core::ffi::c_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    (*s).mode |= mode;
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_mode_set\0".as_ptr() as *const ::core::ffi::c_char,
-            screen_mode_to_string(mode),
-        );
-    }
+
+/// Turns on `mode` for the screen.
+pub unsafe fn screen_write_mode_set(writer: *mut ScreenWriter, mode: ScreenMode) {
+    (*(*writer).screen)
+        .mode
+        .insert(mode);
+    crate::log_debug!("screen_write_mode_set: {}", mode);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_mode_clear(
-    mut ctx: *mut screen_write_ctx,
-    mut mode: ::core::ffi::c_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    (*s).mode &= !mode;
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_mode_clear\0".as_ptr() as *const ::core::ffi::c_char,
-            screen_mode_to_string(mode),
-        );
-    }
+
+/// Turns off `mode` for the screen.
+pub unsafe fn screen_write_mode_clear(writer: *mut ScreenWriter, mode: ScreenMode) {
+    (*(*writer).screen)
+        .mode
+        .remove(mode);
+    crate::log_debug!("screen_write_mode_clear: {}", mode);
 }
-pub(crate) unsafe fn screen_write_handle_synchronized_output_due(
-    wp: *mut window_pane,
-    due: DueDeadline,
-) {
-    let Some(key) = (*wp).key else {
+pub(crate) unsafe fn screen_write_handle_synchronized_output_due(pane: *mut window_pane, due: DueDeadline) {
+    let Some(key) = (*pane).key else {
         return;
     };
     if due.owner != DeadlineOwner::Pane(key) || due.kind != DeadlineKind::PaneSynchronizedOutput {
         return;
     }
-    log_debug(
-        b"%s: %%%u sync timer expired\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_handle_synchronized_output_due\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id.get(),
+    crate::log_debug!(
+        "screen_write_handle_synchronized_output_due: %{} sync timer expired",
+        (*pane)
+            .id
+            .get()
     );
-    if (*wp).base.mode & MODE_SYNC != 0 {
-        (*wp).base.mode &= !MODE_SYNC;
-        screen_write_flush_dirty(wp);
+    if (*pane)
+        .base
+        .mode
+        .contains(ScreenMode::SYNC)
+    {
+        (*pane)
+            .base
+            .mode
+            .remove(ScreenMode::SYNC);
+        screen_write_flush_dirty(pane);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_start_sync(mut wp: *mut window_pane) {
-    if wp.is_null() {
+/// Starts synchronized output on a pane, ending it by itself after a second.
+pub unsafe fn screen_write_start_sync(pane: *mut window_pane) {
+    if pane.is_null() {
         return;
     }
-    (*wp).base.mode |= MODE_SYNC;
-    let model = (*wp).model.expect("registered pane has no model handle");
-    let key = (*wp).key.expect("registered pane has no model key");
-    let order = (*wp)
+    (*pane)
+        .base
+        .mode
+        .insert(ScreenMode::SYNC);
+    let model = (*pane)
+        .model
+        .expect("registered pane has no model handle");
+    let key = (*pane)
+        .key
+        .expect("registered pane has no model key");
+    let order = (*pane)
         .sync_deadline_order
         .expect("registered pane has no synchronized-output deadline order");
     model
@@ -1545,3362 +1386,2082 @@ pub unsafe extern "C" fn screen_write_start_sync(mut wp: *mut window_pane) {
             order,
             Instant::now() + Duration::from_secs(1),
         )
-        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
-    log_debug(
-        b"%s: %%%u started sync mode\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_start_sync\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id.get(),
+        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+    crate::log_debug!(
+        "screen_write_start_sync: %{} started sync mode",
+        (*pane)
+            .id
+            .get()
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_stop_sync(mut wp: *mut window_pane) {
-    if wp.is_null() || !(*wp).base.mode & MODE_SYNC != 0 {
+/// Ends synchronized output on a pane and draws the lines it held back.
+pub unsafe fn screen_write_stop_sync(pane: *mut window_pane) {
+    if pane.is_null()
+        || !(*pane)
+            .base
+            .mode
+            .contains(ScreenMode::SYNC)
+    {
         return;
     }
-    let model = (*wp).model.expect("registered pane has no model handle");
-    let key = (*wp).key.expect("registered pane has no model key");
-    model.disarm(
-        DeadlineOwner::Pane(key),
-        DeadlineKind::PaneSynchronizedOutput,
-    );
-    (*wp).base.mode &= !MODE_SYNC;
-    screen_write_flush_dirty(wp);
-    log_debug(
-        b"%s: %%%u stopped sync mode\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_stop_sync\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id.get(),
+    let model = (*pane)
+        .model
+        .expect("registered pane has no model handle");
+    let key = (*pane)
+        .key
+        .expect("registered pane has no model key");
+    model.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneSynchronizedOutput);
+    (*pane)
+        .base
+        .mode
+        .remove(ScreenMode::SYNC);
+    screen_write_flush_dirty(pane);
+    crate::log_debug!(
+        "screen_write_stop_sync: %{} stopped sync mode",
+        (*pane)
+            .id
+            .get()
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_end_sync(mut ctx: *mut screen_write_ctx) {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    if wp.is_null() {
+/// Ends synchronized output on the writer's pane, sending what was collected
+/// first.
+pub unsafe fn screen_write_end_sync(writer: *mut ScreenWriter) {
+    let pane = (*writer).pane;
+    if pane.is_null() {
         return;
     }
-    if (*wp).base.mode & MODE_SYNC != 0 {
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_end_sync\0".as_ptr() as *const ::core::ffi::c_char,
+    if (*pane)
+        .base
+        .mode
+        .contains(ScreenMode::SYNC)
+    {
+        screen_write_collect_flush(writer, false, "screen_write_end_sync");
+    }
+    screen_write_stop_sync(pane);
+}
+/// Moves the cursor up `count` lines (at least one), stopping at the top of
+/// the scroll region when it starts inside it.
+pub unsafe fn screen_write_cursorup(writer: *mut ScreenWriter, count: u_int) {
+    let screen = (*writer).screen;
+    let (mut x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let room = if y < (*screen).scroll_upper {
+        y
+    } else {
+        y - (*screen).scroll_upper
+    };
+    let count = count
+        .max(1)
+        .min(room);
+    if x == (*(*screen).grid).width {
+        // Wraps like C: a zero-width screen has cx == sx == 0, so cx - 1 is
+        // UINT_MAX and set_cursor leaves x where it is.
+        x = x.wrapping_sub(1);
+    }
+    screen_write_set_cursor(writer, x as c_int, (y - count) as c_int);
+}
+/// Moves the cursor down `count` lines (at least one), stopping at the
+/// bottom of the scroll region when it starts inside it.
+pub unsafe fn screen_write_cursordown(writer: *mut ScreenWriter, count: u_int) {
+    let screen = (*writer).screen;
+    let (mut x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let room = if y > (*screen).scroll_lower {
+        // Wraps like C: cy can sit past sy - 1, and sy - 1 - cy is then the
+        // distance C would clamp with rather than a panic.
+        (*(*screen).grid)
+            .height
+            .wrapping_sub(1)
+            .wrapping_sub(y)
+    } else {
+        (*screen).scroll_lower - y
+    };
+    let count = count
+        .max(1)
+        .min(room);
+    if x == (*(*screen).grid).width {
+        // Wraps like C: a zero-width screen has cx == sx == 0, so cx - 1 is
+        // UINT_MAX and set_cursor leaves x where it is.
+        x = x.wrapping_sub(1);
+    } else if count == 0 {
+        return;
+    }
+    screen_write_set_cursor(writer, x as c_int, (y + count) as c_int);
+}
+/// Moves the cursor right `count` columns (at least one), stopping at the
+/// last column.
+pub unsafe fn screen_write_cursorright(writer: *mut ScreenWriter, count: u_int) {
+    let screen = (*writer).screen;
+    let (x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+    // Wraps like C: the cursor may sit on sx, so sx - 1 - cx is UINT_MAX and
+    // the move is not clamped to zero.
+    let count = count
+        .max(1)
+        .min(
+            (*(*screen).grid)
+                .width
+                .wrapping_sub(1)
+                .wrapping_sub(x),
         );
-    }
-    screen_write_stop_sync(wp);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cursorup(mut ctx: *mut screen_write_ctx, mut ny: u_int) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    if ny == 0 as u_int {
-        ny = 1 as u_int;
-    }
-    if cy < (*s).rupper {
-        if ny > cy {
-            ny = cy;
-        }
-    } else if ny > cy.wrapping_sub((*s).rupper) {
-        ny = cy.wrapping_sub((*s).rupper);
-    }
-    if cx == (*(*s).grid).sx {
-        cx = cx.wrapping_sub(1);
-    }
-    cy = cy.wrapping_sub(ny);
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cursordown(mut ctx: *mut screen_write_ctx, mut ny: u_int) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    if ny == 0 as u_int {
-        ny = 1 as u_int;
-    }
-    if cy > (*s).rlower {
-        if ny > (*(*s).grid).sy.wrapping_sub(1 as u_int).wrapping_sub(cy) {
-            ny = (*(*s).grid).sy.wrapping_sub(1 as u_int).wrapping_sub(cy);
-        }
-    } else if ny > (*s).rlower.wrapping_sub(cy) {
-        ny = (*s).rlower.wrapping_sub(cy);
-    }
-    if cx == (*(*s).grid).sx {
-        cx = cx.wrapping_sub(1);
-    } else if ny == 0 as u_int {
+    if count == 0 {
         return;
     }
-    cy = cy.wrapping_add(ny);
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
+    screen_write_set_cursor(writer, (x + count) as c_int, y as c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cursorright(mut ctx: *mut screen_write_ctx, mut nx: u_int) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    if nx == 0 as u_int {
-        nx = 1 as u_int;
-    }
-    if nx > (*(*s).grid).sx.wrapping_sub(1 as u_int).wrapping_sub(cx) {
-        nx = (*(*s).grid).sx.wrapping_sub(1 as u_int).wrapping_sub(cx);
-    }
-    if nx == 0 as u_int {
+/// Moves the cursor left `count` columns (at least one), stopping at the
+/// first column.
+pub unsafe fn screen_write_cursorleft(writer: *mut ScreenWriter, count: u_int) {
+    let screen = (*writer).screen;
+    let (x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let count = count
+        .max(1)
+        .min(x);
+    if count == 0 {
         return;
     }
-    cx = cx.wrapping_add(nx);
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
+    screen_write_set_cursor(writer, (x - count) as c_int, y as c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cursorleft(mut ctx: *mut screen_write_ctx, mut nx: u_int) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    if nx == 0 as u_int {
-        nx = 1 as u_int;
-    }
-    if nx > cx {
-        nx = cx;
-    }
-    if nx == 0 as u_int {
-        return;
-    }
-    cx = cx.wrapping_sub(nx);
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_backspace(mut ctx: *mut screen_write_ctx) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    if cx == 0 as u_int {
-        if cy == 0 as u_int {
+/// Moves the cursor back one column, onto the end of the line above when
+/// this line continues it.
+pub unsafe fn screen_write_backspace(writer: *mut ScreenWriter) {
+    let screen = (*writer).screen;
+    let (mut x, mut y) = ((*screen).cursor_x, (*screen).cursor_y);
+    if x == 0 {
+        if y == 0 {
             return;
         }
-        gl = grid_get_line(
-            (*s).grid,
-            (*(*s).grid).hsize.wrapping_add(cy).wrapping_sub(1 as u_int),
-        );
-        if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED != 0 {
-            cy = cy.wrapping_sub(1);
-            cx = (*(*s).grid).sx.wrapping_sub(1 as u_int);
-        }
-    } else {
-        cx = cx.wrapping_sub(1);
-    }
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
-}
-unsafe extern "C" fn screen_write_cell_is_single(mut gc: *const Cell) -> ::core::ffi::c_int {
-    if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
-    }
-    if ((*gc).character.first_byte() as ::core::ffi::c_int) < 0x20 as ::core::ffi::c_int
-        || (*gc).character.first_byte() as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int
-    {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*gc).flags.contains(CellFlags::CLEARED) {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*gc).flags.contains(CellFlags::PADDING) {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*gc).flags.contains(CellFlags::TAB) {
-        return 0 as ::core::ffi::c_int;
-    }
-    return 1 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn screen_write_redraw_line(
-    mut ctx: *mut screen_write_ctx,
-    mut ttyctx: *mut tty_ctx,
-    mut yy: u_int,
-) {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut ngc: Cell = Cell::default();
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut cx: u_int = 0;
-    let mut i: u_int = 0;
-    let mut xoff: ::core::ffi::c_int = (*wp).xoff;
-    let mut yoff: ::core::ffi::c_int = (*wp).yoff;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    r = window_visible_ranges(
-        wp,
-        xoff,
-        (yoff as u_int).wrapping_add(yy) as ::core::ffi::c_int,
-        sx,
-        ::core::ptr::null_mut::<visible_ranges>(),
-    );
-    i = 0 as u_int;
-    while i < (*r).used {
-        ri = (*r).ranges.offset(i as isize);
-        if (*ri).nx != 0 as u_int {
-            cx = (*ri).px.wrapping_sub(xoff as u_int);
-            if cx < sx {
-                if cx.wrapping_add((*ri).nx) > sx {
-                    (*ttyctx).c2rust_unnamed.n = sx.wrapping_sub(cx);
-                } else {
-                    (*ttyctx).c2rust_unnamed.n = (*ri).nx;
-                }
-                if (*ttyctx).c2rust_unnamed.n != 0 as u_int {
-                    (*ttyctx).ocx = cx;
-                    (*ttyctx).ocy = yy;
-                    if (*ttyctx).c2rust_unnamed.n != 1 as u_int {
-                        tty_write(
-                            Some(
-                                tty_cmd_redrawline
-                                    as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                            ),
-                            ttyctx,
-                        );
-                    } else {
-                        grid_view_get_cell((*s).grid, cx, yy, &raw mut gc);
-                        if screen_write_cell_is_single(&raw mut gc) == 0 {
-                            tty_write(
-                                Some(
-                                    tty_cmd_redrawline
-                                        as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                                ),
-                                ttyctx,
-                            );
-                        } else {
-                            if !gc.flags.contains(CellFlags::SELECTED) {
-                                (*ttyctx).cell = &raw mut gc;
-                            } else {
-                                screen_select_cell(s, &raw mut ngc, &raw mut gc);
-                                (*ttyctx).cell = &raw mut ngc;
-                            }
-                            tty_write(
-                                Some(
-                                    tty_cmd_cell
-                                        as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                                ),
-                                ttyctx,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        i = i.wrapping_add(1);
-    }
-}
-unsafe extern "C" fn screen_write_flush_dirty(mut wp: *mut window_pane) {
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut s: *mut screen = &raw mut (*wp).base;
-    let mut y: u_int = 0;
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut lines: u_int = 0 as u_int;
-    if (*wp).sync_dirty.is_null() {
-        return;
-    }
-    screen_write_start_pane(&raw mut ctx, wp, s);
-    screen_write_initctx(
-        &raw mut ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    y = 0 as u_int;
-    while y < sy {
-        if *(*wp)
-            .sync_dirty
-            .offset((y >> 3 as ::core::ffi::c_int) as isize) as ::core::ffi::c_int
-            & (1 as ::core::ffi::c_int) << (y & 0x7 as u_int)
-            != 0
+        let above = grid_get_line((*screen).grid, (*(*screen).grid).history_size + y - 1);
+        if (*above)
+            .flags
+            .contains(LineFlags::WRAPPED)
         {
-            screen_write_redraw_line(&raw mut ctx, &raw mut ttyctx, y);
-            lines = lines.wrapping_add(1);
+            y -= 1;
+            // Wraps like C: a zero-width wrapped line puts the cursor at
+            // UINT_MAX, which set_cursor reads as "do not move".
+            x = (*(*screen).grid)
+                .width
+                .wrapping_sub(1);
         }
-        y = y.wrapping_add(1);
-    }
-    log_debug(
-        b"%s: %%%u had %u dirty lines\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_flush_dirty\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp).id.get(),
-        lines,
-    );
-    screen_write_stop(&raw mut ctx);
-    screen_write_clear_dirty(wp);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clear_dirty(mut wp: *mut window_pane) {
-    if !wp.is_null() && !(*wp).sync_dirty.is_null() {
-        free((*wp).sync_dirty as *mut ::core::ffi::c_void);
-        (*wp).sync_dirty = ::core::ptr::null_mut::<bitstr_t>();
-        (*wp).sync_dirty_size = 0 as u_int;
-    }
-}
-unsafe extern "C" fn screen_write_redraw_pane(
-    mut ctx: *mut screen_write_ctx,
-    mut ttyctx: *mut tty_ctx,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut yy: u_int = 0;
-    yy = 0 as u_int;
-    while yy < (*(*s).grid).sy {
-        screen_write_redraw_line(ctx, ttyctx, yy);
-        yy = yy.wrapping_add(1);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_alignmenttest(mut ctx: *mut screen_write_ctx) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut gc: Cell = Cell::default();
-    let mut xx: u_int = 0;
-    let mut yy: u_int = 0;
-    memcpy(
-        &raw mut gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
-    utf8_set(&raw mut gc.character, 'E' as u_char);
-    yy = 0 as u_int;
-    while yy < (*(*s).grid).sy {
-        xx = 0 as u_int;
-        while xx < (*(*s).grid).sx {
-            grid_view_set_cell((*s).grid, xx, yy, &raw mut gc);
-            xx = xx.wrapping_add(1);
-        }
-        yy = yy.wrapping_add(1);
-    }
-    screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-    (*s).rupper = 0 as u_int;
-    (*s).rlower = (*(*s).grid).sy.wrapping_sub(1 as u_int);
-    screen_write_collect_clear(ctx, 0 as u_int, (*(*s).grid).sy.wrapping_sub(1 as u_int));
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    if screen_write_should_draw_lines(ctx, 0 as u_int, (*(*s).grid).sy) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_alignmenttest as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_pane(ctx, &raw mut ttyctx);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_insertcharacter(
-    mut ctx: *mut screen_write_ctx,
-    mut nx: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    if nx == 0 as u_int {
-        nx = 1 as u_int;
-    }
-    if nx > (*(*s).grid).sx.wrapping_sub((*s).cx) {
-        nx = (*(*s).grid).sx.wrapping_sub((*s).cx);
-    }
-    if nx == 0 as u_int {
-        return;
-    }
-    if (*s).cx > (*(*s).grid).sx.wrapping_sub(1 as u_int) {
-        return;
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    grid_view_insert_cells((*s).grid, (*s).cx, (*s).cy, nx, bg);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_insertcharacter\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = nx;
-    if screen_write_should_draw_line(ctx, (*s).cy) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_insertcharacter as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_line(ctx, &raw mut ttyctx, (*s).cy);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_deletecharacter(
-    mut ctx: *mut screen_write_ctx,
-    mut nx: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    if nx == 0 as u_int {
-        nx = 1 as u_int;
-    }
-    if nx > (*(*s).grid).sx.wrapping_sub((*s).cx) {
-        nx = (*(*s).grid).sx.wrapping_sub((*s).cx);
-    }
-    if nx == 0 as u_int {
-        return;
-    }
-    if (*s).cx > (*(*s).grid).sx.wrapping_sub(1 as u_int) {
-        return;
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    grid_view_delete_cells((*s).grid, (*s).cx, (*s).cy, nx, bg);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_deletecharacter\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = nx;
-    if screen_write_should_draw_line(ctx, (*s).cy) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_deletecharacter as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_line(ctx, &raw mut ttyctx, (*s).cy);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearcharacter(
-    mut ctx: *mut screen_write_ctx,
-    mut nx: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    if nx == 0 as u_int {
-        nx = 1 as u_int;
-    }
-    if nx > (*(*s).grid).sx.wrapping_sub((*s).cx) {
-        nx = (*(*s).grid).sx.wrapping_sub((*s).cx);
-    }
-    if nx == 0 as u_int {
-        return;
-    }
-    if (*s).cx > (*(*s).grid).sx.wrapping_sub(1 as u_int) {
-        return;
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    grid_view_clear((*s).grid, (*s).cx, (*s).cy, nx, 1 as u_int, bg);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_clearcharacter\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = nx;
-    if screen_write_should_draw_line(ctx, (*s).cy) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_clearcharacter as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_line(ctx, &raw mut ttyctx, (*s).cy);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_insertline(
-    mut ctx: *mut screen_write_ctx,
-    mut ny: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sy: u_int = (*(*s).grid).sy;
-    if ny == 0 as u_int {
-        ny = 1 as u_int;
-    }
-    if (*s).cy < (*s).rupper || (*s).cy > (*s).rlower {
-        if ny > sy.wrapping_sub((*s).cy) {
-            ny = sy.wrapping_sub((*s).cy);
-        }
-        if ny == 0 as u_int {
-            return;
-        }
-        screen_write_initctx(
-            ctx,
-            &raw mut ttyctx,
-            1 as ::core::ffi::c_int,
-            1 as ::core::ffi::c_int,
-        );
-        ttyctx.bg = bg;
-        grid_view_insert_lines(gd, (*s).cy, ny, bg);
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_insertline\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        ttyctx.c2rust_unnamed.n = ny;
-        if screen_write_should_draw_lines(ctx, (*s).cy, sy.wrapping_sub((*s).cy)) == 0 {
-            return;
-        }
-        if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-            tty_write(
-                Some(tty_cmd_insertline as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-                &raw mut ttyctx,
-            );
-            return;
-        }
-        screen_write_redraw_pane(ctx, &raw mut ttyctx);
-        return;
-    }
-    if ny > (*s).rlower.wrapping_add(1 as u_int).wrapping_sub((*s).cy) {
-        ny = (*s).rlower.wrapping_add(1 as u_int).wrapping_sub((*s).cy);
-    }
-    if ny == 0 as u_int {
-        return;
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if (*s).cy < (*s).rupper || (*s).cy > (*s).rlower {
-        grid_view_insert_lines(gd, (*s).cy, ny, bg);
     } else {
-        grid_view_insert_lines_region(gd, (*s).rlower, (*s).cy, ny, bg);
+        x -= 1;
     }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_insertline\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = ny;
-    if screen_write_should_draw_lines(
-        ctx,
-        (*s).cy,
-        (*s).rlower.wrapping_add(1 as u_int).wrapping_sub((*s).cy),
-    ) == 0
+    screen_write_set_cursor(writer, x as c_int, y as c_int);
+}
+/// Whether `cell` is one plain printable byte, which a terminal can be sent
+/// on its own rather than redrawing its line.
+fn cell_is_single(cell: &Cell) -> bool {
+    let byte = cell
+        .character
+        .first_byte();
+    cell.character
+        .width()
+        == 1
+        && cell
+            .character
+            .len()
+            == 1
+        && byte >= 0x20
+        && byte != 0x7f
+        && !cell
+            .flags
+            .intersects(CellFlags::CLEARED | CellFlags::PADDING | CellFlags::TAB)
+}
+/// Redraws the visible parts of line `y` on the terminals, one cell alone
+/// when it can be.
+unsafe fn screen_write_redraw_line(writer: *mut ScreenWriter, tty_context: *mut tty_ctx, y: u_int) {
+    let pane = (*writer).pane;
+    let screen = (*writer).screen;
+    let columns = (*(*screen).grid).width;
+    let pane_x = (*pane).xoff;
+    let mut cell = Cell::default();
+    let mut selected_cell = Cell::default();
+    let window_y = ((*pane).yoff as u_int).wrapping_add(y) as c_int;
+    let ranges = uncovered_ranges(pane, pane_x, window_y, columns);
+    for range in ranges
+        .iter()
+        .filter(|range| range.nx != 0)
     {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_insertline as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_pane(ctx, &raw mut ttyctx);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_deleteline(
-    mut ctx: *mut screen_write_ctx,
-    mut ny: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut ry: u_int = 0;
-    if ny == 0 as u_int {
-        ny = 1 as u_int;
-    }
-    if (*s).cy < (*s).rupper || (*s).cy > (*s).rlower {
-        if ny > sy.wrapping_sub((*s).cy) {
-            ny = sy.wrapping_sub((*s).cy);
+        let x = range
+            .px
+            .wrapping_sub(pane_x as u_int);
+        if x >= columns {
+            continue;
         }
-        if ny == 0 as u_int {
-            return;
+        let count = range
+            .nx
+            .min(columns - x);
+        (*tty_context).argument = TtyCommandArgument::Count(count);
+        if count == 0 {
+            continue;
         }
-        screen_write_initctx(
-            ctx,
-            &raw mut ttyctx,
-            1 as ::core::ffi::c_int,
-            1 as ::core::ffi::c_int,
-        );
-        ttyctx.bg = bg;
-        grid_view_delete_lines(gd, (*s).cy, ny, bg);
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_deleteline\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        ttyctx.c2rust_unnamed.n = ny;
-        ry = (*s)
-            .rlower
-            .wrapping_add(1 as u_int)
-            .wrapping_sub((*s).rupper);
-        if screen_write_should_draw_lines(ctx, (*s).rupper, ry) == 0 {
-            return;
+        (*tty_context).cursor_x = x;
+        (*tty_context).cursor_y = y;
+        if count != 1 {
+            tty_write(tty_cmd_redrawline, tty_context);
+            continue;
         }
-        if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-            tty_write(
-                Some(tty_cmd_deleteline as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-                &raw mut ttyctx,
-            );
-            return;
+        grid_view_get_cell((*screen).grid, x, y, &mut cell);
+        if !cell_is_single(&cell) {
+            tty_write(tty_cmd_redrawline, tty_context);
+            continue;
         }
-        screen_write_redraw_pane(ctx, &raw mut ttyctx);
-        return;
-    }
-    ry = (*s).rlower.wrapping_add(1 as u_int).wrapping_sub((*s).cy);
-    if ny > ry {
-        ny = ry;
-    }
-    if ny == 0 as u_int {
-        return;
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if (*s).cy < (*s).rupper || (*s).cy > (*s).rlower {
-        grid_view_delete_lines(gd, (*s).cy, ny, bg);
-    } else {
-        grid_view_delete_lines_region(gd, (*s).rlower, (*s).cy, ny, bg);
-    }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_deleteline\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = ny;
-    if screen_write_should_draw_lines(ctx, (*s).cy, ry) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_deleteline as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_pane(ctx, &raw mut ttyctx);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearline(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut ci: *mut screen_write_citem = (*ctx).item;
-    let mut od: osc133_data = osc133_data {
-        prompt_col: 0,
-        cmd_col: 0,
-        out_start_col: 0,
-        out_end_col: 0,
-        exit_status: 0,
-    };
-    let mut flags: u_int = 0;
-    gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
-    if (*gl).cellsize as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-        && bg.is_default_or_terminal()
-    {
-        return;
-    }
-    flags = ((*gl).flags as ::core::ffi::c_int & GRID_LINE_OSC133_FLAGS) as u_int;
-    memcpy(
-        &raw mut od as *mut ::core::ffi::c_void,
-        &raw mut (*gl).osc133_data as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<osc133_data>(),
-    );
-    grid_view_clear((*s).grid, 0 as u_int, (*s).cy, sx, 1 as u_int, bg);
-    gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
-    (*gl).flags = ((*gl).flags as u_int | flags) as u_short;
-    memcpy(
-        &raw mut (*gl).osc133_data as *mut ::core::ffi::c_void,
-        &raw mut od as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<osc133_data>(),
-    );
-    screen_write_collect_clear(ctx, (*s).cy, 1 as u_int);
-    (*ci).x = 0 as u_int;
-    (*ci).used = sx;
-    (*ci).r#type = C2Rust_Unnamed_14::CLEAR;
-    (*ci).bg = bg;
-    (*ci).entry.tqe_next = ::core::ptr::null_mut::<screen_write_citem>();
-    (*ci).entry.tqe_prev = (*(*(*ctx).s).write_list.offset((*s).cy as isize))
-        .items
-        .tqh_last;
-    *(*(*(*ctx).s).write_list.offset((*s).cy as isize))
-        .items
-        .tqh_last = ci;
-    (*(*(*ctx).s).write_list.offset((*s).cy as isize))
-        .items
-        .tqh_last = &raw mut (*ci).entry.tqe_next;
-    (*ctx).item = screen_write_get_citem() as *mut screen_write_citem;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearendofline(
-    mut ctx: *mut screen_write_ctx,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut ci: *mut screen_write_citem = (*ctx).item;
-    if (*s).cx == 0 as u_int {
-        screen_write_clearline(ctx, bg);
-        return;
-    }
-    gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
-    if (*s).cx > sx.wrapping_sub(1 as u_int)
-        || (*s).cx >= (*gl).cellsize as u_int && bg.is_default_or_terminal()
-    {
-        return;
-    }
-    grid_view_clear(
-        (*s).grid,
-        (*s).cx,
-        (*s).cy,
-        sx.wrapping_sub((*s).cx),
-        1 as u_int,
-        bg,
-    );
-    (*ci).x = (*s).cx;
-    (*ci).used = sx.wrapping_sub((*s).cx);
-    (*ci).r#type = C2Rust_Unnamed_14::CLEAR;
-    (*ci).bg = bg;
-    screen_write_collect_insert(ctx, ci);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearstartofline(
-    mut ctx: *mut screen_write_ctx,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut ci: *mut screen_write_citem = (*ctx).item;
-    if (*s).cx >= sx.wrapping_sub(1 as u_int) {
-        screen_write_clearline(ctx, bg);
-        return;
-    }
-    if (*s).cx > sx.wrapping_sub(1 as u_int) {
-        grid_view_clear((*s).grid, 0 as u_int, (*s).cy, sx, 1 as u_int, bg);
-    } else {
-        grid_view_clear(
-            (*s).grid,
-            0 as u_int,
-            (*s).cy,
-            (*s).cx.wrapping_add(1 as u_int),
-            1 as u_int,
-            bg,
-        );
-    }
-    (*ci).x = 0 as u_int;
-    (*ci).used = (*s).cx.wrapping_add(1 as u_int);
-    (*ci).r#type = C2Rust_Unnamed_14::CLEAR;
-    (*ci).bg = bg;
-    screen_write_collect_insert(ctx, ci);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cursormove(
-    mut ctx: *mut screen_write_ctx,
-    mut px: ::core::ffi::c_int,
-    mut py: ::core::ffi::c_int,
-    mut origin: ::core::ffi::c_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    if origin != 0 && py != -1 as ::core::ffi::c_int && (*s).mode & MODE_ORIGIN != 0 {
-        if py as u_int > (*s).rlower.wrapping_sub((*s).rupper) {
-            py = (*s).rlower as ::core::ffi::c_int;
+        if cell
+            .flags
+            .contains(CellFlags::SELECTED)
+        {
+            screen_select_cell(screen, &mut selected_cell, &cell);
+            (*tty_context).cell = &selected_cell;
         } else {
-            py = (py as u_int).wrapping_add((*s).rupper) as ::core::ffi::c_int;
+            (*tty_context).cell = &cell;
+        }
+        tty_write(tty_cmd_cell, tty_context);
+    }
+}
+/// Draws the lines synchronized output held back on a pane.
+unsafe fn screen_write_flush_dirty(pane: *mut window_pane) {
+    let screen = &raw mut (*pane).base;
+    let dirty = (*pane).sync_dirty;
+    if dirty.is_null() {
+        return;
+    }
+
+    let mut writer = ScreenWriter::start_pane(pane, screen);
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(&mut writer, &mut tty_context, true, true);
+    let mut lines: u_int = 0;
+    for y in 0..(*(*screen).grid).height {
+        if *dirty.add(y as usize >> 3) & (1 << (y & 7)) != 0 {
+            screen_write_redraw_line(&mut writer, &mut tty_context, y);
+            lines += 1;
         }
     }
-    if px != -1 as ::core::ffi::c_int && px as u_int > (*(*s).grid).sx.wrapping_sub(1 as u_int) {
-        px = (*(*s).grid).sx.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
-    }
-    if py != -1 as ::core::ffi::c_int && py as u_int > (*(*s).grid).sy.wrapping_sub(1 as u_int) {
-        py = (*(*s).grid).sy.wrapping_sub(1 as u_int) as ::core::ffi::c_int;
-    }
-    log_debug(
-        b"%s: from %u,%u to %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_cursormove\0".as_ptr() as *const ::core::ffi::c_char,
-        (*s).cx,
-        (*s).cy,
-        px,
-        py,
+    crate::log_debug!(
+        "screen_write_flush_dirty: %{} had {} dirty lines",
+        (*pane)
+            .id
+            .get(),
+        lines
     );
-    screen_write_set_cursor(ctx, px, py);
+    writer.finish();
+    screen_write_clear_dirty(pane);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_reverseindex(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut ry: u_int = 0;
-    if (*s).cy != (*s).rupper {
-        if (*s).cy > 0 as u_int {
-            screen_write_set_cursor(
-                ctx,
-                -1 as ::core::ffi::c_int,
-                (*s).cy.wrapping_sub(1 as u_int) as ::core::ffi::c_int,
-            );
-        }
-        return;
-    }
-    grid_view_scroll_region_down((*s).grid, (*s).rupper, (*s).rlower, bg);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_reverseindex\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    ry = (*s)
-        .rlower
-        .wrapping_add(1 as u_int)
-        .wrapping_sub((*s).rupper);
-    if screen_write_should_draw_lines(ctx, (*s).rupper, ry) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_reverseindex as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    screen_write_redraw_pane(ctx, &raw mut ttyctx);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_scrollregion(
-    mut ctx: *mut screen_write_ctx,
-    mut rupper: u_int,
-    mut rlower: u_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    if rupper > (*(*s).grid).sy.wrapping_sub(1 as u_int) {
-        rupper = (*(*s).grid).sy.wrapping_sub(1 as u_int);
-    }
-    if rlower > (*(*s).grid).sy.wrapping_sub(1 as u_int) {
-        rlower = (*(*s).grid).sy.wrapping_sub(1 as u_int);
-    }
-    if rupper >= rlower {
-        return;
-    }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_scrollregion\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-    (*s).rupper = rupper;
-    (*s).rlower = rlower;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_linefeed(
-    mut ctx: *mut screen_write_ctx,
-    mut wrapped: ::core::ffi::c_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut rupper: u_int = (*s).rupper;
-    let mut rlower: u_int = (*s).rlower;
-    gl = grid_get_line(gd, (*gd).hsize.wrapping_add((*s).cy));
-    if wrapped != 0 {
-        (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_WRAPPED) as u_short;
-    }
-    log_debug(
-        b"%s: at %u,%u (region %u-%u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_linefeed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*s).cx,
-        (*s).cy,
-        rupper,
-        rlower,
-    );
-    if bg != (*ctx).bg {
-        screen_write_collect_flush(
-            ctx,
-            1 as ::core::ffi::c_int,
-            b"screen_write_linefeed\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        (*ctx).bg = bg;
-    }
-    if (*s).cy != (*s).rlower {
-        if (*s).cy < (*(*s).grid).sy.wrapping_sub(1 as u_int) {
-            screen_write_set_cursor(
-                ctx,
-                -1 as ::core::ffi::c_int,
-                (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
-            );
-        }
-        return;
-    }
-    grid_view_scroll_region_up(gd, (*s).rupper, (*s).rlower, bg);
-    screen_write_collect_scroll(ctx, bg);
-    (*ctx).scrolled = (*ctx).scrolled.wrapping_add(1);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_scrollup(
-    mut ctx: *mut screen_write_ctx,
-    mut lines: u_int,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut i: u_int = 0;
-    if lines == 0 as u_int {
-        lines = 1 as u_int;
-    } else if lines
-        > (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int)
+/// Forgets which lines synchronized output held back on a pane.
+pub unsafe fn screen_write_clear_dirty(pane: *mut window_pane) {
+    if !pane.is_null()
+        && !(*pane)
+            .sync_dirty
+            .is_null()
     {
-        lines = (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int);
-    }
-    if bg != (*ctx).bg {
-        screen_write_collect_flush(
-            ctx,
-            1 as ::core::ffi::c_int,
-            b"screen_write_scrollup\0".as_ptr() as *const ::core::ffi::c_char,
+        free(
+            (*pane)
+                .sync_dirty
+                .cast(),
         );
-        (*ctx).bg = bg;
+        (*pane).sync_dirty = ::core::ptr::null_mut();
+        (*pane).sync_dirty_size = 0;
     }
-    i = 0 as u_int;
-    while i < lines {
-        grid_view_scroll_region_up(gd, (*s).rupper, (*s).rlower, bg);
-        screen_write_collect_scroll(ctx, bg);
-        i = i.wrapping_add(1);
-    }
-    (*ctx).scrolled = (*ctx).scrolled.wrapping_add(lines);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_scrolldown(
-    mut ctx: *mut screen_write_ctx,
-    mut lines: u_int,
-    mut bg: Colour,
+unsafe fn screen_write_redraw_pane(writer: *mut ScreenWriter, tty_context: *mut tty_ctx) {
+    for y in 0..(*(*(*writer).screen).grid).height {
+        screen_write_redraw_line(writer, tty_context, y);
+    }
+}
+/// What to draw afresh when a command cannot be applied in place.
+enum Redraw {
+    Line(u_int),
+    Pane,
+}
+
+/// Sends `command` to the terminals, unless the writer's pane is partly
+/// covered by others: a terminal would then move their cells too, so
+/// `redraw` is drawn afresh instead.
+unsafe fn screen_write_command_or_redraw(
+    writer: *mut ScreenWriter,
+    tty_context: &mut tty_ctx,
+    command: TtyCommand,
+    redraw: Redraw,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut i: u_int = 0;
-    let mut ry: u_int = 0;
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if lines == 0 as u_int {
-        lines = 1 as u_int;
-    } else if lines
-        > (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int)
+    if !tty_context
+        .flags
+        .contains(TtyContextFlags::PANE_OBSCURED)
+        || (*writer)
+            .pane
+            .is_null()
     {
-        lines = (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int);
-    }
-    i = 0 as u_int;
-    while i < lines {
-        grid_view_scroll_region_down(gd, (*s).rupper, (*s).rlower, bg);
-        i = i.wrapping_add(1);
-    }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_scrolldown\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    ttyctx.c2rust_unnamed.n = lines;
-    ry = (*s)
-        .rlower
-        .wrapping_add(1 as u_int)
-        .wrapping_sub((*s).rupper);
-    if screen_write_should_draw_lines(ctx, (*s).rupper, ry) == 0 {
+        tty_write(command, tty_context);
         return;
     }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 || (*ctx).wp.is_null() {
-        tty_write(
-            Some(tty_cmd_scrolldown as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
+    match redraw {
+        Redraw::Line(y) => screen_write_redraw_line(writer, tty_context, y),
+        Redraw::Pane => screen_write_redraw_pane(writer, tty_context),
     }
-    screen_write_redraw_pane(ctx, &raw mut ttyctx);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_carriagereturn(mut ctx: *mut screen_write_ctx) {
-    screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearendofscreen(
-    mut ctx: *mut screen_write_ctx,
-    mut bg: Colour,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut y: u_int = 0;
-    let mut i: u_int = 0;
-    let mut xoff: u_int = 0;
-    let mut yoff: u_int = 0;
-    let mut ocx: u_int = 0;
-    let mut ocy: u_int = 0;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if (*s).cx == 0 as u_int
-        && (*s).cy == 0 as u_int
-        && (*gd).flags & GRID_HISTORY != 0
-        && !(*ctx).wp.is_null()
-        && options_get_number(
-            (*(*ctx).wp).options,
-            b"scroll-on-clear\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
-    {
-        grid_view_clear_history(gd, bg);
-    } else {
-        if (*s).cx <= sx.wrapping_sub(1 as u_int) {
-            grid_view_clear(
-                gd,
-                (*s).cx,
-                (*s).cy,
-                sx.wrapping_sub((*s).cx),
-                1 as u_int,
-                bg,
-            );
+
+/// Fills the screen with `E`s (DECALN) and resets the scroll region.
+pub unsafe fn screen_write_alignmenttest(writer: *mut ScreenWriter) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let mut cell = grid_default_cell;
+    cell.character = Utf8Char::from_byte(b'E');
+    for y in 0..(*grid).height {
+        for x in 0..(*grid).width {
+            grid_view_set_cell(grid, x, y, &cell);
         }
-        grid_view_clear(
-            gd,
-            0 as u_int,
-            (*s).cy.wrapping_add(1 as u_int),
-            sx,
-            sy.wrapping_sub((*s).cy.wrapping_add(1 as u_int)),
-            bg,
-        );
     }
+
+    screen_write_set_cursor(writer, 0, 0);
+    (*screen).scroll_upper = 0;
+    (*screen).scroll_lower = (*grid)
+        .height
+        .wrapping_sub(1);
     screen_write_collect_clear(
-        ctx,
-        (*s).cy.wrapping_add(1 as u_int),
-        sy.wrapping_sub((*s).cy.wrapping_add(1 as u_int)),
+        writer,
+        0,
+        (*grid)
+            .height
+            .wrapping_sub(1),
     );
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_clearendofscreen\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if screen_write_should_draw_lines(ctx, (*s).cy, sy.wrapping_sub((*s).cy)) == 0 {
+
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    if !screen_write_should_draw_lines(writer, 0, (*grid).height) {
         return;
     }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 {
-        tty_write(
-            Some(tty_cmd_clearendofscreen as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    ocx = (*s).cx;
-    ocy = (*s).cy;
-    if !(*ctx).wp.is_null() {
-        xoff = (*(*ctx).wp).xoff as u_int;
-        yoff = (*(*ctx).wp).yoff as u_int;
-    } else {
-        xoff = 0 as u_int;
-        yoff = 0 as u_int;
-    }
-    if (*s).cx <= sx.wrapping_sub(1 as u_int) {
-        r = window_visible_ranges(
-            (*ctx).wp,
-            xoff.wrapping_add((*s).cx) as ::core::ffi::c_int,
-            yoff.wrapping_add((*s).cy) as ::core::ffi::c_int,
-            sx.wrapping_sub((*s).cx),
-            ::core::ptr::null_mut::<visible_ranges>(),
-        );
-        i = 0 as u_int;
-        while i < (*r).used {
-            ri = (*r).ranges.offset(i as isize);
-            if (*ri).nx != 0 as u_int {
-                screen_write_collect_insert_clear(ctx, (*ri).px.wrapping_sub(xoff), (*ri).nx, bg);
-            }
-            i = i.wrapping_add(1);
-        }
-    }
-    y = (*s).cy.wrapping_add(1 as u_int);
-    while y < sy {
-        screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, y as ::core::ffi::c_int);
-        r = window_visible_ranges(
-            (*ctx).wp,
-            xoff as ::core::ffi::c_int,
-            yoff.wrapping_add(y) as ::core::ffi::c_int,
-            sx,
-            ::core::ptr::null_mut::<visible_ranges>(),
-        );
-        i = 0 as u_int;
-        while i < (*r).used {
-            ri = (*r).ranges.offset(i as isize);
-            if (*ri).nx != 0 as u_int {
-                screen_write_collect_insert_clear(ctx, (*ri).px.wrapping_sub(xoff), (*ri).nx, bg);
-            }
-            i = i.wrapping_add(1);
-        }
-        y = y.wrapping_add(1);
-    }
-    screen_write_set_cursor(ctx, ocx as ::core::ffi::c_int, ocy as ::core::ffi::c_int);
+    screen_write_command_or_redraw(writer, &mut tty_context, tty_cmd_alignmenttest, Redraw::Pane);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearstartofscreen(
-    mut ctx: *mut screen_write_ctx,
-    mut bg: Colour,
+
+/// Edits `count` characters (at least one, at most to the end of the line)
+/// at the cursor with `edit_grid`, then has the terminals do the same with
+/// `command`.
+unsafe fn screen_write_edit_characters(
+    writer: *mut ScreenWriter,
+    count: u_int,
+    background: Colour,
+    edit_grid: impl FnOnce(*mut Grid, u_int, u_int, u_int),
+    command: TtyCommand,
+    from: &str,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut y: u_int = 0;
-    let mut i: u_int = 0;
-    let mut xoff: u_int = 0;
-    let mut yoff: u_int = 0;
-    let mut ocx: u_int = 0;
-    let mut ocy: u_int = 0;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if (*s).cy > 0 as u_int {
-        grid_view_clear((*s).grid, 0 as u_int, 0 as u_int, sx, (*s).cy, bg);
+    let screen = (*writer).screen;
+    let columns = (*(*screen).grid).width;
+    // Wraps like C: cx past the last column makes sx - cx wrap; grid clear expects that.
+    let count = count
+        .max(1)
+        .min(columns.wrapping_sub((*screen).cursor_x));
+    if count == 0 || (*screen).cursor_x > columns.wrapping_sub(1) {
+        return;
     }
-    if (*s).cx > sx.wrapping_sub(1 as u_int) {
-        grid_view_clear((*s).grid, 0 as u_int, (*s).cy, sx, 1 as u_int, bg);
+
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, false, true);
+    tty_context.background = background;
+    edit_grid((*screen).grid, (*screen).cursor_x, (*screen).cursor_y, count);
+    screen_write_collect_flush(writer, false, from);
+    tty_context.argument = TtyCommandArgument::Count(count);
+    if !screen_write_should_draw_line(writer, (*screen).cursor_y) {
+        return;
+    }
+    screen_write_command_or_redraw(writer, &mut tty_context, command, Redraw::Line((*screen).cursor_y));
+}
+
+/// Inserts `count` blank characters at the cursor (ICH).
+pub unsafe fn screen_write_insertcharacter(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    screen_write_edit_characters(
+        writer,
+        count,
+        bg,
+        |grid, x, y, count| grid_view_insert_cells(grid, x, y, count, bg),
+        tty_cmd_insertcharacter,
+        "screen_write_insertcharacter",
+    );
+}
+
+/// Deletes `count` characters at the cursor (DCH).
+pub unsafe fn screen_write_deletecharacter(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    screen_write_edit_characters(
+        writer,
+        count,
+        bg,
+        |grid, x, y, count| grid_view_delete_cells(grid, x, y, count, bg),
+        tty_cmd_deletecharacter,
+        "screen_write_deletecharacter",
+    );
+}
+
+/// Clears `count` characters at the cursor (ECH).
+pub unsafe fn screen_write_clearcharacter(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    screen_write_edit_characters(
+        writer,
+        count,
+        bg,
+        |grid, x, y, count| grid_view_clear(grid, x, y, count, 1, bg),
+        tty_cmd_clearcharacter,
+        "screen_write_clearcharacter",
+    );
+}
+
+/// Whether the cursor is outside the scroll region.
+unsafe fn cursor_outside_region(screen: *const Screen) -> bool {
+    (*screen).cursor_y < (*screen).scroll_upper || (*screen).cursor_y > (*screen).scroll_lower
+}
+
+/// Inserts `count` blank lines (at least one) at the cursor (IL), pushing
+/// down the lines below it within the scroll region, or to the bottom of the
+/// screen when the cursor is outside the region.
+pub unsafe fn screen_write_insertline(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let rows = (*grid).height;
+    let cursor_y = (*screen).cursor_y;
+    let outside_region = cursor_outside_region(screen);
+    let bottom = if outside_region {
+        rows
     } else {
-        grid_view_clear(
-            (*s).grid,
-            0 as u_int,
-            (*s).cy,
-            (*s).cx.wrapping_add(1 as u_int),
-            1 as u_int,
+        // Wraps like C: a zero-height screen's scroll_lower is UINT_MAX, so +1 is 0.
+        (*screen)
+            .scroll_lower
+            .wrapping_add(1)
+    };
+    let count = count
+        .max(1)
+        .min(bottom.wrapping_sub(cursor_y));
+    if count == 0 {
+        return;
+    }
+
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+    if outside_region {
+        grid_view_insert_lines(grid, cursor_y, count, bg);
+    } else {
+        grid_view_insert_lines_region(grid, (*screen).scroll_lower, cursor_y, count, bg);
+    }
+    screen_write_collect_flush(writer, false, "screen_write_insertline");
+    tty_context.argument = TtyCommandArgument::Count(count);
+    if !screen_write_should_draw_lines(writer, cursor_y, bottom.wrapping_sub(cursor_y)) {
+        return;
+    }
+    screen_write_command_or_redraw(writer, &mut tty_context, tty_cmd_insertline, Redraw::Pane);
+}
+
+/// Deletes `count` lines (at least one) at the cursor (DL), pulling up the
+/// lines below it within the scroll region, or from the bottom of the
+/// screen when the cursor is outside the region.
+pub unsafe fn screen_write_deleteline(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let rows = (*grid).height;
+    let cursor_y = (*screen).cursor_y;
+    let outside_region = cursor_outside_region(screen);
+    let region_rows = (*screen)
+        .scroll_lower
+        .wrapping_add(1)
+        .wrapping_sub((*screen).scroll_upper);
+    let (room, draw_from, draw_rows) = if outside_region {
+        (rows.wrapping_sub(cursor_y), (*screen).scroll_upper, region_rows)
+    } else {
+        let below = (*screen)
+            .scroll_lower
+            .wrapping_add(1)
+            .wrapping_sub(cursor_y);
+        (below, cursor_y, below)
+    };
+    let count = count
+        .max(1)
+        .min(room);
+    if count == 0 {
+        return;
+    }
+
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+    if outside_region {
+        grid_view_delete_lines(grid, cursor_y, count, bg);
+    } else {
+        grid_view_delete_lines_region(grid, (*screen).scroll_lower, cursor_y, count, bg);
+    }
+    screen_write_collect_flush(writer, false, "screen_write_deleteline");
+    tty_context.argument = TtyCommandArgument::Count(count);
+    if !screen_write_should_draw_lines(writer, draw_from, draw_rows) {
+        return;
+    }
+    screen_write_command_or_redraw(writer, &mut tty_context, tty_cmd_deleteline, Redraw::Pane);
+}
+
+/// Clears the cursor line (EL 2), keeping its shell-integration marks.
+pub unsafe fn screen_write_clearline(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let columns = (*grid).width;
+    let line_index = (*grid).history_size + (*screen).cursor_y;
+    let line = grid_get_line(grid, line_index);
+    if (*line).stored_cell_count() == 0 && bg.is_default_or_terminal() {
+        return;
+    }
+
+    // Clearing resets the line, so the marks are carried over by hand.
+    let marks = (*line)
+        .flags
+        .intersection(LineFlags::OSC133);
+    let osc133 = (*line).marks;
+    grid_view_clear(grid, 0, (*screen).cursor_y, columns, 1, bg);
+    let line = grid_get_line(grid, line_index);
+    (*line)
+        .flags
+        .insert(marks);
+    (*line).marks = osc133;
+
+    screen_write_collect_clear(writer, (*screen).cursor_y, 1);
+    let pending = &mut (*writer).pending_item;
+    pending.x = 0;
+    pending.used = columns;
+    pending.kind = CollectKind::Clear {
+        background: bg,
+    };
+    // The line was just emptied, so the clear needs no trimming.
+    let item = ::core::mem::take(pending);
+    write_line(screen, (*screen).cursor_y)
+        .items
+        .push(item);
+}
+
+/// Clears from the cursor to the end of its line (EL 0).
+pub unsafe fn screen_write_clearendofline(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let columns = (*(*screen).grid).width;
+    let cursor_x = (*screen).cursor_x;
+    if cursor_x == 0 {
+        screen_write_clearline(writer, bg);
+        return;
+    }
+    let line = grid_get_line((*screen).grid, (*(*screen).grid).history_size + (*screen).cursor_y);
+    if cursor_x > columns.wrapping_sub(1)
+        || cursor_x >= (*line).stored_cell_count() && bg.is_default_or_terminal()
+    {
+        return;
+    }
+
+    // Wraps like C: cx past the last column makes sx - cx wrap; grid clear expects that.
+    let width = columns.wrapping_sub(cursor_x);
+    grid_view_clear((*screen).grid, cursor_x, (*screen).cursor_y, width, 1, bg);
+    screen_write_collect_insert_clear(writer, cursor_x, width, bg);
+}
+
+/// Clears from the start of the cursor line to the cursor (EL 1).
+pub unsafe fn screen_write_clearstartofline(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let columns = (*(*screen).grid).width;
+    let cursor_x = (*screen).cursor_x;
+    if cursor_x >= columns.wrapping_sub(1) {
+        screen_write_clearline(writer, bg);
+        return;
+    }
+
+    // The guard above left cx strictly before the last column, so cx + 1 fits.
+    let width = cursor_x + 1;
+    grid_view_clear((*screen).grid, 0, (*screen).cursor_y, width, 1, bg);
+    screen_write_collect_insert_clear(writer, 0, width, bg);
+}
+/// Moves the cursor to `x`,`y` (-1 keeps a coordinate), clamped to the
+/// screen. With `origin` set and origin mode on, `y` counts from the top of
+/// the scroll region and stops at its bottom.
+pub unsafe fn screen_write_cursormove(writer: *mut ScreenWriter, mut x: c_int, mut y: c_int, origin: c_int) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    if origin != 0
+        && y != KEEP_POSITION
+        && (*screen)
+            .mode
+            .contains(ScreenMode::ORIGIN)
+    {
+        y = if y as u_int > (*screen).scroll_lower - (*screen).scroll_upper {
+            (*screen).scroll_lower as c_int
+        } else {
+            (y as u_int).wrapping_add((*screen).scroll_upper) as c_int
+        };
+    }
+    if x != KEEP_POSITION
+        && x as u_int
+            > (*grid)
+                .width
+                .wrapping_sub(1)
+    {
+        x = (*grid)
+            .width
+            .wrapping_sub(1) as c_int;
+    }
+    if y != KEEP_POSITION
+        && y as u_int
+            > (*grid)
+                .height
+                .wrapping_sub(1)
+    {
+        y = (*grid)
+            .height
+            .wrapping_sub(1) as c_int;
+    }
+    crate::log_debug!(
+        "screen_write_cursormove: from {},{} to {},{}",
+        (*screen).cursor_x,
+        (*screen).cursor_y,
+        x as u_int,
+        y as u_int
+    );
+    screen_write_set_cursor(writer, x, y);
+}
+
+/// Lines in the scroll region.
+unsafe fn region_rows(screen: *const Screen) -> u_int {
+    // Wraps like C: a zero-height screen's scroll_lower is UINT_MAX, so
+    // (lower - upper) + 1 wraps to 0.
+    ((*screen).scroll_lower - (*screen).scroll_upper).wrapping_add(1)
+}
+
+/// Lines to scroll the region for a requested `count`: one when none is
+/// given, and never more than the region holds.
+unsafe fn scroll_count(screen: *const Screen, count: u_int) -> u_int {
+    if count == 0 { 1 } else { count.min(region_rows(screen)) }
+}
+
+/// Moves the cursor up a line, scrolling the region down when it is at the
+/// top of it (RI).
+pub unsafe fn screen_write_reverseindex(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    if (*screen).cursor_y != (*screen).scroll_upper {
+        if (*screen).cursor_y > 0 {
+            screen_write_set_cursor(writer, KEEP_POSITION, ((*screen).cursor_y - 1) as c_int);
+        }
+        return;
+    }
+
+    grid_view_scroll_region_down((*screen).grid, (*screen).scroll_upper, (*screen).scroll_lower, bg);
+    screen_write_collect_flush(writer, false, "screen_write_reverseindex");
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+    if !screen_write_should_draw_lines(writer, (*screen).scroll_upper, region_rows(screen)) {
+        return;
+    }
+    screen_write_command_or_redraw(writer, &mut tty_context, tty_cmd_reverseindex, Redraw::Pane);
+}
+
+/// Sets the scroll region to lines `upper..=lower` (DECSTBM) and homes the
+/// cursor. A region of fewer than two lines is ignored.
+pub unsafe fn screen_write_scrollregion(writer: *mut ScreenWriter, upper: u_int, lower: u_int) {
+    let screen = (*writer).screen;
+    let last_row = (*(*screen).grid)
+        .height
+        .wrapping_sub(1);
+    let (upper, lower) = (upper.min(last_row), lower.min(last_row));
+    if upper >= lower {
+        return;
+    }
+    screen_write_collect_flush(writer, false, "screen_write_scrollregion");
+    screen_write_set_cursor(writer, 0, 0);
+    (*screen).scroll_upper = upper;
+    (*screen).scroll_lower = lower;
+}
+
+/// Moves the cursor down a line, scrolling the region up when it is at the
+/// bottom of it; `wrapped` marks the line as continuing into the next.
+/// Scrolls are collected and sent together.
+pub unsafe fn screen_write_linefeed(writer: *mut ScreenWriter, wrapped: c_int, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let line = grid_get_line(grid, (*grid).history_size + (*screen).cursor_y);
+    if wrapped != 0 {
+        (*line)
+            .flags
+            .insert(LineFlags::WRAPPED);
+    }
+    crate::log_debug!(
+        "screen_write_linefeed: at {},{} (region {}-{})",
+        (*screen).cursor_x,
+        (*screen).cursor_y,
+        (*screen).scroll_upper,
+        (*screen).scroll_lower
+    );
+
+    // Collected scrolls share one background; send them before changing it.
+    if bg != (*writer).background {
+        screen_write_collect_flush(writer, true, "screen_write_linefeed");
+        (*writer).background = bg;
+    }
+    if (*screen).cursor_y != (*screen).scroll_lower {
+        if (*screen).cursor_y
+            < (*grid)
+                .height
+                .wrapping_sub(1)
+        {
+            screen_write_set_cursor(writer, KEEP_POSITION, ((*screen).cursor_y + 1) as c_int);
+        }
+        return;
+    }
+    grid_view_scroll_region_up(grid, (*screen).scroll_upper, (*screen).scroll_lower, bg);
+    screen_write_collect_scroll(writer, bg);
+    (*writer).scrolled = (*writer)
+        .scrolled
+        .wrapping_add(1);
+}
+
+/// Scrolls the region up `count` lines (at least one, at most the region)
+/// (SU); the scrolls are collected and sent together.
+pub unsafe fn screen_write_scrollup(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    let screen = (*writer).screen;
+    let count = scroll_count(screen, count);
+    if bg != (*writer).background {
+        screen_write_collect_flush(writer, true, "screen_write_scrollup");
+        (*writer).background = bg;
+    }
+    for _ in 0..count {
+        grid_view_scroll_region_up((*screen).grid, (*screen).scroll_upper, (*screen).scroll_lower, bg);
+        screen_write_collect_scroll(writer, bg);
+    }
+    (*writer).scrolled = (*writer)
+        .scrolled
+        .wrapping_add(count);
+}
+
+/// Scrolls the region down `count` lines (at least one, at most the region)
+/// (SD).
+pub unsafe fn screen_write_scrolldown(writer: *mut ScreenWriter, count: u_int, bg: Colour) {
+    let screen = (*writer).screen;
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+    let count = scroll_count(screen, count);
+    for _ in 0..count {
+        grid_view_scroll_region_down((*screen).grid, (*screen).scroll_upper, (*screen).scroll_lower, bg);
+    }
+    screen_write_collect_flush(writer, false, "screen_write_scrolldown");
+    tty_context.argument = TtyCommandArgument::Count(count);
+    if !screen_write_should_draw_lines(writer, (*screen).scroll_upper, region_rows(screen)) {
+        return;
+    }
+    screen_write_command_or_redraw(writer, &mut tty_context, tty_cmd_scrolldown, Redraw::Pane);
+}
+
+/// Moves the cursor to the start of its line.
+pub unsafe fn screen_write_carriagereturn(writer: *mut ScreenWriter) {
+    screen_write_set_cursor(writer, 0, KEEP_POSITION);
+}
+/// Whether a clear from the top left should push the screen into history
+/// rather than just blank it (the pane's `scroll-on-clear`).
+unsafe fn scrolls_on_clear(writer: *mut ScreenWriter) -> bool {
+    let pane = (*writer).pane;
+    (*(*(*writer).screen).grid)
+        .flags
+        .contains(GridFlags::HISTORY)
+        && !pane.is_null()
+        && options_get_number((*pane).options, c"scroll-on-clear".as_ptr()) != 0
+}
+
+/// Collects clears for the parts of the `width` columns at `x`,`y` that
+/// other panes leave visible: the terminals of a partly covered pane cannot
+/// be told to clear a whole area.
+unsafe fn screen_write_collect_visible_clears(
+    writer: *mut ScreenWriter,
+    x: u_int,
+    y: u_int,
+    width: u_int,
+    bg: Colour,
+) {
+    let (pane_x, pane_y) = pane_offset((*writer).pane);
+    let (pane_x, pane_y) = (pane_x as u_int, pane_y as u_int);
+    let ranges = uncovered_ranges(
+        (*writer).pane,
+        pane_x.wrapping_add(x) as c_int,
+        pane_y.wrapping_add(y) as c_int,
+        width,
+    );
+    for range in ranges
+        .iter()
+        .filter(|range| range.nx != 0)
+    {
+        screen_write_collect_insert_clear(
+            writer,
+            range
+                .px
+                .wrapping_sub(pane_x),
+            range.nx,
             bg,
         );
     }
-    screen_write_collect_clear(ctx, 0 as u_int, (*s).cy);
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_clearstartofscreen\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if screen_write_should_draw_lines(ctx, 0 as u_int, (*s).cy.wrapping_add(1 as u_int)) == 0 {
-        return;
-    }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 {
-        tty_write(
-            Some(
-                tty_cmd_clearstartofscreen as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-            ),
-            &raw mut ttyctx,
-        );
-        return;
-    }
-    ocx = (*s).cx;
-    ocy = (*s).cy;
-    if !(*ctx).wp.is_null() {
-        xoff = (*(*ctx).wp).xoff as u_int;
-        yoff = (*(*ctx).wp).yoff as u_int;
-    } else {
-        xoff = 0 as u_int;
-        yoff = 0 as u_int;
-    }
-    y = 0 as u_int;
-    while y < (*s).cy {
-        screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, y as ::core::ffi::c_int);
-        r = window_visible_ranges(
-            (*ctx).wp,
-            xoff as ::core::ffi::c_int,
-            yoff.wrapping_add(y) as ::core::ffi::c_int,
-            sx,
-            ::core::ptr::null_mut::<visible_ranges>(),
-        );
-        i = 0 as u_int;
-        while i < (*r).used {
-            ri = (*r).ranges.offset(i as isize);
-            if (*ri).nx != 0 as u_int {
-                screen_write_collect_insert_clear(ctx, (*ri).px.wrapping_sub(xoff), (*ri).nx, bg);
-            }
-            i = i.wrapping_add(1);
-        }
-        y = y.wrapping_add(1);
-    }
-    screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, (*s).cy as ::core::ffi::c_int);
-    r = window_visible_ranges(
-        (*ctx).wp,
-        xoff as ::core::ffi::c_int,
-        yoff.wrapping_add(ocy) as ::core::ffi::c_int,
-        (*s).cx.wrapping_add(1 as u_int),
-        ::core::ptr::null_mut::<visible_ranges>(),
-    );
-    i = 0 as u_int;
-    while i < (*r).used {
-        ri = (*r).ranges.offset(i as isize);
-        if (*ri).nx != 0 as u_int {
-            screen_write_collect_insert_clear(ctx, (*ri).px.wrapping_sub(xoff), (*ri).nx, bg);
-        }
-        i = i.wrapping_add(1);
-    }
-    screen_write_set_cursor(ctx, ocx as ::core::ffi::c_int, ocy as ::core::ffi::c_int);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearscreen(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut y: u_int = 0;
-    let mut i: u_int = 0;
-    let mut xoff: u_int = 0;
-    let mut yoff: u_int = 0;
-    let mut ocx: u_int = 0;
-    let mut ocy: u_int = 0;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    ttyctx.bg = bg;
-    if (*(*s).grid).flags & GRID_HISTORY != 0
-        && !(*ctx).wp.is_null()
-        && options_get_number(
-            (*(*ctx).wp).options,
-            b"scroll-on-clear\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
+
+/// Clears the visible parts of whole lines `rows` one at a time, for a
+/// partly covered pane.
+unsafe fn screen_write_collect_visible_line_clears(
+    writer: *mut ScreenWriter,
+    rows: ::core::ops::Range<u_int>,
+    bg: Colour,
+) {
+    let columns = (*(*(*writer).screen).grid).width;
+    for y in rows {
+        screen_write_set_cursor(writer, 0, y as c_int);
+        screen_write_collect_visible_clears(writer, 0, y, columns, bg);
+    }
+}
+
+/// Clears from the cursor to the end of the screen (ED 0).
+pub unsafe fn screen_write_clearendofscreen(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let (columns, rows) = ((*grid).width, (*grid).height);
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+
+    // Wraps like C: cy + 1 and sy - (cy + 1) are the counts grid clear already wraps.
+    let below = cursor_y.wrapping_add(1);
+    if cursor_x == 0 && cursor_y == 0 && scrolls_on_clear(writer) {
+        grid_view_clear_history(grid, bg);
+    } else {
+        if cursor_x <= columns.wrapping_sub(1) {
+            grid_view_clear(grid, cursor_x, cursor_y, columns.wrapping_sub(cursor_x), 1, bg);
+        }
+        grid_view_clear(grid, 0, below, columns, rows.wrapping_sub(below), bg);
+    }
+    screen_write_collect_clear(writer, below, rows.wrapping_sub(below));
+    screen_write_collect_flush(writer, false, "screen_write_clearendofscreen");
+    if !screen_write_should_draw_lines(writer, cursor_y, rows - cursor_y) {
+        return;
+    }
+    if !tty_context
+        .flags
+        .contains(TtyContextFlags::PANE_OBSCURED)
     {
-        grid_view_clear_history((*s).grid, bg);
-    } else {
-        grid_view_clear((*s).grid, 0 as u_int, 0 as u_int, sx, sy, bg);
-    }
-    screen_write_collect_clear(ctx, 0 as u_int, sy);
-    if screen_write_should_draw_lines(ctx, 0 as u_int, sy) == 0 {
+        tty_write(tty_cmd_clearendofscreen, &mut tty_context);
         return;
     }
-    if !ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 {
-        tty_write(
-            Some(tty_cmd_clearscreen as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-        return;
+
+    if cursor_x <= columns.wrapping_sub(1) {
+        screen_write_collect_visible_clears(writer, cursor_x, cursor_y, columns.wrapping_sub(cursor_x), bg);
     }
-    ocx = (*s).cx;
-    ocy = (*s).cy;
-    if !(*ctx).wp.is_null() {
-        xoff = (*(*ctx).wp).xoff as u_int;
-        yoff = (*(*ctx).wp).yoff as u_int;
+    screen_write_collect_visible_line_clears(writer, below..rows, bg);
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
+}
+/// Clears from the start of the screen to the cursor (ED 1).
+pub unsafe fn screen_write_clearstartofscreen(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let columns = (*grid).width;
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+
+    if cursor_y > 0 {
+        grid_view_clear(grid, 0, 0, columns, cursor_y, bg);
+    }
+    let cursor_line_width = if cursor_x > columns.wrapping_sub(1) {
+        columns
     } else {
-        xoff = 0 as u_int;
-        yoff = 0 as u_int;
-    }
-    y = 0 as u_int;
-    while y < sy {
-        screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, y as ::core::ffi::c_int);
-        r = window_visible_ranges(
-            (*ctx).wp,
-            xoff as ::core::ffi::c_int,
-            yoff.wrapping_add(y) as ::core::ffi::c_int,
-            sx,
-            ::core::ptr::null_mut::<visible_ranges>(),
-        );
-        i = 0 as u_int;
-        while i < (*r).used {
-            ri = (*r).ranges.offset(i as isize);
-            if (*ri).nx != 0 as u_int {
-                screen_write_collect_insert_clear(ctx, (*ri).px.wrapping_sub(xoff), (*ri).nx, bg);
-            }
-            i = i.wrapping_add(1);
-        }
-        y = y.wrapping_add(1);
-    }
-    screen_write_set_cursor(ctx, ocx as ::core::ffi::c_int, ocy as ::core::ffi::c_int);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearhistory(mut ctx: *mut screen_write_ctx) {
-    grid_clear_history((*(*ctx).s).grid);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_fullredraw(mut ctx: *mut screen_write_ctx) {
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
+        cursor_x + 1
     };
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_fullredraw\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    if ttyctx.redraw_cb.is_some() {
-        ttyctx.redraw_cb.expect("non-null function pointer")(&raw mut ttyctx as *const tty_ctx);
+    grid_view_clear(grid, 0, cursor_y, cursor_line_width, 1, bg);
+    screen_write_collect_clear(writer, 0, cursor_y);
+    screen_write_collect_flush(writer, false, "screen_write_clearstartofscreen");
+    if !screen_write_should_draw_lines(writer, 0, cursor_y + 1) {
+        return;
     }
+    if !tty_context
+        .flags
+        .contains(TtyContextFlags::PANE_OBSCURED)
+    {
+        tty_write(tty_cmd_clearstartofscreen, &mut tty_context);
+        return;
+    }
+
+    // tmux bounds these steps by the live cursor, which each step moves: the
+    // loop stops after the top line, and the cursor line is measured after
+    // moving to its start, so only its first column is cleared.
+    let mut y = 0;
+    while y < (*screen).cursor_y {
+        screen_write_set_cursor(writer, 0, y as c_int);
+        screen_write_collect_visible_clears(writer, 0, y, columns, bg);
+        y += 1;
+    }
+    screen_write_set_cursor(writer, 0, (*screen).cursor_y as c_int);
+    screen_write_collect_visible_clears(writer, 0, cursor_y, (*screen).cursor_x + 1, bg);
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
 }
-unsafe extern "C" fn screen_write_collect_trim(
-    mut ctx: *mut screen_write_ctx,
-    mut y: u_int,
-    mut x: u_int,
-    mut used: u_int,
-    mut wrapped: *mut ::core::ffi::c_int,
-) -> *mut screen_write_citem {
-    let mut cl: *mut screen_write_cline = (*(*ctx).s).write_list.offset(y as isize);
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut ci2: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut tmp: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut before: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut sx: u_int = x;
-    let mut ex: u_int = x.wrapping_add(used).wrapping_sub(1 as u_int);
-    let mut csx: u_int = 0;
-    let mut cex: u_int = 0;
-    if (*cl).items.tqh_first.is_null() {
-        return ::core::ptr::null_mut::<screen_write_citem>();
+/// Clears the whole screen (ED 2), into history with `scroll-on-clear`.
+pub unsafe fn screen_write_clearscreen(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let (columns, rows) = ((*grid).width, (*grid).height);
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    tty_context.background = bg;
+
+    if scrolls_on_clear(writer) {
+        grid_view_clear_history(grid, bg);
+    } else {
+        grid_view_clear(grid, 0, 0, columns, rows, bg);
     }
-    ci = (*cl).items.tqh_first;
-    while !ci.is_null() && {
-        tmp = (*ci).entry.tqe_next;
-        1 as ::core::ffi::c_int != 0
-    } {
-        csx = (*ci).x;
-        cex = (*ci).x.wrapping_add((*ci).used).wrapping_sub(1 as u_int);
-        if cex < sx {
-            log_debug(
-                b"%s: %p %u-%u before %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
+    screen_write_collect_clear(writer, 0, rows);
+    if !screen_write_should_draw_lines(writer, 0, rows) {
+        return;
+    }
+    if !tty_context
+        .flags
+        .contains(TtyContextFlags::PANE_OBSCURED)
+    {
+        tty_write(tty_cmd_clearscreen, &mut tty_context);
+        return;
+    }
+
+    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+    screen_write_collect_visible_line_clears(writer, 0..rows, bg);
+    screen_write_set_cursor(writer, cursor_x as c_int, cursor_y as c_int);
+}
+
+/// Drops the screen's history.
+pub unsafe fn screen_write_clearhistory(writer: *mut ScreenWriter) {
+    grid_clear_history((*(*writer).screen).grid);
+}
+
+/// Has the terminals redraw the whole screen, after sending what was
+/// collected.
+pub unsafe fn screen_write_fullredraw(writer: *mut ScreenWriter) {
+    screen_write_collect_flush(writer, false, "screen_write_fullredraw");
+    screen_write_request_redraw(writer);
+}
+/// Makes room on line `y` for a new item covering `x..x + used`: runs it
+/// covers go, runs it partly covers are cut back, and a run it falls inside
+/// is split in two. Returns the index the new item takes to keep the line in
+/// column order, or `None` for the end. `wrapped` is set when a removed run
+/// started the line as a wrapped continuation.
+unsafe fn screen_write_collect_trim(
+    writer: *mut ScreenWriter,
+    y: u_int,
+    x: u_int,
+    used: u_int,
+    wrapped: &mut bool,
+) -> Option<usize> {
+    let items = &mut write_line((*writer).screen, y).items;
+    let start = x;
+    // Wraps like C: x + used - 1 is the inclusive end; a wrapped width keeps that end.
+    let end = x
+        .wrapping_add(used)
+        .wrapping_sub(1);
+    let mut index = 0;
+    while index < items.len() {
+        let item: *mut CollectItem = &mut items[index];
+        let item_start = (*item).x;
+        // Wraps like C: same inclusive end as `x + used - 1` above.
+        let item_end = (*item)
+            .x
+            .wrapping_add((*item).used)
+            .wrapping_sub(1);
+        let log_overlap = |how: &str| {
+            crate::log_debug!(
+                "screen_write_collect_trim: {:p} {}-{} {} {}-{}",
+                item,
+                item_start,
+                item_end,
+                how,
+                start,
+                end
             );
-        } else if csx > ex {
-            log_debug(
-                b"%s: %p %u-%u after %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
+        };
+        // The "now" logs print one past the end, as tmux does.
+        let log_now = |item: *const CollectItem| {
+            crate::log_debug!(
+                "screen_write_collect_trim: {:p} now {}-{}",
+                item,
+                (*item).x,
+                (*item)
+                    .x
+                    .wrapping_add((*item).used)
+                    .wrapping_add(1)
             );
-            before = ci;
-            break;
-        } else if csx >= sx && cex <= ex {
-            log_debug(
-                b"%s: %p %u-%u inside %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
-            );
-            if !(*ci).entry.tqe_next.is_null() {
-                (*(*ci).entry.tqe_next).entry.tqe_prev = (*ci).entry.tqe_prev;
-            } else {
-                (*cl).items.tqh_last = (*ci).entry.tqe_prev;
+        };
+
+        if item_end < start {
+            log_overlap("before");
+            index += 1;
+        } else if item_start > end {
+            log_overlap("after");
+            return Some(index);
+        } else if item_start >= start && item_end <= end {
+            log_overlap("inside");
+            let removed = items.remove(index);
+            if item_start == 0 && removed.wrapped {
+                *wrapped = true;
             }
-            *(*ci).entry.tqe_prev = (*ci).entry.tqe_next;
-            screen_write_free_citem(ci);
-            if csx == 0 as u_int && (*ci).wrapped != 0 && !wrapped.is_null() {
-                *wrapped = 1 as ::core::ffi::c_int;
-            }
-        } else if csx < sx && cex >= sx && cex <= ex {
-            log_debug(
-                b"%s: %p %u-%u start %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
-            );
-            (*ci).used = sx.wrapping_sub(csx);
-            log_debug(
-                b"%s: %p now %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                (*ci).x,
-                (*ci).x.wrapping_add((*ci).used).wrapping_add(1 as u_int),
-            );
-        } else if cex > ex && csx >= sx && csx <= ex {
-            log_debug(
-                b"%s: %p %u-%u end %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
-            );
-            (*ci).x = ex.wrapping_add(1 as u_int);
-            (*ci).used = cex.wrapping_sub(ex);
-            log_debug(
-                b"%s: %p now %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                (*ci).x,
-                (*ci).x.wrapping_add((*ci).used).wrapping_add(1 as u_int),
-            );
-            before = ci;
-            break;
+        } else if item_start < start && item_end >= start && item_end <= end {
+            log_overlap("start");
+            (*item).used = start - item_start;
+            log_now(item);
+            index += 1;
+        } else if item_end > end && item_start >= start && item_start <= end {
+            log_overlap("end");
+            // Wraps like C: end is x + used - 1, so end + 1 is 0 when that sum is 0.
+            (*item).x = end.wrapping_add(1);
+            (*item).used = item_end - end;
+            log_now(item);
+            return Some(index);
         } else {
-            log_debug(
-                b"%s: %p %u-%u under %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                csx,
-                cex,
-                sx,
-                ex,
+            log_overlap("under");
+            // The part after the new item keeps the run's look but not its
+            // wrap, which belongs to the run's first column.
+            let tail = CollectItem {
+                x: end.wrapping_add(1),
+                used: item_end - end,
+                wrapped: false,
+                kind: (*item).kind,
+                cell: (*item).cell,
+            };
+            (*item).used = start - item_start;
+            items.insert(index + 1, tail);
+            let (head, tail) = (&items[index], &items[index + 1]);
+            crate::log_debug!(
+                "screen_write_collect_trim: {:p} now {}-{} ({:p}) and {}-{} ({:p})",
+                head,
+                head.x,
+                head.x
+                    .wrapping_add(head.used)
+                    .wrapping_sub(1),
+                head,
+                tail.x,
+                tail.x
+                    .wrapping_add(tail.used)
+                    .wrapping_sub(1),
+                tail
             );
-            ci2 = screen_write_get_citem();
-            (*ci2).r#type = (*ci).r#type;
-            (*ci2).bg = (*ci).bg;
-            memcpy(
-                &raw mut (*ci2).gc as *mut ::core::ffi::c_void,
-                &raw mut (*ci).gc as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<Cell>(),
-            );
-            (*ci2).entry.tqe_next = (*ci).entry.tqe_next;
-            if !(*ci2).entry.tqe_next.is_null() {
-                (*(*ci2).entry.tqe_next).entry.tqe_prev = &raw mut (*ci2).entry.tqe_next;
-            } else {
-                (*cl).items.tqh_last = &raw mut (*ci2).entry.tqe_next;
-            }
-            (*ci).entry.tqe_next = ci2;
-            (*ci2).entry.tqe_prev = &raw mut (*ci).entry.tqe_next;
-            (*ci).used = sx.wrapping_sub(csx);
-            (*ci2).x = ex.wrapping_add(1 as u_int);
-            (*ci2).used = cex.wrapping_sub(ex);
-            log_debug(
-                b"%s: %p now %u-%u (%p) and %u-%u (%p)\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_collect_trim\0".as_ptr() as *const ::core::ffi::c_char,
-                ci,
-                (*ci).x,
-                (*ci).x.wrapping_add((*ci).used).wrapping_sub(1 as u_int),
-                ci,
-                (*ci2).x,
-                (*ci2).x.wrapping_add((*ci2).used).wrapping_sub(1 as u_int),
-                ci2,
-            );
-            before = ci2;
-            break;
+            return Some(index + 1);
         }
-        ci = tmp;
     }
-    return before;
+    None
 }
-unsafe extern "C" fn screen_write_collect_clear(
-    mut ctx: *mut screen_write_ctx,
-    mut y: u_int,
-    mut n: u_int,
-) {
-    let mut cl: *mut screen_write_cline = ::core::ptr::null_mut::<screen_write_cline>();
-    let mut i: u_int = 0;
-    i = y;
-    while i < y.wrapping_add(n) {
-        cl = (*(*ctx).s).write_list.offset(i as isize) as *mut screen_write_cline;
-        if !(*cl).items.tqh_first.is_null() {
-            *screen_write_citem_freelist.tqh_last = (*cl).items.tqh_first;
-            (*(*cl).items.tqh_first).entry.tqe_prev = screen_write_citem_freelist.tqh_last;
-            screen_write_citem_freelist.tqh_last = (*cl).items.tqh_last;
-            (*cl).items.tqh_first = ::core::ptr::null_mut::<screen_write_citem>();
-            (*cl).items.tqh_last = &raw mut (*cl).items.tqh_first;
-        }
-        i = i.wrapping_add(1);
+
+/// Drops what was collected on lines `y..y + count`.
+unsafe fn screen_write_collect_clear(writer: *mut ScreenWriter, y: u_int, count: u_int) {
+    let lines = &mut (*(*writer).screen).write_list;
+    for line in &mut lines[y as usize..y.wrapping_add(count) as usize] {
+        line.items
+            .clear();
     }
 }
-unsafe extern "C" fn screen_write_collect_scroll(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cl: *mut screen_write_cline = ::core::ptr::null_mut::<screen_write_cline>();
-    let mut y: u_int = 0;
-    let mut saved: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    log_debug(
-        b"%s: at %u,%u (region %u-%u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_collect_scroll\0".as_ptr() as *const ::core::ffi::c_char,
-        (*s).cx,
-        (*s).cy,
-        (*s).rupper,
-        (*s).rlower,
+
+/// Scrolls the collected lines of the region up one with the grid, the new
+/// bottom line collecting a clear.
+unsafe fn screen_write_collect_scroll(writer: *mut ScreenWriter, bg: Colour) {
+    let screen = (*writer).screen;
+    let (upper, lower) = ((*screen).scroll_upper as usize, (*screen).scroll_lower as usize);
+    crate::log_debug!(
+        "screen_write_collect_scroll: at {},{} (region {}-{})",
+        (*screen).cursor_x,
+        (*screen).cursor_y,
+        upper,
+        lower
     );
-    screen_write_collect_clear(ctx, (*s).rupper, 1 as u_int);
-    saved = (*(*(*ctx).s).write_list.offset((*s).rupper as isize)).data;
-    y = (*s).rupper;
-    while y < (*s).rlower {
-        cl = (*(*ctx).s)
-            .write_list
-            .offset(y.wrapping_add(1 as u_int) as isize) as *mut screen_write_cline;
-        if !(*cl).items.tqh_first.is_null() {
-            *(*(*(*ctx).s).write_list.offset(y as isize)).items.tqh_last = (*cl).items.tqh_first;
-            (*(*cl).items.tqh_first).entry.tqe_prev =
-                (*(*(*ctx).s).write_list.offset(y as isize)).items.tqh_last;
-            (*(*(*ctx).s).write_list.offset(y as isize)).items.tqh_last = (*cl).items.tqh_last;
-            (*cl).items.tqh_first = ::core::ptr::null_mut::<screen_write_citem>();
-            (*cl).items.tqh_last = &raw mut (*cl).items.tqh_first;
-        }
-        (*(*(*ctx).s).write_list.offset(y as isize)).data = (*cl).data;
-        y = y.wrapping_add(1);
-    }
-    (*(*(*ctx).s).write_list.offset((*s).rlower as isize)).data = saved;
-    ci = screen_write_get_citem();
-    (*ci).x = 0 as u_int;
-    (*ci).used = (*(*s).grid).sx;
-    (*ci).r#type = C2Rust_Unnamed_14::CLEAR;
-    (*ci).bg = bg;
-    (*ci).entry.tqe_next = ::core::ptr::null_mut::<screen_write_citem>();
-    (*ci).entry.tqe_prev = (*(*(*ctx).s).write_list.offset((*s).rlower as isize))
+    screen_write_collect_clear(writer, (*screen).scroll_upper, 1);
+    // Every line of the region moves up one with what it collected; the top
+    // line, now empty, comes round as the bottom one and keeps its buffer.
+    let lines = &mut (*screen).write_list;
+    lines[upper..=lower].rotate_left(1);
+    lines[lower]
         .items
-        .tqh_last;
-    *(*(*(*ctx).s).write_list.offset((*s).rlower as isize))
-        .items
-        .tqh_last = ci;
-    (*(*(*ctx).s).write_list.offset((*s).rlower as isize))
-        .items
-        .tqh_last = &raw mut (*ci).entry.tqe_next;
+        .push(CollectItem {
+            x: 0,
+            used: (*(*screen).grid).width,
+            kind: CollectKind::Clear {
+                background: bg,
+            },
+            ..CollectItem::default()
+        });
 }
-unsafe extern "C" fn screen_write_collect_flush_scrolled(
-    mut ctx: *mut screen_write_ctx,
-) -> ::core::ffi::c_int {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut s: *mut screen = (*ctx).s;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-    );
-    if ttyctx.flags & TTY_CTX_PANE_OBSCURED != 0 && !wp.is_null() {
-        screen_write_redraw_pane(ctx, &raw mut ttyctx);
-        return 0 as ::core::ffi::c_int;
-    }
-    if !wp.is_null() && window_pane_scrollbar_overlay_visible(wp) != 0 {
-        (*wp).flags |= PANE_REDRAW;
-        return 0 as ::core::ffi::c_int;
-    }
-    log_debug(
-        b"%s: scrolled %u (region %u-%u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_collect_flush_scrolled\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ctx).scrolled,
-        (*s).rupper,
-        (*s).rlower,
-    );
-    if (*ctx).scrolled
-        > (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int)
+
+/// Sends the scrolls collected so far as one scroll of the region. Returns
+/// false when the pane is instead redrawn (it is covered, or its scrollbar
+/// overlays it), which makes what was collected moot.
+unsafe fn screen_write_collect_flush_scrolled(writer: *mut ScreenWriter) -> bool {
+    let pane = (*writer).pane;
+    let screen = (*writer).screen;
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, true);
+    if tty_context
+        .flags
+        .contains(TtyContextFlags::PANE_OBSCURED)
+        && !pane.is_null()
     {
-        (*ctx).scrolled = (*s)
-            .rlower
-            .wrapping_sub((*s).rupper)
-            .wrapping_add(1 as u_int);
+        screen_write_redraw_pane(writer, &mut tty_context);
+        return false;
     }
-    if !wp.is_null() && ((*wp).yoff as u_int).wrapping_add((*wp).sy) > (*(*wp).window).sy {
-        ttyctx.orlower = ttyctx.orlower.wrapping_sub(
-            ((*wp).yoff as u_int)
-                .wrapping_add((*wp).sy)
-                .wrapping_sub((*(*wp).window).sy),
-        );
+    if !pane.is_null() && window_pane_scrollbar_overlay_visible(pane) != 0 {
+        (*pane).flags |= PANE_REDRAW;
+        return false;
     }
-    ttyctx.c2rust_unnamed.n = (*ctx).scrolled;
-    ttyctx.bg = (*ctx).bg;
-    tty_write(
-        Some(tty_cmd_scrollup as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-        &raw mut ttyctx,
+
+    crate::log_debug!(
+        "screen_write_collect_flush_scrolled: scrolled {} (region {}-{})",
+        (*writer).scrolled,
+        (*screen).scroll_upper,
+        (*screen).scroll_lower
     );
-    if !wp.is_null() {
-        window_pane_scrollbar_redraw(wp);
+    (*writer).scrolled = (*writer)
+        .scrolled
+        .min(region_rows(screen));
+    // A pane running off the bottom of its window scrolls only what shows.
+    if !pane.is_null() {
+        let pane_bottom = ((*pane).yoff as u_int).wrapping_add((*pane).sy);
+        let window_rows = (*(*pane).window).sy;
+        if pane_bottom > window_rows {
+            let hidden_rows = pane_bottom.wrapping_sub(window_rows);
+            tty_context.scroll_lower = tty_context
+                .scroll_lower
+                .wrapping_sub(hidden_rows);
+        }
     }
-    return 1 as ::core::ffi::c_int;
+    tty_context.argument = TtyCommandArgument::Count((*writer).scrolled);
+    tty_context.background = (*writer).background;
+    tty_write(tty_cmd_scrollup, &mut tty_context);
+    if !pane.is_null() {
+        window_pane_scrollbar_redraw(pane);
+    }
+    true
 }
-unsafe extern "C" fn screen_write_collect_flush_line(
-    mut ctx: *mut screen_write_ctx,
-    mut y: u_int,
-) -> u_int {
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut s: *mut screen = (*ctx).s;
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut tmp: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut cl: *mut screen_write_cline = (*s).write_list.offset(y as isize);
-    let mut last: u_int = UINT_MAX;
-    let mut items: u_int = 0 as u_int;
-    let mut wsx: u_int = 0;
-    let mut wsy: u_int = 0;
-    let mut w_length: u_int = 0;
-    let mut i: u_int = 0;
-    let mut w_start: ::core::ffi::c_int = 0;
-    let mut w_end: ::core::ffi::c_int = 0;
-    let mut xoff: ::core::ffi::c_int = 0;
-    let mut yoff: ::core::ffi::c_int = 0;
-    let mut written: ::core::ffi::c_int = 0;
-    let mut r_start: ::core::ffi::c_int = 0;
-    let mut r_end: ::core::ffi::c_int = 0;
-    let mut c_start: ::core::ffi::c_int = 0;
-    let mut c_end: ::core::ffi::c_int = 0;
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    if !wp.is_null() {
-        wsx = (*(*wp).window).sx;
-        wsy = (*(*wp).window).sy;
-        xoff = (*wp).xoff;
-        yoff = (*wp).yoff;
+/// Sends what was collected on line `y` to the terminals, clipped to the
+/// parts other panes leave visible, and returns how many pieces were sent.
+unsafe fn screen_write_collect_flush_line(writer: *mut ScreenWriter, y: u_int) -> u_int {
+    let pane = (*writer).pane;
+    let screen = (*writer).screen;
+    let (window_columns, window_rows, pane_x, pane_y) = if pane.is_null() {
+        ((*(*screen).grid).width, (*(*screen).grid).height, 0, 0)
     } else {
-        wsx = (*(*s).grid).sx;
-        wsy = (*(*s).grid).sy;
-        xoff = 0 as ::core::ffi::c_int;
-        yoff = 0 as ::core::ffi::c_int;
+        ((*(*pane).window).sx, (*(*pane).window).sy, (*pane).xoff, (*pane).yoff)
+    };
+    let window_y = y.wrapping_add(pane_y as u_int);
+    if window_y >= window_rows {
+        return 0;
     }
-    if y.wrapping_add(yoff as u_int) >= wsy {
-        return 0 as u_int;
-    }
-    r = window_visible_ranges(
-        wp,
-        0 as ::core::ffi::c_int,
-        y.wrapping_add(yoff as u_int) as ::core::ffi::c_int,
-        wsx,
-        ::core::ptr::null_mut::<visible_ranges>(),
-    );
-    ci = (*cl).items.tqh_first;
-    while !ci.is_null() && {
-        tmp = (*ci).entry.tqe_next;
-        1 as ::core::ffi::c_int != 0
-    } {
-        log_debug(
-            b"collect list: x=%u (last %u), y=%u, used=%u\0".as_ptr() as *const ::core::ffi::c_char,
-            (*ci).x,
-            last,
-            y,
-            (*ci).used,
-        );
-        if last != UINT_MAX && (*ci).x <= last {
-            fatalx(
-                b"collect list bad order: %u <= %u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*ci).x,
-                last,
-            );
+    let ranges = uncovered_ranges(pane, 0, window_y as c_int, window_columns);
+
+    let line: *mut WriteLine = write_line(screen, y);
+    let mut tty_context = empty_tty_context();
+    let mut sent: u_int = 0;
+    // The column of the last item sent; items must come in column order.
+    let mut last = u_int::MAX;
+    // Items that reach no visible range stay collected; the rest are sent
+    // and dropped.
+    let mut index = 0;
+    while index
+        < (*line)
+            .items
+            .len()
+    {
+        let item = (&(*line).items)[index];
+        crate::log_debug!("collect list: x={} (last {}), y={}, used={}", item.x, last, y, item.used);
+        if last != u_int::MAX && item.x <= last {
+            crate::fatalx!("collect list bad order: {} <= {}", item.x, last);
         }
-        w_length = 0 as u_int;
-        written = 0 as ::core::ffi::c_int;
-        i = 0 as u_int;
-        while i < (*r).used {
-            ri = (*r).ranges.offset(i as isize);
-            if (*ri).nx != 0 as u_int {
-                r_start = (*ri).px as ::core::ffi::c_int;
-                r_end = (*ri).px.wrapping_add((*ri).nx) as ::core::ffi::c_int;
-                c_start = (*ci).x as ::core::ffi::c_int;
-                c_end = (*ci).x.wrapping_add((*ci).used) as ::core::ffi::c_int;
-                if !(c_start + xoff >= r_end || c_end + xoff <= r_start) {
-                    if r_start > c_start + xoff {
-                        w_start = r_start - xoff;
-                    } else {
-                        w_start = c_start;
+
+        let mut written = false;
+        let item_start = item.x as c_int;
+        let item_end = item
+            .x
+            .wrapping_add(item.used) as c_int;
+        for range in ranges
+            .iter()
+            .filter(|range| range.nx != 0)
+        {
+            // Ranges are in window columns, items in pane columns.
+            let range_start = range.px as c_int;
+            let range_end = range
+                .px
+                .wrapping_add(range.nx) as c_int;
+            if item_start + pane_x >= range_end || item_end + pane_x <= range_start {
+                continue;
+            }
+            let write_start = if range_start > item_start + pane_x {
+                range_start - pane_x
+            } else {
+                item_start
+            };
+            let write_end = if item_end + pane_x > range_end {
+                range_end - pane_x
+            } else {
+                item_end
+            };
+            if write_end <= write_start {
+                continue;
+            }
+            let width = (write_end - write_start) as u_int;
+
+            screen_write_set_cursor(writer, write_start, y as c_int);
+            match item.kind {
+                CollectKind::Clear {
+                    background,
+                } => {
+                    screen_write_initctx(writer, &mut tty_context, true, false);
+                    tty_context.background = background;
+                    tty_context.argument = TtyCommandArgument::Count(width);
+                    tty_write(tty_cmd_clearcharacter, &mut tty_context);
+                }
+                CollectKind::Text => {
+                    screen_write_initctx(writer, &mut tty_context, false, false);
+                    tty_context.cell = &item.cell;
+                    if item.wrapped {
+                        tty_context.flags |= TtyContextFlags::WRAPPED;
                     }
-                    if c_end + xoff > r_end {
-                        w_end = r_end - xoff;
-                    } else {
-                        w_end = c_end;
-                    }
-                    if w_end > w_start {
-                        w_length = (w_end - w_start) as u_int;
-                        if w_length > 0 as u_int {
-                            screen_write_set_cursor(ctx, w_start, y as ::core::ffi::c_int);
-                            if (*ci).r#type.0 == C2Rust_Unnamed_14::CLEAR.0 {
-                                screen_write_initctx(
-                                    ctx,
-                                    &raw mut ttyctx,
-                                    1 as ::core::ffi::c_int,
-                                    0 as ::core::ffi::c_int,
-                                );
-                                ttyctx.bg = (*ci).bg;
-                                ttyctx.c2rust_unnamed.n = w_length;
-                                tty_write(
-                                    Some(
-                                        tty_cmd_clearcharacter
-                                            as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                                    ),
-                                    &raw mut ttyctx,
-                                );
-                            } else {
-                                screen_write_initctx(
-                                    ctx,
-                                    &raw mut ttyctx,
-                                    0 as ::core::ffi::c_int,
-                                    0 as ::core::ffi::c_int,
-                                );
-                                ttyctx.cell = &raw mut (*ci).gc;
-                                if (*ci).wrapped != 0 {
-                                    ttyctx.flags |= TTY_CTX_WRAPPED;
-                                }
-                                ttyctx.c2rust_unnamed.data.data =
-                                    (*cl).data.offset(w_start as isize);
-                                ttyctx.c2rust_unnamed.data.size = w_length as size_t;
-                                tty_write(
-                                    Some(
-                                        tty_cmd_cells
-                                            as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                                    ),
-                                    &raw mut ttyctx,
-                                );
-                            }
-                            items = items.wrapping_add(1);
-                            written = 1 as ::core::ffi::c_int;
-                        }
-                    }
+                    tty_context.argument = TtyCommandArgument::Bytes {
+                        data: (*line)
+                            .data
+                            .as_ptr()
+                            .add(write_start as usize),
+                        size: width as usize,
+                    };
+                    tty_write(tty_cmd_cells, &mut tty_context);
                 }
             }
-            i = i.wrapping_add(1);
+            sent += 1;
+            written = true;
         }
-        if written != 0 {
-            last = (*ci).x;
-            if !(*ci).entry.tqe_next.is_null() {
-                (*(*ci).entry.tqe_next).entry.tqe_prev = (*ci).entry.tqe_prev;
-            } else {
-                (*cl).items.tqh_last = (*ci).entry.tqe_prev;
-            }
-            *(*ci).entry.tqe_prev = (*ci).entry.tqe_next;
-            screen_write_free_citem(ci);
+        if written {
+            last = item.x;
+            (*line)
+                .items
+                .remove(index);
+        } else {
+            index += 1;
         }
-        ci = tmp;
     }
-    return items;
+    sent
 }
-unsafe extern "C" fn screen_write_collect_flush(
-    mut ctx: *mut screen_write_ctx,
-    mut scroll_only: ::core::ffi::c_int,
-    mut from: *const ::core::ffi::c_char,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut y: u_int = 0;
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut items: u_int = 0 as u_int;
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut tmp: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut cl: *mut screen_write_cline = ::core::ptr::null_mut::<screen_write_cline>();
-    '_discard: {
-        if !(!wp.is_null() && (*wp).flags & (PANE_REDRAW | PANE_DROP) != 0) {
-            if (*s).mode & MODE_SYNC != 0 {
-                if (*ctx).scrolled != 0 as u_int {
-                    screen_write_should_draw_lines(
-                        ctx,
-                        (*s).rupper,
-                        (*s).rlower
-                            .wrapping_add(1 as u_int)
-                            .wrapping_sub((*s).rupper),
-                    );
+
+/// Sends what was collected to the terminals: the scrolls, then (unless
+/// `scroll_only`) each line's runs and clears. `from` names the caller in
+/// the log.
+unsafe fn screen_write_collect_flush(writer: *mut ScreenWriter, scroll_only: bool, from: &str) {
+    let screen = (*writer).screen;
+    let pane = (*writer).pane;
+    let rows = (*(*screen).grid).height;
+
+    let pane_redrawn = !pane.is_null() && (*pane).flags & (PANE_REDRAW | PANE_DROP) != 0;
+    if !pane_redrawn {
+        if (*screen)
+            .mode
+            .contains(ScreenMode::SYNC)
+        {
+            // Synchronized output: mark what changed to draw it from the
+            // grid when it ends.
+            if (*writer).scrolled != 0 {
+                screen_write_should_draw_lines(writer, (*screen).scroll_upper, region_rows(screen));
+            }
+            for y in 0..rows {
+                if !write_line(screen, y)
+                    .items
+                    .is_empty()
+                {
+                    screen_write_should_draw_line(writer, y);
                 }
-                y = 0 as u_int;
-                while y < (*(*s).grid).sy {
-                    cl = (*s).write_list.offset(y as isize) as *mut screen_write_cline;
-                    if !(*cl).items.tqh_first.is_null() {
-                        screen_write_should_draw_line(ctx, y);
-                    }
-                    y = y.wrapping_add(1);
-                }
-            } else {
-                if (*ctx).scrolled != 0 as u_int {
-                    if screen_write_collect_flush_scrolled(ctx) == 0 {
-                        break '_discard;
-                    } else {
-                        (*ctx).scrolled = 0 as u_int;
-                    }
-                }
-                (*ctx).bg = Colour::Default;
-                if scroll_only != 0 {
-                    return;
-                }
-                cx = (*s).cx;
-                cy = (*s).cy;
-                y = 0 as u_int;
-                while y < (*(*s).grid).sy {
-                    items = items.wrapping_add(screen_write_collect_flush_line(ctx, y));
-                    y = y.wrapping_add(1);
-                }
-                (*s).cx = cx;
-                (*s).cy = cy;
-                log_debug(
-                    b"%s: flushed %u items (%s)\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"screen_write_collect_flush\0".as_ptr() as *const ::core::ffi::c_char,
-                    items,
-                    from,
-                );
+            }
+        } else if (*writer).scrolled == 0 || screen_write_collect_flush_scrolled(writer) {
+            (*writer).scrolled = 0;
+            (*writer).background = Colour::Default;
+            if scroll_only {
                 return;
             }
-        }
-    }
-    y = 0 as u_int;
-    while y < (*(*s).grid).sy {
-        cl = (*s).write_list.offset(y as isize) as *mut screen_write_cline;
-        ci = (*cl).items.tqh_first;
-        while !ci.is_null() && {
-            tmp = (*ci).entry.tqe_next;
-            1 as ::core::ffi::c_int != 0
-        } {
-            if !(*ci).entry.tqe_next.is_null() {
-                (*(*ci).entry.tqe_next).entry.tqe_prev = (*ci).entry.tqe_prev;
-            } else {
-                (*cl).items.tqh_last = (*ci).entry.tqe_prev;
+
+            let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
+            let mut sent: u_int = 0;
+            for y in 0..rows {
+                sent += screen_write_collect_flush_line(writer, y);
             }
-            *(*ci).entry.tqe_prev = (*ci).entry.tqe_next;
-            screen_write_free_citem(ci);
-            ci = tmp;
+            (*screen).cursor_x = cursor_x;
+            (*screen).cursor_y = cursor_y;
+            crate::log_debug!("screen_write_collect_flush: flushed {} items ({})", sent, from);
+            return;
         }
-        y = y.wrapping_add(1);
     }
-    (*ctx).scrolled = 0 as u_int;
-    (*ctx).bg = Colour::Default;
-}
-unsafe extern "C" fn screen_write_collect_insert(
-    mut ctx: *mut screen_write_ctx,
-    mut ci: *mut screen_write_citem,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cl: *mut screen_write_cline = (*s).write_list.offset((*s).cy as isize);
-    let mut before: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    before = screen_write_collect_trim(ctx, (*s).cy, (*ci).x, (*ci).used, &raw mut (*ci).wrapped)
-        as *mut screen_write_citem;
-    if before.is_null() {
-        (*ci).entry.tqe_next = ::core::ptr::null_mut::<screen_write_citem>();
-        (*ci).entry.tqe_prev = (*cl).items.tqh_last;
-        *(*cl).items.tqh_last = ci;
-        (*cl).items.tqh_last = &raw mut (*ci).entry.tqe_next;
-    } else {
-        (*ci).entry.tqe_prev = (*before).entry.tqe_prev;
-        (*ci).entry.tqe_next = before;
-        *(*before).entry.tqe_prev = ci;
-        (*before).entry.tqe_prev = &raw mut (*ci).entry.tqe_next;
+
+    // The screen will be drawn from the grid instead, so what was collected
+    // is dropped.
+    for line in &mut (&mut (*screen).write_list)[..rows as usize] {
+        line.items
+            .clear();
     }
-    (*ctx).item = screen_write_get_citem() as *mut screen_write_citem;
+    (*writer).scrolled = 0;
+    (*writer).background = Colour::Default;
 }
-unsafe extern "C" fn screen_write_collect_insert_clear(
-    mut ctx: *mut screen_write_ctx,
-    mut px: u_int,
-    mut nx: u_int,
-    mut bg: Colour,
-) {
-    let mut ci: *mut screen_write_citem = (*ctx).item;
-    if nx != 0 as u_int {
-        (*ci).x = px;
-        (*ci).used = nx;
-        (*ci).r#type = C2Rust_Unnamed_14::CLEAR;
-        (*ci).bg = bg;
-        screen_write_collect_insert(ctx, ci);
+/// Moves the pending item onto the cursor line in column order, trimming what
+/// it overlaps, and starts a fresh pending item. Returns the item as inserted.
+unsafe fn screen_write_collect_insert(writer: *mut ScreenWriter) -> CollectItem {
+    let screen = (*writer).screen;
+    let mut item = ::core::mem::take(&mut (*writer).pending_item);
+    let before = screen_write_collect_trim(writer, (*screen).cursor_y, item.x, item.used, &mut item.wrapped);
+    let items = &mut write_line(screen, (*screen).cursor_y).items;
+    match before {
+        Some(index) => items.insert(index, item),
+        None => items.push(item),
     }
+    item
 }
-unsafe extern "C" fn screen_write_clear_cell(mut gd: *mut grid, mut px: u_int, mut py: u_int) {
-    let mut gc: Cell = Cell::default();
-    let mut bg: Colour = Colour::Basic(AnsiColour::Black);
-    grid_view_get_cell(gd, px, py, &raw mut gc);
-    bg = gc.background;
-    memcpy(
-        &raw mut gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
-    );
-    gc.background = bg;
-    grid_view_set_cell(gd, px, py, &raw mut gc);
-}
-unsafe extern "C" fn screen_write_insert_clears(
-    mut ctx: *mut screen_write_ctx,
-    mut px: u_int,
-    mut nx: u_int,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gc: Cell = Cell::default();
-    let mut xx: u_int = 0;
-    let mut start: u_int = px;
-    let mut n: u_int = 0;
-    let mut bg: Colour = Colour::Default;
-    xx = px;
-    while xx < px.wrapping_add(nx) {
-        grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
-        if xx == start {
-            bg = gc.background;
-        } else if gc.background != bg {
-            n = xx.wrapping_sub(start);
-            log_debug(
-                b"%s: from %u, size %u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_insert_clears\0".as_ptr() as *const ::core::ffi::c_char,
-                start,
-                n,
-            );
-            screen_write_collect_insert_clear(ctx, start, n, bg);
-            start = xx;
-            bg = gc.background;
-        }
-        xx = xx.wrapping_add(1);
-    }
-    log_debug(
-        b"%s: from %u, size %u\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_insert_clears\0".as_ptr() as *const ::core::ffi::c_char,
-        start,
-        xx.wrapping_sub(start),
-    );
-    screen_write_collect_insert_clear(ctx, start, xx.wrapping_sub(start), bg);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ci: *mut screen_write_citem = (*ctx).item;
-    let mut cl: *mut screen_write_cline = (*s).write_list.offset((*s).cy as isize);
-    let mut gc: Cell = Cell::default();
-    let mut xx: u_int = 0;
-    let mut bx: u_int = 0 as u_int;
-    let mut bnx: u_int = 0 as u_int;
-    if (*ci).used == 0 as u_int {
+/// Collects a clear of `width` columns from `x` on the cursor line.
+unsafe fn screen_write_collect_insert_clear(writer: *mut ScreenWriter, x: u_int, width: u_int, bg: Colour) {
+    if width == 0 {
         return;
     }
-    (*ci).x = (*s).cx;
-    screen_write_collect_insert(ctx, ci);
-    log_debug(
-        b"%s: %u %.*s (at %u,%u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_collect_end\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ci).used,
-        (*ci).used as ::core::ffi::c_int,
-        (*cl).data.offset((*ci).x as isize),
-        (*s).cx,
-        (*s).cy,
+    let pending = &mut (*writer).pending_item;
+    pending.x = x;
+    pending.used = width;
+    pending.kind = CollectKind::Clear {
+        background: bg,
+    };
+    screen_write_collect_insert(writer);
+}
+/// Blanks one cell, keeping its background.
+unsafe fn screen_write_clear_cell(grid: *mut Grid, x: u_int, y: u_int) {
+    let mut cell = Cell::default();
+    grid_view_get_cell(grid, x, y, &mut cell);
+    let background = cell.background;
+    cell = grid_default_cell;
+    cell.background = background;
+    grid_view_set_cell(grid, x, y, &cell);
+}
+/// Collects clears for `width` cells from `x` on the cursor line, one per
+/// run of cells sharing a background.
+unsafe fn screen_write_insert_clears(writer: *mut ScreenWriter, x: u_int, width: u_int) {
+    let screen = (*writer).screen;
+    let mut cell = Cell::default();
+    let mut start = x;
+    let mut background = Colour::Default;
+    // Wraps like C: x + width may pass UINT_MAX; the walk then does not start.
+    let end = x.wrapping_add(width);
+    for column in x..end {
+        grid_view_get_cell((*screen).grid, column, (*screen).cursor_y, &mut cell);
+        if column == start {
+            background = cell.background;
+        } else if cell.background != background {
+            let run = column - start;
+            crate::log_debug!("screen_write_insert_clears: from {}, size {}", start, run);
+            screen_write_collect_insert_clear(writer, start, run, background);
+            start = column;
+            background = cell.background;
+        }
+    }
+    // Where the walk stopped: `end`, unless `x + width` wrapped and it never
+    // started.
+    let column = end.max(x);
+    crate::log_debug!("screen_write_insert_clears: from {}, size {}", start, column - start);
+    screen_write_collect_insert_clear(writer, start, column - start, background);
+}
+/// Ends the text run being collected at the cursor: it goes onto its line
+/// and into the grid, wide characters it cuts in half on either side are
+/// blanked, and the cursor moves past it.
+pub unsafe fn screen_write_collect_end(writer: *mut ScreenWriter) {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    if (*writer)
+        .pending_item
+        .used
+        == 0
+    {
+        return;
+    }
+    (*writer)
+        .pending_item
+        .x = (*screen).cursor_x;
+    let item = screen_write_collect_insert(writer);
+    let line = write_line(screen, (*screen).cursor_y);
+    let text = line.data[item.x as usize..].as_ptr();
+    crate::log_debug!(
+        "screen_write_collect_end: {} {} (at {},{})",
+        item.used,
+        LogBytes(&line.data[item.x as usize..][..item.used as usize]),
+        (*screen).cursor_x,
+        (*screen).cursor_y
     );
-    if (*s).cx != 0 as u_int {
-        xx = (*s).cx;
-        while xx > 0 as u_int {
-            grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
-            if !gc.flags.contains(CellFlags::PADDING) {
+
+    // Step 1: blank the rest of a wide character the run starts inside.
+    let mut cell = Cell::default();
+    let (mut blanked_start, mut blanked_width) = (0, 0);
+    if (*screen).cursor_x != 0 {
+        let mut x = (*screen).cursor_x;
+        while x > 0 {
+            grid_view_get_cell(grid, x, (*screen).cursor_y, &mut cell);
+            if !cell
+                .flags
+                .contains(CellFlags::PADDING)
+            {
                 break;
             }
-            screen_write_clear_cell((*s).grid, xx, (*s).cy);
-            log_debug(
-                b"%s: padding erased (before) at %u (cx %u)\0".as_ptr()
-                    as *const ::core::ffi::c_char,
-                b"screen_write_collect_end\0".as_ptr() as *const ::core::ffi::c_char,
-                xx,
-                (*s).cx,
+            screen_write_clear_cell(grid, x, (*screen).cursor_y);
+            crate::log_debug!(
+                "screen_write_collect_end: padding erased (before) at {} (cx {})",
+                x,
+                (*screen).cursor_x
             );
-            xx = xx.wrapping_sub(1);
+            x -= 1;
         }
-        if xx != (*s).cx {
-            if xx == 0 as u_int {
-                grid_view_get_cell((*s).grid, 0 as u_int, (*s).cy, &raw mut gc);
+        if x != (*screen).cursor_x {
+            if x == 0 {
+                grid_view_get_cell(grid, 0, (*screen).cursor_y, &mut cell);
             }
-            if gc.character.width() as ::core::ffi::c_int > 1 as ::core::ffi::c_int
-                || gc.flags.contains(CellFlags::PADDING)
+            if cell
+                .character
+                .width()
+                > 1
+                || cell
+                    .flags
+                    .contains(CellFlags::PADDING)
             {
-                screen_write_clear_cell((*s).grid, xx, (*s).cy);
-                log_debug(
-                    b"%s: padding erased (before) at %u (cx %u)\0".as_ptr()
-                        as *const ::core::ffi::c_char,
-                    b"screen_write_collect_end\0".as_ptr() as *const ::core::ffi::c_char,
-                    xx,
-                    (*s).cx,
+                screen_write_clear_cell(grid, x, (*screen).cursor_y);
+                crate::log_debug!(
+                    "screen_write_collect_end: padding erased (before) at {} (cx {})",
+                    x,
+                    (*screen).cursor_x
                 );
             }
-            bx = xx;
-            bnx = (*s).cx.wrapping_sub(xx);
+            blanked_start = x;
+            blanked_width = (*screen).cursor_x - x;
         }
     }
+
+    // Step 2: put the run in the grid and move past it.
     grid_view_set_cells(
-        (*s).grid,
-        (*s).cx,
-        (*s).cy,
-        &raw mut (*ci).gc,
-        (*cl).data.offset((*ci).x as isize),
-        (*ci).used as size_t,
+        grid,
+        (*screen).cursor_x,
+        (*screen).cursor_y,
+        &item.cell,
+        text.cast(),
+        item.used as size_t,
     );
-    if bnx != 0 as u_int {
-        screen_write_insert_clears(ctx, bx, bnx);
+    if blanked_width != 0 {
+        screen_write_insert_clears(writer, blanked_start, blanked_width);
     }
     screen_write_set_cursor(
-        ctx,
-        (*s).cx.wrapping_add((*ci).used) as ::core::ffi::c_int,
-        -1 as ::core::ffi::c_int,
+        writer,
+        (*screen)
+            .cursor_x
+            .wrapping_add(item.used) as c_int,
+        KEEP_POSITION,
     );
-    xx = (*s).cx;
-    while xx < (*(*s).grid).sx {
-        grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
-        if !gc.flags.contains(CellFlags::PADDING) {
+
+    // Step 3: blank the rest of a wide character the run ends inside.
+    let mut x = (*screen).cursor_x;
+    while x < (*grid).width {
+        grid_view_get_cell(grid, x, (*screen).cursor_y, &mut cell);
+        if !cell
+            .flags
+            .contains(CellFlags::PADDING)
+        {
             break;
         }
-        screen_write_clear_cell((*s).grid, xx, (*s).cy);
-        log_debug(
-            b"%s: padding erased (after) at %u (cx %u)\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_collect_end\0".as_ptr() as *const ::core::ffi::c_char,
-            xx,
-            (*s).cx,
+        screen_write_clear_cell(grid, x, (*screen).cursor_y);
+        crate::log_debug!(
+            "screen_write_collect_end: padding erased (after) at {} (cx {})",
+            x,
+            (*screen).cursor_x
         );
-        xx = xx.wrapping_add(1);
+        x += 1;
     }
-    if xx != (*s).cx {
-        screen_write_insert_clears(ctx, (*s).cx, xx.wrapping_sub((*s).cx));
+    if x != (*screen).cursor_x {
+        screen_write_insert_clears(writer, (*screen).cursor_x, x - (*screen).cursor_x);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_collect_add(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *const Cell,
-) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut collect: ::core::ffi::c_int = 0;
-    collect = 1 as ::core::ffi::c_int;
-    if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*gc).character.first_byte() as ::core::ffi::c_int >= 0x7f as ::core::ffi::c_int
-    {
-        collect = 0 as ::core::ffi::c_int;
-    } else if (*gc).flags.contains(CellFlags::TAB) {
-        collect = 0 as ::core::ffi::c_int;
-    } else if (*gc).attributes.contains(CellAttributes::CHARSET) {
-        collect = 0 as ::core::ffi::c_int;
-    } else if !(*s).mode & MODE_WRAP != 0 {
-        collect = 0 as ::core::ffi::c_int;
-    } else if (*s).mode & MODE_INSERT != 0 {
-        collect = 0 as ::core::ffi::c_int;
-    } else if !(*s).sel.is_null() {
-        collect = 0 as ::core::ffi::c_int;
-    }
-    if collect == 0 {
-        screen_write_collect_end(ctx);
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_collect_add\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        screen_write_cell(ctx, gc);
+/// Writes `cell` at the cursor, collecting it into the current text run
+/// when it is plain text that the terminals can be sent as part of one.
+pub unsafe fn screen_write_collect_add(writer: *mut ScreenWriter, cell: *const Cell) {
+    let screen = (*writer).screen;
+    let columns = (*(*screen).grid).width;
+    let character = &(*cell).character;
+    let collectable = character.width() == 1
+        && character.len() == 1
+        && character.first_byte() < 0x7f
+        && !(*cell)
+            .flags
+            .contains(CellFlags::TAB)
+        && !(*cell)
+            .attributes
+            .contains(CellAttributes::CHARSET)
+        && (*screen)
+            .mode
+            .contains(ScreenMode::WRAP)
+        && !(*screen)
+            .mode
+            .contains(ScreenMode::INSERT)
+        && (*screen)
+            .sel
+            .is_none();
+    if !collectable {
+        screen_write_collect_end(writer);
+        screen_write_collect_flush(writer, false, "screen_write_collect_add");
+        screen_write_cell(writer, cell);
         return;
     }
-    if (*s).cx > sx.wrapping_sub(1 as u_int)
-        || (*(*ctx).item).used > sx.wrapping_sub(1 as u_int).wrapping_sub((*s).cx)
+
+    let last_column = columns.wrapping_sub(1);
+    if (*screen).cursor_x > last_column
+        || (*writer)
+            .pending_item
+            .used
+            > last_column.wrapping_sub((*screen).cursor_x)
     {
-        screen_write_collect_end(ctx);
+        screen_write_collect_end(writer);
     }
-    ci = (*ctx).item as *mut screen_write_citem;
-    if (*s).cx > sx.wrapping_sub(1 as u_int) {
-        log_debug(
-            b"%s: wrapped at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_collect_add\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).cx,
-            (*s).cy,
-        );
-        (*ci).wrapped = 1 as ::core::ffi::c_int;
-        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, Colour::Default);
-        screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int);
+    if (*screen).cursor_x > last_column {
+        crate::log_debug!("screen_write_collect_add: wrapped at {},{}", (*screen).cursor_x, (*screen).cursor_y);
+        (*writer)
+            .pending_item
+            .wrapped = true;
+        screen_write_linefeed(writer, 1, Colour::Default);
+        screen_write_set_cursor(writer, 0, KEEP_POSITION);
     }
-    if (*ci).used == 0 as u_int {
-        memcpy(
-            &raw mut (*ci).gc as *mut ::core::ffi::c_void,
-            gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+
+    let pending = &mut (*writer).pending_item;
+    if pending.used == 0 {
+        pending.cell = *cell;
     }
-    if (*(*(*ctx).s).write_list.offset((*s).cy as isize))
+    let line = write_line(screen, (*screen).cursor_y);
+    if line
         .data
-        .is_null()
+        .is_empty()
     {
-        (*(*(*ctx).s).write_list.offset((*s).cy as isize)).data =
-            xmalloc((*(*(*ctx).s).grid).sx as size_t) as *mut ::core::ffi::c_char;
+        line.data = vec![0; columns as usize];
     }
-    let c2rust_fresh0 = (*ci).used;
-    (*ci).used = (*ci).used.wrapping_add(1);
-    *(*(*(*ctx).s).write_list.offset((*s).cy as isize))
-        .data
-        .offset((*s).cx.wrapping_add(c2rust_fresh0) as isize) =
-        (*gc).character.first_byte() as ::core::ffi::c_char;
+    let column = (*screen).cursor_x + pending.used;
+    pending.used += 1;
+    line.data[column as usize] = (*cell)
+        .character
+        .first_byte();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cell(mut ctx: *mut screen_write_ctx, mut gc: *const Cell) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ud: *const Utf8Char = &raw const (*gc).character;
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
-    let mut tmp_gc: Cell = Cell::default();
-    let mut now_gc: Cell = Cell::default();
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut sx: u_int = (*(*s).grid).sx;
-    let mut sy: u_int = (*(*s).grid).sy;
-    let mut width: u_int = (*ud).width() as u_int;
-    let mut xx: u_int = 0;
-    let mut not_wrap: u_int = 0;
-    let mut i: u_int = 0;
-    let mut n: u_int = 0;
-    let mut vis: u_int = 0;
-    let mut selected: ::core::ffi::c_int = 0;
-    let mut skip: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-    let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut yoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut xoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    if (*gc).flags.contains(CellFlags::PADDING) {
-        return;
-    }
-    if screen_write_combine(ctx, gc) != 0 as ::core::ffi::c_int {
-        return;
-    }
-    screen_write_collect_flush(
-        ctx,
-        1 as ::core::ffi::c_int,
-        b"screen_write_cell\0".as_ptr() as *const ::core::ffi::c_char,
+/// Writes `cell` at the cursor and moves past it: wraps first when the
+/// character does not fit, joins it to the character before when it
+/// combines, and tells the terminals unless the grid already held it.
+pub unsafe fn screen_write_cell(writer: *mut ScreenWriter, cell: *const Cell) {
+    let screen = (*writer).screen;
+    let pane = (*writer).pane;
+    let grid = (*screen).grid;
+    let (columns, rows) = ((*grid).width, (*grid).height);
+    let width = u_int::from(
+        (*cell)
+            .character
+            .width(),
     );
-    if !(*s).mode & MODE_WRAP != 0
-        && width > 1 as u_int
-        && (width > sx || (*s).cx != sx && (*s).cx > sx.wrapping_sub(width))
+    if (*cell)
+        .flags
+        .contains(CellFlags::PADDING)
+        || screen_write_combine(writer, cell)
     {
         return;
     }
-    if (*s).mode & MODE_INSERT != 0 {
-        grid_view_insert_cells((*s).grid, (*s).cx, (*s).cy, width, Colour::Default);
-        skip = 0 as ::core::ffi::c_int;
-    }
-    if (*s).mode & MODE_WRAP != 0 && (*s).cx > sx.wrapping_sub(width) {
-        log_debug(
-            b"%s: wrapped at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_cell\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).cx,
-            (*s).cy,
-        );
-        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, Colour::Default);
-        screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int);
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_cell\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-    }
-    if (*s).cx > sx.wrapping_sub(width) || (*s).cy > sy.wrapping_sub(1 as u_int) {
+
+    // Step 1: make room, wrapping to the next line if the character does
+    // not fit on this one.
+    screen_write_collect_flush(writer, true, "screen_write_cell");
+    if !(*screen)
+        .mode
+        .contains(ScreenMode::WRAP)
+        && width > 1
+        && (width > columns
+            // Wraps like C: a character wider than the screen makes sx - width wrap.
+            || (*screen).cursor_x != columns && (*screen).cursor_x > columns.wrapping_sub(width))
+    {
         return;
     }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
-    if (*gl).flags as ::core::ffi::c_int & GRID_LINE_EXTENDED != 0 {
-        grid_view_get_cell(gd, (*s).cx, (*s).cy, &raw mut now_gc);
-        if screen_write_overwrite(ctx, &raw mut now_gc, width) != 0 {
-            redraw = 1 as ::core::ffi::c_int;
-            skip = 0 as ::core::ffi::c_int;
+    let mut skip = true;
+    if (*screen)
+        .mode
+        .contains(ScreenMode::INSERT)
+    {
+        grid_view_insert_cells(grid, (*screen).cursor_x, (*screen).cursor_y, width, Colour::Default);
+        skip = false;
+    }
+    if (*screen)
+        .mode
+        .contains(ScreenMode::WRAP)
+        && (*screen).cursor_x > columns.wrapping_sub(width)
+    {
+        crate::log_debug!("screen_write_cell: wrapped at {},{}", (*screen).cursor_x, (*screen).cursor_y);
+        screen_write_linefeed(writer, 1, Colour::Default);
+        screen_write_set_cursor(writer, 0, KEEP_POSITION);
+        screen_write_collect_flush(writer, false, "screen_write_cell");
+    }
+    let (x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+    if x > columns.wrapping_sub(width) || y > rows.wrapping_sub(1) {
+        return;
+    }
+
+    // Step 2: put the cell in the grid, noting whether the terminals can be
+    // spared it because it is already there.
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, false, false);
+    let line = grid_get_line(grid, (*grid).history_size + y);
+    let mut redraw = false;
+    if (*line)
+        .flags
+        .contains(LineFlags::EXTENDED)
+    {
+        let mut current = Cell::default();
+        grid_view_get_cell(grid, x, y, &mut current);
+        if screen_write_overwrite(writer, &current, width) {
+            redraw = true;
+            skip = false;
         }
     }
-    xx = (*s).cx.wrapping_add(1 as u_int);
-    while xx < (*s).cx.wrapping_add(width) {
-        log_debug(
-            b"%s: new padding at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_cell\0".as_ptr() as *const ::core::ffi::c_char,
-            xx,
-            (*s).cy,
-        );
-        grid_view_set_padding(gd, xx, (*s).cy, (*gc).background);
-        skip = 0 as ::core::ffi::c_int;
-        xx = xx.wrapping_add(1);
+    for padding_x in x.wrapping_add(1)..x.wrapping_add(width) {
+        crate::log_debug!("screen_write_cell: new padding at {},{}", padding_x, y);
+        grid_view_set_padding(grid, padding_x, y, (*cell).background);
+        skip = false;
     }
-    if skip != 0 {
-        if (*s).cx >= (*gl).cellsize as u_int {
-            skip = grid_cells_equal(gc, &raw const grid_default_cell);
-        } else {
-            gce = (*gl).celldata.offset((*s).cx as isize);
-            if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).flags.bits() != (*gce).flags {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).attributes.bits() != (*gce).c2rust_unnamed.data.attr as u16 {
-                skip = 0 as ::core::ffi::c_int;
-            } else if i32::from((*gc).foreground)
-                != (*gce).c2rust_unnamed.data.fg as ::core::ffi::c_int
-            {
-                // The packed entry holds the low byte of the C encoding.
-                skip = 0 as ::core::ffi::c_int;
-            } else if i32::from((*gc).background)
-                != (*gce).c2rust_unnamed.data.bg as ::core::ffi::c_int
-            {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gce).c2rust_unnamed.data.data as ::core::ffi::c_int
-                != (*gc).character.first_byte() as ::core::ffi::c_int
-            {
-                skip = 0 as ::core::ffi::c_int;
-            }
-        }
+    if skip {
+        skip = line_holds_cell(line, x, &*cell);
     }
-    selected = screen_check_selection(s, (*s).cx, (*s).cy);
-    if selected != 0 && !(*gc).flags.contains(CellFlags::SELECTED) {
-        memcpy(
-            &raw mut tmp_gc as *mut ::core::ffi::c_void,
-            gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
-        tmp_gc.flags.insert(CellFlags::SELECTED);
-        grid_view_set_cell(gd, (*s).cx, (*s).cy, &raw mut tmp_gc);
-    } else if selected == 0 && (*gc).flags.contains(CellFlags::SELECTED) {
-        memcpy(
-            &raw mut tmp_gc as *mut ::core::ffi::c_void,
-            gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
-        tmp_gc.flags.remove(CellFlags::SELECTED);
-        grid_view_set_cell(gd, (*s).cx, (*s).cy, &raw mut tmp_gc);
-    } else if skip == 0 {
-        grid_view_set_cell(gd, (*s).cx, (*s).cy, gc);
+
+    // The selection is kept in the grid's cells as a flag.
+    let selected = screen_check_selection(screen, x, y);
+    let mut drawn = Cell::default();
+    if selected
+        && !(*cell)
+            .flags
+            .contains(CellFlags::SELECTED)
+    {
+        drawn = *cell;
+        drawn
+            .flags
+            .insert(CellFlags::SELECTED);
+        grid_view_set_cell(grid, x, y, &drawn);
+    } else if !selected
+        && (*cell)
+            .flags
+            .contains(CellFlags::SELECTED)
+    {
+        drawn = *cell;
+        drawn
+            .flags
+            .remove(CellFlags::SELECTED);
+        grid_view_set_cell(grid, x, y, &drawn);
+    } else if !skip {
+        grid_view_set_cell(grid, x, y, cell);
     }
-    if selected != 0 {
-        skip = 0 as ::core::ffi::c_int;
+    if selected {
+        skip = false;
     }
-    if !wp.is_null() {
-        xoff = (*wp).xoff;
-        yoff = (*wp).yoff;
-    }
-    r = window_visible_ranges(
-        wp,
-        (xoff as u_int).wrapping_add((*s).cx) as ::core::ffi::c_int,
-        (*s).cy.wrapping_add(yoff as u_int) as ::core::ffi::c_int,
+    let (pane_x, pane_y) = pane_offset(pane);
+    let ranges = window_visible_ranges(
+        pane,
+        (pane_x as u_int).wrapping_add(x) as c_int,
+        y.wrapping_add(pane_y as u_int) as c_int,
         width,
-        ::core::ptr::null_mut::<visible_ranges>(),
+        ::core::ptr::null_mut(),
     );
-    not_wrap = ((*s).mode & MODE_WRAP == 0) as ::core::ffi::c_int as u_int;
-    if (*s).cx <= sx.wrapping_sub(not_wrap).wrapping_sub(width) {
-        screen_write_set_cursor(
-            ctx,
-            (*s).cx.wrapping_add(width) as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
-        );
+
+    // Step 3: move past the cell; without wrapping the cursor stops on the
+    // last column.
+    let not_wrap = u_int::from(
+        !(*screen)
+            .mode
+            .contains(ScreenMode::WRAP),
+    );
+    // Wraps like C: sx - width wraps when the character is wider than the screen.
+    let next_x = if x
+        <= columns
+            .wrapping_sub(not_wrap)
+            .wrapping_sub(width)
+    {
+        x.wrapping_add(width)
     } else {
-        screen_write_set_cursor(
-            ctx,
-            sx.wrapping_sub(not_wrap) as ::core::ffi::c_int,
-            -1 as ::core::ffi::c_int,
-        );
-    }
-    if (*s).mode & MODE_INSERT != 0 {
-        screen_write_collect_flush(
-            ctx,
-            0 as ::core::ffi::c_int,
-            b"screen_write_cell\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        ttyctx.c2rust_unnamed.n = width;
-        if screen_write_should_draw_line(ctx, (*s).cy) != 0 {
-            tty_write(
-                Some(
-                    tty_cmd_insertcharacter as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> (),
-                ),
-                &raw mut ttyctx,
-            );
+        columns.wrapping_sub(not_wrap)
+    };
+    screen_write_set_cursor(writer, next_x as c_int, KEEP_POSITION);
+
+    // Step 4: tell the terminals.
+    if (*screen)
+        .mode
+        .contains(ScreenMode::INSERT)
+    {
+        screen_write_collect_flush(writer, false, "screen_write_cell");
+        tty_context.argument = TtyCommandArgument::Count(width);
+        if screen_write_should_draw_line(writer, y) {
+            tty_write(tty_cmd_insertcharacter, &mut tty_context);
         }
     }
-    if skip != 0 || screen_write_should_draw_line(ctx, (*s).cy) == 0 {
+    if skip || !screen_write_should_draw_line(writer, y) {
         return;
     }
-    if redraw != 0 && !wp.is_null() {
-        screen_write_redraw_line(ctx, &raw mut ttyctx, (*s).cy);
+    if redraw && !pane.is_null() {
+        screen_write_redraw_line(writer, &mut tty_context, y);
         return;
     }
-    if selected != 0 {
-        screen_select_cell(s, &raw mut tmp_gc, gc);
+    if selected {
+        screen_select_cell(screen, &mut drawn, cell);
     } else {
-        memcpy(
-            &raw mut tmp_gc as *mut ::core::ffi::c_void,
-            gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+        drawn = *cell;
     }
-    ttyctx.cell = &raw mut tmp_gc;
-    i = 0 as u_int;
-    vis = 0 as u_int;
-    while i < (*r).used {
-        vis = vis.wrapping_add((*(*r).ranges.offset(i as isize)).nx);
-        i = i.wrapping_add(1);
-    }
-    if vis >= width {
-        if screen_write_should_draw_line(ctx, (*s).cy) != 0 {
-            tty_write(
-                Some(tty_cmd_cell as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-                &raw mut ttyctx,
-            );
+    tty_context.cell = &drawn;
+    // Read only now: the flush above may have reused the ranges buffer, and
+    // tmux reads whatever it then holds.
+    let ranges = range_slice(ranges);
+    if visible_width(ranges) >= width {
+        if screen_write_should_draw_line(writer, y) {
+            tty_write(tty_cmd_cell, &mut tty_context);
         }
         return;
     }
-    utf8_set(&raw mut tmp_gc.character, ' ' as u_char);
-    if screen_write_should_draw_line(ctx, (*s).cy) == 0 {
+
+    // Part of a wide character is covered: blank the columns that show.
+    drawn.character = Utf8Char::from_byte(b' ');
+    if !screen_write_should_draw_line(writer, y) {
         return;
     }
-    i = 0 as u_int;
-    while i < (*r).used {
-        ri = (*r).ranges.offset(i as isize);
-        if (*ri).nx != 0 as u_int {
-            n = 0 as u_int;
-            while n < (*ri).nx {
-                ttyctx.ocx =
-                    ((*ri).px as ::core::ffi::c_int - xoff + n as ::core::ffi::c_int) as u_int;
-                tty_write(
-                    Some(tty_cmd_cell as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-                    &raw mut ttyctx,
-                );
-                n = n.wrapping_add(1);
-            }
+    for range in ranges
+        .iter()
+        .filter(|range| range.nx != 0)
+    {
+        for n in 0..range.nx {
+            tty_context.cursor_x = (range.px as c_int - pane_x + n as c_int) as u_int;
+            tty_write(tty_cmd_cell, &mut tty_context);
         }
-        i = i.wrapping_add(1);
     }
 }
-unsafe extern "C" fn screen_write_combine(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *const Cell,
-) -> ::core::ffi::c_int {
-    let mut s: *mut screen = (*ctx).s;
-    let mut wp: *mut window_pane = (*ctx).wp;
-    let mut gd: *mut grid = (*s).grid;
-    let mut ud: *const Utf8Char = &raw const (*gc).character;
-    let mut oo: *mut options = global_options;
-    let mut i: u_int = 0;
-    let mut n: u_int = 0;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    let mut vis: u_int = 0;
-    let mut last: Cell = Cell::default();
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
+
+/// Whether column `x` of `line` already holds `cell`, so the terminals need
+/// not be sent it.
+unsafe fn line_holds_cell(line: *mut Line, x: u_int, cell: &Cell) -> bool {
+    if x >= (*line).stored_cell_count() {
+        return grid_cells_equal(cell, &raw const grid_default_cell) != 0;
+    }
+    let stored = (*line).packed_cell(x);
+    // The packed entry holds the low byte of the C colour encoding.
+    stored
+        .flags()
+        .bits()
+        & CellFlags::EXTENDED.bits()
+        == 0
+        && cell
+            .flags
+            .bits()
+            == stored
+                .flags()
+                .bits()
+        && cell
+            .attributes
+            .bits()
+            == stored.attributes() as u16
+        && i32::from(cell.foreground) == stored.foreground() as c_int
+        && i32::from(cell.background) == stored.background() as c_int
+        && cell
+            .character
+            .width()
+            == 1
+        && cell
+            .character
+            .len()
+            == 1
+        && *stored.character()
+            == cell
+                .character
+                .first_byte()
+}
+/// Joins a zero-width or combining character onto the character before the
+/// cursor. Returns whether `cell` is dealt with (joined, or dropped as a
+/// zero-width character with nothing to join) rather than to be written.
+unsafe fn screen_write_combine(writer: *mut ScreenWriter, cell: *const Cell) -> bool {
+    let screen = (*writer).screen;
+    let pane = (*writer).pane;
+    let grid = (*screen).grid;
+    let character = &(*cell).character;
+    let (mut x, y) = ((*screen).cursor_x, (*screen).cursor_y);
+
+    // Step 1: decide what kind of character this is.
+    if utf8_is_hangul_filler(character) != 0 {
+        return true;
+    }
+    let mut force_wide = false;
+    let zero_width = if utf8_is_zwj(character) != 0 {
+        true
+    } else if utf8_is_vs(character) != 0 {
+        force_wide = options_get_number(global_options, c"variation-selector-always-wide".as_ptr()) != 0;
+        true
+    } else {
+        character.width() == 0
     };
-    let mut force_wide: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut zero_width: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut xoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut yoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
-    if utf8_is_hangul_filler(ud) != 0 {
-        return 1 as ::core::ffi::c_int;
-    }
-    if utf8_is_zwj(ud) != 0 {
-        zero_width = 1 as ::core::ffi::c_int;
-    } else if utf8_is_vs(ud) != 0 {
-        zero_width = 1 as ::core::ffi::c_int;
-        if options_get_number(
-            oo,
-            b"variation-selector-always-wide\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
-        {
-            force_wide = 1 as ::core::ffi::c_int;
-        }
-    } else if (*ud).width() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
-        zero_width = 1 as ::core::ffi::c_int;
-    }
-    if ((*ud).len() as ::core::ffi::c_int) < 2 as ::core::ffi::c_int || cx == 0 as u_int {
+    if character.len() < 2 || x == 0 {
         return zero_width;
     }
-    log_debug(
-        b"%s: character %.*s at %u,%u (width %u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_combine\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ud).len() as ::core::ffi::c_int,
-        (*ud).as_ptr(),
-        cx,
-        cy,
-        (*ud).width() as ::core::ffi::c_int,
+    crate::log_debug!(
+        "screen_write_combine: character {} at {},{} (width {})",
+        LogBytes(character.as_bytes()),
+        x,
+        y,
+        character.width()
     );
-    n = 1 as u_int;
-    grid_view_get_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
-    if cx != 1 as u_int && last.flags.contains(CellFlags::PADDING) {
-        n = 2 as u_int;
-        grid_view_get_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
+
+    // Step 2: find the character before, stepping over its padding.
+    let mut last = Cell::default();
+    let mut last_width: u_int = 1;
+    grid_view_get_cell(grid, x - last_width, y, &mut last);
+    if x != 1
+        && last
+            .flags
+            .contains(CellFlags::PADDING)
+    {
+        last_width = 2;
+        grid_view_get_cell(grid, x - last_width, y, &mut last);
     }
-    if n != last.character.width() as u_int || last.flags.contains(CellFlags::PADDING) {
+    if last_width
+        != u_int::from(
+            last.character
+                .width(),
+        )
+        || last
+            .flags
+            .contains(CellFlags::PADDING)
+    {
         return zero_width;
     }
-    if zero_width == 0 {
-        match hanguljamo_check_state(&raw mut last.character, ud) {
-            hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE => {
-                return 1 as ::core::ffi::c_int;
-            }
-            hanguljamo_state::HANGULJAMO_STATE_CHOSEONG => return 0 as ::core::ffi::c_int,
+    if !zero_width {
+        match hanguljamo_check_state(&last.character, character) {
+            hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE => return true,
+            hanguljamo_state::HANGULJAMO_STATE_CHOSEONG => return false,
             hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO => {
-                if utf8_should_combine(&raw mut last.character, ud) != 0 {
-                    force_wide = 1 as ::core::ffi::c_int;
-                } else if utf8_should_combine(ud, &raw mut last.character) != 0 {
-                    force_wide = 1 as ::core::ffi::c_int;
-                } else if utf8_has_zwj(&raw mut last.character) == 0 {
-                    return 0 as ::core::ffi::c_int;
+                if utf8_should_combine(&last.character, character) != 0
+                    || utf8_should_combine(character, &last.character) != 0
+                {
+                    force_wide = true;
+                } else if utf8_has_zwj(&last.character) == 0 {
+                    return false;
                 }
             }
-            hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE | _ => {}
+            _ => {}
         }
     }
-    if (last.character.len() as ::core::ffi::c_int + (*ud).len() as ::core::ffi::c_int) as usize
-        > ::core::mem::size_of::<[u_char; 32]>()
+    if last
+        .character
+        .len()
+        + character.len()
+        > Utf8Char::CAPACITY
     {
         return zero_width;
     }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_combine\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    log_debug(
-        b"%s: %.*s -> %.*s at %u,%u (offset %u, width %u)\0".as_ptr() as *const ::core::ffi::c_char,
-        b"screen_write_combine\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ud).len() as ::core::ffi::c_int,
-        (*ud).as_ptr(),
-        last.character.len() as ::core::ffi::c_int,
-        last.character.as_ptr(),
-        cx.wrapping_sub(n),
-        cy,
-        n,
-        last.character.width() as ::core::ffi::c_int,
-    );
-    last.character.push_bytes((*ud).as_bytes());
-    if last.character.width() as ::core::ffi::c_int == 1 as ::core::ffi::c_int && force_wide != 0 {
-        last.character.set_width(2 as u_char);
-        n = 2 as u_int;
-        cx = cx.wrapping_add(1);
-    } else {
-        force_wide = 0 as ::core::ffi::c_int;
-    }
-    grid_view_set_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
-    if force_wide != 0 {
-        grid_view_set_padding(gd, cx.wrapping_sub(1 as u_int), cy, last.background);
-    }
-    if !wp.is_null() {
-        xoff = (*wp).xoff;
-        yoff = (*wp).yoff;
-    }
-    r = window_visible_ranges(
-        wp,
-        (xoff as u_int).wrapping_add(cx).wrapping_sub(n) as ::core::ffi::c_int,
-        cy.wrapping_add(yoff as u_int) as ::core::ffi::c_int,
-        n,
-        ::core::ptr::null_mut::<visible_ranges>(),
-    );
-    i = 0 as u_int;
-    vis = 0 as u_int;
-    while i < (*r).used {
-        vis = vis.wrapping_add((*(*r).ranges.offset(i as isize)).nx);
-        i = i.wrapping_add(1);
-    }
-    if vis < n {
-        return 1 as ::core::ffi::c_int;
-    }
-    screen_write_set_cursor(
-        ctx,
-        cx.wrapping_sub(n) as ::core::ffi::c_int,
-        cy as ::core::ffi::c_int,
-    );
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    ttyctx.cell = &raw mut last;
-    if force_wide != 0 {
-        ttyctx.flags |= TTY_CTX_CELL_INVALIDATE;
-    }
-    if screen_write_should_draw_line(ctx, cy) != 0 {
-        tty_write(
-            Some(tty_cmd_cell as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-            &raw mut ttyctx,
-        );
-    }
-    screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
-    return 1 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn screen_write_overwrite(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *mut Cell,
-    mut width: u_int,
-) -> ::core::ffi::c_int {
-    let mut s: *mut screen = (*ctx).s;
-    let mut gd: *mut grid = (*s).grid;
-    let mut tmp_gc: Cell = Cell::default();
-    let mut xx: u_int = 0;
-    let mut done: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if (*gc).flags.contains(CellFlags::PADDING) {
-        xx = (*s).cx.wrapping_add(1 as u_int);
-        loop {
-            xx = xx.wrapping_sub(1);
-            if xx <= 0 as u_int {
-                break;
-            }
-            grid_view_get_cell(gd, xx, (*s).cy, &raw mut tmp_gc);
-            if !tmp_gc.flags.contains(CellFlags::PADDING) {
-                break;
-            }
-            log_debug(
-                b"%s: padding at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_overwrite\0".as_ptr() as *const ::core::ffi::c_char,
-                xx,
-                (*s).cy,
-            );
-            screen_write_clear_cell(gd, xx, (*s).cy);
-        }
-        log_debug(
-            b"%s: character at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-            b"screen_write_overwrite\0".as_ptr() as *const ::core::ffi::c_char,
-            xx,
-            (*s).cy,
-        );
-        screen_write_clear_cell(gd, xx, (*s).cy);
-        done = 1 as ::core::ffi::c_int;
-    }
-    if width != 1 as u_int
-        || (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*gc).flags.contains(CellFlags::PADDING)
-    {
-        xx = (*s).cx.wrapping_add(width).wrapping_sub(1 as u_int);
-        loop {
-            xx = xx.wrapping_add(1);
-            if xx >= (*(*s).grid).sx {
-                break;
-            }
-            grid_view_get_cell(gd, xx, (*s).cy, &raw mut tmp_gc);
-            if !tmp_gc.flags.contains(CellFlags::PADDING) {
-                break;
-            }
-            log_debug(
-                b"%s: overwrite at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
-                b"screen_write_overwrite\0".as_ptr() as *const ::core::ffi::c_char,
-                xx,
-                (*s).cy,
-            );
-            screen_write_clear_cell(gd, xx, (*s).cy);
-            done = 1 as ::core::ffi::c_int;
-        }
-    }
-    return done;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_setselection(
-    mut ctx: *mut screen_write_ctx,
-    mut clip: *const ::core::ffi::c_char,
-    mut str: *mut u_char,
-    mut len: u_int,
-) {
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    ttyctx.c2rust_unnamed.sel.clip = clip;
-    ttyctx.c2rust_unnamed.sel.data = str as *const ::core::ffi::c_char;
-    ttyctx.c2rust_unnamed.sel.size = len as size_t;
-    tty_write(
-        Some(tty_cmd_setselection as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-        &raw mut ttyctx,
-    );
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_rawstring(
-    mut ctx: *mut screen_write_ctx,
-    mut str: *mut u_char,
-    mut len: u_int,
-    mut allow_invisible_panes: ::core::ffi::c_int,
-) {
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    if allow_invisible_panes != 0 {
-        ttyctx.flags |= TTY_CTX_INVISIBLE_PANES;
-    }
-    ttyctx.c2rust_unnamed.data.data = str as *const ::core::ffi::c_char;
-    ttyctx.c2rust_unnamed.data.size = len as size_t;
-    tty_write(
-        Some(tty_cmd_rawstring as unsafe extern "C" fn(*mut tty, *const tty_ctx) -> ()),
-        &raw mut ttyctx,
-    );
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_alternateon(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *mut Cell,
-    mut cursor: ::core::ffi::c_int,
-) {
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut wp: *mut window_pane = (*ctx).wp;
-    if !wp.is_null()
-        && options_get_number(
-            (*wp).options,
-            b"alternate-screen\0".as_ptr() as *const ::core::ffi::c_char,
-        ) == 0
-    {
-        return;
-    }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_alternateon\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if screen_alternate_on((*ctx).s, gc, cursor) == 0 {
-        return;
-    }
-    if !wp.is_null() {
-        window_pane_clear_resizes(wp, ::core::ptr::null_mut::<window_pane_resize>());
-        let model = (*wp).model.expect("registered pane has no model handle");
-        let key = (*wp).key.expect("registered pane has no model key");
-        model.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneResize);
-        layout_fix_panes((*wp).window, ::core::ptr::null_mut::<window_pane>());
-        if !(*wp).resize_queue.tqh_first.is_null() {
-            window_pane_send_resize(wp, (*wp).sx, (*wp).sy);
-            window_pane_clear_resizes(wp, ::core::ptr::null_mut::<window_pane_resize>());
-        }
-        server_redraw_window_borders((*wp).window);
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    if ttyctx.redraw_cb.is_some() {
-        ttyctx.redraw_cb.expect("non-null function pointer")(&raw mut ttyctx as *const tty_ctx);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_alternateoff(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *mut Cell,
-    mut cursor: ::core::ffi::c_int,
-) {
-    let mut ttyctx: tty_ctx = tty_ctx {
-        s: ::core::ptr::null_mut::<screen>(),
-        redraw_cb: None,
-        set_client_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<Cell>(),
-        flags: 0,
-        c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
-        ocx: 0,
-        ocy: 0,
-        orupper: 0,
-        orlower: 0,
-        xoff: 0,
-        yoff: 0,
-        rxoff: 0,
-        ryoff: 0,
-        sx: 0,
-        sy: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-        defaults: Cell::ZEROED,
-        style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<Cell>(),
-            palette: ::core::ptr::null_mut::<ColourPalette>(),
-            dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        },
-        wox: 0,
-        woy: 0,
-        wsx: 0,
-        wsy: 0,
-    };
-    let mut wp: *mut window_pane = (*ctx).wp;
-    if !wp.is_null()
-        && options_get_number(
-            (*wp).options,
-            b"alternate-screen\0".as_ptr() as *const ::core::ffi::c_char,
-        ) == 0
-    {
-        return;
-    }
-    screen_write_collect_flush(
-        ctx,
-        0 as ::core::ffi::c_int,
-        b"screen_write_alternateoff\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if screen_alternate_off((*ctx).s, gc, cursor) == 0 {
-        return;
-    }
-    if !wp.is_null() {
-        layout_fix_panes((*wp).window, ::core::ptr::null_mut::<window_pane>());
-        server_redraw_window_borders((*wp).window);
-    }
-    screen_write_initctx(
-        ctx,
-        &raw mut ttyctx,
-        1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
-    if ttyctx.redraw_cb.is_some() {
-        ttyctx.redraw_cb.expect("non-null function pointer")(&raw mut ttyctx as *const tty_ctx);
-    }
-}
-unsafe extern "C" fn c2rust_run_static_initializers() {
-    screen_write_citem_freelist = C2Rust_Unnamed_41 {
-        tqh_first: ::core::ptr::null_mut::<screen_write_citem>(),
-        tqh_last: &raw mut screen_write_citem_freelist.tqh_first,
-    };
-}
-#[used]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
-#[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XIB"))]
-#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [c2rust_run_static_initializers];
 
+    // Step 3: join the two in the grid, widening the result if needed.
+    screen_write_collect_flush(writer, false, "screen_write_combine");
+    crate::log_debug!(
+        "screen_write_combine: {} -> {} at {},{} (offset {}, width {})",
+        LogBytes(character.as_bytes()),
+        LogBytes(
+            last.character
+                .as_bytes()
+        ),
+        x - last_width,
+        y,
+        last_width,
+        last.character
+            .width()
+    );
+    last.character
+        .push_bytes(character.as_bytes());
+    let widened = force_wide
+        && last
+            .character
+            .width()
+            == 1;
+    if widened {
+        last.character
+            .set_width(2);
+        last_width = 2;
+        x += 1;
+    }
+    let start = x - last_width;
+    grid_view_set_cell(grid, start, y, &last);
+    if widened {
+        grid_view_set_padding(grid, x - 1, y, last.background);
+    }
+
+    // Step 4: redraw the joined character, unless it is partly covered.
+    let (pane_x, pane_y) = pane_offset(pane);
+    let ranges = uncovered_ranges(
+        pane,
+        (pane_x as u_int).wrapping_add(start) as c_int,
+        y.wrapping_add(pane_y as u_int) as c_int,
+        last_width,
+    );
+    if visible_width(ranges) < last_width {
+        return true;
+    }
+    screen_write_set_cursor(writer, start as c_int, y as c_int);
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, false, false);
+    tty_context.cell = &last;
+    if widened {
+        tty_context.flags |= TtyContextFlags::CELL_INVALIDATE;
+    }
+    if screen_write_should_draw_line(writer, y) {
+        tty_write(tty_cmd_cell, &mut tty_context);
+    }
+    screen_write_set_cursor(writer, x as c_int, y as c_int);
+    true
+}
+
+/// Blanks the rest of any wide character that writing a `width`-column
+/// `current` cell at the cursor cuts into. Returns whether anything was
+/// blanked, which means the line must be redrawn.
+unsafe fn screen_write_overwrite(writer: *mut ScreenWriter, current: &Cell, width: u_int) -> bool {
+    let screen = (*writer).screen;
+    let grid = (*screen).grid;
+    let y = (*screen).cursor_y;
+    let mut cell = Cell::default();
+    let mut blanked = false;
+
+    // Overwriting padding: blank back to and including the wide character
+    // it belongs to.
+    if current
+        .flags
+        .contains(CellFlags::PADDING)
+    {
+        let mut x = (*screen).cursor_x;
+        while x > 0 {
+            grid_view_get_cell(grid, x, y, &mut cell);
+            if !cell
+                .flags
+                .contains(CellFlags::PADDING)
+            {
+                break;
+            }
+            crate::log_debug!("screen_write_overwrite: padding at {},{}", x, y);
+            screen_write_clear_cell(grid, x, y);
+            x -= 1;
+        }
+        crate::log_debug!("screen_write_overwrite: character at {},{}", x, y);
+        screen_write_clear_cell(grid, x, y);
+        blanked = true;
+    }
+
+    // Overwriting a wide character, or with one: blank padding left after
+    // the new cell.
+    if width != 1
+        || current
+            .character
+            .width()
+            != 1
+        || current
+            .flags
+            .contains(CellFlags::PADDING)
+    {
+        let mut x = (*screen).cursor_x + width;
+        while x < (*grid).width {
+            grid_view_get_cell(grid, x, y, &mut cell);
+            if !cell
+                .flags
+                .contains(CellFlags::PADDING)
+            {
+                break;
+            }
+            crate::log_debug!("screen_write_overwrite: overwrite at {},{}", x, y);
+            screen_write_clear_cell(grid, x, y);
+            blanked = true;
+            x += 1;
+        }
+    }
+    blanked
+}
+/// Sets the terminals' clipboard (`clip` selects which) to `len` bytes.
+pub unsafe fn screen_write_setselection(
+    writer: *mut ScreenWriter,
+    clip: *const c_char,
+    data: *mut u_char,
+    len: u_int,
+) {
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, false, false);
+    tty_context.argument = TtyCommandArgument::Selection {
+        clip,
+        data: data.cast_const(),
+        size: len as usize,
+    };
+    tty_write(tty_cmd_setselection, &mut tty_context);
+}
+
+/// Sends `len` bytes straight to the terminals, including those not showing
+/// the pane when `allow_invisible_panes` is set.
+pub unsafe fn screen_write_rawstring(
+    writer: *mut ScreenWriter,
+    data: *mut u_char,
+    len: u_int,
+    allow_invisible_panes: c_int,
+) {
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, false, false);
+    if allow_invisible_panes != 0 {
+        tty_context.flags |= TtyContextFlags::INVISIBLE_PANES;
+    }
+    tty_context.argument = TtyCommandArgument::Bytes {
+        data: data.cast_const(),
+        size: len as usize,
+    };
+    tty_write(tty_cmd_rawstring, &mut tty_context);
+}
+
+/// Whether the pane allows switching to the alternate screen.
+unsafe fn alternate_screen_allowed(pane: *mut window_pane) -> bool {
+    pane.is_null() || options_get_number((*pane).options, c"alternate-screen".as_ptr()) != 0
+}
+
+/// Has the terminals redraw the whole of the writer's screen.
+unsafe fn screen_write_request_redraw(writer: *mut ScreenWriter) {
+    let mut tty_context = empty_tty_context();
+    screen_write_initctx(writer, &mut tty_context, true, false);
+    if let Some(redraw) = tty_context.redraw {
+        redraw(&tty_context);
+    }
+}
+
+/// Switches to the alternate screen, saving the cursor with `cell` if
+/// `cursor` is set; a pane's pending resizes are applied first.
+pub unsafe fn screen_write_alternateon(writer: *mut ScreenWriter, cell: *mut Cell, cursor: c_int) {
+    let pane = (*writer).pane;
+    if !alternate_screen_allowed(pane) {
+        return;
+    }
+    screen_write_collect_flush(writer, false, "screen_write_alternateon");
+    if !screen_alternate_on((*writer).screen, cell, cursor != 0) {
+        return;
+    }
+    if !pane.is_null() {
+        window_pane_clear_resizes(pane, ::core::ptr::null_mut());
+        let model = (*pane)
+            .model
+            .expect("registered pane has no model handle");
+        let key = (*pane)
+            .key
+            .expect("registered pane has no model key");
+        model.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneResize);
+        layout_fix_panes((*pane).window, ::core::ptr::null_mut());
+        if !(*pane)
+            .resize_queue
+            .tqh_first
+            .is_null()
+        {
+            window_pane_send_resize(pane, (*pane).sx, (*pane).sy);
+            window_pane_clear_resizes(pane, ::core::ptr::null_mut());
+        }
+        server_redraw_window_borders((*pane).window);
+    }
+    screen_write_request_redraw(writer);
+}
+
+/// Switches back from the alternate screen, restoring the cursor with
+/// `cell` if `cursor` is set.
+pub unsafe fn screen_write_alternateoff(writer: *mut ScreenWriter, cell: *mut Cell, cursor: c_int) {
+    let pane = (*writer).pane;
+    if !alternate_screen_allowed(pane) {
+        return;
+    }
+    screen_write_collect_flush(writer, false, "screen_write_alternateoff");
+    if !screen_alternate_off((*writer).screen, cell, cursor != 0) {
+        return;
+    }
+    if !pane.is_null() {
+        layout_fix_panes((*pane).window, ::core::ptr::null_mut());
+        server_redraw_window_borders((*pane).window);
+    }
+    screen_write_request_redraw(writer);
+}
 #[cfg(test)]
 mod tests {
     mod screen_write_message {
@@ -4924,12 +3485,11 @@ mod tests {
         use crate::terminal::colour::{AnsiColour, Colour};
         use crate::terminal::grid::{Cell, CellAttributes, CellFlags};
         use crate::terminal::grid_view::grid_view_get_cell;
-        use crate::terminal::screen::{screen, screen_free, screen_init};
+        use crate::terminal::screen::{Screen, screen_free, screen_init};
 
         use super::super::{
-            screen_write_ctx, screen_write_cursormove, screen_write_nputs,
-            screen_write_nputs_bytes, screen_write_puts, screen_write_start, screen_write_stop,
-            screen_write_strlen, screen_write_text,
+            ScreenWriter, screen_write_cursormove, screen_write_nputs, screen_write_nputs_bytes,
+            screen_write_puts, screen_write_strlen, screen_write_text,
         };
 
         /// A three-byte character two columns wide.
@@ -4965,12 +3525,12 @@ mod tests {
         /// screen without it. The set itself belongs to the shared message-log fixture,
         /// which is what keeps every test needing process-wide options from installing
         /// a second copy.
-        struct ScreenOptions {
+        pub(super) struct ScreenOptions {
             _log: MessageLog,
         }
 
         impl ScreenOptions {
-            unsafe fn install() -> Self {
+            pub(super) unsafe fn install() -> Self {
                 let log = unsafe { MessageLog::new(1000, 0) };
                 unsafe { select_utf8_ctype() };
                 unsafe {
@@ -4978,25 +3538,22 @@ mod tests {
                     assert!(!entry.is_null(), "extended-keys is not a known option");
                     assert!(!options_default(global_options, entry).is_null());
                 }
-                Self { _log: log }
+                Self {
+                    _log: log,
+                }
             }
         }
 
         /// Runs one write against a fresh `sx` by `sy` screen and returns its cells.
-        unsafe fn render(
-            sx: u32,
-            sy: u32,
-            write: impl FnOnce(*mut screen_write_ctx),
-        ) -> Vec<Vec<Cell>> {
+        unsafe fn render(sx: u32, sy: u32, write: impl FnOnce(*mut ScreenWriter)) -> Vec<Vec<Cell>> {
             let _options = unsafe { ScreenOptions::install() };
 
-            let mut screen: screen = unsafe { core::mem::zeroed() };
+            let mut screen = Screen::default();
             unsafe { screen_init(&mut screen, sx, sy, 0) };
 
-            let mut ctx: screen_write_ctx = unsafe { core::mem::zeroed() };
-            unsafe { screen_write_start(&mut ctx, &mut screen) };
+            let mut ctx = unsafe { ScreenWriter::start(&mut screen) };
             write(&mut ctx);
-            unsafe { screen_write_stop(&mut ctx) };
+            unsafe { ctx.finish() };
 
             let rows = (0..sy)
                 .map(|y| {
@@ -5020,8 +3577,16 @@ mod tests {
         fn row_bytes(row: &[Cell]) -> Vec<u8> {
             let mut text: Vec<u8> = row
                 .iter()
-                .filter(|cell| !cell.flags.contains(CellFlags::PADDING))
-                .flat_map(|cell| cell.character.as_bytes().to_vec())
+                .filter(|cell| {
+                    !cell
+                        .flags
+                        .contains(CellFlags::PADDING)
+                })
+                .flat_map(|cell| {
+                    cell.character
+                        .as_bytes()
+                        .to_vec()
+                })
                 .collect();
             while text.last() == Some(&b' ') {
                 text.pop();
@@ -5033,7 +3598,13 @@ mod tests {
         fn occupied(row: &[Cell]) -> Vec<&Cell> {
             row.iter()
                 .filter(|cell| {
-                    !cell.flags.contains(CellFlags::PADDING) && cell.character.as_bytes() != b" "
+                    !cell
+                        .flags
+                        .contains(CellFlags::PADDING)
+                        && cell
+                            .character
+                            .as_bytes()
+                            != b" "
                 })
                 .collect()
         }
@@ -5090,9 +3661,7 @@ mod tests {
             base.attributes = CellAttributes::REVERSE;
 
             let rows = unsafe {
-                render(10, 2, |ctx| {
-                    screen_write_nputs(ctx, -1, &raw const base, |out| out.bytes(b"hi"))
-                })
+                render(10, 2, |ctx| screen_write_nputs(ctx, -1, &raw const base, |out| out.bytes(b"hi")))
             };
 
             assert_eq!(row_bytes(&rows[0]), b"hi");
@@ -5102,11 +3671,7 @@ mod tests {
                     Colour::Basic(AnsiColour::Green),
                     "the base cell's colour did not reach the screen"
                 );
-                assert_eq!(
-                    cell.attributes,
-                    CellAttributes::REVERSE,
-                    "the base cell's attributes were dropped"
-                );
+                assert_eq!(cell.attributes, CellAttributes::REVERSE, "the base cell's attributes were dropped");
             }
         }
 
@@ -5127,9 +3692,7 @@ mod tests {
         #[test]
         fn nputs_stops_before_a_byte_that_would_cross_the_bound() {
             let rows = unsafe {
-                render(10, 1, |ctx| {
-                    screen_write_nputs(ctx, 3, default_cell(), |out| out.bytes(b"abcdef"))
-                })
+                render(10, 1, |ctx| screen_write_nputs(ctx, 3, default_cell(), |out| out.bytes(b"abcdef")))
             };
             assert_eq!(row_bytes(&rows[0]), b"abc");
         }
@@ -5150,7 +3713,9 @@ mod tests {
 
             assert_eq!(row_bytes(&rows[0]), b"ab");
             assert_eq!(
-                rows[0][2].character.as_bytes(),
+                rows[0][2]
+                    .character
+                    .as_bytes(),
                 b" ",
                 "the refused character left something other than a blank",
             );
@@ -5172,19 +3737,16 @@ mod tests {
         #[test]
         fn nputs_charset_toggle_applies_to_everything_after_it() {
             let rows = unsafe {
-                render(10, 1, |ctx| {
-                    screen_write_nputs(ctx, -1, default_cell(), |out| out.bytes(b"a\x01b\x01c"))
-                })
+                render(10, 1, |ctx| screen_write_nputs(ctx, -1, default_cell(), |out| out.bytes(b"a\x01b\x01c")))
             };
 
-            assert_eq!(
-                row_bytes(&rows[0]),
-                b"abc",
-                "the toggle itself took a column"
-            );
+            assert_eq!(row_bytes(&rows[0]), b"abc", "the toggle itself took a column");
             let charset: Vec<bool> = occupied(&rows[0])
                 .iter()
-                .map(|cell| cell.attributes.contains(CellAttributes::CHARSET))
+                .map(|cell| {
+                    cell.attributes
+                        .contains(CellAttributes::CHARSET)
+                })
                 .collect();
             assert_eq!(charset, [false, true, false]);
         }
@@ -5202,18 +3764,20 @@ mod tests {
 
             let written = occupied(&rows[0]);
             assert_eq!(written.len(), 1, "the accent took a cell of its own");
-            assert_eq!(written[0].character.as_bytes(), b"e\xcc\x81");
+            assert_eq!(
+                written[0]
+                    .character
+                    .as_bytes(),
+                b"e\xcc\x81"
+            );
         }
 
         #[test]
         fn nputs_bytes_ends_the_message_at_its_first_nul() {
             // `window_copy_add` hands its assembled line straight to this entry, and
             // the C string `xvasprintf` produced ended here too.
-            let rows = unsafe {
-                render(10, 1, |ctx| {
-                    screen_write_nputs_bytes(ctx, 0, default_cell(), b"ab\0cd")
-                })
-            };
+            let rows =
+                unsafe { render(10, 1, |ctx| screen_write_nputs_bytes(ctx, 0, default_cell(), b"ab\0cd")) };
             assert_eq!(row_bytes(&rows[0]), b"ab");
         }
 
@@ -5225,9 +3789,8 @@ mod tests {
             let mut fitted = 0;
             let rows = unsafe {
                 render(10, 4, |ctx| {
-                    fitted = screen_write_text(ctx, 0, 6, 4, 0, default_cell(), |out| {
-                        out.bytes(b"one two three")
-                    });
+                    fitted =
+                        screen_write_text(ctx, 0, 6, 4, 0, default_cell(), |out| out.bytes(b"one two three"));
                 })
             };
 
@@ -5242,9 +3805,8 @@ mod tests {
             let mut fitted = 1;
             let rows = unsafe {
                 render(10, 3, |ctx| {
-                    fitted = screen_write_text(ctx, 0, 6, 1, 0, default_cell(), |out| {
-                        out.bytes(b"one two three")
-                    });
+                    fitted =
+                        screen_write_text(ctx, 0, 6, 1, 0, default_cell(), |out| out.bytes(b"one two three"));
                 })
             };
 
@@ -5285,6 +3847,313 @@ mod tests {
                 },
                 4,
                 "what was written and what was measured disagree",
+            );
+        }
+    }
+
+    mod collect_snapshot {
+        //! What a writer hands the terminals and leaves on its screen while it
+        //! collects runs of text, trims overlapping runs, scrolls collected lines
+        //! and flushes them.
+        //!
+        //! The callback writer lets a fake attached client see every `tty_ctx`
+        //! the writer builds, so the transcript holds each tty command's cursor,
+        //! region, count, colours, cell and cell bytes in order, followed by the
+        //! final grid. Its hash was taken before the collect queue changed
+        //! representation and must not move.
+
+        use std::cell::RefCell;
+        use std::io::Write;
+        use std::mem::MaybeUninit;
+        use std::ptr::NonNull;
+
+        use crate::app::server::clients;
+        use crate::app::server_client::client;
+        use crate::terminal::colour::{AnsiColour, Colour};
+        use crate::terminal::grid::Cell;
+        use crate::terminal::grid_view::grid_view_get_cell;
+        use crate::terminal::screen::{Screen, screen_free, screen_init};
+        use crate::terminal::tty::{TtyCommandArgument, tty_ctx};
+        use crate::terminal::utf8::utf8_set;
+
+        use super::super::{
+            ScreenWriter, grid_default_cell, screen_write_carriagereturn, screen_write_clearcharacter,
+            screen_write_clearendofline, screen_write_clearline, screen_write_clearstartofline,
+            screen_write_collect_add, screen_write_collect_end, screen_write_cursormove,
+            screen_write_deletecharacter, screen_write_deleteline, screen_write_insertcharacter,
+            screen_write_insertline, screen_write_linefeed, screen_write_nputs, screen_write_scrollregion,
+            screen_write_scrollup,
+        };
+        use super::screen_write_message::ScreenOptions;
+
+        thread_local! {
+            static TRANSCRIPT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn record(entry: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) {
+            TRANSCRIPT
+                .with(|transcript| entry(&mut transcript.borrow_mut()))
+                .expect("writing to a Vec cannot fail");
+        }
+
+        fn record_cell(out: &mut Vec<u8>, cell: &Cell) -> std::io::Result<()> {
+            out.extend_from_slice(
+                cell.character
+                    .as_bytes(),
+            );
+            write!(
+                out,
+                "/{:x}/{:x}/{:?}/{:?}",
+                cell.attributes
+                    .bits(),
+                cell.flags
+                    .bits(),
+                cell.foreground,
+                cell.background
+            )
+        }
+
+        /// Installed as the init callback, so every `tty_ctx` reaches
+        /// [`record_command`] through `tty_write`.
+        unsafe fn record_init(_writer: *mut ScreenWriter, tty_context: *mut tty_ctx) {
+            unsafe { (*tty_context).set_client = Some(record_command) };
+        }
+
+        /// Records the finished `tty_ctx` of one tty command and declines to
+        /// draw it, since the fake client has no terminal.
+        unsafe fn record_command(tty_context: *mut tty_ctx, _client: *mut client) -> core::ffi::c_int {
+            let context = unsafe { &*tty_context };
+            record(|out| {
+                write!(
+                    out,
+                    "cmd at {},{} region {}-{} size {}x{} flags {:x} bg {:?}",
+                    context.cursor_x,
+                    context.cursor_y,
+                    context.scroll_upper,
+                    context.scroll_lower,
+                    context.width,
+                    context.height,
+                    context
+                        .flags
+                        .bits(),
+                    context.background
+                )?;
+                // Only the cells command carries bytes; the rest record their
+                // count, 0 when none was set.
+                if let TtyCommandArgument::Bytes {
+                    data,
+                    size,
+                } = context.argument
+                {
+                    let bytes = unsafe { core::slice::from_raw_parts(data, size) };
+                    out.extend_from_slice(b" data ");
+                    out.extend_from_slice(bytes);
+                } else {
+                    write!(
+                        out,
+                        " n {}",
+                        context
+                            .argument
+                            .count()
+                    )?;
+                }
+                if !context
+                    .cell
+                    .is_null()
+                {
+                    out.extend_from_slice(b" cell ");
+                    record_cell(out, unsafe { &*context.cell })?;
+                }
+                out.push(b'\n');
+                Ok(())
+            });
+            0
+        }
+
+        /// A client every tty command is offered to, attached for the life of
+        /// the value. The recording callback never lets it draw, so its session
+        /// and terminal are only ever checked for being present.
+        struct RecordingClient {
+            client: *mut client,
+            saved_first: *mut client,
+            saved_last: *mut *mut client,
+        }
+
+        impl RecordingClient {
+            unsafe fn attach() -> Self {
+                let allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
+                let client = Box::into_raw(allocation).cast::<client>();
+                unsafe {
+                    (*client).session = NonNull::dangling().as_ptr();
+                    (*client)
+                        .tty
+                        .term = NonNull::dangling().as_ptr();
+                    let attached = Self {
+                        client,
+                        saved_first: clients.tqh_first,
+                        saved_last: clients.tqh_last,
+                    };
+                    clients.tqh_first = client;
+                    clients.tqh_last = &raw mut (*client)
+                        .entry
+                        .tqe_next;
+                    attached
+                }
+            }
+        }
+
+        impl Drop for RecordingClient {
+            fn drop(&mut self) {
+                unsafe {
+                    clients.tqh_first = self.saved_first;
+                    clients.tqh_last = self.saved_last;
+                    drop(Box::from_raw(
+                        self.client
+                            .cast::<MaybeUninit<client>>(),
+                    ));
+                }
+            }
+        }
+
+        unsafe fn type_ascii(writer: *mut ScreenWriter, text: &[u8], template: &Cell) {
+            for &byte in text {
+                let mut cell = *template;
+                unsafe {
+                    utf8_set(&mut cell.character, byte);
+                    screen_write_collect_add(writer, &cell);
+                }
+            }
+        }
+
+        /// Collected runs overlapping every way a trim can split them, a wrap,
+        /// a wide character, line and character edits, scrolls that pile up in
+        /// a region and scroll counts beyond it, and text still pending at stop.
+        unsafe fn drive(writer: *mut ScreenWriter) {
+            let plain = unsafe { grid_default_cell };
+            let mut red = plain;
+            red.foreground = Colour::Basic(AnsiColour::Red);
+            let blue = Colour::Basic(AnsiColour::Blue);
+            unsafe {
+                type_ascii(writer, b"hello world", &plain);
+                screen_write_collect_end(writer);
+                screen_write_cursormove(writer, 2, 0, 0);
+                type_ascii(writer, b"XY", &red);
+                screen_write_collect_end(writer);
+                screen_write_cursormove(writer, 0, 0, 0);
+                type_ascii(writer, b"ab", &plain);
+                screen_write_collect_end(writer);
+                screen_write_cursormove(writer, 9, 0, 0);
+                type_ascii(writer, b"Z", &red);
+                screen_write_collect_end(writer);
+                screen_write_cursormove(writer, 7, 0, 0);
+                screen_write_clearendofline(writer, blue);
+                screen_write_cursormove(writer, 1, 0, 0);
+                screen_write_clearstartofline(writer, Colour::Default);
+
+                screen_write_cursormove(writer, 6, 1, 0);
+                type_ascii(writer, b"wrapping-run", &plain);
+                screen_write_collect_end(writer);
+                screen_write_nputs(writer, -1, &plain, |out| out.bytes("\u{4e16}a".as_bytes()));
+
+                screen_write_cursormove(writer, 0, 3, 0);
+                type_ascii(writer, b"line3", &plain);
+                screen_write_collect_end(writer);
+                screen_write_insertline(writer, 1, Colour::Default);
+                screen_write_cursormove(writer, 4, 3, 0);
+                type_ascii(writer, b"mid", &red);
+                screen_write_collect_end(writer);
+                screen_write_insertcharacter(writer, 2, blue);
+                screen_write_deletecharacter(writer, 1, Colour::Default);
+                screen_write_clearcharacter(writer, 2, blue);
+                screen_write_deleteline(writer, 1, Colour::Default);
+
+                screen_write_scrollregion(writer, 1, 4);
+                screen_write_cursormove(writer, 0, 4, 0);
+                for text in [&b"one"[..], b"two", b"three"] {
+                    type_ascii(writer, text, &plain);
+                    screen_write_collect_end(writer);
+                    screen_write_carriagereturn(writer);
+                    screen_write_linefeed(writer, 0, Colour::Default);
+                }
+                screen_write_scrollup(writer, 2, blue);
+                type_ascii(writer, b"after", &red);
+                screen_write_collect_end(writer);
+                screen_write_linefeed(writer, 0, blue);
+                screen_write_scrollup(writer, 9, Colour::Default);
+                type_ascii(writer, b"kept", &plain);
+                screen_write_collect_end(writer);
+
+                screen_write_scrollregion(writer, 0, 5);
+                screen_write_cursormove(writer, 3, 5, 0);
+                type_ascii(writer, b"tail", &red);
+                screen_write_collect_end(writer);
+                screen_write_clearline(writer, blue);
+                screen_write_cursormove(writer, 2, 2, 0);
+                type_ascii(writer, b"pending", &plain);
+            }
+        }
+
+        fn fnv1a(bytes: &[u8]) -> u64 {
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+                    // Wraps like C: FNV-1a multiplies modulo 2^64.
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+        }
+
+        #[test]
+        fn collected_output_and_screen_match_the_recorded_snapshot() {
+            const COLUMNS: u32 = 12;
+            const ROWS: u32 = 6;
+            let _options = unsafe { ScreenOptions::install() };
+            TRANSCRIPT.with(|transcript| {
+                transcript
+                    .borrow_mut()
+                    .clear()
+            });
+
+            let mut screen = Screen::default();
+            unsafe { screen_init(&mut screen, COLUMNS, ROWS, 0) };
+            {
+                let _client = unsafe { RecordingClient::attach() };
+                unsafe {
+                    let mut writer =
+                        ScreenWriter::start_callback(&mut screen, Some(record_init), core::ptr::null_mut());
+                    drive(&mut writer);
+                    writer.finish();
+                }
+            }
+
+            record(|out| {
+                writeln!(
+                    out,
+                    "cursor {},{} region {}-{}",
+                    screen.cursor_x, screen.cursor_y, screen.scroll_upper, screen.scroll_lower
+                )?;
+                for y in 0..ROWS {
+                    for x in 0..COLUMNS {
+                        let mut cell = Cell::default();
+                        unsafe { grid_view_get_cell(screen.grid, x, y, &mut cell) };
+                        record_cell(out, &cell)?;
+                        out.push(b' ');
+                    }
+                    out.push(b'\n');
+                }
+                Ok(())
+            });
+            unsafe { screen_free(&mut screen) };
+
+            let transcript = TRANSCRIPT.with(|transcript| transcript.take());
+            let commands = transcript
+                .split(|&byte| byte == b'\n')
+                .filter(|line| line.starts_with(b"cmd"))
+                .count();
+            assert_eq!(
+                (commands, fnv1a(&transcript)),
+                (27, 12_367_494_760_864_814_140),
+                "transcript:\n{}",
+                String::from_utf8_lossy(&transcript)
             );
         }
     }

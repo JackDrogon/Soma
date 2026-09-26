@@ -15,10 +15,8 @@ fn new_run_root() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    root.join("_ref/tmp").join(format!(
-        "control-backpressure-cargo-{}-{nonce}",
-        std::process::id()
-    ))
+    root.join("_ref/tmp")
+        .join(format!("control-backpressure-cargo-{}-{nonce}", std::process::id()))
 }
 
 #[test]
@@ -40,7 +38,9 @@ fn control_slow_reader_pauses_recovers_and_preserves_other_clients() {
             .expect("failed to launch control-backpressure runner");
 
         assert!(
-            output.status.success(),
+            output
+                .status
+                .success(),
             "control-backpressure run {run}/{SLOW_READER_RUNS} failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
             output.status,
             run_root.display(),
@@ -54,18 +54,14 @@ fn control_slow_reader_pauses_recovers_and_preserves_other_clients() {
 fn control_backpressure_harness_rejects_false_evidence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("/usr/bin/timeout")
-        .args([
-            "--foreground",
-            "--kill-after=1s",
-            "10s",
-            "/usr/bin/python3",
-            "-B",
-        ])
+        .args(["--foreground", "--kill-after=1s", "10s", "/usr/bin/python3", "-B"])
         .arg(root.join("tests/e2e/test_control_backpressure.py"))
         .output()
         .expect("failed to launch backpressure harness regression checks");
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "backpressure harness checks failed: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),

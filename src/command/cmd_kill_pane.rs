@@ -2,7 +2,7 @@ use crate::app::core::CoreHandle;
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_remove_pane;
 use crate::app::server_fn::{server_kill_pane, server_redraw_window, server_unzoom_window};
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
@@ -18,49 +18,37 @@ pub use crate::mux::window::{window_pane, winlink};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::u_char;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_kill_pane_entry: cmd_entry = cmd_entry {
-    name: b"kill-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"killp\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_kill_pane_entry: cmd_entry = cmd_entry {
+    name: c"kill-pane",
+    alias: Some(c"killp"),
     args: args_parse {
-        template: b"af:t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"af:t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-a] [-f filter] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-a] [-f filter] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_kill_pane_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_kill_pane_exec),
 };
 unsafe extern "C" fn cmd_kill_pane_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wp: *mut window_pane = (*target).wp;
     let mut filter: *const ::core::ffi::c_char = args_get(args, 'f' as u_char);
@@ -90,9 +78,13 @@ unsafe extern "C" fn cmd_kill_pane_all(
     let mut loopwp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut tmpwp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     server_unzoom_window((*wl).window);
-    loopwp = (*(*wl).window).panes.tqh_first;
+    loopwp = (*(*wl).window)
+        .panes
+        .tqh_first;
     while !loopwp.is_null() && {
-        tmpwp = (*loopwp).entry.tqe_next;
+        tmpwp = (*loopwp)
+            .entry
+            .tqe_next;
         1 as ::core::ffi::c_int != 0
     } {
         if loopwp != wp {
@@ -121,13 +113,7 @@ unsafe extern "C" fn cmd_kill_pane_filter(
     if filter.is_null() {
         return 1 as ::core::ffi::c_int;
     }
-    ft = format_create(
-        core,
-        cmdq_get_client(item),
-        item,
-        FORMAT_NONE,
-        0 as ::core::ffi::c_int,
-    );
+    ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
     format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, wp);
     expanded = format_expand(ft, filter);
     flag = format_true(expanded);

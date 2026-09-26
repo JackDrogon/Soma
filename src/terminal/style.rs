@@ -2,20 +2,17 @@ use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
 use crate::app::server_client::client;
 use crate::command::cmd_queue::cmdq_item;
-use crate::config::options::{
-    options_get, options_get_string, options_string_to_style, options_table_entry,
-};
+use crate::config::options::OptionStore;
+use crate::config::options::{options_get, options_get_string, options_string_to_style, options_table_entry};
 use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single};
-use crate::mux::session::{options, session};
+use crate::mux::session::session;
 use crate::mux::window::{window_pane, winlink};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::libc_bindings::free;
 use crate::terminal::attributes::InvalidAttributes;
 use crate::terminal::colour::{AnsiColour, Colour, InvalidColour};
 use crate::terminal::grid::{Cell, CellAttributes, CellFlags, grid_default_cell};
-use crate::terminal::hyperlinks::{
-    Hyperlink, Hyperlinks, LinkId, hyperlinks_get, hyperlinks_init, hyperlinks_put,
-};
+use crate::terminal::hyperlinks::{Hyperlink, Hyperlinks, LinkId, hyperlinks_get, hyperlinks_put};
 use crate::terminal::utf8::Utf8Char;
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
@@ -87,12 +84,14 @@ impl Style {
     /// the layout arithmetic uses. [`pane_scrollbar_style`] always sets it; 0 is
     /// the width of a style never resolved, as in a zeroed tmux pane.
     pub fn scrollbar_width(&self) -> ::core::ffi::c_int {
-        self.width.map_or(0, |width| width as ::core::ffi::c_int)
+        self.width
+            .map_or(0, |width| width as ::core::ffi::c_int)
     }
 
     /// The scrollbar padding, as [`Style::scrollbar_width`] gives the width.
     pub fn scrollbar_pad(&self) -> ::core::ffi::c_int {
-        self.pad.map_or(0, |pad| pad as ::core::ffi::c_int)
+        self.pad
+            .map_or(0, |pad| pad as ::core::ffi::c_int)
     }
 }
 impl Default for Style {
@@ -116,7 +115,14 @@ impl From<Cell> for Style {
 // all-zero `Option<u32>`, which the `xcalloc`'d options entries depend on.
 const _: () = {
     let zeroed: Style = unsafe { ::core::mem::zeroed() };
-    assert!(zeroed.width.is_none() && zeroed.pad.is_none());
+    assert!(
+        zeroed
+            .width
+            .is_none()
+            && zeroed
+                .pad
+                .is_none()
+    );
 };
 /// Where a style puts the text that follows in the status line (`align=`).
 ///
@@ -206,7 +212,9 @@ impl RangeString {
     /// cuts longer names, even inside a UTF-8 sequence.
     #[must_use]
     pub fn truncated(name: &[u8]) -> Self {
-        let kept = &name[..name.len().min(Self::CAPACITY)];
+        let kept = &name[..name
+            .len()
+            .min(Self::CAPACITY)];
         let mut range_string = Self::EMPTY;
         range_string.bytes[..kept.len()].copy_from_slice(kept);
         range_string.len = kept.len() as u8;
@@ -270,7 +278,7 @@ const PANE_SCROLLBARS_CHARACTER: u8 = b' ';
 /// The registry `link=` URIs are stored in, created on first use. Mutable
 /// process-global state, as in tmux; it moves into the server state with the
 /// other globals (plan B10, M8).
-static mut STYLE_HYPERLINKS: *mut Hyperlinks = ::core::ptr::null_mut::<Hyperlinks>();
+static mut STYLE_HYPERLINKS: Option<Hyperlinks> = None;
 
 /// Applies the directives in `text` to `style` (tmux `style_parse`); `default`
 /// colours and attributes come from `base`. Directives are separated by
@@ -303,11 +311,7 @@ pub unsafe fn style_parse(style: &mut Style, base: Cell, text: &[u8]) -> Result<
 ///
 /// # Safety
 /// As [`style_parse`].
-unsafe fn apply_directive(
-    style: &mut Style,
-    base: &Cell,
-    directive: &[u8],
-) -> Result<(), InvalidStyle> {
+unsafe fn apply_directive(style: &mut Style, base: &Cell, directive: &[u8]) -> Result<(), InvalidStyle> {
     if directive.len() > MAX_DIRECTIVE_LEN {
         return Err(InvalidStyle);
     }
@@ -337,8 +341,7 @@ unsafe fn apply_directive(
     } else if let Some(name) = value(b"list=") {
         style.list = keyword_value(&LIST_KEYWORDS, name).ok_or(InvalidStyle)?;
     } else if is(b"norange") {
-        (style.range_type, style.range_argument, style.range_string) =
-            (RangeType::None, 0, RangeString::EMPTY);
+        (style.range_type, style.range_argument, style.range_string) = (RangeType::None, 0, RangeString::EMPTY);
     } else if let Some(range) = non_empty_value(b"range=") {
         if let Some(parsed) = parse_range(range)? {
             (style.range_type, style.range_argument, style.range_string) = parsed;
@@ -350,25 +353,44 @@ unsafe fn apply_directive(
     } else if let Some(colour) = non_empty_value(b"fill=") {
         style.fill = Colour::try_from(colour)?;
     } else if let Some(percent) = non_empty_value(b"dim=") {
-        style.dim = parse_count(percent.strip_suffix(b"%").unwrap_or(percent), 100)?;
+        style.dim = parse_count(
+            percent
+                .strip_suffix(b"%")
+                .unwrap_or(percent),
+            100,
+        )?;
     } else if directive.len() > 3 && directive[1..3].eq_ignore_ascii_case(b"g=") {
         // `fg=` or `bg=`: as in tmux, the colour is read before the key's letter.
         let colour = Colour::try_from(&directive[3..])?;
         match directive[0] {
-            b'f' | b'F' => style.cell.foreground = colour_or_base(colour, base.foreground),
-            b'b' | b'B' => style.cell.background = colour_or_base(colour, base.background),
+            b'f' | b'F' => {
+                style
+                    .cell
+                    .foreground = colour_or_base(colour, base.foreground)
+            }
+            b'b' | b'B' => {
+                style
+                    .cell
+                    .background = colour_or_base(colour, base.background)
+            }
             _ => return Err(InvalidStyle),
         }
     } else if let Some(colour) = non_empty_value(b"us=") {
-        style.cell.underline_colour =
-            colour_or_base(Colour::try_from(colour)?, base.underline_colour);
+        style
+            .cell
+            .underline_colour = colour_or_base(Colour::try_from(colour)?, base.underline_colour);
     } else if is(b"none") {
-        style.cell.attributes = CellAttributes::empty();
+        style
+            .cell
+            .attributes = CellAttributes::empty();
     } else if let Some(name) = non_empty_value(b"no") {
         // tmux compares these two names case-sensitively.
         match name {
             b"link" => style.link = None,
-            b"attr" => style.cell.attributes.insert(CellAttributes::NO_ATTRIBUTES),
+            b"attr" => style
+                .cell
+                .attributes
+                .insert(CellAttributes::NO_ATTRIBUTES),
             attributes => style
                 .cell
                 .attributes
@@ -403,15 +425,27 @@ unsafe fn apply_directive(
 /// does not know, which it ignores.
 fn parse_range(value: &[u8]) -> Result<Option<(RangeType, u32, RangeString)>, InvalidStyle> {
     // Step 1: split `kind|argument`; a `|` must be followed by the argument.
-    let (kind, argument) = match value.iter().position(|&byte| byte == b'|') {
+    let (kind, argument) = match value
+        .iter()
+        .position(|&byte| byte == b'|')
+    {
         Some(bar) if bar + 1 == value.len() => return Err(InvalidStyle),
         Some(bar) => (&value[..bar], Some(&value[bar + 1..])),
         None => (value, None),
     };
     let is = |name: &[u8]| kind.eq_ignore_ascii_case(name);
-    let no_argument = || argument.is_none().then_some(()).ok_or(InvalidStyle);
+    let no_argument = || {
+        argument
+            .is_none()
+            .then_some(())
+            .ok_or(InvalidStyle)
+    };
     let required = || argument.ok_or(InvalidStyle);
-    let marked = |marker: &[u8]| required()?.strip_prefix(marker).ok_or(InvalidStyle);
+    let marked = |marker: &[u8]| {
+        required()?
+            .strip_prefix(marker)
+            .ok_or(InvalidStyle)
+    };
 
     // Step 2: each kind's argument.
     let range = if is(b"left") {
@@ -421,29 +455,13 @@ fn parse_range(value: &[u8]) -> Result<Option<(RangeType, u32, RangeString)>, In
         no_argument()?;
         (RangeType::Right, 0, RangeString::EMPTY)
     } else if is(b"control") {
-        (
-            RangeType::Control,
-            parse_count(required()?, 9)?,
-            RangeString::EMPTY,
-        )
+        (RangeType::Control, parse_count(required()?, 9)?, RangeString::EMPTY)
     } else if is(b"pane") {
-        (
-            RangeType::Pane,
-            parse_count(marked(b"%")?, u32::MAX)?,
-            RangeString::EMPTY,
-        )
+        (RangeType::Pane, parse_count(marked(b"%")?, u32::MAX)?, RangeString::EMPTY)
     } else if is(b"window") {
-        (
-            RangeType::Window,
-            parse_count(required()?, u32::MAX)?,
-            RangeString::EMPTY,
-        )
+        (RangeType::Window, parse_count(required()?, u32::MAX)?, RangeString::EMPTY)
     } else if is(b"session") {
-        (
-            RangeType::Session,
-            parse_count(marked(b"$")?, u32::MAX)?,
-            RangeString::EMPTY,
-        )
+        (RangeType::Session, parse_count(marked(b"$")?, u32::MAX)?, RangeString::EMPTY)
     } else if is(b"user") {
         (RangeType::User, 0, RangeString::truncated(required()?))
     } else {
@@ -456,7 +474,8 @@ fn parse_range(value: &[u8]) -> Result<Option<(RangeType, u32, RangeString)>, In
 /// tmux's `strncasecmp`.
 fn strip_prefix_ignore_case<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     let (head, rest) = text.split_at_checked(prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then_some(rest)
+    head.eq_ignore_ascii_case(prefix)
+        .then_some(rest)
 }
 
 /// The value `name` spells in `keywords`, matched ASCII case-insensitively.
@@ -486,17 +505,15 @@ fn parse_count(digits: &[u8], max: u32) -> Result<u32, InvalidStyle> {
 /// A `width=` or `pad=` count as tmux stores it: in an `int`, where counts above
 /// `INT_MAX` turn negative and so read as unset.
 fn stored_count(count: u32) -> Option<u32> {
-    i32::try_from(count).is_ok().then_some(count)
+    i32::try_from(count)
+        .is_ok()
+        .then_some(count)
 }
 
 /// `colour`, or the base's colour when it is `default`.
 #[inline]
 fn colour_or_base(colour: Colour, base: Colour) -> Colour {
-    if colour == Colour::Default {
-        base
-    } else {
-        colour
-    }
+    if colour == Colour::Default { base } else { colour }
 }
 
 /// Stores `uri` in the style registry, under itself as the link's ID.
@@ -508,10 +525,8 @@ unsafe fn style_hyperlink(uri: &[u8]) -> Result<Option<LinkId>, InvalidStyle> {
     // than store a shortened URI.
     let uri = CString::new(uri).map_err(|_| InvalidStyle)?;
     unsafe {
-        if STYLE_HYPERLINKS.is_null() {
-            STYLE_HYPERLINKS = hyperlinks_init();
-        }
-        Ok(hyperlinks_put(STYLE_HYPERLINKS, uri.as_ptr(), uri.as_ptr()))
+        let links = (*(&raw mut STYLE_HYPERLINKS)).get_or_insert_with(|| Hyperlinks::new());
+        Ok(hyperlinks_put(links, uri.as_ptr(), uri.as_ptr()))
     }
 }
 
@@ -537,10 +552,18 @@ pub unsafe fn style_tostring(style: &Style) -> Vec<u8> {
             RangeType::Pane => format!("pane|%{argument}").into_bytes(),
             RangeType::Window => format!("window|{argument}").into_bytes(),
             RangeType::Session => format!("session|${argument}").into_bytes(),
-            RangeType::User => [b"user|", style.range_string.as_bytes()].concat(),
+            RangeType::User => [
+                b"user|",
+                style
+                    .range_string
+                    .as_bytes(),
+            ]
+            .concat(),
             // tmux prints a control range with whatever name it last printed,
             // which can only be the list's.
-            RangeType::Control | RangeType::None => list_name.unwrap_or_default().to_vec(),
+            RangeType::Control | RangeType::None => list_name
+                .unwrap_or_default()
+                .to_vec(),
         };
         parts.push([b"range=".as_slice(), &range].concat());
     }
@@ -558,17 +581,20 @@ pub unsafe fn style_tostring(style: &Style) -> Vec<u8> {
     if style.dim != 0 {
         parts.push(format!("dim={}%", style.dim).into_bytes());
     }
-    for (key, colour) in [
-        ("fg", cell.foreground),
-        ("bg", cell.background),
-        ("us", cell.underline_colour),
-    ] {
+    for (key, colour) in [("fg", cell.foreground), ("bg", cell.background), ("us", cell.underline_colour)] {
         if colour != Colour::Default {
             parts.push(format!("{key}={colour}").into_bytes());
         }
     }
-    if !cell.attributes.is_empty() {
-        parts.push(cell.attributes.to_string().into_bytes());
+    if !cell
+        .attributes
+        .is_empty()
+    {
+        parts.push(
+            cell.attributes
+                .to_string()
+                .into_bytes(),
+        );
     }
 
     // Step 3: the size and the hyperlink.
@@ -597,10 +623,8 @@ pub unsafe fn style_tostring(style: &Style) -> Vec<u8> {
 pub unsafe fn style_link<'a>(style: &Style) -> Option<&'a CStr> {
     let link = style.link?;
     unsafe {
-        if STYLE_HYPERLINKS.is_null() {
-            return None;
-        }
-        hyperlinks_get(STYLE_HYPERLINKS, link).map(Hyperlink::uri)
+        let links = (*(&raw mut STYLE_HYPERLINKS)).as_mut()?;
+        hyperlinks_get(links, link).map(Hyperlink::uri)
     }
 }
 
@@ -609,7 +633,7 @@ pub unsafe fn style_link<'a>(style: &Style) -> Option<&'a CStr> {
 /// style). Without `formats`, the option is expanded without running jobs.
 pub unsafe fn style_add(
     cell: *mut Cell,
-    options: *mut options,
+    options: *mut OptionStore,
     name: *const c_char,
     mut formats: *mut format_tree,
 ) -> Style {
@@ -628,16 +652,39 @@ pub unsafe fn style_add(
         .copied()
         .unwrap_or_default();
     let cell = &mut *cell;
-    if style.cell.foreground != Colour::Default {
-        cell.foreground = style.cell.foreground;
+    if style
+        .cell
+        .foreground
+        != Colour::Default
+    {
+        cell.foreground = style
+            .cell
+            .foreground;
     }
-    if style.cell.background != Colour::Default {
-        cell.background = style.cell.background;
+    if style
+        .cell
+        .background
+        != Colour::Default
+    {
+        cell.background = style
+            .cell
+            .background;
     }
-    if style.cell.underline_colour != Colour::Default {
-        cell.underline_colour = style.cell.underline_colour;
+    if style
+        .cell
+        .underline_colour
+        != Colour::Default
+    {
+        cell.underline_colour = style
+            .cell
+            .underline_colour;
     }
-    cell.attributes.insert(style.cell.attributes);
+    cell.attributes
+        .insert(
+            style
+                .cell
+                .attributes,
+        );
     if !own_formats.is_null() {
         format_free(own_formats);
     }
@@ -646,7 +693,7 @@ pub unsafe fn style_add(
 /// Sets `*cell` to the default cell with the style option `name` added.
 pub unsafe fn style_apply(
     cell: *mut Cell,
-    options: *mut options,
+    options: *mut OptionStore,
     name: *const c_char,
     formats: *mut format_tree,
 ) {
@@ -654,22 +701,14 @@ pub unsafe fn style_apply(
     style_add(cell, options, name, formats);
 }
 /// The cursor colour a colour option (`cursor-colour`, `prompt-cursor-colour`, ...)
-/// gives, in the C encoding cursor colours still use: -1 when the option is empty.
+/// gives: [`Colour::Unset`] when the option is empty.
 ///
 /// # Safety
 /// As for [`style_add`].
-pub unsafe fn style_cursor_colour(
-    oo: *mut options,
-    name: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+pub unsafe fn style_cursor_colour(oo: *mut OptionStore, name: *const ::core::ffi::c_char) -> Colour {
     let mut gc = grid_default_cell;
-    style_apply(
-        &raw mut gc,
-        oo,
-        name,
-        ::core::ptr::null_mut::<format_tree>(),
-    );
-    gc.foreground.into()
+    style_apply(&raw mut gc, oo, name, ::core::ptr::null_mut::<format_tree>());
+    gc.foreground
 }
 /// Sets `style` to the colour option text `text` over `base` (tmux
 /// `style_parse_colour`): the colour becomes the foreground, `default` meaning
@@ -677,10 +716,14 @@ pub unsafe fn style_cursor_colour(
 pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<(), InvalidColour> {
     *style = Style::from(base);
     if text.is_empty() {
-        style.cell.foreground = Colour::Unset;
+        style
+            .cell
+            .foreground = Colour::Unset;
         return Ok(());
     }
-    style.cell.foreground = colour_or_base(Colour::try_from(text)?, base.foreground);
+    style
+        .cell
+        .foreground = colour_or_base(Colour::try_from(text)?, base.foreground);
     Ok(())
 }
 /// The scrollbar style a pane's `options` give (tmux
@@ -689,7 +732,7 @@ pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<
 ///
 /// # Safety
 /// `options` is a live options tree that has `pane-scrollbars-style`.
-pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut options) -> Style {
+pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut OptionStore) -> Style {
     let option_name = c"pane-scrollbars-style".as_ptr();
 
     // Step 1: the option's default, which must be a valid style.
@@ -700,7 +743,9 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut option
     let default_text = format_single(
         core,
         ::core::ptr::null_mut::<cmdq_item>(),
-        (*options_table_entry(entry)).default_str,
+        (*options_table_entry(entry))
+            .default_text()
+            .as_ptr(),
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
@@ -725,13 +770,7 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut option
             ::core::ptr::null_mut::<winlink>(),
             ::core::ptr::null_mut::<window_pane>(),
         );
-        if style_parse(
-            &mut style,
-            grid_default_cell,
-            CStr::from_ptr(expanded).to_bytes(),
-        )
-        .is_err()
-        {
+        if style_parse(&mut style, grid_default_cell, CStr::from_ptr(expanded).to_bytes()).is_err() {
             let _ = style_parse(&mut style, grid_default_cell, default_style);
         }
         free(expanded as *mut ::core::ffi::c_void);
@@ -739,13 +778,21 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut option
     free(default_text as *mut ::core::ffi::c_void);
 
     // Step 3: what every scrollbar needs, whatever the option says.
-    if style.width.is_none_or(|width| width < 1) {
+    if style
+        .width
+        .is_none_or(|width| width < 1)
+    {
         style.width = Some(PANE_SCROLLBARS_DEFAULT_WIDTH);
     }
-    if style.pad.is_none() {
+    if style
+        .pad
+        .is_none()
+    {
         style.pad = Some(PANE_SCROLLBARS_DEFAULT_PADDING);
     }
-    style.cell.character = Utf8Char::from_byte(PANE_SCROLLBARS_CHARACTER);
+    style
+        .cell
+        .character = Utf8Char::from_byte(PANE_SCROLLBARS_CHARACTER);
     style
 }
 pub unsafe fn style_ranges_init(mut srs: *mut style_ranges) {
@@ -757,15 +804,33 @@ pub unsafe fn style_ranges_free(mut srs: *mut style_ranges) {
     let mut sr1: *mut style_range = ::core::ptr::null_mut::<style_range>();
     sr = (*srs).tqh_first;
     while !sr.is_null() && {
-        sr1 = (*sr).entry.tqe_next;
+        sr1 = (*sr)
+            .entry
+            .tqe_next;
         1 as ::core::ffi::c_int != 0
     } {
-        if !(*sr).entry.tqe_next.is_null() {
-            (*(*sr).entry.tqe_next).entry.tqe_prev = (*sr).entry.tqe_prev;
+        if !(*sr)
+            .entry
+            .tqe_next
+            .is_null()
+        {
+            (*(*sr)
+                .entry
+                .tqe_next)
+                .entry
+                .tqe_prev = (*sr)
+                .entry
+                .tqe_prev;
         } else {
-            (*srs).tqh_last = (*sr).entry.tqe_prev;
+            (*srs).tqh_last = (*sr)
+                .entry
+                .tqe_prev;
         }
-        *(*sr).entry.tqe_prev = (*sr).entry.tqe_next;
+        *(*sr)
+            .entry
+            .tqe_prev = (*sr)
+            .entry
+            .tqe_next;
         free(sr as *mut ::core::ffi::c_void);
         sr = sr1;
     }
@@ -780,7 +845,9 @@ pub unsafe fn style_ranges_get_range(mut srs: *mut style_ranges, mut x: u32) -> 
         if x >= (*sr).start && x < (*sr).end {
             return sr;
         }
-        sr = (*sr).entry.tqe_next;
+        sr = (*sr)
+            .entry
+            .tqe_next;
     }
     return ::core::ptr::null_mut::<style_range>();
 }
@@ -846,24 +913,46 @@ mod tests {
     #[test]
     fn parses_cell_and_fill_colours() {
         let sy = parse(c"fg=red,bg=colour100,us=#123456,fill=brightred").expect("valid style");
-        assert_eq!(sy.cell.foreground, Colour::Basic(AnsiColour::Red));
-        assert_eq!(sy.cell.background, Colour::Palette(100));
-        assert_eq!(sy.cell.underline_colour, Colour::Rgb(0x12, 0x34, 0x56));
-        assert_eq!(sy.fill, Colour::Bright(AnsiColour::Red));
         assert_eq!(
-            to_text(sy).as_c_str(),
-            c"fill=brightred,fg=red,bg=colour100,us=#123456"
+            sy.cell
+                .foreground,
+            Colour::Basic(AnsiColour::Red)
         );
+        assert_eq!(
+            sy.cell
+                .background,
+            Colour::Palette(100)
+        );
+        assert_eq!(
+            sy.cell
+                .underline_colour,
+            Colour::Rgb(0x12, 0x34, 0x56)
+        );
+        assert_eq!(sy.fill, Colour::Bright(AnsiColour::Red));
+        assert_eq!(to_text(sy).as_c_str(), c"fill=brightred,fg=red,bg=colour100,us=#123456");
     }
 
     #[test]
     fn default_means_the_base_colour_and_terminal_does_not() {
         let sy = parse(c"fg=default,bg=terminal").expect("valid style");
-        assert_eq!(sy.cell.foreground, Colour::Basic(AnsiColour::Blue));
-        assert_eq!(sy.cell.background, Colour::Terminal);
+        assert_eq!(
+            sy.cell
+                .foreground,
+            Colour::Basic(AnsiColour::Blue)
+        );
+        assert_eq!(
+            sy.cell
+                .background,
+            Colour::Terminal
+        );
         let sy = parse(c"fg=red default").expect("valid style");
         assert_eq!(
-            (sy.cell.foreground, sy.cell.background),
+            (
+                sy.cell
+                    .foreground,
+                sy.cell
+                    .background
+            ),
             (base_cell().foreground, base_cell().background)
         );
     }
@@ -875,7 +964,8 @@ mod tests {
         let (accepted, sy) = parse_style(c"bg=red,fg=bad");
         assert!(!accepted);
         assert_eq!(
-            sy.cell.background,
+            sy.cell
+                .background,
             base_cell().background,
             "a failed parse restores the style"
         );
@@ -884,16 +974,28 @@ mod tests {
     #[test]
     fn colour_options_can_be_empty() {
         let sy = parse_colour(c"").expect("empty is allowed");
-        assert_eq!(sy.cell.foreground, Colour::Unset);
+        assert_eq!(
+            sy.cell
+                .foreground,
+            Colour::Unset
+        );
 
         let sy = parse_colour(c"brightgreen").expect("valid colour");
-        assert_eq!(sy.cell.foreground, Colour::Bright(AnsiColour::Green));
         assert_eq!(
-            parse_colour(c"default").map(|sy| sy.cell.foreground),
+            sy.cell
+                .foreground,
+            Colour::Bright(AnsiColour::Green)
+        );
+        assert_eq!(
+            parse_colour(c"default").map(|sy| sy
+                .cell
+                .foreground),
             Some(base_cell().foreground)
         );
         assert_eq!(
-            parse_colour(c"terminal").map(|sy| sy.cell.foreground),
+            parse_colour(c"terminal").map(|sy| sy
+                .cell
+                .foreground),
             Some(Colour::Terminal)
         );
         assert!(parse_colour(c"none").is_none());
@@ -931,11 +1033,7 @@ mod tests {
             (c"range=window|3 norange", RangeType::None, 0),
         ] {
             let sy = plain(text);
-            assert_eq!(
-                (sy.range_type, sy.range_argument),
-                (range_type, argument),
-                "{text:?}"
-            );
+            assert_eq!((sy.range_type, sy.range_argument), (range_type, argument), "{text:?}");
         }
         for (text, default_type) in [
             (c"push-default", DefaultType::Push),
@@ -993,10 +1091,7 @@ mod tests {
     #[test]
     fn control_ranges_print_the_last_list_name() {
         // tmux reuses one name variable and a control range does not set it.
-        assert_eq!(
-            to_text(parse_plain(c"range=control|3").unwrap()).as_c_str(),
-            c"range="
-        );
+        assert_eq!(to_text(parse_plain(c"range=control|3").unwrap()).as_c_str(), c"range=");
         assert_eq!(
             to_text(parse_plain(c"list=focus range=control|3").unwrap()).as_c_str(),
             c"list=focus,range=focus"
@@ -1006,18 +1101,16 @@ mod tests {
     #[test]
     fn user_range_names_keep_fifteen_bytes() {
         let sy = parse_plain(c"range=user|abcdefghijklmnopqrstuvwxyz").expect("valid style");
-        assert_eq!(sy.range_string.as_bytes(), b"abcdefghijklmno");
-        assert_eq!(to_text(sy).as_c_str(), c"range=user|abcdefghijklmno");
         assert_eq!(
-            RangeString::truncated(b"fifteen bytes!!").as_bytes(),
-            b"fifteen bytes!!"
+            sy.range_string
+                .as_bytes(),
+            b"abcdefghijklmno"
         );
+        assert_eq!(to_text(sy).as_c_str(), c"range=user|abcdefghijklmno");
+        assert_eq!(RangeString::truncated(b"fifteen bytes!!").as_bytes(), b"fifteen bytes!!");
         assert_eq!(RangeString::truncated(b""), RangeString::default());
         // Equality compares names only, whatever was cut to reach them.
-        assert_eq!(
-            RangeString::truncated(b"abcdefghijklmnoXYZ"),
-            sy.range_string
-        );
+        assert_eq!(RangeString::truncated(b"abcdefghijklmnoXYZ"), sy.range_string);
     }
 
     #[test]
@@ -1026,10 +1119,7 @@ mod tests {
         assert_eq!(plain(c"width=2147483647").width, Some(2_147_483_647));
         assert_eq!(plain(c"width=2147483648").width, None);
         assert_eq!(plain(c"pad=4294967295").pad, None);
-        assert_eq!(
-            to_text(plain(c"width=4294967295 pad=4294967295")).as_c_str(),
-            c"default"
-        );
+        assert_eq!(to_text(plain(c"width=4294967295 pad=4294967295")).as_c_str(), c"default");
     }
 
     #[test]
@@ -1057,19 +1147,11 @@ mod tests {
         ] {
             let (accepted, sy) = parse_on(plain_cell(), text);
             assert!(!accepted, "{text:?} is rejected");
-            assert_eq!(
-                to_text(sy).as_c_str(),
-                c"default",
-                "{text:?} leaves the style"
-            );
+            assert_eq!(to_text(sy).as_c_str(), c"default", "{text:?} leaves the style");
         }
         let (accepted, sy) = parse_on(plain_cell(), c"align=left,list=bogus");
         assert!(!accepted);
-        assert_eq!(
-            sy.align,
-            Align::Default,
-            "a failed parse undoes earlier directives"
-        );
+        assert_eq!(sy.align, Align::Default, "a failed parse undoes earlier directives");
     }
 
     #[test]
@@ -1078,7 +1160,11 @@ mod tests {
         let sy = Style::from(base);
         assert_eq!(sy.align, Align::Default);
         assert_eq!((sy.width, sy.pad), (None, None));
-        assert_eq!(sy.cell.foreground, base.foreground);
+        assert_eq!(
+            sy.cell
+                .foreground,
+            base.foreground
+        );
         assert_eq!(to_text(Style::default()).as_c_str(), c"us=black");
     }
 
@@ -1098,25 +1184,38 @@ mod tests {
                 .map(|()| sy)
         };
         // After `no`, `link` and `attr` are case-sensitive; everything else is not.
-        assert!(parsed(b"NOlink").is_some_and(|sy| sy.link.is_none()));
+        assert!(parsed(b"NOlink").is_some_and(|sy| {
+            sy.link
+                .is_none()
+        }));
         assert!(parsed(b"noLINK").is_none());
-        assert!(
-            parsed(b"NOattr").is_some_and(|sy| sy.cell.attributes == CellAttributes::NO_ATTRIBUTES)
-        );
+        assert!(parsed(b"NOattr").is_some_and(|sy| {
+            sy.cell
+                .attributes
+                == CellAttributes::NO_ATTRIBUTES
+        }));
         assert!(parsed(b"nobold").is_some());
         // `?g=` needs `f` or `b` first, and a valid colour whatever the letter.
         assert!(parsed(b"xg=red").is_none());
-        assert!(
-            parsed(b"FG=Red")
-                .is_some_and(|sy| sy.cell.foreground == Colour::Basic(AnsiColour::Red))
-        );
+        assert!(parsed(b"FG=Red").is_some_and(|sy| {
+            sy.cell
+                .foreground
+                == Colour::Basic(AnsiColour::Red)
+        }));
         // An unknown range kind is ignored; a `|` needs something after it.
         assert!(parsed(b"range=bogus|1").is_some_and(|sy| sy.range_type == RangeType::None));
         assert!(parsed(b"range=left|").is_none());
-        assert!(parsed(b"range=user||").is_some_and(|sy| sy.range_string.as_bytes() == b"|"));
+        assert!(parsed(b"range=user||").is_some_and(|sy| {
+            sy.range_string
+                .as_bytes()
+                == b"|"
+        }));
         // Only `list=` and `link=` take an empty value.
         assert!(parsed(b"list=").is_none());
-        assert!(parsed(b"link=").is_some_and(|sy| sy.link.is_none()));
+        assert!(parsed(b"link=").is_some_and(|sy| {
+            sy.link
+                .is_none()
+        }));
         assert!(parsed(b"dim=").is_none());
         assert!(parsed(b"dim=5%%").is_none());
         // A directive longer than 255 bytes is rejected whole.

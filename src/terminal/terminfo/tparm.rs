@@ -56,22 +56,11 @@ enum Value<'a> {
     String(&'a [u8]),
 }
 
-struct State {
-    static_variables: [i32; VARIABLE_COUNT],
-    output: Vec<u8>,
-}
-
-impl State {
-    const fn new() -> Self {
-        Self {
-            static_variables: [0; VARIABLE_COUNT],
-            output: Vec::new(),
-        }
-    }
-}
-
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State::new()) };
+    /// The uppercase variables `%P`/`%g` share across expansions, as ncurses
+    /// keeps them for the life of the process.
+    static STATIC_VARIABLES: RefCell<[i32; VARIABLE_COUNT]> =
+        const { RefCell::new([0; VARIABLE_COUNT]) };
 }
 
 #[derive(Clone, Copy)]
@@ -128,12 +117,16 @@ impl<'a> Stack<'a> {
     }
 }
 
-/// Expands one NUL-free terminfo capability.
+/// Expands one terminfo capability, or `None` when `params` do not match what
+/// it takes. The format ends at its first NUL.
 ///
-/// The returned pointer is backed by thread-local scratch storage and remains
-/// valid until the next call to `expand` on the same thread.
-pub(crate) fn expand(format: &[u8], params: &[Param<'_>]) -> Option<*const c_char> {
-    let format = match format.iter().position(|byte| *byte == 0) {
+/// ncurses hands back a C string, so the expansion ends at its first NUL too:
+/// a `%c` of a nonzero multiple of 256 cuts it short there.
+pub(crate) fn expand(format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
+    let format = match format
+        .iter()
+        .position(|byte| *byte == 0)
+    {
         Some(end) => &format[..end],
         None => format,
     };
@@ -153,10 +146,19 @@ pub(crate) fn expand(format: &[u8], params: &[Param<'_>]) -> Option<*const c_cha
         return None;
     }
 
-    STATE.with(|cell| {
-        let mut state = cell.try_borrow_mut().ok()?;
-        interpret(&mut state, format, params, analysis)
-    })
+    let mut output = STATIC_VARIABLES.with(|cell| {
+        let mut static_variables = cell
+            .try_borrow_mut()
+            .ok()?;
+        interpret(&mut static_variables, format, params, analysis)
+    })?;
+    if let Some(end) = output
+        .iter()
+        .position(|byte| *byte == 0)
+    {
+        output.truncate(end);
+    }
+    Some(output)
 }
 
 fn analyze(format: &[u8]) -> Analysis {
@@ -213,8 +215,7 @@ fn analyze(format: &[u8]) -> Analysis {
                         index = advance(index, 1, format.len());
                     }
                 }
-                b'+' | b'-' | b'*' | b'/' | b'm' | b'A' | b'O' | b'&' | b'|' | b'^' | b'='
-                | b'<' | b'>' => {
+                b'+' | b'-' | b'*' | b'/' | b'm' | b'A' | b'O' | b'&' | b'|' | b'^' | b'=' | b'<' | b'>' => {
                     coarse_bump(level, &mut coarse_count);
                     level -= 1;
                     last_pop = -1;
@@ -247,23 +248,29 @@ fn coarse_bump(level: i32, count: &mut usize) {
 }
 
 fn interpret(
-    state: &mut State,
+    static_variables: &mut [i32; VARIABLE_COUNT],
     format: &[u8],
     params: &[Param<'_>],
     analysis: Analysis,
-) -> Option<*const c_char> {
+) -> Option<Vec<u8>> {
     let mut arguments = [Value::Number(0); PARAM_COUNT];
-    for (slot, param) in arguments.iter_mut().zip(params) {
+    for (slot, param) in arguments
+        .iter_mut()
+        .zip(params)
+    {
         *slot = match param {
             Param::Number(value) => Value::Number(*value),
             Param::String(value) => Value::String(value),
         };
     }
 
-    state.output.clear();
-    state
-        .output
-        .try_reserve(format.len().checked_add(1)?)
+    let mut output = Vec::new();
+    output
+        .try_reserve(
+            format
+                .len()
+                .checked_add(1)?,
+        )
         .ok()?;
 
     let mut stack = Stack::new();
@@ -281,7 +288,7 @@ fn interpret(
 
     while index < format.len() {
         if format[index] != b'%' {
-            reserve_push(&mut state.output, format[index])?;
+            reserve_push(&mut output, format[index])?;
         } else {
             index += 1;
             let parsed = parse_format(format, index, Some(&mut printf_format));
@@ -292,23 +299,22 @@ fn interpret(
             let operator = byte_at(format, index);
 
             match operator {
-                b'%' => reserve_push(&mut state.output, b'%')?,
+                b'%' => reserve_push(&mut output, b'%')?,
                 b'd' | b'o' | b'x' | b'X' => {
-                    append_formatted_number(&mut state.output, &printf_format, stack.pop_number())?;
+                    append_formatted_number(&mut output, &printf_format, stack.pop_number())?;
                 }
                 b'c' => {
                     let value = stack.pop_number();
-                    reserve_push(
-                        &mut state.output,
-                        if value == 0 { 0x80 } else { value as u8 },
-                    )?;
+                    reserve_push(&mut output, if value == 0 { 0x80 } else { value as u8 })?;
                 }
                 b'l' => {
-                    let length = stack.pop_string().len() as i32;
+                    let length = stack
+                        .pop_string()
+                        .len() as i32;
                     stack.push(Value::Number(length));
                 }
                 b's' => {
-                    append_formatted_string(&mut state.output, &printf_format, stack.pop_string())?;
+                    append_formatted_string(&mut output, &printf_format, stack.pop_string())?;
                 }
                 b'p' => {
                     index = advance(index, 1, format.len());
@@ -321,7 +327,7 @@ fn interpret(
                     index = advance(index, 1, format.len());
                     let variable = byte_at(format, index);
                     if variable.is_ascii_uppercase() {
-                        state.static_variables[(variable - b'A') as usize] = stack.pop_number();
+                        static_variables[(variable - b'A') as usize] = stack.pop_number();
                     } else if variable.is_ascii_lowercase() {
                         dynamic_variables[(variable - b'a') as usize] = stack.pop_number();
                     }
@@ -330,9 +336,7 @@ fn interpret(
                     index = advance(index, 1, format.len());
                     let variable = byte_at(format, index);
                     if variable.is_ascii_uppercase() {
-                        stack.push(Value::Number(
-                            state.static_variables[(variable - b'A') as usize],
-                        ));
+                        stack.push(Value::Number(static_variables[(variable - b'A') as usize]));
                     } else if variable.is_ascii_lowercase() {
                         stack.push(Value::Number(dynamic_variables[(variable - b'a') as usize]));
                     }
@@ -342,11 +346,15 @@ fn interpret(
                     stack.push(Value::Number(byte_at(format, index) as i32));
                     index = advance(index, 1, format.len());
                 }
+                // The capability program computes in C `int`: literals, arithmetic
+                // and `%i` wrap on overflow the way the fixed ncurses build does.
                 b'{' => {
                     let mut number = 0_i32;
                     index = advance(index, 1, format.len());
                     while let digit @ b'0'..=b'9' = byte_at(format, index) {
-                        number = number.wrapping_mul(10).wrapping_add((digit - b'0') as i32);
+                        number = number
+                            .wrapping_mul(10)
+                            .wrapping_add((digit - b'0') as i32);
                         index = advance(index, 1, format.len());
                     }
                     stack.push(Value::Number(number));
@@ -354,20 +362,8 @@ fn interpret(
                 b'+' => binary(&mut stack, i32::wrapping_add),
                 b'-' => binary(&mut stack, i32::wrapping_sub),
                 b'*' => binary(&mut stack, i32::wrapping_mul),
-                b'/' => binary(&mut stack, |left, right| {
-                    if right == 0 {
-                        0
-                    } else {
-                        left.wrapping_div(right)
-                    }
-                }),
-                b'm' => binary(&mut stack, |left, right| {
-                    if right == 0 {
-                        0
-                    } else {
-                        left.wrapping_rem(right)
-                    }
-                }),
+                b'/' => binary(&mut stack, |left, right| if right == 0 { 0 } else { left.wrapping_div(right) }),
+                b'm' => binary(&mut stack, |left, right| if right == 0 { 0 } else { left.wrapping_rem(right) }),
                 b'A' => binary(&mut stack, |left, right| i32::from(left != 0 && right != 0)),
                 b'O' => binary(&mut stack, |left, right| i32::from(left != 0 || right != 0)),
                 b'&' => binary(&mut stack, |left, right| left & right),
@@ -389,6 +385,7 @@ fn interpret(
                         incremented_two = true;
                         for argument in &mut arguments[..2] {
                             if let Value::Number(value) = argument {
+                                // C `int` arithmetic, as for the operators above.
                                 *value = value.wrapping_add(1);
                             }
                         }
@@ -416,8 +413,7 @@ fn interpret(
         index += 1;
     }
 
-    reserve_push(&mut state.output, 0)?;
-    Some(state.output.as_ptr().cast())
+    Some(output)
 }
 
 fn binary<'a>(stack: &mut Stack<'a>, operation: impl FnOnce(i32, i32) -> i32) {
@@ -571,7 +567,9 @@ fn optional_push(output: &mut Option<&mut Vec<u8>>, byte: u8) -> Option<()> {
 }
 
 fn reserve_push(buffer: &mut Vec<u8>, byte: u8) -> Option<()> {
-    buffer.try_reserve(1).ok()?;
+    buffer
+        .try_reserve(1)
+        .ok()?;
     buffer.push(byte);
     Some(())
 }
@@ -582,9 +580,23 @@ fn append_formatted_number(output: &mut Vec<u8>, format: &[u8], value: i32) -> O
     // Match the promoted C argument type even for negative values printed as unsigned.
     let write = |destination, capacity| unsafe {
         if unsigned {
-            snprintf(destination, capacity, format.as_ptr().cast(), value as u32)
+            snprintf(
+                destination,
+                capacity,
+                format
+                    .as_ptr()
+                    .cast(),
+                value as u32,
+            )
         } else {
-            snprintf(destination, capacity, format.as_ptr().cast(), value)
+            snprintf(
+                destination,
+                capacity,
+                format
+                    .as_ptr()
+                    .cast(),
+                value,
+            )
         }
     };
     let needed = write(ptr::null_mut(), 0);
@@ -592,9 +604,13 @@ fn append_formatted_number(output: &mut Vec<u8>, format: &[u8], value: i32) -> O
 }
 
 fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) -> Option<()> {
-    let capacity = value.len().checked_add(1)?;
+    let capacity = value
+        .len()
+        .checked_add(1)?;
     let mut c_string = Vec::new();
-    c_string.try_reserve_exact(capacity).ok()?;
+    c_string
+        .try_reserve_exact(capacity)
+        .ok()?;
     c_string.extend_from_slice(value);
     c_string.push(0);
 
@@ -604,16 +620,24 @@ fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) ->
         snprintf(
             ptr::null_mut(),
             0,
-            format.as_ptr().cast(),
-            c_string.as_ptr().cast::<c_char>(),
+            format
+                .as_ptr()
+                .cast(),
+            c_string
+                .as_ptr()
+                .cast::<c_char>(),
         )
     };
     append_formatted(output, needed, |destination, capacity| unsafe {
         snprintf(
             destination,
             capacity,
-            format.as_ptr().cast(),
-            c_string.as_ptr().cast::<c_char>(),
+            format
+                .as_ptr()
+                .cast(),
+            c_string
+                .as_ptr()
+                .cast::<c_char>(),
         )
     })
 }
@@ -625,14 +649,23 @@ fn append_formatted(
 ) -> Option<()> {
     let needed = usize::try_from(needed).ok()?;
     let capacity = needed.checked_add(1)?;
-    output.try_reserve(capacity).ok()?;
+    output
+        .try_reserve(capacity)
+        .ok()?;
 
     let old_length = output.len();
-    let available = output.capacity().checked_sub(old_length)?;
+    let available = output
+        .capacity()
+        .checked_sub(old_length)?;
     // reserve includes the formatter's trailing NUL. The writer initializes at
     // least `needed` bytes before set_len exposes them as part of the Vec.
     let written = write(
-        unsafe { output.as_mut_ptr().add(old_length).cast() },
+        unsafe {
+            output
+                .as_mut_ptr()
+                .add(old_length)
+                .cast()
+        },
         available,
     );
     if usize::try_from(written).ok()? != needed {
@@ -643,17 +676,20 @@ fn append_formatted(
 }
 
 fn byte_at(input: &[u8], index: usize) -> u8 {
-    input.get(index).copied().unwrap_or(0)
+    input
+        .get(index)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn advance(index: usize, amount: usize, limit: usize) -> usize {
-    index.saturating_add(amount).min(limit)
+    index
+        .saturating_add(amount)
+        .min(limit)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
-
     use super::{Param, analyze, expand};
 
     const FIXTURES: &str = include_str!("../../../tests/fixtures/terminfo-expansion.tsv");
@@ -674,8 +710,12 @@ mod tests {
 
         for (case, expected) in cases.zip(expected) {
             count += 1;
-            let fields: Vec<_> = case.split('\t').collect();
-            let (expected_name, expected_hex) = expected.split_once('\t').unwrap();
+            let fields: Vec<_> = case
+                .split('\t')
+                .collect();
+            let (expected_name, expected_hex) = expected
+                .split_once('\t')
+                .unwrap();
             assert_eq!(fields[0], expected_name);
 
             let format = decode_hex(fields[2]);
@@ -687,7 +727,12 @@ mod tests {
         }
 
         assert_eq!(count, 46);
-        assert_eq!(count, EXPECTED.lines().count());
+        assert_eq!(
+            count,
+            EXPECTED
+                .lines()
+                .count()
+        );
         assert_eq!(
             count,
             FIXTURES
@@ -721,27 +766,17 @@ mod tests {
 
     #[test]
     fn emits_native_byte_characters() {
-        assert_expansion(
-            b"%p1%Pa%{0}%c%'A'%c%{255}%c",
-            &[Param::Number(0)],
-            &[0x80, b'A', 0xff],
-        );
+        assert_expansion(b"%p1%Pa%{0}%c%'A'%c%{255}%c", &[Param::Number(0)], &[0x80, b'A', 0xff]);
         assert_expansion(b"%p1%c", &[Param::Number(0x141)], b"A");
+        // The C string ncurses returns ends at a character that narrows to NUL.
+        assert_expansion(b"a%p1%cb", &[Param::Number(0x100)], b"a");
     }
 
     #[test]
     fn uses_i32_wrapping_and_zero_divisors() {
         assert_expansion(b"%p1%{1}%+%d", &[Param::Number(i32::MAX)], b"-2147483648");
-        assert_expansion(
-            b"%p1%p2%/%d",
-            &[Param::Number(i32::MIN), Param::Number(-1)],
-            b"-2147483648",
-        );
-        assert_expansion(
-            b"%p1%p2%/%d,%p1%p2%m%d",
-            &[Param::Number(17), Param::Number(0)],
-            b"0,0",
-        );
+        assert_expansion(b"%p1%p2%/%d", &[Param::Number(i32::MIN), Param::Number(-1)], b"-2147483648");
+        assert_expansion(b"%p1%p2%/%d,%p1%p2%m%d", &[Param::Number(17), Param::Number(0)], b"0,0");
     }
 
     #[test]
@@ -808,8 +843,7 @@ mod tests {
     }
 
     fn copy_expansion(format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
-        let pointer = expand(format, params)?;
-        Some(unsafe { CStr::from_ptr(pointer).to_bytes().to_vec() })
+        expand(format, params)
     }
 
     fn parse_params(signature: &str, fields: &[&str]) -> Vec<OwnedParam> {
@@ -818,7 +852,11 @@ mod tests {
             .bytes()
             .zip(fields)
             .map(|(kind, field)| match kind {
-                b'i' => OwnedParam::Number(field.parse().unwrap()),
+                b'i' => OwnedParam::Number(
+                    field
+                        .parse()
+                        .unwrap(),
+                ),
                 b's' => OwnedParam::String(decode_hex(field)),
                 _ => panic!("unsupported fixture signature"),
             })

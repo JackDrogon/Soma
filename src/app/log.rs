@@ -206,11 +206,7 @@ fn log_write_bytes(prefix: &[u8], message: &[u8]) {
 
 /// C variadic entry kept for callers not yet on the macros (adapter
 /// `log-variadic`, retired in B12). Formatting stays with `vasprintf`.
-unsafe fn log_vwrite(
-    mut msg: *const ::core::ffi::c_char,
-    mut ap: ::core::ffi::VaList,
-    prefix: &[u8],
-) {
+unsafe fn log_vwrite(mut msg: *const ::core::ffi::c_char, mut ap: ::core::ffi::VaList, prefix: &[u8]) {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !log_enabled() {
         return;
@@ -228,14 +224,14 @@ fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, Tr
     // Escaping is bounded by 4 bytes per input byte; reserve it up front so a
     // refused allocation abandons the record instead of aborting.
     let mut escaped = Vec::new();
-    escaped.try_reserve(message.len().saturating_mul(4))?;
+    escaped.try_reserve(
+        message
+            .len()
+            .saturating_mul(4),
+    )?;
     strvisx_into(&mut escaped, message, LOG_VIS_FLAGS);
     try_build_bytes(|record| {
-        write!(
-            record,
-            "{}.{:06} ",
-            tv.tv_sec as ::core::ffi::c_longlong, tv.tv_usec as ::core::ffi::c_int,
-        );
+        write!(record, "{}.{:06} ", tv.tv_sec as ::core::ffi::c_longlong, tv.tv_usec as ::core::ffi::c_int,);
         record.bytes(prefix);
         record.bytes(&escaped);
         record.bytes(b"\n");
@@ -393,7 +389,9 @@ mod tests {
             let output = run_child(&run_root, PATH_ENV, PATH_CHILD, PATH_GROWTH, Some(&preload));
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "path growth did not exit 1{}",
                 diagnostics(&output, &run_root),
@@ -404,7 +402,9 @@ mod tests {
                 diagnostics(&output, &run_root),
             );
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "path growth returned from log_open after a refused allocation{}",
                 diagnostics(&output, &run_root),
             );
@@ -427,17 +427,13 @@ mod tests {
             let run_root = fresh_root("log-record");
             let preload = compile_interposer(&run_root);
 
-            let output = run_child(
-                &run_root,
-                RECORD_ENV,
-                RECORD_CHILD,
-                RECORD_GROWTH,
-                Some(&preload),
-            );
+            let output = run_child(&run_root, RECORD_ENV, RECORD_CHILD, RECORD_GROWTH, Some(&preload));
             let log = child_log(&run_root, RECORD_LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "record growth did not return normally{}",
                 diagnostics(&output, &run_root),
@@ -448,24 +444,18 @@ mod tests {
                 diagnostics(&output, &run_root),
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "record growth did not reach the following message{}",
                 diagnostics(&output, &run_root),
             );
             let lines = record_lines(&log);
-            assert_eq!(
-                lines.len(),
-                1,
-                "a refused record left a partial or extra line:\n{log}",
-            );
+            assert_eq!(lines.len(), 1, "a refused record left a partial or extra line:\n{log}",);
             assert_complete_record(lines[0], NEXT_MESSAGE);
-            assert!(
-                !log.contains(&"x".repeat(MESSAGE_LEN)),
-                "a refused record still wrote the message:\n{log}",
-            );
+            assert!(!log.contains(&"x".repeat(MESSAGE_LEN)), "a refused record still wrote the message:\n{log}",);
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean record allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean record allocation directory");
         }
 
         /// Same children and payloads with nothing refused, so the failures
@@ -475,24 +465,23 @@ mod tests {
             let path_root = fresh_root("log-path-proceeds");
             let path = run_child(&path_root, PATH_ENV, PATH_CHILD, PATH_GROWTH, None);
             assert_eq!(
-                path.status.code(),
+                path.status
+                    .code(),
                 Some(0),
                 "path control did not finish normally{}",
                 diagnostics(&path, &path_root),
             );
             assert!(
-                path_root.join(PROCEEDED).is_file(),
+                path_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "path control never returned from log_open{}",
                 diagnostics(&path, &path_root),
             );
             let created = long_log(&path_root).unwrap_or_else(|| {
-                panic!(
-                    "path control did not create the logfile{}",
-                    diagnostics(&path, &path_root),
-                )
+                panic!("path control did not create the logfile{}", diagnostics(&path, &path_root),)
             });
-            let created_log =
-                std::fs::read_to_string(&created).expect("failed to read path control log");
+            let created_log = std::fs::read_to_string(&created).expect("failed to read path control log");
             assert!(
                 created_log.contains("path-opened"),
                 "path control opened a file but did not write:\n{created_log}",
@@ -503,25 +492,22 @@ mod tests {
             let record = run_child(&record_root, RECORD_ENV, RECORD_CHILD, RECORD_GROWTH, None);
             let log = child_log(&record_root, RECORD_LOG_PREFIX);
             assert_eq!(
-                record.status.code(),
+                record
+                    .status
+                    .code(),
                 Some(0),
                 "record control did not finish normally{}",
                 diagnostics(&record, &record_root),
             );
             let lines = record_lines(&log);
-            assert_eq!(
-                lines.len(),
-                2,
-                "record control did not write both lines:\n{log}"
-            );
+            assert_eq!(lines.len(), 2, "record control did not write both lines:\n{log}");
             assert_ten_digit_seconds(lines[0]);
             assert!(
                 lines[0].ends_with(&"x".repeat(MESSAGE_LEN)),
                 "record control changed the message body:\n{log}",
             );
             assert_complete_record(lines[1], NEXT_MESSAGE);
-            std::fs::remove_dir_all(&record_root)
-                .expect("failed to clean record control directory");
+            std::fs::remove_dir_all(&record_root).expect("failed to clean record control directory");
         }
 
         #[test]
@@ -561,8 +547,7 @@ mod tests {
             let run_root = new_run_root(case);
             // A reused pid would otherwise keep the previous run's logfile.
             std::fs::remove_dir_all(&run_root).ok();
-            std::fs::create_dir_all(&run_root)
-                .expect("failed to create allocation-failure directory");
+            std::fs::create_dir_all(&run_root).expect("failed to create allocation-failure directory");
             run_root
         }
 
@@ -598,7 +583,11 @@ mod tests {
         fn seed_log(run_root: &Path) -> String {
             std::fs::read_dir(run_root)
                 .expect("failed to inspect path allocation directory")
-                .map(|entry| entry.expect("failed to inspect a path artifact").path())
+                .map(|entry| {
+                    entry
+                        .expect("failed to inspect a path artifact")
+                        .path()
+                })
                 .find(|path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
@@ -612,7 +601,11 @@ mod tests {
             let prefix = format!("tmux-{}", "n".repeat(PATH_NAME_LEN));
             std::fs::read_dir(run_root)
                 .expect("failed to inspect path allocation directory")
-                .map(|entry| entry.expect("failed to inspect a path artifact").path())
+                .map(|entry| {
+                    entry
+                        .expect("failed to inspect a path artifact")
+                        .path()
+                })
                 .find(|path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
@@ -621,7 +614,9 @@ mod tests {
         }
 
         fn record_lines(log: &str) -> Vec<&str> {
-            log.lines().filter(|line| !line.is_empty()).collect()
+            log.lines()
+                .filter(|line| !line.is_empty())
+                .collect()
         }
 
         fn assert_complete_record(line: &str, message: &str) {
@@ -641,11 +636,7 @@ mod tests {
                 .split_once('.')
                 .unwrap_or_else(|| panic!("timestamp has no fractional part: {timestamp:?}"))
                 .0;
-            assert_eq!(
-                seconds.len(),
-                10,
-                "record growth size assumes a 10-digit second, got {timestamp}",
-            );
+            assert_eq!(seconds.len(), 10, "record growth size assumes a 10-digit second, got {timestamp}",);
         }
 
         fn assert_timestamp_shape(timestamp: &str) {
@@ -653,11 +644,17 @@ mod tests {
                 .split_once('.')
                 .unwrap_or_else(|| panic!("timestamp is not seconds.microseconds: {timestamp:?}"));
             assert!(
-                !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()),
+                !seconds.is_empty()
+                    && seconds
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit()),
                 "timestamp has no seconds: {timestamp:?}",
             );
             assert!(
-                microseconds.len() == 6 && microseconds.bytes().all(|byte| byte.is_ascii_digit()),
+                microseconds.len() == 6
+                    && microseconds
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit()),
                 "timestamp has no six-digit microseconds: {timestamp:?}",
             );
         }
@@ -740,7 +737,10 @@ mod tests {
             );
             let pid = &name[b"tmux-raw-caf\xe9-".len()..name.len() - b".log".len()];
             assert!(
-                !pid.is_empty() && pid.iter().all(u8::is_ascii_digit),
+                !pid.is_empty()
+                    && pid
+                        .iter()
+                        .all(u8::is_ascii_digit),
                 "logfile name carries no pid: {}",
                 String::from_utf8_lossy(&name),
             );
@@ -761,7 +761,9 @@ mod tests {
         fn fatal_reports_the_errno_prefix_and_exits_one() {
             let run = Scenario::run("fatal");
             assert_eq!(
-                run.output.status.code(),
+                run.output
+                    .status
+                    .code(),
                 Some(1),
                 "fatal did not exit 1{}",
                 run.diagnostics(),
@@ -790,7 +792,10 @@ mod tests {
         fn fatal_macros_log_their_prefix_and_exit_one() {
             let fatal = Scenario::run("macro-fatal");
             assert_eq!(
-                fatal.output.status.code(),
+                fatal
+                    .output
+                    .status
+                    .code(),
                 Some(1),
                 "{}",
                 fatal.diagnostics()
@@ -802,7 +807,10 @@ mod tests {
 
             let fatalx = Scenario::run("macro-fatalx");
             assert_eq!(
-                fatalx.output.status.code(),
+                fatalx
+                    .output
+                    .status
+                    .code(),
                 Some(1),
                 "{}",
                 fatalx.diagnostics()
@@ -818,7 +826,10 @@ mod tests {
                 return;
             };
             unsafe {
-                match scenario.as_os_str().as_bytes() {
+                match scenario
+                    .as_os_str()
+                    .as_bytes()
+                {
                     b"reopen" => child_reopen(),
                     b"append" => child_append(),
                     b"cloexec" => child_cloexec(),
@@ -870,8 +881,7 @@ mod tests {
 
         unsafe fn child_append() {
             let name = c"append";
-            fs::write(log_file_path(name.as_ptr()), b"seed line\n")
-                .expect("failed to seed the logfile");
+            fs::write(log_file_path(name.as_ptr()), b"seed line\n").expect("failed to seed the logfile");
 
             log_add_level();
             log_open(name.as_ptr());
@@ -886,8 +896,7 @@ mod tests {
                 .as_ref()
                 .expect("the logfile should be open");
             let flags = FdFlag::from_bits_retain(
-                fcntl(file.as_fd(), FcntlArg::F_GETFD)
-                    .expect("failed to read the logfile fd flags"),
+                fcntl(file.as_fd(), FcntlArg::F_GETFD).expect("failed to read the logfile fd flags"),
             );
             assert!(
                 !flags.contains(FdFlag::FD_CLOEXEC),
@@ -917,7 +926,9 @@ mod tests {
             log_open(name.as_ptr());
             log_debug(
                 c"raw %s tail".as_ptr(),
-                CString::new(b"\xff".as_slice()).unwrap().as_ptr(),
+                CString::new(b"\xff".as_slice())
+                    .unwrap()
+                    .as_ptr(),
             );
         }
 
@@ -977,7 +988,11 @@ mod tests {
                 .expect("failed to inspect the process descriptor table")
                 .filter_map(|entry| {
                     let entry = entry.expect("failed to inspect a process descriptor");
-                    let number = entry.file_name().to_str()?.parse().ok()?;
+                    let number = entry
+                        .file_name()
+                        .to_str()?
+                        .parse()
+                        .ok()?;
                     (fs::read_link(entry.path()).ok()? == target).then_some(number)
                 })
                 .collect();
@@ -1001,8 +1016,7 @@ mod tests {
                 fs::remove_dir_all(&run_root).ok();
                 fs::create_dir_all(&run_root).expect("failed to create the scenario directory");
 
-                let executable =
-                    std::env::current_exe().expect("missing current unit-test executable");
+                let executable = std::env::current_exe().expect("missing current unit-test executable");
                 let output = Command::new("/usr/bin/timeout")
                     .args(["--signal=TERM", "--kill-after=1s", "5s"])
                     .arg(executable)
@@ -1022,7 +1036,9 @@ mod tests {
 
             fn assert_success(&self) {
                 assert_eq!(
-                    self.output.status.code(),
+                    self.output
+                        .status
+                        .code(),
                     Some(0),
                     "scenario {} did not finish normally{}",
                     self.name,
@@ -1033,9 +1049,18 @@ mod tests {
             fn diagnostics(&self) -> String {
                 format!(
                     ": {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{}",
-                    self.output.status,
-                    String::from_utf8_lossy(&self.output.stdout),
-                    String::from_utf8_lossy(&self.output.stderr),
+                    self.output
+                        .status,
+                    String::from_utf8_lossy(
+                        &self
+                            .output
+                            .stdout
+                    ),
+                    String::from_utf8_lossy(
+                        &self
+                            .output
+                            .stderr
+                    ),
                     String::from_utf8_lossy(&self.log_bytes()),
                 )
             }
@@ -1043,10 +1068,17 @@ mod tests {
             fn log_files(&self) -> Vec<PathBuf> {
                 let mut files: Vec<PathBuf> = fs::read_dir(&self.run_root)
                     .expect("failed to inspect the scenario directory")
-                    .map(|entry| entry.expect("failed to inspect a scenario artifact").path())
+                    .map(|entry| {
+                        entry
+                            .expect("failed to inspect a scenario artifact")
+                            .path()
+                    })
                     .filter(|path| {
                         path.file_name()
-                            .is_some_and(|name| name.as_bytes().starts_with(LOG_PREFIX))
+                            .is_some_and(|name| {
+                                name.as_bytes()
+                                    .starts_with(LOG_PREFIX)
+                            })
                     })
                     .collect();
                 files.sort();
@@ -1055,13 +1087,7 @@ mod tests {
 
             fn log_file_name(&self) -> Vec<u8> {
                 let files = self.log_files();
-                assert_eq!(
-                    files.len(),
-                    1,
-                    "scenario {} left {} logfiles",
-                    self.name,
-                    files.len(),
-                );
+                assert_eq!(files.len(), 1, "scenario {} left {} logfiles", self.name, files.len(),);
                 files[0]
                     .file_name()
                     .expect("the scenario logfile has no name")
@@ -1070,7 +1096,10 @@ mod tests {
             }
 
             fn log_bytes(&self) -> Vec<u8> {
-                match self.log_files().first() {
+                match self
+                    .log_files()
+                    .first()
+                {
                     Some(path) => fs::read(path).expect("failed to read the scenario logfile"),
                     None => Vec::new(),
                 }
@@ -1082,7 +1111,11 @@ mod tests {
                 let log = self.log_bytes();
                 log.split(|&byte| byte == b'\n')
                     .filter(|line| !line.is_empty() && line != b"seed line")
-                    .map(|line| split_record(line).1.to_vec())
+                    .map(|line| {
+                        split_record(line)
+                            .1
+                            .to_vec()
+                    })
                     .collect()
             }
         }
@@ -1094,7 +1127,10 @@ mod tests {
         }
 
         fn split_record(record: &[u8]) -> (&[u8], &[u8]) {
-            let line = record.split(|&byte| byte == b'\n').next().unwrap_or(record);
+            let line = record
+                .split(|&byte| byte == b'\n')
+                .next()
+                .unwrap_or(record);
             let space = line
                 .iter()
                 .position(|&byte| byte == b' ')
@@ -1109,11 +1145,17 @@ mod tests {
                 .split_once('.')
                 .unwrap_or_else(|| panic!("timestamp {rendered} has no fractional part"));
             assert!(
-                !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()),
+                !seconds.is_empty()
+                    && seconds
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit()),
                 "timestamp {rendered} has no whole seconds",
             );
             assert!(
-                microseconds.len() == 6 && microseconds.bytes().all(|byte| byte.is_ascii_digit()),
+                microseconds.len() == 6
+                    && microseconds
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit()),
                 "timestamp {rendered} is not zero-padded to six digits",
             );
         }

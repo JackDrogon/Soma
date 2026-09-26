@@ -1,4 +1,4 @@
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::args_get;
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
@@ -10,79 +10,47 @@ use crate::ui::prompt_history::{prompt_history_clear, prompt_history_get, prompt
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_show_prompt_history_entry: cmd_entry = cmd_entry {
-    name: b"show-prompt-history\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"showphist\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_show_prompt_history_entry: cmd_entry = cmd_entry {
+    name: c"show-prompt-history",
+    alias: Some(c"showphist"),
     args: args_parse {
-        template: b"T:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"T:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-T prompt-type]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_show_prompt_history_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-T prompt-type]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_show_prompt_history_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_clear_prompt_history_entry: cmd_entry = cmd_entry {
-    name: b"clear-prompt-history\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"clearphist\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_clear_prompt_history_entry: cmd_entry = cmd_entry {
+    name: c"clear-prompt-history",
+    alias: Some(c"clearphist"),
     args: args_parse {
-        template: b"T:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"T:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-T prompt-type]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_show_prompt_history_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-T prompt-type]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_show_prompt_history_exec),
 };
 unsafe extern "C" fn cmd_show_prompt_history_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut typestr: *const ::core::ffi::c_char = args_get(args, 'T' as u_char);
     let mut r#type: prompt_type = prompt_type::PROMPT_TYPE_COMMAND;
     let mut t: u_int = 0;
@@ -151,11 +119,7 @@ unsafe fn print_history_heading(item: *mut cmdq_item, typestr: *const ::core::ff
     });
 }
 
-unsafe fn print_history_entry(
-    item: *mut cmdq_item,
-    position: u_int,
-    value: *const ::core::ffi::c_char,
-) {
+unsafe fn print_history_entry(item: *mut cmdq_item, position: u_int, value: *const ::core::ffi::c_char) {
     cmdq_print_fmt(item, |message| {
         // The history position was printed with `%d`, so it keeps its signed
         // reading of the unsigned counter.

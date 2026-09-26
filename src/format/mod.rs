@@ -6,59 +6,50 @@ pub mod regsub;
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
 use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
 use crate::app::paste::{
-    paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top,
-    paste_make_sample,
+    paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top, paste_make_sample,
 };
 use crate::app::server::{clients as server_clients, marked_pane, server_check_marked};
 pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{
-    server_client_get_cwd, server_client_get_flags, server_client_get_key_table,
-    server_client_unref,
+    server_client_get_cwd, server_client_get_flags, server_client_get_key_table, server_client_unref,
 };
 use crate::app::server_fn::server_status_client;
 use crate::app::tmux::{
-    get_timer, getversion, global_environ, global_options, global_s_options, global_w_options,
-    sig2name, socket_path, start_time,
+    get_timer, getversion, global_environ, global_options, global_s_options, global_w_options, sig2name,
+    socket_path, start_time,
 };
 use crate::command::arguments::args_escape;
 use crate::command::cmd::{cmd_free_argv, cmd_mouse_at, cmd_mouse_pane, cmd_stringify_argv};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::{
-    cmdq_get_client, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_merge_formats,
-    cmdq_print_fmt,
+    cmdq_get_client, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_merge_formats, cmdq_print_fmt,
 };
-use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::environment::{self as environment, Environment, EnvironmentValue};
 use crate::mux::layout::layout_add_horizontal_border;
 use crate::mux::layout_custom::layout_dump;
 use crate::mux::session::{
-    next_session_id, session_alive, session_group, session_group_attached_count,
-    session_group_contains, session_group_count, session_groups_first, session_groups_next,
-    sessions_first, sessions_next,
+    next_session_id, session_alive, session_group, session_group_attached_count, session_group_contains,
+    session_group_count, session_groups_first, session_groups_next, sessions_first, sessions_next,
 };
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fnmatch, free, gethostname, getpid, getpwuid,
-    getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp, strchr,
-    strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
+    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fnmatch, free, gethostname, getpid, getpwuid, getuid,
+    localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp, strchr, strcmp, strcspn,
+    strftime, strlcat, strlen, strstr, strtod, strtonum, time,
 };
-use crate::terminal::colour::{Colour, colour_toescape, colour_tostring};
-use crate::terminal::tty::{tty_default_colours, tty_window_offset};
+use crate::terminal::colour::{Colour, colour_toescape};
+use crate::terminal::tty::{TtyFlags, tty_default_colours, tty_window_offset};
 use crate::terminal::tty_features::{tty_feature_present, tty_get_features};
 use crate::terminal::tty_keys::MouseEvent;
-use crate::terminal::tty_term::{tty_term_has_name, tty_term_number};
-use crate::ui::sort::{
-    sort_get_clients, sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session,
-};
+use crate::terminal::tty_term::{TermCaps, TermFlags, tty_term_has_name, tty_term_number};
+use crate::ui::sort::{sort_get_clients, sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session};
 use crate::ui::status::status_get_range;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
-use crate::ui::window_copy::{
-    window_copy_get_hyperlink, window_copy_get_line, window_copy_get_word,
-};
+use crate::ui::window_copy::{window_copy_get_hyperlink, window_copy_get_line, window_copy_get_word};
 use crate::ui::window_tree::window_tree_mode;
 use std::ffi::{CStr, CString};
 
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
 pub use crate::format::draw::style_range;
 use crate::format::draw::{format_trim_left, format_trim_right, format_width};
 use crate::format::fuzzy::fuzzy_match;
@@ -70,32 +61,31 @@ pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_count_panes, window_get_pane_status, window_pane_get_pane_status, window_pane_index,
-    window_pane_is_floating, window_pane_mode, window_pane_printable_flags,
-    window_pane_scrollbar_reserve, window_pane_search, window_pane_zindex, window_printable_flags,
-    winlink_count, winlink_find_by_window, winlinks_first, winlinks_last, winlinks_next,
+    window_pane_is_floating, window_pane_mode, window_pane_printable_flags, window_pane_scrollbar_reserve,
+    window_pane_search, window_pane_zindex, window_printable_flags, winlink_count, winlink_find_by_window,
+    winlinks_first, winlinks_last, winlinks_next,
 };
 use crate::process::proc::proc_get_peer_uid;
 use crate::terminal::grid::{
-    Cell, CellFlags, grid, grid_cell_entry, grid_extd_entry, grid_get_cell, grid_get_line,
-    grid_line, grid_line_length, grid_peek_line,
+    Cell, CellFlags, Grid, HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES, Line, LineFlags,
+    grid_get_cell, grid_get_line, grid_line_length, grid_peek_line,
 };
 use crate::terminal::grid_view::grid_view_get_cell;
 use crate::terminal::hyperlinks::hyperlinks_get;
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen::{progress_bar_state, screen_cursor_style};
+pub use crate::terminal::screen::Screen;
+use crate::terminal::screen::ScreenMode;
+pub use crate::terminal::screen::{CursorStyle, progress_bar_state};
 use crate::terminal::style::RangeType;
 pub use crate::terminal::tty::tty_code_code;
 use crate::terminal::utf8::{Utf8Char, utf8_cstrhas, utf8_padcstr, utf8_rpadcstr, utf8_set};
 pub use crate::ui::sort::{sort_criteria, sort_order};
 
-pub use crate::config::options::options_entry;
-// Imports both the schema row type and the accessor of the same name.
 pub use crate::config::options::options_table_entry;
+use crate::config::options_table::{OptionDef, OptionFlags};
 
-pub use crate::config::options::options_array_item;
 use crate::config::options::{
-    options_array_first, options_array_item_key, options_array_next, options_first,
-    options_get_number, options_get_string, options_is_array, options_name, options_next,
+    OptionArrayItem, OptionEntry, OptionStore, options_array_first, options_array_item_key, options_array_next,
+    options_first, options_get_number, options_get_string, options_is_array, options_name, options_next,
     options_parse_get, options_to_string,
 };
 
@@ -107,17 +97,15 @@ use crate::platform::xmalloc::{
     xasprintf, xcalloc, xmalloc, xmemdup, xreallocarray, xsnprintf, xstrdup, xstrndup,
 };
 pub use crate::process::job::job;
-use crate::process::job::{
-    JobHandle, job_free, job_get_data, job_run, job_take_lines, job_take_output,
-};
+use crate::process::job::{JobHandle, job_free, job_get_data, job_run, job_take_lines, job_take_output};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use std::time::Duration;
 use tokio::time::Instant;
 
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{
-    CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t, size_t, time_t, tm, u_char,
-    u_int, uid_t, uint64_t,
+    CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t, size_t, time_t, tm, u_char, u_int,
+    uid_t, uint64_t,
 };
 
 pub struct format_tree {
@@ -217,15 +205,22 @@ impl OwnedFormatBytes {
         let mut bytes = Vec::with_capacity(payload.len() + 1);
         bytes.extend_from_slice(payload);
         bytes.push(0);
-        Self { bytes }
+        Self {
+            bytes,
+        }
     }
 
     fn payload(&self) -> &[u8] {
-        &self.bytes[..self.bytes.len() - 1]
+        &self.bytes[..self
+            .bytes
+            .len()
+            - 1]
     }
 
     fn as_ptr(&self) -> *const ::core::ffi::c_char {
-        self.bytes.as_ptr().cast()
+        self.bytes
+            .as_ptr()
+            .cast()
     }
 }
 
@@ -288,7 +283,7 @@ pub struct format_expand_state {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed_43 {
-    pub mode: ::core::ffi::c_int,
+    pub mode: ScreenMode,
     pub number: ::core::ffi::c_int,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,9 +302,7 @@ impl C2Rust_Unnamed_44 {
     pub const LESS_THAN: Self = Self(9);
     pub const LESS_THAN_EQUAL: Self = Self(10);
 }
-pub use crate::platform::libc_bindings::{
-    FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB,
-};
+pub use crate::platform::libc_bindings::{FNM_CASEFOLD, INT64_MAX, REG_EXTENDED, REG_ICASE, REG_NOSUB};
 pub const FORMAT_MAX_WIDTH: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const FORMAT_MAX_REPEAT: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const FORMAT_MAX_PRECISION: ::core::ffi::c_int = 100 as ::core::ffi::c_int;
@@ -364,7 +357,12 @@ static mut sort_crit: sort_criteria = sort_criteria {
 /// The order is the raw byte order `strcmp` gave the C tree, so keys are
 /// compared without any encoding assumption.
 fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, usize> {
-    entries.binary_search_by(|entry| entry.key.as_bytes().cmp(key))
+    entries.binary_search_by(|entry| {
+        entry
+            .key
+            .as_bytes()
+            .cmp(key)
+    })
 }
 
 /// Installs `key` with a value, a timestamp or a lazy callback, dropping
@@ -387,11 +385,23 @@ unsafe fn format_set_entry(
         cb,
     };
     let entries = &mut (*ft).entries;
-    match format_entry_position(entries, entry.key.as_bytes()) {
+    match format_entry_position(
+        entries,
+        entry
+            .key
+            .as_bytes(),
+    ) {
         Ok(at) => entries[at] = entry,
         Err(at) => {
-            if entries.try_reserve(1).is_err() {
-                fatalx(b"format entry allocation failed\0".as_ptr().cast());
+            if entries
+                .try_reserve(1)
+                .is_err()
+            {
+                fatalx(
+                    b"format entry allocation failed\0"
+                        .as_ptr()
+                        .cast(),
+                );
             }
             entries.insert(at, entry);
         }
@@ -406,7 +416,10 @@ unsafe fn format_set_entry(
 /// caches as the empty string, which is what makes the run single.
 unsafe fn format_entry_resolve(ft: *mut format_tree, at: usize) {
     let entry = &(&(*ft).entries)[at];
-    if entry.value.is_some() {
+    if entry
+        .value
+        .is_some()
+    {
         return;
     }
     let Some(cb) = entry.cb else {
@@ -489,12 +502,12 @@ unsafe fn format_log(
         return;
     }
     let s = build_c_string_or_fatal(build);
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        from,
-        s.as_ptr(),
-    );
-    if !(*ft).item.is_null() && (*ft).flags & FORMAT_VERBOSE != 0 {
+    log_debug(b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char, from, s.as_ptr());
+    if !(*ft)
+        .item
+        .is_null()
+        && (*ft).flags & FORMAT_VERBOSE != 0
+    {
         cmdq_print_fmt((*ft).item, |message| {
             message.bytes(b"#");
             // The expansion depth indented the line through `%.*s`, so it is
@@ -549,18 +562,25 @@ unsafe extern "C" fn format_copy_state(
 }
 unsafe fn format_job_update(job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let format_job = job_get_data(job).cast::<format_job>();
-    let Some(line) = job_take_lines(job).into_iter().last() else {
+    let Some(line) = job_take_lines(job)
+        .into_iter()
+        .last()
+    else {
         return;
     };
     (*format_job).updated = true;
     (*format_job).out = Some(OwnedFormatBytes::from_payload(&line));
     log_debug(
-        b"%s: %p %s: %s\0".as_ptr().cast(),
+        b"%s: %p %s: %s\0"
+            .as_ptr()
+            .cast(),
         b"format_job_update\0"
             .as_ptr()
             .cast::<::core::ffi::c_char>(),
         format_job,
-        (*format_job).command.as_ptr(),
+        (*format_job)
+            .command
+            .as_ptr(),
         (*format_job)
             .out
             .as_ref()
@@ -569,7 +589,10 @@ unsafe fn format_job_update(job: *mut job, _io: &mut crate::app::driver::IoConte
     );
     let now = time(::core::ptr::null_mut());
     if (*format_job).status && (*format_job).last != now {
-        if !(*format_job).client.is_null() {
+        if !(*format_job)
+            .client
+            .is_null()
+        {
             server_status_client((*format_job).client);
         }
         (*format_job).last = now;
@@ -580,19 +603,33 @@ unsafe fn format_job_complete(job: *mut job, _io: &mut crate::app::driver::IoCon
     let format_job = job_get_data(job).cast::<format_job>();
     let output = OwnedFormatBytes::from_payload(&job_take_output(job));
     log_debug(
-        b"%s: %p %s: %s\0".as_ptr().cast(),
+        b"%s: %p %s: %s\0"
+            .as_ptr()
+            .cast(),
         b"format_job_complete\0"
             .as_ptr()
             .cast::<::core::ffi::c_char>(),
         format_job,
-        (*format_job).command.as_ptr(),
+        (*format_job)
+            .command
+            .as_ptr(),
         output.as_ptr(),
     );
-    if output.payload().first().copied().unwrap_or(0) != 0 || !(*format_job).updated {
+    if output
+        .payload()
+        .first()
+        .copied()
+        .unwrap_or(0)
+        != 0
+        || !(*format_job).updated
+    {
         (*format_job).out = Some(output);
     }
     if (*format_job).status {
-        if !(*format_job).client.is_null() {
+        if !(*format_job)
+            .client
+            .is_null()
+        {
             server_status_client((*format_job).client);
         }
         (*format_job).status = false;
@@ -600,7 +637,10 @@ unsafe fn format_job_complete(job: *mut job, _io: &mut crate::app::driver::IoCon
 }
 
 unsafe fn format_job_scope(tree: *mut format_tree) -> FormatJobScope {
-    if (*tree).client.is_null() {
+    if (*tree)
+        .client
+        .is_null()
+    {
         FormatJobScope::Role
     } else {
         let key = (*(*tree).client)
@@ -612,22 +652,22 @@ unsafe fn format_job_scope(tree: *mut format_tree) -> FormatJobScope {
 
 unsafe fn enqueue_format_start(core: CoreHandle, key: FormatJobKey) -> StartRequestId {
     core.try_enqueue_format_start(key)
-        .unwrap_or_else(|_| fatalx(b"format start queue allocation failed\0".as_ptr().cast()))
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"format start queue allocation failed\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        })
 }
 
-pub(crate) unsafe fn format_job_dispatch(
-    driver: &mut crate::app::driver::RoleDriver,
-    remaining: &mut usize,
-) {
+pub(crate) unsafe fn format_job_dispatch(driver: &mut crate::app::driver::RoleDriver, remaining: &mut usize) {
     while let Some(request) = driver.pop_format_start(remaining) {
         format_job_start(request, &mut driver.io_context());
     }
 }
 
-unsafe fn format_job_start(
-    request: FormatStartRequest,
-    io: &mut crate::app::driver::IoContext<'_>,
-) {
+unsafe fn format_job_start(request: FormatStartRequest, io: &mut crate::app::driver::IoContext<'_>) {
     let core = io.core_handle();
     let Some((expanded, client, data)) = core.with_registry(|registry| {
         let format_job = registry.format_job_mut(request.job)?;
@@ -635,7 +675,9 @@ unsafe fn format_job_start(
             return None;
         }
         Some((
-            format_job.expanded.as_ptr(),
+            format_job
+                .expanded
+                .as_ptr(),
             format_job.client,
             (format_job as *mut format_job).cast(),
         ))
@@ -667,9 +709,19 @@ unsafe fn format_job_start(
             return false;
         }
         if pointer.is_null() {
-            let mut output = Vec::with_capacity(format_job.command.payload().len() + 22);
+            let mut output = Vec::with_capacity(
+                format_job
+                    .command
+                    .payload()
+                    .len()
+                    + 22,
+            );
             output.extend_from_slice(b"<'");
-            output.extend_from_slice(format_job.command.payload());
+            output.extend_from_slice(
+                format_job
+                    .command
+                    .payload(),
+            );
             output.extend_from_slice(b"' didn't start>");
             format_job.out = Some(OwnedFormatBytes::from_payload(&output));
             format_job.state = FormatJobState::Idle;
@@ -730,10 +782,7 @@ unsafe fn format_job_closed_for_key(core: CoreHandle, key: FormatJobKey) {
                 let format_job = registry
                     .format_job_mut(key)
                     .expect("closing format job disappeared before restart");
-                assert!(matches!(
-                    format_job.state,
-                    FormatJobState::ClosingForRestart(_)
-                ));
+                assert!(matches!(format_job.state, FormatJobState::ClosingForRestart(_)));
                 format_job.last = time(::core::ptr::null_mut());
                 format_job.updated = false;
                 format_job.state = FormatJobState::Queued(request);
@@ -757,11 +806,17 @@ unsafe extern "C" fn format_job_get(
         unreachable!("NoJobs format reached format job expansion");
     };
     if core.is_shutting_down() {
-        return xstrdup(b"\0".as_ptr().cast());
+        return xstrdup(
+            b"\0"
+                .as_ptr()
+                .cast(),
+        );
     }
     let scope = format_job_scope(ft);
     let command = OwnedFormatBytes::from_c(cmd);
-    let command_key = command.payload().to_vec();
+    let command_key = command
+        .payload()
+        .to_vec();
     let mut next: format_expand_state = format_expand_state {
         ft: ::core::ptr::null_mut::<format_tree>(),
         r#loop: 0,
@@ -782,19 +837,14 @@ unsafe extern "C" fn format_job_get(
             tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
         },
     };
-    format_copy_state(
-        &raw mut next,
-        es,
-        FORMAT_EXPAND_NOJOBS | FORMAT_EXPAND_NOCYCLE,
-    );
+    format_copy_state(&raw mut next, es, FORMAT_EXPAND_NOJOBS | FORMAT_EXPAND_NOCYCLE);
     next.flags &= !FORMAT_EXPAND_TIME;
     let expanded_pointer = format_expand1(&raw mut next, cmd);
     let expanded = OwnedFormatBytes::from_c(expanded_pointer);
     free(expanded_pointer.cast());
     let mut pending_expanded = Some(expanded);
 
-    let existing =
-        core.with_registry(|registry| registry.format_job_key(scope, (*ft).tag, &command_key));
+    let existing = core.with_registry(|registry| registry.format_job_key(scope, (*ft).tag, &command_key));
     let (key, created) = if let Some(key) = existing {
         (key, false)
     } else {
@@ -815,7 +865,11 @@ unsafe extern "C" fn format_job_get(
         });
         let key = match inserted {
             Ok(key) => key,
-            Err(_) => fatalx(b"format job registry allocation failed\0".as_ptr().cast()),
+            Err(_) => fatalx(
+                b"format job registry allocation failed\0"
+                    .as_ptr()
+                    .cast(),
+            ),
         };
         core.with_registry(|registry| {
             registry
@@ -839,7 +893,9 @@ unsafe extern "C" fn format_job_get(
             .expect("indexed format job disappeared");
         let changed = if created {
             true
-        } else if format_job.expanded.payload()
+        } else if format_job
+            .expanded
+            .payload()
             != pending_expanded
                 .as_ref()
                 .expect("existing format job missing expansion")
@@ -859,10 +915,25 @@ unsafe extern "C" fn format_job_get(
                 format_job.state = FormatJobState::ClosingForRestart(handle);
                 RequestAction::Close(handle)
             }
-            FormatJobState::Running(_) if now - format_job.last > 1 && format_job.out.is_none() => {
-                let mut output = Vec::with_capacity(format_job.command.payload().len() + 18);
+            FormatJobState::Running(_)
+                if now - format_job.last > 1
+                    && format_job
+                        .out
+                        .is_none() =>
+            {
+                let mut output = Vec::with_capacity(
+                    format_job
+                        .command
+                        .payload()
+                        .len()
+                        + 18,
+                );
                 output.extend_from_slice(b"<'");
-                output.extend_from_slice(format_job.command.payload());
+                output.extend_from_slice(
+                    format_job
+                        .command
+                        .payload(),
+                );
                 output.extend_from_slice(b"' not ready>");
                 format_job.out = Some(OwnedFormatBytes::from_payload(&output));
                 RequestAction::None
@@ -900,12 +971,20 @@ unsafe extern "C" fn format_job_get(
     let output = core.with_registry(|registry| {
         registry
             .format_job(key)
-            .and_then(|format_job| format_job.out.as_ref())
+            .and_then(|format_job| {
+                format_job
+                    .out
+                    .as_ref()
+            })
             .map(|output| OwnedFormatBytes::from_payload(output.payload()))
     });
     match output {
         Some(output) => format_expand1(&raw mut next, output.as_ptr()),
-        None => xstrdup(b"\0".as_ptr().cast()),
+        None => xstrdup(
+            b"\0"
+                .as_ptr()
+                .cast(),
+        ),
     }
 }
 
@@ -917,7 +996,10 @@ unsafe fn retire_format_job(core: CoreHandle, key: FormatJobKey) {
     }
 
     let action = core.with_registry(|registry| {
-        if registry.format_job(key).is_none() {
+        if registry
+            .format_job(key)
+            .is_none()
+        {
             return RetireAction::None;
         }
         registry.detach_format_job_index(key);
@@ -951,7 +1033,11 @@ unsafe fn retire_format_job(core: CoreHandle, key: FormatJobKey) {
 }
 
 pub(crate) unsafe fn format_shutdown_jobs(core: CoreHandle) {
-    let keys = core.with_registry(|registry| registry.format_job_keys_all().collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .format_job_keys_all()
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         retire_format_job(core, key);
     }
@@ -959,7 +1045,11 @@ pub(crate) unsafe fn format_shutdown_jobs(core: CoreHandle) {
 
 unsafe fn format_job_tidy(core: CoreHandle, scope: FormatJobScope, force: bool) {
     let now = time(::core::ptr::null_mut());
-    let keys = core.with_registry(|registry| registry.format_job_keys(scope).collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .format_job_keys(scope)
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         let expired = core.with_registry(|registry| {
             registry
@@ -986,7 +1076,9 @@ pub unsafe fn format_tidy_jobs(core: CoreHandle) {
         if let Some(key) = (*c).model_key {
             format_job_tidy(core, FormatJobScope::Client(key), false);
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 pub unsafe fn format_lost_client(core: CoreHandle, c: *mut client) {
@@ -1001,11 +1093,20 @@ unsafe fn append_c_string_bytes(buffer: &mut Vec<u8>, value: *const ::core::ffi:
 }
 
 fn append_decimal(buffer: &mut Vec<u8>, value: u_int) {
-    buffer.extend_from_slice(value.to_string().as_bytes());
+    buffer.extend_from_slice(
+        value
+            .to_string()
+            .as_bytes(),
+    );
 }
 
 unsafe fn format_bytes(buffer: &[u8]) -> *mut ::core::ffi::c_char {
-    xmemdup(buffer.as_ptr().cast(), buffer.len())
+    xmemdup(
+        buffer
+            .as_ptr()
+            .cast(),
+        buffer.len(),
+    )
 }
 
 /// One value a callback assembled itself, the old `format_printf`.
@@ -1102,7 +1203,9 @@ struct JoinedValue {
 
 impl JoinedValue {
     fn new() -> Self {
-        Self { joined: Vec::new() }
+        Self {
+            joined: Vec::new(),
+        }
     }
 
     /// Appends `pieces` as one item's step of the walk, first reserving the size
@@ -1110,20 +1213,29 @@ impl JoinedValue {
     /// byte. A callback that spends that byte on a trailing separator asks for
     /// the same size C did, because the separator is one of its pieces.
     fn append(&mut self, pieces: &[&[u8]]) {
-        let appended: usize = pieces.iter().map(|piece| piece.len()).sum();
-        let requested = self.joined.len() + appended + 1;
-        if self.joined.try_reserve_exact(appended + 1).is_err() {
+        let appended: usize = pieces
+            .iter()
+            .map(|piece| piece.len())
+            .sum();
+        let requested = self
+            .joined
+            .len()
+            + appended
+            + 1;
+        if self
+            .joined
+            .try_reserve_exact(appended + 1)
+            .is_err()
+        {
             // `errno` is the refused allocation's, as it was when `reallocarray`
             // returned NULL under C.
             unsafe {
-                fatal(
-                    c"xreallocarray: allocating %zu bytes".as_ptr(),
-                    requested as size_t,
-                );
+                fatal(c"xreallocarray: allocating %zu bytes".as_ptr(), requested as size_t);
             }
         }
         for piece in pieces {
-            self.joined.extend_from_slice(piece);
+            self.joined
+                .extend_from_slice(piece);
         }
     }
 
@@ -1136,7 +1248,8 @@ impl JoinedValue {
     ///
     /// Only for a non-empty walk, which the empty list's own value covers.
     fn into_c_string_over_trailing_separator(mut self) -> CString {
-        self.joined.pop();
+        self.joined
+            .pop();
         self.into_c_string()
     }
 }
@@ -1149,13 +1262,11 @@ fn reallocated_value(mut bytes: Vec<u8>) -> CString {
     // an already exact allocation, or make the final copy explicitly fallible.
     if bytes.capacity() != size {
         let mut exact = Vec::new();
-        if exact.try_reserve_exact(size).is_err() {
-            unsafe {
-                fatal(
-                    c"xreallocarray: allocating %zu bytes".as_ptr(),
-                    size as size_t,
-                )
-            };
+        if exact
+            .try_reserve_exact(size)
+            .is_err()
+        {
+            unsafe { fatal(c"xreallocarray: allocating %zu bytes".as_ptr(), size as size_t) };
         }
         exact.extend_from_slice(&bytes);
         bytes = exact;
@@ -1184,10 +1295,7 @@ unsafe fn format_cb_host_short(_ft: *mut format_tree) -> Option<CString> {
     {
         return Some(literal_value(b""));
     }
-    cp = strchr(
-        &raw mut host as *mut ::core::ffi::c_char,
-        '.' as ::core::ffi::c_int,
-    );
+    cp = strchr(&raw mut host as *mut ::core::ffi::c_char, '.' as ::core::ffi::c_int);
     if !cp.is_null() {
         *cp = '\0' as ::core::ffi::c_char;
     }
@@ -1211,7 +1319,9 @@ unsafe fn format_cb_session_attached_list(mut ft: *mut format_tree) -> Option<CS
             }
             append_c_string_bytes(&mut buffer, (*r#loop).name);
         }
-        r#loop = (*r#loop).entry.tqe_next;
+        r#loop = (*r#loop)
+            .entry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1254,9 +1364,7 @@ unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
         }
         wl = winlinks_next(wl);
     }
-    return Some(copied_value(
-        &raw const alerts as *const ::core::ffi::c_char,
-    ));
+    return Some(copied_value(&raw const alerts as *const ::core::ffi::c_char));
 }
 unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
@@ -1276,8 +1384,7 @@ unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> 
                 b"%u\0".as_ptr() as *const ::core::ffi::c_char,
                 (*wl).idx,
             );
-            if *(&raw mut alerts as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-                != '\0' as ::core::ffi::c_int
+            if *(&raw mut alerts as *mut ::core::ffi::c_char) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
             {
                 strlcat(
                     &raw mut alerts as *mut ::core::ffi::c_char,
@@ -1314,9 +1421,7 @@ unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> 
         }
         wl = winlinks_next(wl);
     }
-    return Some(copied_value(
-        &raw const alerts as *const ::core::ffi::c_char,
-    ));
+    return Some(copied_value(&raw const alerts as *const ::core::ffi::c_char));
 }
 unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
@@ -1332,7 +1437,9 @@ unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
         b"%u\0".as_ptr() as *const ::core::ffi::c_char,
         (*(*s).curw).idx,
     );
-    wl = (*s).lastw.tqh_first;
+    wl = (*s)
+        .lastw
+        .tqh_first;
     while !wl.is_null() {
         xsnprintf(
             &raw mut tmp as *mut ::core::ffi::c_char,
@@ -1340,9 +1447,7 @@ unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
             b"%u\0".as_ptr() as *const ::core::ffi::c_char,
             (*wl).idx,
         );
-        if *(&raw mut result as *mut ::core::ffi::c_char) as ::core::ffi::c_int
-            != '\0' as ::core::ffi::c_int
-        {
+        if *(&raw mut result as *mut ::core::ffi::c_char) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
             strlcat(
                 &raw mut result as *mut ::core::ffi::c_char,
                 b",\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1354,28 +1459,35 @@ unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
             &raw mut tmp as *mut ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 1024]>(),
         );
-        wl = (*wl).sentry.tqe_next;
+        wl = (*wl)
+            .sentry
+            .tqe_next;
     }
-    return Some(copied_value(
-        &raw const result as *const ::core::ffi::c_char,
-    ));
+    return Some(copied_value(&raw const result as *const ::core::ffi::c_char));
 }
 unsafe fn format_cb_window_stack_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut idx: u_int = 0;
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     s = (*(*ft).wl).session as *mut session;
     idx = 0 as u_int;
-    wl = (*s).lastw.tqh_first;
+    wl = (*s)
+        .lastw
+        .tqh_first;
     while !wl.is_null() {
         idx = idx.wrapping_add(1);
         if wl == (*ft).wl {
             break;
         }
-        wl = (*wl).sentry.tqe_next;
+        wl = (*wl)
+            .sentry
+            .tqe_next;
     }
     if wl.is_null() {
         return Some(literal_value(b"0"));
@@ -1386,17 +1498,24 @@ unsafe fn format_cb_window_linked_sessions_list(mut ft: *mut format_tree) -> Opt
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut buffer = Vec::new();
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if !buffer.is_empty() {
             buffer.push(b',');
         }
         append_c_string_bytes(&mut buffer, (*(*wl).session).name);
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1404,16 +1523,23 @@ unsafe fn format_cb_window_active_sessions(mut ft: *mut format_tree) -> Option<C
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut n: u_int = 0 as u_int;
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*(*wl).session).curw == wl {
             n = n.wrapping_add(1);
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return number_value(n);
 }
@@ -1421,11 +1547,16 @@ unsafe fn format_cb_window_active_sessions_list(mut ft: *mut format_tree) -> Opt
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut buffer = Vec::new();
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*(*wl).session).curw == wl {
             if !buffer.is_empty() {
@@ -1433,7 +1564,9 @@ unsafe fn format_cb_window_active_sessions_list(mut ft: *mut format_tree) -> Opt
             }
             append_c_string_bytes(&mut buffer, (*(*wl).session).name);
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1442,7 +1575,10 @@ unsafe fn format_cb_window_active_clients(mut ft: *mut format_tree) -> Option<CS
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut client_session: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
@@ -1454,7 +1590,9 @@ unsafe fn format_cb_window_active_clients(mut ft: *mut format_tree) -> Option<CS
                 n = n.wrapping_add(1);
             }
         }
-        r#loop = (*r#loop).entry.tqe_next;
+        r#loop = (*r#loop)
+            .entry
+            .tqe_next;
     }
     return number_value(n);
 }
@@ -1463,7 +1601,10 @@ unsafe fn format_cb_window_active_clients_list(mut ft: *mut format_tree) -> Opti
     let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut client_session: *mut session = ::core::ptr::null_mut::<session>();
     let mut buffer = Vec::new();
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
@@ -1478,7 +1619,9 @@ unsafe fn format_cb_window_active_clients_list(mut ft: *mut format_tree) -> Opti
                 append_c_string_bytes(&mut buffer, (*r#loop).name);
             }
         }
-        r#loop = (*r#loop).entry.tqe_next;
+        r#loop = (*r#loop)
+            .entry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1490,7 +1633,10 @@ unsafe fn format_cb_window_layout(mut ft: *mut format_tree) -> Option<CString> {
     if w.is_null() {
         return None;
     }
-    if !(*w).saved_layout_root.is_null() {
+    if !(*w)
+        .saved_layout_root
+        .is_null()
+    {
         lcroot = (*w).saved_layout_root as *mut layout_cell;
     } else {
         lcroot = (*w).layout_root as *mut layout_cell;
@@ -1538,7 +1684,11 @@ unsafe fn format_cb_start_command_list(mut ft: *mut format_tree) -> Option<CStri
     for i in 0 as ::core::ffi::c_int..(*wp).argc {
         // The quoting rules and the quoted copy's allocation both stay C's; the
         // copy is released before the next argument is quoted.
-        let quoted = format_quote_shell_single(*(*wp).argv.offset(i as isize));
+        let quoted = format_quote_shell_single(
+            *(*wp)
+                .argv
+                .offset(i as isize),
+        );
         let argument = CStr::from_ptr(quoted).to_bytes();
         if i == 0 as ::core::ffi::c_int {
             joined.append(&[argument]);
@@ -1554,7 +1704,10 @@ unsafe fn format_cb_start_path(mut ft: *mut format_tree) -> Option<CString> {
     if wp.is_null() {
         return None;
     }
-    if (*wp).cwd.is_null() {
+    if (*wp)
+        .cwd
+        .is_null()
+    {
         return Some(literal_value(b""));
     }
     return Some(copied_value((*wp).cwd));
@@ -1563,7 +1716,11 @@ unsafe fn format_cb_current_command(mut ft: *mut format_tree) -> Option<CString>
     let mut wp: *mut window_pane = (*ft).wp;
     let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if wp.is_null() || (*wp).shell.is_null() {
+    if wp.is_null()
+        || (*wp)
+            .shell
+            .is_null()
+    {
         return None;
     }
     cmd = osdep_get_name((*wp).fd, &raw mut (*wp).tty as *mut ::core::ffi::c_char);
@@ -1595,37 +1752,44 @@ unsafe fn format_cb_current_path(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_history_bytes(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
+    let mut gl: *mut Line = ::core::ptr::null_mut::<Line>();
     let mut size: size_t = 0 as size_t;
     let mut i: u_int = 0;
     if wp.is_null() {
         return None;
     }
-    gd = (*wp).base.grid;
+    gd = (*wp)
+        .base
+        .grid;
     i = 0 as u_int;
-    while i < (*gd).hsize.wrapping_add((*gd).sy) {
+    while i
+        < (*gd)
+            .history_size
+            .wrapping_add((*gd).height)
+    {
         gl = grid_get_line(gd, i);
-        size = (size as ::core::ffi::c_ulong).wrapping_add(
-            ((*gl).cellsize as usize).wrapping_mul(::core::mem::size_of::<grid_cell_entry>())
-                as ::core::ffi::c_ulong,
-        ) as size_t;
-        size = (size as ::core::ffi::c_ulong).wrapping_add(
-            ((*gl).extdsize as usize).wrapping_mul(::core::mem::size_of::<grid_extd_entry>())
-                as ::core::ffi::c_ulong,
-        ) as size_t;
+        size =
+            (size as ::core::ffi::c_ulong)
+                .wrapping_add(((*gl).stored_cell_count() as usize).wrapping_mul(HISTORY_CELL_BYTES)
+                    as ::core::ffi::c_ulong) as size_t;
+        size = (size as ::core::ffi::c_ulong)
+            .wrapping_add(((*gl).extended_cell_count() as usize).wrapping_mul(HISTORY_EXTENDED_CELL_BYTES)
+                as ::core::ffi::c_ulong) as size_t;
         i = i.wrapping_add(1);
     }
     size = (size as ::core::ffi::c_ulong).wrapping_add(
-        ((*gd).hsize.wrapping_add((*gd).sy) as usize)
-            .wrapping_mul(::core::mem::size_of::<grid_line>()) as ::core::ffi::c_ulong,
+        ((*gd)
+            .history_size
+            .wrapping_add((*gd).height) as usize)
+            .wrapping_mul(HISTORY_LINE_BYTES) as ::core::ffi::c_ulong,
     ) as size_t;
     return number_value(size);
 }
 unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
-    let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
+    let mut gl: *mut Line = ::core::ptr::null_mut::<Line>();
     let mut i: u_int = 0;
     let mut lines: u_int = 0;
     let mut cells: u_int = 0 as u_int;
@@ -1633,13 +1797,17 @@ unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CStrin
     if wp.is_null() {
         return None;
     }
-    gd = (*wp).base.grid;
-    lines = (*gd).hsize.wrapping_add((*gd).sy);
+    gd = (*wp)
+        .base
+        .grid;
+    lines = (*gd)
+        .history_size
+        .wrapping_add((*gd).height);
     i = 0 as u_int;
     while i < lines {
         gl = grid_get_line(gd, i);
-        cells = cells.wrapping_add((*gl).cellsize as u_int);
-        extended_cells = extended_cells.wrapping_add((*gl).extdsize);
+        cells = cells.wrapping_add((*gl).stored_cell_count());
+        extended_cells = extended_cells.wrapping_add((*gl).extended_cell_count());
         i = i.wrapping_add(1);
     }
     return Some(composed_value(|value| {
@@ -1647,11 +1815,11 @@ unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CStrin
             value,
             "{},{},{},{},{},{}",
             lines,
-            (lines as usize).wrapping_mul(::core::mem::size_of::<grid_line>()),
+            (lines as usize).wrapping_mul(HISTORY_LINE_BYTES),
             cells,
-            (cells as usize).wrapping_mul(::core::mem::size_of::<grid_cell_entry>()),
+            (cells as usize).wrapping_mul(HISTORY_CELL_BYTES),
             extended_cells,
-            (extended_cells as usize).wrapping_mul(::core::mem::size_of::<grid_extd_entry>()),
+            (extended_cells as usize).wrapping_mul(HISTORY_EXTENDED_CELL_BYTES),
         )
     }));
 }
@@ -1663,13 +1831,16 @@ unsafe fn format_cb_pane_tabs(mut ft: *mut format_tree) -> Option<CString> {
         return None;
     }
     i = 0 as u_int;
-    while i < (*(*wp).base.grid).sx {
-        if *(*wp)
+    while i
+        < (*(*wp)
             .base
-            .tabs
-            .offset((i >> 3 as ::core::ffi::c_int) as isize) as ::core::ffi::c_int
-            & (1 as ::core::ffi::c_int) << (i & 0x7 as u_int)
-            != 0
+            .grid)
+            .width
+    {
+        if (*wp)
+            .base
+            .tab_stops
+            .contains(i)
         {
             if !buffer.is_empty() {
                 buffer.push(b',');
@@ -1687,10 +1858,16 @@ unsafe fn format_cb_pane_fg(mut ft: *mut format_tree) -> Option<CString> {
         return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return Some(gc.foreground.into());
+    return Some(
+        gc.foreground
+            .into(),
+    );
 }
 unsafe fn format_cb_pane_flags(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return Some(copied_value(window_pane_printable_flags((*ft).wp)));
     }
     return None;
@@ -1722,7 +1899,10 @@ unsafe fn format_cb_pane_bg(mut ft: *mut format_tree) -> Option<CString> {
         return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return Some(gc.background.into());
+    return Some(
+        gc.background
+            .into(),
+    );
 }
 unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
@@ -1736,13 +1916,17 @@ unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CStri
     if sg.is_null() {
         return None;
     }
-    r#loop = (*sg).sessions.tqh_first as *mut session;
+    r#loop = (*sg)
+        .sessions
+        .tqh_first as *mut session;
     while !r#loop.is_null() {
         if !buffer.is_empty() {
             buffer.push(b',');
         }
         append_c_string_bytes(&mut buffer, (*r#loop).name);
-        r#loop = (*r#loop).gentry.tqe_next;
+        r#loop = (*r#loop)
+            .gentry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1764,7 +1948,9 @@ unsafe fn format_cb_session_group_attached_list(mut ft: *mut format_tree) -> Opt
     while !r#loop.is_null() {
         client_session = (*r#loop).session;
         if !client_session.is_null() {
-            session_loop = (*sg).sessions.tqh_first as *mut session;
+            session_loop = (*sg)
+                .sessions
+                .tqh_first as *mut session;
             while !session_loop.is_null() {
                 if session_loop == client_session {
                     if !buffer.is_empty() {
@@ -1772,10 +1958,14 @@ unsafe fn format_cb_session_group_attached_list(mut ft: *mut format_tree) -> Opt
                     }
                     append_c_string_bytes(&mut buffer, (*r#loop).name);
                 }
-                session_loop = (*session_loop).gentry.tqe_next;
+                session_loop = (*session_loop)
+                    .gentry
+                    .tqe_next;
             }
         }
-        r#loop = (*r#loop).entry.tqe_next;
+        r#loop = (*r#loop)
+            .entry
+            .tqe_next;
     }
     return nonempty_value(&buffer);
 }
@@ -1786,10 +1976,14 @@ unsafe fn format_cb_pane_in_mode(mut ft: *mut format_tree) -> Option<CString> {
     if wp.is_null() {
         return None;
     }
-    wme = (*wp).modes.tqh_first;
+    wme = (*wp)
+        .modes
+        .tqh_first;
     while !wme.is_null() {
         n = n.wrapping_add(1);
-        wme = (*wme).entry.tqe_next;
+        wme = (*wme)
+            .entry
+            .tqe_next;
     }
     return number_value(n);
 }
@@ -1820,11 +2014,10 @@ unsafe fn format_cb_pane_at_bottom(mut ft: *mut format_tree) -> Option<CString> 
     status = window_pane_get_pane_status(wp);
     if status == PANE_STATUS_BOTTOM {
         flag = ((*wp).yoff + (*wp).sy as ::core::ffi::c_int
-            == (*w).sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int)
-            as ::core::ffi::c_int;
+            == (*w).sy as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as ::core::ffi::c_int;
     } else {
-        flag = ((*wp).yoff + (*wp).sy as ::core::ffi::c_int == (*w).sy as ::core::ffi::c_int)
-            as ::core::ffi::c_int;
+        flag =
+            ((*wp).yoff + (*wp).sy as ::core::ffi::c_int == (*w).sy as ::core::ffi::c_int) as ::core::ffi::c_int;
     }
     return number_value(flag);
 }
@@ -1834,28 +2027,62 @@ unsafe fn format_cb_cursor_character(mut ft: *mut format_tree) -> Option<CString
     if wp.is_null() {
         return None;
     }
-    grid_view_get_cell((*wp).base.grid, (*wp).base.cx, (*wp).base.cy, &raw mut gc);
-    if gc.flags.contains(CellFlags::PADDING) {
+    grid_view_get_cell(
+        (*wp)
+            .base
+            .grid,
+        (*wp)
+            .base
+            .cursor_x,
+        (*wp)
+            .base
+            .cursor_y,
+        &raw mut gc,
+    );
+    if gc
+        .flags
+        .contains(CellFlags::PADDING)
+    {
         return None;
     }
-    return Some(bounded_value(gc.character.as_bytes(), gc.character.len()));
+    return Some(bounded_value(
+        gc.character
+            .as_bytes(),
+        gc.character
+            .len(),
+    ));
 }
 unsafe fn format_cb_cursor_colour(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    if wp.is_null() || (*wp).screen.is_null() {
+    if wp.is_null()
+        || (*wp)
+            .screen
+            .is_null()
+    {
         return None;
     }
-    if (*(*wp).screen).ccolour != -1 as ::core::ffi::c_int {
-        return Some(colour_tostring((*(*wp).screen).ccolour));
+    if (*(*wp).screen).cursor_colour != Colour::Unset {
+        return Some(
+            (*(*wp).screen)
+                .cursor_colour
+                .into(),
+        );
     }
-    return Some(colour_tostring((*(*wp).screen).default_ccolour));
+    return Some(
+        (*(*wp).screen)
+            .default_cursor_colour
+            .into(),
+    );
 }
 unsafe fn format_cb_mouse_word(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
+    if !(*ft)
+        .m
+        .valid
+    {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -1866,31 +2093,41 @@ unsafe fn format_cb_mouse_word(mut ft: *mut format_tree) -> Option<CString> {
     if wp.is_null() {
         return None;
     }
-    if cmd_mouse_at(
-        wp,
-        &raw mut (*ft).m,
-        &raw mut x,
-        &raw mut y,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if cmd_mouse_at(wp, &raw mut (*ft).m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+        != 0 as ::core::ffi::c_int
     {
         return None;
     }
-    if !(*wp).modes.tqh_first.is_null() {
+    if !(*wp)
+        .modes
+        .tqh_first
+        .is_null()
+    {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
             return window_copy_get_word(wp, x, y);
         }
         return None;
     }
-    gd = (*wp).base.grid;
-    return format_grid_word(gd, x, (*gd).hsize.wrapping_add(y));
+    gd = (*wp)
+        .base
+        .grid;
+    return format_grid_word(
+        gd,
+        x,
+        (*gd)
+            .history_size
+            .wrapping_add(y),
+    );
 }
 unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
+    if !(*ft)
+        .m
+        .valid
+    {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -1901,31 +2138,42 @@ unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString>
     if wp.is_null() {
         return None;
     }
-    if cmd_mouse_at(
-        wp,
-        &raw mut (*ft).m,
-        &raw mut x,
-        &raw mut y,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if cmd_mouse_at(wp, &raw mut (*ft).m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+        != 0 as ::core::ffi::c_int
     {
         return None;
     }
-    if !(*wp).modes.tqh_first.is_null() {
+    if !(*wp)
+        .modes
+        .tqh_first
+        .is_null()
+    {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
             return window_copy_get_hyperlink(wp, x, y);
         }
         return None;
     }
-    gd = (*wp).base.grid;
-    return format_grid_hyperlink(gd, x, (*gd).hsize.wrapping_add(y), (*wp).screen);
+    gd = (*wp)
+        .base
+        .grid;
+    return format_grid_hyperlink(
+        gd,
+        x,
+        (*gd)
+            .history_size
+            .wrapping_add(y),
+        (*wp).screen,
+    );
 }
 unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
+    let mut gd: *mut Grid = ::core::ptr::null_mut::<Grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
+    if !(*ft)
+        .m
+        .valid
+    {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -1936,38 +2184,82 @@ unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     if wp.is_null() {
         return None;
     }
-    if cmd_mouse_at(
-        wp,
-        &raw mut (*ft).m,
-        &raw mut x,
-        &raw mut y,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if cmd_mouse_at(wp, &raw mut (*ft).m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+        != 0 as ::core::ffi::c_int
     {
         return None;
     }
-    if !(*wp).modes.tqh_first.is_null() {
+    if !(*wp)
+        .modes
+        .tqh_first
+        .is_null()
+    {
         if window_pane_mode(wp) != WINDOW_PANE_NO_MODE {
             return window_copy_get_line(wp, y);
         }
         return None;
     }
-    gd = (*wp).base.grid;
-    return format_grid_line(gd, (*gd).hsize.wrapping_add(y));
+    gd = (*wp)
+        .base
+        .grid;
+    return format_grid_line(
+        gd,
+        (*gd)
+            .history_size
+            .wrapping_add(y),
+    );
 }
 unsafe fn format_cb_mouse_status_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
-        return None;
-    }
-    if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return None;
-    }
-    if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
-        y = (*ft).m.y;
-    } else if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int
+    if !(*ft)
+        .m
+        .valid
     {
-        y = (*ft).m.y.wrapping_sub((*ft).m.status_at as u_int);
+        return None;
+    }
+    if (*ft)
+        .c
+        .is_null()
+        || !(*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        return None;
+    }
+    if (*ft)
+        .m
+        .status_at
+        == 0 as ::core::ffi::c_int
+        && (*ft)
+            .m
+            .y
+            < (*ft)
+                .m
+                .status_lines
+    {
+        y = (*ft)
+            .m
+            .y;
+    } else if (*ft)
+        .m
+        .status_at
+        > 0 as ::core::ffi::c_int
+        && (*ft)
+            .m
+            .y
+            >= (*ft)
+                .m
+                .status_at as u_int
+    {
+        y = (*ft)
+            .m
+            .y
+            .wrapping_sub(
+                (*ft)
+                    .m
+                    .status_at as u_int,
+            );
     } else {
         return None;
     }
@@ -1977,19 +2269,61 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
-        return None;
-    }
-    if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return None;
-    }
-    if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
-        x = (*ft).m.x;
-        y = (*ft).m.y;
-    } else if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int
+    if !(*ft)
+        .m
+        .valid
     {
-        x = (*ft).m.x;
-        y = (*ft).m.y.wrapping_sub((*ft).m.status_at as u_int);
+        return None;
+    }
+    if (*ft)
+        .c
+        .is_null()
+        || !(*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        return None;
+    }
+    if (*ft)
+        .m
+        .status_at
+        == 0 as ::core::ffi::c_int
+        && (*ft)
+            .m
+            .y
+            < (*ft)
+                .m
+                .status_lines
+    {
+        x = (*ft)
+            .m
+            .x;
+        y = (*ft)
+            .m
+            .y;
+    } else if (*ft)
+        .m
+        .status_at
+        > 0 as ::core::ffi::c_int
+        && (*ft)
+            .m
+            .y
+            >= (*ft)
+                .m
+                .status_at as u_int
+    {
+        x = (*ft)
+            .m
+            .x;
+        y = (*ft)
+            .m
+            .y
+            .wrapping_sub(
+                (*ft)
+                    .m
+                    .status_at as u_int,
+            );
     } else {
         return None;
     }
@@ -2015,7 +2349,11 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
             return Some(literal_value(b"session"));
         }
         RangeType::User => {
-            return Some(literal_value((*sr).string.as_bytes()));
+            return Some(literal_value(
+                (*sr)
+                    .string
+                    .as_bytes(),
+            ));
         }
         RangeType::Control => {
             return Some(literal_value(b"control"));
@@ -2023,8 +2361,15 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
     }
 }
 unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if !(*(*ft).wp).base.saved_grid.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .saved_grid
+            .is_some()
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2032,20 +2377,43 @@ unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_alternate_saved_x(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.saved_cx);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .saved_cursor_x,
+        );
     }
     return None;
 }
 unsafe fn format_cb_alternate_saved_y(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.saved_cy);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .saved_cursor_y,
+        );
     }
     return None;
 }
 unsafe fn format_cb_bracket_paste_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
-        if (*(*(*ft).wp).screen).mode & MODE_BRACKETPASTE != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+        && !(*(*ft).wp)
+            .screen
+            .is_null()
+    {
+        if (*(*(*ft).wp).screen)
+            .mode
+            .contains(ScreenMode::BRACKET_PASTE)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2053,13 +2421,19 @@ unsafe fn format_cb_bracket_paste_flag(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_buffer_name(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).pb.is_null() {
+    if !(*ft)
+        .pb
+        .is_null()
+    {
         return Some(copied_value(paste_buffer_name((*ft).pb)));
     }
     return None;
 }
 unsafe fn format_cb_buffer_sample(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).pb.is_null() {
+    if !(*ft)
+        .pb
+        .is_null()
+    {
         return Some(paste_make_sample((*ft).pb));
     }
     return None;
@@ -2067,48 +2441,87 @@ unsafe fn format_cb_buffer_sample(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_buffer_full(mut ft: *mut format_tree) -> Option<CString> {
     let mut size: size_t = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if !(*ft).pb.is_null() {
+    if !(*ft)
+        .pb
+        .is_null()
+    {
         s = paste_buffer_data((*ft).pb, &raw mut size);
         if !s.is_null() {
-            return Some(bounded_value(
-                ::core::slice::from_raw_parts(s.cast::<u8>(), size),
-                size,
-            ));
+            return Some(bounded_value(::core::slice::from_raw_parts(s.cast::<u8>(), size), size));
         }
     }
     return None;
 }
 unsafe fn format_cb_buffer_size(mut ft: *mut format_tree) -> Option<CString> {
     let mut size: size_t = 0;
-    if !(*ft).pb.is_null() {
+    if !(*ft)
+        .pb
+        .is_null()
+    {
         paste_buffer_data((*ft).pb, &raw mut size);
         return number_value(size);
     }
     return None;
 }
 unsafe fn format_cb_client_cell_height(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return number_value((*(*ft).c).tty.ypixel);
+    if !(*ft)
+        .c
+        .is_null()
+        && (*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        return number_value(
+            (*(*ft).c)
+                .tty
+                .ypixel,
+        );
     }
     return None;
 }
 unsafe fn format_cb_client_cell_width(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return number_value((*(*ft).c).tty.xpixel);
+    if !(*ft)
+        .c
+        .is_null()
+        && (*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        return number_value(
+            (*(*ft).c)
+                .tty
+                .xpixel,
+        );
     }
     return None;
 }
 unsafe fn format_cb_client_colours(mut ft: *mut format_tree) -> Option<CString> {
-    let mut term: *mut crate::terminal::tty::tty_term =
-        ::core::ptr::null_mut::<crate::terminal::tty::tty_term>();
+    let mut term: *mut TermCaps = ::core::ptr::null_mut::<TermCaps>();
     let mut colours: u_int = 0;
-    if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
+    if (*ft)
+        .c
+        .is_null()
+        || !(*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
         return None;
     }
-    term = (*(*ft).c).tty.term;
-    if (*term).flags & TERM_RGBCOLOURS != 0 {
+    term = (*(*ft).c)
+        .tty
+        .term;
+    if (*term)
+        .flags
+        .contains(TermFlags::RGB_COLOURS)
+    {
         colours = 16777216 as ::core::ffi::c_int as u_int;
-    } else if (*term).flags & TERM_256COLOURS != 0 {
+    } else if (*term)
+        .flags
+        .contains(TermFlags::COLOURS_256)
+    {
         colours = 256 as u_int;
     } else {
         colours = tty_term_number(term, tty_code_code::TTYC_COLORS) as u_int;
@@ -2123,7 +2536,10 @@ unsafe fn format_cb_client_colours(mut ft: *mut format_tree) -> Option<CString> 
     return number_value(colours);
 }
 unsafe fn format_cb_client_control_mode(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         if (*(*ft).c).flags & CLIENT_CONTROL as uint64_t != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2132,32 +2548,60 @@ unsafe fn format_cb_client_control_mode(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_client_discarded(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return number_value((*(*ft).c).discarded);
     }
     return None;
 }
 unsafe fn format_cb_client_flags(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return Some(copied_value(server_client_get_flags((*ft).c)));
     }
     return None;
 }
 unsafe fn format_cb_client_height(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        return number_value((*(*ft).c).tty.sy);
+    if !(*ft)
+        .c
+        .is_null()
+        && (*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        return number_value(
+            (*(*ft).c)
+                .tty
+                .height,
+        );
     }
     return None;
 }
 unsafe fn format_cb_client_key_table(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
-        return Some(copied_value((*(*(*ft).c).keytable).name));
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        return Some(copied_value(
+            (*(*(*ft).c).keytable)
+                .name()
+                .as_ptr(),
+        ));
     }
     return None;
 }
 unsafe fn format_cb_client_last_session(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null()
-        && !(*(*ft).c).last_session.is_null()
+    if !(*ft)
+        .c
+        .is_null()
+        && !(*(*ft).c)
+            .last_session
+            .is_null()
         && session_alive((*(*ft).c).last_session) != 0
     {
         return Some(copied_value((*(*(*ft).c).last_session).name));
@@ -2165,22 +2609,37 @@ unsafe fn format_cb_client_last_session(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_client_name(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return Some(copied_value((*(*ft).c).name));
     }
     return None;
 }
 unsafe fn format_cb_client_pid(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return number_value((*(*ft).c).pid as ::core::ffi::c_long);
     }
     return None;
 }
 unsafe fn format_cb_client_prefix(mut ft: *mut format_tree) -> Option<CString> {
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         name = server_client_get_key_table((*ft).c);
-        if strcmp((*(*(*ft).c).keytable).name, name) == 0 as ::core::ffi::c_int {
+        if strcmp(
+            (*(*(*ft).c).keytable)
+                .name()
+                .as_ptr(),
+            name,
+        ) == 0 as ::core::ffi::c_int
+        {
             return Some(literal_value(b"0"));
         }
         return Some(literal_value(b"1"));
@@ -2188,7 +2647,10 @@ unsafe fn format_cb_client_prefix(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_client_readonly(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         if (*(*ft).c).flags & CLIENT_READONLY as uint64_t != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2197,26 +2659,44 @@ unsafe fn format_cb_client_readonly(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_client_session(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() && !(*(*ft).c).session.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+        && !(*(*ft).c)
+            .session
+            .is_null()
+    {
         return Some(copied_value((*(*(*ft).c).session).name));
     }
     return None;
 }
 unsafe fn format_cb_client_termfeatures(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
-        return Some(copied_value(tty_get_features((*(*ft).c).term_features)));
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        return Some(tty_get_features((*(*ft).c).term_features));
     }
     return None;
 }
 unsafe fn format_cb_client_termname(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return Some(copied_value((*(*ft).c).term_name));
     }
     return None;
 }
 unsafe fn format_cb_client_termtype(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
-        if (*(*ft).c).term_type.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        if (*(*ft).c)
+            .term_type
+            .is_null()
+        {
             return Some(literal_value(b""));
         }
         return Some(copied_value((*(*ft).c).term_type));
@@ -2224,14 +2704,20 @@ unsafe fn format_cb_client_termtype(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_client_tty(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return Some(copied_value((*(*ft).c).ttyname));
     }
     return None;
 }
 unsafe fn format_cb_client_uid(mut ft: *mut format_tree) -> Option<CString> {
     let mut uid: uid_t = 0;
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         uid = proc_get_peer_uid((*(*ft).c).peer);
         if uid != -1 as ::core::ffi::c_int as uid_t {
             return number_value(uid as ::core::ffi::c_long);
@@ -2242,8 +2728,14 @@ unsafe fn format_cb_client_uid(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_client_user(mut ft: *mut format_tree) -> Option<CString> {
     let mut uid: uid_t = 0;
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    if !(*ft).c.is_null() {
-        if !(*(*ft).c).user.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        if !(*(*ft).c)
+            .user
+            .is_null()
+        {
             return Some(copied_value((*(*ft).c).user));
         }
         uid = proc_get_peer_uid((*(*ft).c).peer);
@@ -2260,7 +2752,10 @@ unsafe fn format_cb_client_user(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_client_utf8(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         if (*(*ft).c).flags & CLIENT_UTF8 as uint64_t != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2269,19 +2764,32 @@ unsafe fn format_cb_client_utf8(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_client_width(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
-        return number_value((*(*ft).c).tty.sx);
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).c)
+                .tty
+                .width,
+        );
     }
     return None;
 }
 unsafe fn format_cb_client_written(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         return number_value((*(*ft).c).written);
     }
     return None;
 }
 unsafe fn format_cb_client_theme(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).c.is_null() {
+    if !(*ft)
+        .c
+        .is_null()
+    {
         match (*(*ft).c).theme {
             crate::app::server_client::client_theme::THEME_DARK => {
                 return Some(literal_value(b"dark"));
@@ -2310,8 +2818,15 @@ unsafe fn format_cb_config_files(_ft: *mut format_tree) -> Option<CString> {
     Some(joined.into_c_string_over_trailing_separator())
 }
 unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_CURSOR != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::CURSOR)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2319,18 +2834,24 @@ unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_cursor_shape(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
-        match (*(*(*ft).wp).screen).cstyle {
-            screen_cursor_style::SCREEN_CURSOR_BLOCK => {
+    if !(*ft)
+        .wp
+        .is_null()
+        && !(*(*ft).wp)
+            .screen
+            .is_null()
+    {
+        match (*(*(*ft).wp).screen).cursor_style {
+            CursorStyle::Block => {
                 return Some(literal_value(b"block"));
             }
-            screen_cursor_style::SCREEN_CURSOR_UNDERLINE => {
+            CursorStyle::Underline => {
                 return Some(literal_value(b"underline"));
             }
-            screen_cursor_style::SCREEN_CURSOR_BAR => {
+            CursorStyle::Bar => {
                 return Some(literal_value(b"bar"));
             }
-            _ => {
+            CursorStyle::Default => {
                 return Some(literal_value(b"default"));
             }
         }
@@ -2338,8 +2859,17 @@ unsafe fn format_cb_cursor_shape(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_cursor_very_visible(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
-        if (*(*(*ft).wp).screen).mode & MODE_CURSOR_VERY_VISIBLE != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+        && !(*(*ft).wp)
+            .screen
+            .is_null()
+    {
+        if (*(*(*ft).wp).screen)
+            .mode
+            .contains(ScreenMode::CURSOR_VERY_VISIBLE)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2347,20 +2877,43 @@ unsafe fn format_cb_cursor_very_visible(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_cursor_x(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.cx);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .cursor_x,
+        );
     }
     return None;
 }
 unsafe fn format_cb_cursor_y(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.cy);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .cursor_y,
+        );
     }
     return None;
 }
 unsafe fn format_cb_cursor_blinking(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
-        if (*(*(*ft).wp).screen).mode & MODE_CURSOR_BLINKING != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+        && !(*(*ft).wp)
+            .screen
+            .is_null()
+    {
+        if (*(*(*ft).wp).screen)
+            .mode
+            .contains(ScreenMode::CURSOR_BLINKING)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2368,40 +2921,81 @@ unsafe fn format_cb_cursor_blinking(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_history_added(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*(*ft).wp).base.grid).scroll_added);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*(*ft).wp)
+                .base
+                .grid)
+                .scroll_added,
+        );
     }
     return None;
 }
 unsafe fn format_cb_history_collected(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return number_value((*(*wp).base.grid).scroll_collected);
+        return number_value(
+            (*(*wp)
+                .base
+                .grid)
+                .scroll_collected,
+        );
     }
     return None;
 }
 unsafe fn format_cb_history_generation(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
-        return number_value((*(*wp).base.grid).scroll_generation);
+        return number_value(
+            (*(*wp)
+                .base
+                .grid)
+                .scroll_generation,
+        );
     }
     return None;
 }
 unsafe fn format_cb_history_limit(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*(*ft).wp).base.grid).hlimit);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*(*ft).wp)
+                .base
+                .grid)
+                .history_limit,
+        );
     }
     return None;
 }
 unsafe fn format_cb_history_size(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*(*ft).wp).base.grid).hsize);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*(*ft).wp)
+                .base
+                .grid)
+                .history_size,
+        );
     }
     return None;
 }
 unsafe fn format_cb_insert_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_INSERT != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::INSERT)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2409,8 +3003,15 @@ unsafe fn format_cb_insert_flag(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_keypad_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_KCURSOR != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::CURSOR_KEYS)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2418,8 +3019,15 @@ unsafe fn format_cb_keypad_cursor_flag(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_keypad_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_KKEYPAD != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::KEYPAD)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2427,8 +3035,15 @@ unsafe fn format_cb_keypad_flag(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_mouse_all_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_MOUSE_ALL != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::MOUSE_ALL)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2436,8 +3051,15 @@ unsafe fn format_cb_mouse_all_flag(mut ft: *mut format_tree) -> Option<CString> 
     return None;
 }
 unsafe fn format_cb_mouse_any_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & ALL_MOUSE_MODES != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .intersects(ScreenMode::ALL_MOUSE_MODES)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2445,8 +3067,15 @@ unsafe fn format_cb_mouse_any_flag(mut ft: *mut format_tree) -> Option<CString> 
     return None;
 }
 unsafe fn format_cb_mouse_button_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_MOUSE_BUTTON != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::MOUSE_BUTTON)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2455,22 +3084,37 @@ unsafe fn format_cb_mouse_button_flag(mut ft: *mut format_tree) -> Option<CStrin
 }
 unsafe fn format_cb_mouse_pane(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if (*ft).m.valid {
+    if (*ft)
+        .m
+        .valid
+    {
         wp = cmd_mouse_pane(
             &raw mut (*ft).m,
             ::core::ptr::null_mut::<*mut session>(),
             ::core::ptr::null_mut::<*mut winlink>(),
         );
         if !wp.is_null() {
-            return id_value('%', (*wp).id.get());
+            return id_value(
+                '%',
+                (*wp)
+                    .id
+                    .get(),
+            );
         }
         return None;
     }
     return None;
 }
 unsafe fn format_cb_mouse_sgr_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_MOUSE_SGR != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::MOUSE_SGR)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2478,8 +3122,15 @@ unsafe fn format_cb_mouse_sgr_flag(mut ft: *mut format_tree) -> Option<CString> 
     return None;
 }
 unsafe fn format_cb_mouse_standard_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_MOUSE_STANDARD != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::MOUSE_STANDARD)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2487,8 +3138,15 @@ unsafe fn format_cb_mouse_standard_flag(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_mouse_utf8_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_MOUSE_UTF8 != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::MOUSE_UTF8)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2499,7 +3157,10 @@ unsafe fn format_cb_mouse_x(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
+    if !(*ft)
+        .m
+        .valid
+    {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2508,22 +3169,52 @@ unsafe fn format_cb_mouse_x(mut ft: *mut format_tree) -> Option<CString> {
         ::core::ptr::null_mut::<*mut winlink>(),
     );
     if !wp.is_null()
-        && cmd_mouse_at(
-            wp,
-            &raw mut (*ft).m,
-            &raw mut x,
-            &raw mut y,
-            0 as ::core::ffi::c_int,
-        ) == 0 as ::core::ffi::c_int
+        && cmd_mouse_at(wp, &raw mut (*ft).m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+            == 0 as ::core::ffi::c_int
     {
         return number_value(x);
     }
-    if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
-            return number_value((*ft).m.x);
+    if !(*ft)
+        .c
+        .is_null()
+        && (*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        if (*ft)
+            .m
+            .status_at
+            == 0 as ::core::ffi::c_int
+            && (*ft)
+                .m
+                .y
+                < (*ft)
+                    .m
+                    .status_lines
+        {
+            return number_value(
+                (*ft)
+                    .m
+                    .x,
+            );
         }
-        if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int {
-            return number_value((*ft).m.x);
+        if (*ft)
+            .m
+            .status_at
+            > 0 as ::core::ffi::c_int
+            && (*ft)
+                .m
+                .y
+                >= (*ft)
+                    .m
+                    .status_at as u_int
+        {
+            return number_value(
+                (*ft)
+                    .m
+                    .x,
+            );
         }
     }
     return None;
@@ -2532,7 +3223,10 @@ unsafe fn format_cb_mouse_y(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if !(*ft).m.valid {
+    if !(*ft)
+        .m
+        .valid
+    {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2541,22 +3235,57 @@ unsafe fn format_cb_mouse_y(mut ft: *mut format_tree) -> Option<CString> {
         ::core::ptr::null_mut::<*mut winlink>(),
     );
     if !wp.is_null()
-        && cmd_mouse_at(
-            wp,
-            &raw mut (*ft).m,
-            &raw mut x,
-            &raw mut y,
-            0 as ::core::ffi::c_int,
-        ) == 0 as ::core::ffi::c_int
+        && cmd_mouse_at(wp, &raw mut (*ft).m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
+            == 0 as ::core::ffi::c_int
     {
         return number_value(y);
     }
-    if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
-            return number_value((*ft).m.y);
+    if !(*ft)
+        .c
+        .is_null()
+        && (*(*ft).c)
+            .tty
+            .flags
+            .contains(TtyFlags::STARTED)
+    {
+        if (*ft)
+            .m
+            .status_at
+            == 0 as ::core::ffi::c_int
+            && (*ft)
+                .m
+                .y
+                < (*ft)
+                    .m
+                    .status_lines
+        {
+            return number_value(
+                (*ft)
+                    .m
+                    .y,
+            );
         }
-        if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int {
-            return number_value((*ft).m.y.wrapping_sub((*ft).m.status_at as u_int));
+        if (*ft)
+            .m
+            .status_at
+            > 0 as ::core::ffi::c_int
+            && (*ft)
+                .m
+                .y
+                >= (*ft)
+                    .m
+                    .status_at as u_int
+        {
+            return number_value(
+                (*ft)
+                    .m
+                    .y
+                    .wrapping_sub(
+                        (*ft)
+                            .m
+                            .status_at as u_int,
+                    ),
+            );
         }
     }
     return None;
@@ -2565,8 +3294,15 @@ unsafe fn format_cb_next_session_id(_ft: *mut format_tree) -> Option<CString> {
     return id_value('$', next_session_id);
 }
 unsafe fn format_cb_origin_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_ORIGIN != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::ORIGIN)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2574,8 +3310,15 @@ unsafe fn format_cb_origin_flag(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_synchronized_output_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_SYNC != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::SYNC)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2585,75 +3328,80 @@ unsafe fn format_cb_synchronized_output_flag(mut ft: *mut format_tree) -> Option
 unsafe fn format_cb_pane_private_modes(mut ft: *mut format_tree) -> Option<CString> {
     static TABLE: [C2Rust_Unnamed_43; 14] = [
         C2Rust_Unnamed_43 {
-            mode: MODE_KCURSOR,
+            mode: ScreenMode::CURSOR_KEYS,
             number: 1 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_ORIGIN,
+            mode: ScreenMode::ORIGIN,
             number: 6 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_WRAP,
+            mode: ScreenMode::WRAP,
             number: 7 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_CURSOR_BLINKING,
+            mode: ScreenMode::CURSOR_BLINKING,
             number: 12 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_CURSOR,
+            mode: ScreenMode::CURSOR,
             number: 25 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_MOUSE_STANDARD,
+            mode: ScreenMode::MOUSE_STANDARD,
             number: 1000 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_MOUSE_BUTTON,
+            mode: ScreenMode::MOUSE_BUTTON,
             number: 1002 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_MOUSE_ALL,
+            mode: ScreenMode::MOUSE_ALL,
             number: 1003 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_FOCUSON,
+            mode: ScreenMode::FOCUS_EVENTS,
             number: 1004 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_MOUSE_UTF8,
+            mode: ScreenMode::MOUSE_UTF8,
             number: 1005 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_MOUSE_SGR,
+            mode: ScreenMode::MOUSE_SGR,
             number: 1006 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_BRACKETPASTE,
+            mode: ScreenMode::BRACKET_PASTE,
             number: 2004 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_SYNC,
+            mode: ScreenMode::SYNC,
             number: 2026 as ::core::ffi::c_int,
         },
         C2Rust_Unnamed_43 {
-            mode: MODE_THEME_UPDATES,
+            mode: ScreenMode::THEME_UPDATES,
             number: 2031 as ::core::ffi::c_int,
         },
     ];
-    if (*ft).wp.is_null() {
+    if (*ft)
+        .wp
+        .is_null()
+    {
         return None;
     }
-    let mode = (*(*ft).wp).base.mode;
+    let mode = (*(*ft).wp)
+        .base
+        .mode;
 
     let mut enabled = Vec::new();
     for entry in TABLE {
-        if !mode & entry.mode != 0 {
+        if !mode.contains(entry.mode) {
             continue;
         }
         // Blinking is only reported once the pane has actually been told which
         // way round it is; C skipped it otherwise.
-        if entry.mode == MODE_CURSOR_BLINKING && !mode & MODE_CURSOR_BLINKING_SET != 0 {
+        if entry.mode == ScreenMode::CURSOR_BLINKING && !mode.contains(ScreenMode::CURSOR_BLINKING_SET) {
             continue;
         }
         if !enabled.is_empty() {
@@ -2665,7 +3413,10 @@ unsafe fn format_cb_pane_private_modes(mut ft: *mut format_tree) -> Option<CStri
     return Some(literal_value(&enabled));
 }
 unsafe fn format_cb_pane_active(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*ft).wp == (*(*(*ft).wp).window).active {
             return Some(literal_value(b"1"));
         }
@@ -2674,7 +3425,10 @@ unsafe fn format_cb_pane_active(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_at_left(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*(*ft).wp).xoff == 0 as ::core::ffi::c_int {
             return Some(literal_value(b"1"));
         }
@@ -2683,7 +3437,10 @@ unsafe fn format_cb_pane_at_left(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_at_right(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*(*ft).wp).xoff + (*(*ft).wp).sx as ::core::ffi::c_int
             == (*(*(*ft).wp).window).sx as ::core::ffi::c_int
         {
@@ -2715,8 +3472,8 @@ unsafe fn format_cb_pane_dead_signal(mut ft: *mut format_tree) -> Option<CString
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if !wp.is_null() {
         if (*wp).flags & PANE_STATUSREADY != 0
-            && (((*wp).status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-                as ::core::ffi::c_schar as ::core::ffi::c_int
+            && (((*wp).status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
+                as ::core::ffi::c_int
                 >> 1 as ::core::ffi::c_int
                 > 0 as ::core::ffi::c_int
         {
@@ -2733,9 +3490,7 @@ unsafe fn format_cb_pane_dead_status(mut ft: *mut format_tree) -> Option<CString
         if (*wp).flags & PANE_STATUSREADY != 0
             && (*wp).status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
         {
-            return number_value(
-                ((*wp).status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int,
-            );
+            return number_value(((*wp).status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int);
         }
         return None;
     }
@@ -2745,7 +3500,11 @@ unsafe fn format_cb_pane_dead_time(mut ft: *mut format_tree) -> Option<time_t> {
     let mut wp: *mut window_pane = (*ft).wp;
     if !wp.is_null() {
         if (*wp).flags & PANE_STATUSDRAWN != 0 {
-            return Some((*wp).dead_time.tv_sec as time_t);
+            return Some(
+                (*wp)
+                    .dead_time
+                    .tv_sec as time_t,
+            );
         }
         return None;
     }
@@ -2760,7 +3519,10 @@ unsafe fn format_cb_pane_last_output_time(mut ft: *mut format_tree) -> Option<ti
 }
 unsafe fn format_cb_pane_output_generation(mut ft: *mut format_tree) -> Option<CString> {
     let mut value: ::core::ffi::c_ulonglong = 0;
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         value = (*(*ft).wp).output_generation as ::core::ffi::c_ulonglong;
         return number_value(value);
     }
@@ -2818,32 +3580,54 @@ unsafe fn format_cb_pane_command_status(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_pane_format(mut ft: *mut format_tree) -> Option<CString> {
-    if (*ft).r#type.0 == format_type::FORMAT_TYPE_PANE.0 {
+    if (*ft)
+        .r#type
+        .0
+        == format_type::FORMAT_TYPE_PANE.0
+    {
         return Some(literal_value(b"1"));
     }
     return Some(literal_value(b"0"));
 }
 unsafe fn format_cb_pane_height(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).sy);
     }
     return None;
 }
 unsafe fn format_cb_pane_id(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return id_value('%', (*(*ft).wp).id.get());
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return id_value(
+            '%',
+            (*(*ft).wp)
+                .id
+                .get(),
+        );
     }
     return None;
 }
 unsafe fn format_cb_pane_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u_int = 0;
-    if !(*ft).wp.is_null() && window_pane_index((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int {
+    if !(*ft)
+        .wp
+        .is_null()
+        && window_pane_index((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int
+    {
         return number_value(idx);
     }
     return None;
 }
 unsafe fn format_cb_pane_input_off(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*(*ft).wp).flags & PANE_INPUTOFF != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2852,7 +3636,10 @@ unsafe fn format_cb_pane_input_off(mut ft: *mut format_tree) -> Option<CString> 
     return None;
 }
 unsafe fn format_cb_pane_unseen_changes(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*(*ft).wp).flags & PANE_UNSEENCHANGES != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2861,12 +3648,18 @@ unsafe fn format_cb_pane_unseen_changes(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && !(*(*ft).wp).screen.is_null() {
-        match (*(*(*ft).wp).screen).mode & EXTENDED_KEY_MODES {
-            MODE_KEYS_EXTENDED => {
+    if !(*ft)
+        .wp
+        .is_null()
+        && !(*(*ft).wp)
+            .screen
+            .is_null()
+    {
+        match (*(*(*ft).wp).screen).mode & ScreenMode::EXTENDED_KEY_MODES {
+            ScreenMode::EXTENDED_KEYS => {
                 return Some(literal_value(b"Ext 1"));
             }
-            MODE_KEYS_EXTENDED_2 => {
+            ScreenMode::EXTENDED_KEYS_2 => {
                 return Some(literal_value(b"Ext 2"));
             }
             _ => {
@@ -2877,8 +3670,15 @@ unsafe fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_last(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*ft).wp == (*(*(*ft).wp).window).last_panes.tqh_first {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*ft).wp
+            == (*(*(*ft).wp).window)
+                .last_panes
+                .tqh_first
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -2886,13 +3686,19 @@ unsafe fn format_cb_pane_last(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_left(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).xoff);
     }
     return None;
 }
 unsafe fn format_cb_pane_marked(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if server_check_marked() != 0 && marked_pane.wp == (*ft).wp {
             return Some(literal_value(b"1"));
         }
@@ -2901,7 +3707,10 @@ unsafe fn format_cb_pane_marked(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_marked_set(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if server_check_marked() != 0 {
             return Some(literal_value(b"1"));
         }
@@ -2911,8 +3720,13 @@ unsafe fn format_cb_pane_marked_set(mut ft: *mut format_tree) -> Option<CString>
 }
 unsafe fn format_cb_pane_mode(mut ft: *mut format_tree) -> Option<CString> {
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    if !(*ft).wp.is_null() {
-        wme = (*(*ft).wp).modes.tqh_first;
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        wme = (*(*ft).wp)
+            .modes
+            .tqh_first;
         if !wme.is_null() {
             return Some(copied_value((*(*wme).mode).name));
         }
@@ -2921,22 +3735,35 @@ unsafe fn format_cb_pane_mode(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_path(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.path.is_null() {
-            return Some(literal_value(b""));
-        }
-        return Some(copied_value((*(*ft).wp).base.path));
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return Some(
+            (*(*ft).wp)
+                .base
+                .path
+                .clone()
+                .unwrap_or_default(),
+        );
     }
     return None;
 }
 unsafe fn format_cb_pane_pid(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && (*(*ft).wp).fd != -1 as ::core::ffi::c_int {
+    if !(*ft)
+        .wp
+        .is_null()
+        && (*(*ft).wp).fd != -1 as ::core::ffi::c_int
+    {
         return number_value((*(*ft).wp).pid as ::core::ffi::c_long);
     }
     return None;
 }
 unsafe fn format_cb_pane_pipe(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         if (*(*ft).wp).pipe_fd != -1 as ::core::ffi::c_int {
             return Some(literal_value(b"1"));
         }
@@ -2945,20 +3772,39 @@ unsafe fn format_cb_pane_pipe(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_pipe_pid(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() && (*(*ft).wp).pipe_fd != -1 as ::core::ffi::c_int {
+    if !(*ft)
+        .wp
+        .is_null()
+        && (*(*ft).wp).pipe_fd != -1 as ::core::ffi::c_int
+    {
         return number_value((*(*ft).wp).pipe_pid as ::core::ffi::c_long);
     }
     return None;
 }
 unsafe fn format_cb_pane_pb_progress(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.progress_bar.progress);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .progress_bar
+                .progress,
+        );
     }
     return None;
 }
 unsafe fn format_cb_pane_pb_state(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        match (*(*ft).wp).base.progress_bar.state {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        match (*(*ft).wp)
+            .base
+            .progress_bar
+            .state
+        {
             progress_bar_state::PROGRESS_BAR_HIDDEN => {
                 return Some(literal_value(b"hidden"));
             }
@@ -2987,8 +3833,14 @@ unsafe fn format_cb_pane_right(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_search_string(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).searchstr.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .searchstr
+            .is_null()
+        {
             return Some(literal_value(b""));
         }
         return Some(copied_value((*(*ft).wp).searchstr));
@@ -2996,11 +3848,12 @@ unsafe fn format_cb_pane_search_string(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_pane_synchronized(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if options_get_number(
-            (*(*ft).wp).options,
-            b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if options_get_number((*(*ft).wp).options, b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char)
+            != 0
         {
             return Some(literal_value(b"1"));
         }
@@ -3009,22 +3862,33 @@ unsafe fn format_cb_pane_synchronized(mut ft: *mut format_tree) -> Option<CStrin
     return None;
 }
 unsafe fn format_cb_pane_title(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return Some(copied_value((*(*ft).wp).base.title));
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return Some(literal_value(
+            &(*(*ft).wp)
+                .base
+                .title,
+        ));
     }
     return None;
 }
 unsafe fn format_cb_pane_top(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).yoff);
     }
     return None;
 }
 unsafe fn format_cb_pane_tty(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return Some(copied_value(
-            &raw const (*(*ft).wp).tty as *const ::core::ffi::c_char,
-        ));
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return Some(copied_value(&raw const (*(*ft).wp).tty as *const ::core::ffi::c_char));
     }
     return None;
 }
@@ -3047,7 +3911,9 @@ unsafe fn format_cb_pane_unzoomed_height(mut ft: *mut format_tree) -> Option<CSt
     if lc.is_null() {
         return None;
     }
-    sy = (*lc).g.sy;
+    sy = (*lc)
+        .g
+        .sy;
     floating = (*lc).flags & LAYOUT_CELL_FLOATING;
     root = (*w).saved_layout_root as *mut layout_cell;
     if root.is_null() {
@@ -3058,10 +3924,7 @@ unsafe fn format_cb_pane_unzoomed_height(mut ft: *mut format_tree) -> Option<CSt
     } else {
         status = window_pane_get_pane_status(wp);
     }
-    if floating == 0
-        && !root.is_null()
-        && layout_add_horizontal_border(root, lc, status) != 0
-        && sy > 1 as u_int
+    if floating == 0 && !root.is_null() && layout_add_horizontal_border(root, lc, status) != 0 && sy > 1 as u_int
     {
         sy = sy.wrapping_sub(1);
     }
@@ -3085,12 +3948,23 @@ unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CStr
     if lc.is_null() {
         return None;
     }
-    sx = (*lc).g.sx;
-    if saved != 0 && (*wp).base.saved_grid.is_null() && (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS
+    sx = (*lc)
+        .g
+        .sx;
+    if saved != 0
+        && (*wp)
+            .base
+            .saved_grid
+            .is_none()
+        && (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS
         || saved == 0 && window_pane_scrollbar_reserve(wp) != 0
     {
-        sb_w = (*wp).scrollbar_style.scrollbar_width();
-        sb_pad = (*wp).scrollbar_style.scrollbar_pad();
+        sb_w = (*wp)
+            .scrollbar_style
+            .scrollbar_width();
+        sb_pad = (*wp)
+            .scrollbar_style
+            .scrollbar_pad();
         if sb_w < 1 as ::core::ffi::c_int {
             sb_w = 1 as ::core::ffi::c_int;
         }
@@ -3106,26 +3980,38 @@ unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CStr
     return number_value(sx);
 }
 unsafe fn format_cb_pane_width(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).sx);
     }
     return None;
 }
 unsafe fn format_cb_pane_x(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).xoff);
     }
     return None;
 }
 unsafe fn format_cb_pane_y(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
         return number_value((*(*ft).wp).yoff);
     }
     return None;
 }
 unsafe fn format_cb_pane_z(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u_int = 0;
-    if !(*ft).wp.is_null() && window_pane_zindex((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int
+    if !(*ft)
+        .wp
+        .is_null()
+        && window_pane_zindex((*ft).wp, &raw mut idx) == 0 as ::core::ffi::c_int
     {
         return number_value(idx);
     }
@@ -3142,14 +4028,28 @@ unsafe fn format_cb_pane_zoomed_flag(mut ft: *mut format_tree) -> Option<CString
     return None;
 }
 unsafe fn format_cb_scroll_region_lower(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.rlower);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .scroll_lower,
+        );
     }
     return None;
 }
 unsafe fn format_cb_scroll_region_upper(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        return number_value((*(*ft).wp).base.rupper);
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        return number_value(
+            (*(*ft).wp)
+                .base
+                .scroll_upper,
+        );
     }
     return None;
 }
@@ -3164,7 +4064,13 @@ unsafe fn format_cb_server_sessions(_ft: *mut format_tree) -> Option<CString> {
     return number_value(n);
 }
 unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> {
-    if (*ft).s.is_null() || (*ft).c.is_null() {
+    if (*ft)
+        .s
+        .is_null()
+        || (*ft)
+            .c
+            .is_null()
+    {
         return None;
     }
     if (*(*ft).c).session == (*ft).s {
@@ -3174,7 +4080,10 @@ unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> 
 }
 unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_ACTIVITY != 0 {
@@ -3187,7 +4096,10 @@ unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CS
 }
 unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*wl).flags & WINLINK_BELL != 0 {
@@ -3200,7 +4112,10 @@ unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CStrin
 }
 unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         wl = winlinks_first(&raw mut (*(*ft).s).windows);
         if !wl.is_null() {
             if (*(*ft).wl).flags & WINLINK_SILENCE != 0 {
@@ -3212,43 +4127,62 @@ unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CSt
     return None;
 }
 unsafe fn format_cb_session_attached(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         return number_value((*(*ft).s).attached);
     }
     return None;
 }
 unsafe fn format_cb_session_format(mut ft: *mut format_tree) -> Option<CString> {
-    if (*ft).r#type.0 == format_type::FORMAT_TYPE_SESSION.0 {
+    if (*ft)
+        .r#type
+        .0
+        == format_type::FORMAT_TYPE_SESSION.0
+    {
         return Some(literal_value(b"1"));
     }
     return Some(literal_value(b"0"));
 }
 unsafe fn format_cb_session_group(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    if !(*ft).s.is_null() && {
-        sg = session_group_contains((*ft).s);
-        !sg.is_null()
-    } {
+    if !(*ft)
+        .s
+        .is_null()
+        && {
+            sg = session_group_contains((*ft).s);
+            !sg.is_null()
+        }
+    {
         return Some(copied_value((*sg).name));
     }
     return None;
 }
 unsafe fn format_cb_session_group_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    if !(*ft).s.is_null() && {
-        sg = session_group_contains((*ft).s);
-        !sg.is_null()
-    } {
+    if !(*ft)
+        .s
+        .is_null()
+        && {
+            sg = session_group_contains((*ft).s);
+            !sg.is_null()
+        }
+    {
         return number_value(session_group_attached_count(sg));
     }
     return None;
 }
 unsafe fn format_cb_session_group_many_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    if !(*ft).s.is_null() && {
-        sg = session_group_contains((*ft).s);
-        !sg.is_null()
-    } {
+    if !(*ft)
+        .s
+        .is_null()
+        && {
+            sg = session_group_contains((*ft).s);
+            !sg.is_null()
+        }
+    {
         if session_group_attached_count(sg) > 1 as u_int {
             return Some(literal_value(b"1"));
         }
@@ -3258,16 +4192,23 @@ unsafe fn format_cb_session_group_many_attached(mut ft: *mut format_tree) -> Opt
 }
 unsafe fn format_cb_session_group_size(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    if !(*ft).s.is_null() && {
-        sg = session_group_contains((*ft).s);
-        !sg.is_null()
-    } {
+    if !(*ft)
+        .s
+        .is_null()
+        && {
+            sg = session_group_contains((*ft).s);
+            !sg.is_null()
+        }
+    {
         return number_value(session_group_count(sg));
     }
     return None;
 }
 unsafe fn format_cb_session_grouped(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         if !session_group_contains((*ft).s).is_null() {
             return Some(literal_value(b"1"));
         }
@@ -3276,13 +4217,24 @@ unsafe fn format_cb_session_grouped(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_session_id(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
-        return id_value('$', (*(*ft).s).id.get());
+    if !(*ft)
+        .s
+        .is_null()
+    {
+        return id_value(
+            '$',
+            (*(*ft).s)
+                .id
+                .get(),
+        );
     }
     return None;
 }
 unsafe fn format_cb_session_many_attached(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         if (*(*ft).s).attached > 1 as u_int {
             return Some(literal_value(b"1"));
         }
@@ -3291,7 +4243,10 @@ unsafe fn format_cb_session_many_attached(mut ft: *mut format_tree) -> Option<CS
     return None;
 }
 unsafe fn format_cb_session_marked(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         if server_check_marked() != 0 && marked_pane.s == (*ft).s {
             return Some(literal_value(b"1"));
         }
@@ -3300,19 +4255,28 @@ unsafe fn format_cb_session_marked(mut ft: *mut format_tree) -> Option<CString> 
     return None;
 }
 unsafe fn format_cb_session_name(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         return Some(copied_value((*(*ft).s).name));
     }
     return None;
 }
 unsafe fn format_cb_session_path(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         return Some(copied_value((*(*ft).s).cwd));
     }
     return None;
 }
 unsafe fn format_cb_session_windows(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         return number_value(winlink_count(&raw mut (*(*ft).s).windows));
     }
     return None;
@@ -3327,21 +4291,30 @@ unsafe fn format_cb_sixel_support(_ft: *mut format_tree) -> Option<CString> {
     return Some(literal_value(b"0"));
 }
 unsafe fn format_cb_active_window_index(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         return number_value((*(*(*ft).s).curw).idx);
     }
     return None;
 }
 unsafe fn format_cb_last_window_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if !(*ft).s.is_null() {
+    if !(*ft)
+        .s
+        .is_null()
+    {
         wl = winlinks_last(&raw mut (*(*ft).s).windows);
         return number_value((*wl).idx);
     }
     return None;
 }
 unsafe fn format_cb_window_active(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*ft).wl == (*(*(*ft).wl).session).curw {
             return Some(literal_value(b"1"));
         }
@@ -3350,7 +4323,10 @@ unsafe fn format_cb_window_active(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_window_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*(*ft).wl).flags & WINLINK_ACTIVITY != 0 {
             return Some(literal_value(b"1"));
         }
@@ -3359,7 +4335,10 @@ unsafe fn format_cb_window_activity_flag(mut ft: *mut format_tree) -> Option<CSt
     return None;
 }
 unsafe fn format_cb_window_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*(*ft).wl).flags & WINLINK_BELL != 0 {
             return Some(literal_value(b"1"));
         }
@@ -3372,15 +4351,11 @@ unsafe fn format_cb_window_bigger(mut ft: *mut format_tree) -> Option<CString> {
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
-    if !(*ft).c.is_null() {
-        if tty_window_offset(
-            &raw mut (*(*ft).c).tty,
-            &raw mut ox,
-            &raw mut oy,
-            &raw mut sx,
-            &raw mut sy,
-        ) != 0
-        {
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        if tty_window_offset(&raw mut (*(*ft).c).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3388,19 +4363,28 @@ unsafe fn format_cb_window_bigger(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_window_cell_height(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return number_value((*(*ft).w).ypixel);
     }
     return None;
 }
 unsafe fn format_cb_window_cell_width(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return number_value((*(*ft).w).xpixel);
     }
     return None;
 }
 unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*ft).wl == winlinks_last(&raw mut (*(*(*ft).wl).session).windows) {
             return Some(literal_value(b"1"));
         }
@@ -3409,22 +4393,29 @@ unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_window_flags(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
-        return Some(copied_value(window_printable_flags(
-            (*ft).wl,
-            1 as ::core::ffi::c_int,
-        )));
+    if !(*ft)
+        .wl
+        .is_null()
+    {
+        return Some(copied_value(window_printable_flags((*ft).wl, 1 as ::core::ffi::c_int)));
     }
     return None;
 }
 unsafe fn format_cb_window_format(mut ft: *mut format_tree) -> Option<CString> {
-    if (*ft).r#type.0 == format_type::FORMAT_TYPE_WINDOW.0 {
+    if (*ft)
+        .r#type
+        .0
+        == format_type::FORMAT_TYPE_WINDOW.0
+    {
         return Some(literal_value(b"1"));
     }
     return Some(literal_value(b"0"));
 }
 unsafe fn format_cb_window_height(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return number_value((*(*ft).w).sy);
     }
     return None;
@@ -3434,30 +4425,46 @@ unsafe fn format_cb_window_manual_height(mut ft: *mut format_tree) -> Option<CSt
     if w.is_null() {
         return None;
     }
-    if options_get_number(
-        (*w).options,
-        b"window-size\0".as_ptr() as *const ::core::ffi::c_char,
-    ) != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
+    if options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
+        != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
     {
         return Some(literal_value(b""));
     }
     return Some(composed_value(|value| write!(value, "{}", (*w).manual_sy)));
 }
 unsafe fn format_cb_window_id(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
-        return id_value('@', (*(*ft).w).id.get());
+    if !(*ft)
+        .w
+        .is_null()
+    {
+        return id_value(
+            '@',
+            (*(*ft).w)
+                .id
+                .get(),
+        );
     }
     return None;
 }
 unsafe fn format_cb_window_index(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         return number_value((*(*ft).wl).idx);
     }
     return None;
 }
 unsafe fn format_cb_window_last_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
-        if (*ft).wl == (*(*(*ft).wl).session).lastw.tqh_first {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
+        if (*ft).wl
+            == (*(*(*ft).wl).session)
+                .lastw
+                .tqh_first
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3468,7 +4475,10 @@ unsafe fn format_cb_window_linked(mut ft: *mut format_tree) -> Option<CString> {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut found: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         s = sessions_first();
         while !s.is_null() {
             wl = winlinks_first(&raw mut (*s).windows);
@@ -3492,13 +4502,18 @@ unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<C
     let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut n: u_int = 0 as u_int;
-    if (*ft).wl.is_null() {
+    if (*ft)
+        .wl
+        .is_null()
+    {
         return None;
     }
     w = (*(*ft).wl).window;
     sg = session_groups_first();
     while !sg.is_null() {
-        s = (*sg).sessions.tqh_first as *mut session;
+        s = (*sg)
+            .sessions
+            .tqh_first as *mut session;
         if !winlink_find_by_window(&raw mut (*s).windows, w).is_null() {
             n = n.wrapping_add(1);
         }
@@ -3516,7 +4531,10 @@ unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<C
     return number_value(n);
 }
 unsafe fn format_cb_window_marked_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if server_check_marked() != 0 && marked_pane.wl == (*ft).wl {
             return Some(literal_value(b"1"));
         }
@@ -3525,13 +4543,27 @@ unsafe fn format_cb_window_marked_flag(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_window_modal_pane(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() && !(*(*ft).w).modal.is_null() {
-        return id_value('%', (*(*(*ft).w).modal).id.get());
+    if !(*ft)
+        .w
+        .is_null()
+        && !(*(*ft).w)
+            .modal
+            .is_null()
+    {
+        return id_value(
+            '%',
+            (*(*(*ft).w).modal)
+                .id
+                .get(),
+        );
     }
     return None;
 }
 unsafe fn format_cb_window_name(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return Some(copied_value((*(*ft).w).name));
     }
     return None;
@@ -3541,15 +4573,11 @@ unsafe fn format_cb_window_offset_x(mut ft: *mut format_tree) -> Option<CString>
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
-    if !(*ft).c.is_null() {
-        if tty_window_offset(
-            &raw mut (*(*ft).c).tty,
-            &raw mut ox,
-            &raw mut oy,
-            &raw mut sx,
-            &raw mut sy,
-        ) != 0
-        {
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        if tty_window_offset(&raw mut (*(*ft).c).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy) {
             return number_value(ox);
         }
         return None;
@@ -3561,15 +4589,11 @@ unsafe fn format_cb_window_offset_y(mut ft: *mut format_tree) -> Option<CString>
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
-    if !(*ft).c.is_null() {
-        if tty_window_offset(
-            &raw mut (*(*ft).c).tty,
-            &raw mut ox,
-            &raw mut oy,
-            &raw mut sx,
-            &raw mut sy,
-        ) != 0
-        {
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        if tty_window_offset(&raw mut (*(*ft).c).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy) {
             return number_value(oy);
         }
         return None;
@@ -3577,22 +4601,28 @@ unsafe fn format_cb_window_offset_y(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_window_panes(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return number_value(window_count_panes((*ft).w, 1 as ::core::ffi::c_int));
     }
     return None;
 }
 unsafe fn format_cb_window_raw_flags(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
-        return Some(copied_value(window_printable_flags(
-            (*ft).wl,
-            0 as ::core::ffi::c_int,
-        )));
+    if !(*ft)
+        .wl
+        .is_null()
+    {
+        return Some(copied_value(window_printable_flags((*ft).wl, 0 as ::core::ffi::c_int)));
     }
     return None;
 }
 unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*(*ft).wl).flags & WINLINK_SILENCE != 0 {
             return Some(literal_value(b"1"));
         }
@@ -3601,7 +4631,10 @@ unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CStr
     return None;
 }
 unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wl.is_null() {
+    if !(*ft)
+        .wl
+        .is_null()
+    {
         if (*ft).wl == winlinks_first(&raw mut (*(*(*ft).wl).session).windows) {
             return Some(literal_value(b"1"));
         }
@@ -3610,7 +4643,10 @@ unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CStrin
     return None;
 }
 unsafe fn format_cb_window_width(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         return number_value((*(*ft).w).sx);
     }
     return None;
@@ -3620,17 +4656,18 @@ unsafe fn format_cb_window_manual_width(mut ft: *mut format_tree) -> Option<CStr
     if w.is_null() {
         return None;
     }
-    if options_get_number(
-        (*w).options,
-        b"window-size\0".as_ptr() as *const ::core::ffi::c_char,
-    ) != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
+    if options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
+        != WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong
     {
         return Some(literal_value(b""));
     }
     return Some(composed_value(|value| write!(value, "{}", (*w).manual_sx)));
 }
 unsafe fn format_cb_window_zoomed_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).w.is_null() {
+    if !(*ft)
+        .w
+        .is_null()
+    {
         if (*(*ft).w).flags & WINDOW_ZOOMED != 0 {
             return Some(literal_value(b"1"));
         }
@@ -3639,8 +4676,15 @@ unsafe fn format_cb_window_zoomed_flag(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_wrap_flag(mut ft: *mut format_tree) -> Option<CString> {
-    if !(*ft).wp.is_null() {
-        if (*(*ft).wp).base.mode & MODE_WRAP != 0 {
+    if !(*ft)
+        .wp
+        .is_null()
+    {
+        if (*(*ft).wp)
+            .base
+            .mode
+            .contains(ScreenMode::WRAP)
+        {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3648,38 +4692,76 @@ unsafe fn format_cb_wrap_flag(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_buffer_created(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).pb.is_null() {
+    if !(*ft)
+        .pb
+        .is_null()
+    {
         return Some(paste_buffer_created((*ft).pb));
     }
     return None;
 }
 unsafe fn format_cb_client_activity(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).c.is_null() {
-        return Some((*(*ft).c).activity_time.tv_sec as time_t);
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        return Some(
+            (*(*ft).c)
+                .activity_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
 unsafe fn format_cb_client_created(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).c.is_null() {
-        return Some((*(*ft).c).creation_time.tv_sec as time_t);
+    if !(*ft)
+        .c
+        .is_null()
+    {
+        return Some(
+            (*(*ft).c)
+                .creation_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
 unsafe fn format_cb_session_activity(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).s.is_null() {
-        return Some((*(*ft).s).activity_time.tv_sec as time_t);
+    if !(*ft)
+        .s
+        .is_null()
+    {
+        return Some(
+            (*(*ft).s)
+                .activity_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
 unsafe fn format_cb_session_created(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).s.is_null() {
-        return Some((*(*ft).s).creation_time.tv_sec as time_t);
+    if !(*ft)
+        .s
+        .is_null()
+    {
+        return Some(
+            (*(*ft).s)
+                .creation_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
 unsafe fn format_cb_session_last_attached(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).s.is_null() {
-        return Some((*(*ft).s).last_attached_time.tv_sec as time_t);
+    if !(*ft)
+        .s
+        .is_null()
+    {
+        return Some(
+            (*(*ft).s)
+                .last_attached_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
@@ -3687,8 +4769,15 @@ unsafe fn format_cb_start_time(_ft: *mut format_tree) -> Option<time_t> {
     return Some(start_time.tv_sec as time_t);
 }
 unsafe fn format_cb_window_activity(mut ft: *mut format_tree) -> Option<time_t> {
-    if !(*ft).w.is_null() {
-        return Some((*(*ft).w).activity_time.tv_sec as time_t);
+    if !(*ft)
+        .w
+        .is_null()
+    {
+        return Some(
+            (*(*ft).w)
+                .activity_time
+                .tv_sec as time_t,
+        );
     }
     return None;
 }
@@ -3735,7 +4824,10 @@ enum BuiltinCallback {
 
 /// Keeps [`FORMAT_TABLE`] to one readable row per key.
 const fn builtin(key: &'static CStr, callback: BuiltinCallback) -> BuiltinEntry {
-    BuiltinEntry { key, callback }
+    BuiltinEntry {
+        key,
+        callback,
+    }
 }
 
 /// Every key tmux answers without the caller adding it.
@@ -3743,745 +4835,231 @@ const fn builtin(key: &'static CStr, callback: BuiltinCallback) -> BuiltinEntry 
 /// Sorted by raw key bytes, the order `strcmp` and `bsearch` gave C, and read
 /// only through [`format_table_get`] and `format_each`.
 static FORMAT_TABLE: [BuiltinEntry; 214] = [
-    builtin(
-        c"active_window_index",
-        BuiltinCallback::String(format_cb_active_window_index),
-    ),
-    builtin(
-        c"alternate_on",
-        BuiltinCallback::String(format_cb_alternate_on),
-    ),
-    builtin(
-        c"alternate_saved_x",
-        BuiltinCallback::String(format_cb_alternate_saved_x),
-    ),
-    builtin(
-        c"alternate_saved_y",
-        BuiltinCallback::String(format_cb_alternate_saved_y),
-    ),
-    builtin(
-        c"bracket_paste_flag",
-        BuiltinCallback::String(format_cb_bracket_paste_flag),
-    ),
-    builtin(
-        c"buffer_created",
-        BuiltinCallback::Time(format_cb_buffer_created),
-    ),
-    builtin(
-        c"buffer_full",
-        BuiltinCallback::String(format_cb_buffer_full),
-    ),
-    builtin(
-        c"buffer_mode_format",
-        BuiltinCallback::String(format_cb_buffer_mode_format),
-    ),
-    builtin(
-        c"buffer_name",
-        BuiltinCallback::String(format_cb_buffer_name),
-    ),
-    builtin(
-        c"buffer_sample",
-        BuiltinCallback::String(format_cb_buffer_sample),
-    ),
-    builtin(
-        c"buffer_size",
-        BuiltinCallback::String(format_cb_buffer_size),
-    ),
-    builtin(
-        c"client_activity",
-        BuiltinCallback::Time(format_cb_client_activity),
-    ),
-    builtin(
-        c"client_cell_height",
-        BuiltinCallback::String(format_cb_client_cell_height),
-    ),
-    builtin(
-        c"client_cell_width",
-        BuiltinCallback::String(format_cb_client_cell_width),
-    ),
-    builtin(
-        c"client_colours",
-        BuiltinCallback::String(format_cb_client_colours),
-    ),
-    builtin(
-        c"client_control_mode",
-        BuiltinCallback::String(format_cb_client_control_mode),
-    ),
-    builtin(
-        c"client_created",
-        BuiltinCallback::Time(format_cb_client_created),
-    ),
-    builtin(
-        c"client_discarded",
-        BuiltinCallback::String(format_cb_client_discarded),
-    ),
-    builtin(
-        c"client_flags",
-        BuiltinCallback::String(format_cb_client_flags),
-    ),
-    builtin(
-        c"client_height",
-        BuiltinCallback::String(format_cb_client_height),
-    ),
-    builtin(
-        c"client_key_table",
-        BuiltinCallback::String(format_cb_client_key_table),
-    ),
-    builtin(
-        c"client_last_session",
-        BuiltinCallback::String(format_cb_client_last_session),
-    ),
-    builtin(
-        c"client_mode_format",
-        BuiltinCallback::String(format_cb_client_mode_format),
-    ),
-    builtin(
-        c"client_name",
-        BuiltinCallback::String(format_cb_client_name),
-    ),
+    builtin(c"active_window_index", BuiltinCallback::String(format_cb_active_window_index)),
+    builtin(c"alternate_on", BuiltinCallback::String(format_cb_alternate_on)),
+    builtin(c"alternate_saved_x", BuiltinCallback::String(format_cb_alternate_saved_x)),
+    builtin(c"alternate_saved_y", BuiltinCallback::String(format_cb_alternate_saved_y)),
+    builtin(c"bracket_paste_flag", BuiltinCallback::String(format_cb_bracket_paste_flag)),
+    builtin(c"buffer_created", BuiltinCallback::Time(format_cb_buffer_created)),
+    builtin(c"buffer_full", BuiltinCallback::String(format_cb_buffer_full)),
+    builtin(c"buffer_mode_format", BuiltinCallback::String(format_cb_buffer_mode_format)),
+    builtin(c"buffer_name", BuiltinCallback::String(format_cb_buffer_name)),
+    builtin(c"buffer_sample", BuiltinCallback::String(format_cb_buffer_sample)),
+    builtin(c"buffer_size", BuiltinCallback::String(format_cb_buffer_size)),
+    builtin(c"client_activity", BuiltinCallback::Time(format_cb_client_activity)),
+    builtin(c"client_cell_height", BuiltinCallback::String(format_cb_client_cell_height)),
+    builtin(c"client_cell_width", BuiltinCallback::String(format_cb_client_cell_width)),
+    builtin(c"client_colours", BuiltinCallback::String(format_cb_client_colours)),
+    builtin(c"client_control_mode", BuiltinCallback::String(format_cb_client_control_mode)),
+    builtin(c"client_created", BuiltinCallback::Time(format_cb_client_created)),
+    builtin(c"client_discarded", BuiltinCallback::String(format_cb_client_discarded)),
+    builtin(c"client_flags", BuiltinCallback::String(format_cb_client_flags)),
+    builtin(c"client_height", BuiltinCallback::String(format_cb_client_height)),
+    builtin(c"client_key_table", BuiltinCallback::String(format_cb_client_key_table)),
+    builtin(c"client_last_session", BuiltinCallback::String(format_cb_client_last_session)),
+    builtin(c"client_mode_format", BuiltinCallback::String(format_cb_client_mode_format)),
+    builtin(c"client_name", BuiltinCallback::String(format_cb_client_name)),
     builtin(c"client_pid", BuiltinCallback::String(format_cb_client_pid)),
-    builtin(
-        c"client_prefix",
-        BuiltinCallback::String(format_cb_client_prefix),
-    ),
-    builtin(
-        c"client_readonly",
-        BuiltinCallback::String(format_cb_client_readonly),
-    ),
-    builtin(
-        c"client_session",
-        BuiltinCallback::String(format_cb_client_session),
-    ),
-    builtin(
-        c"client_termfeatures",
-        BuiltinCallback::String(format_cb_client_termfeatures),
-    ),
-    builtin(
-        c"client_termname",
-        BuiltinCallback::String(format_cb_client_termname),
-    ),
-    builtin(
-        c"client_termtype",
-        BuiltinCallback::String(format_cb_client_termtype),
-    ),
-    builtin(
-        c"client_theme",
-        BuiltinCallback::String(format_cb_client_theme),
-    ),
+    builtin(c"client_prefix", BuiltinCallback::String(format_cb_client_prefix)),
+    builtin(c"client_readonly", BuiltinCallback::String(format_cb_client_readonly)),
+    builtin(c"client_session", BuiltinCallback::String(format_cb_client_session)),
+    builtin(c"client_termfeatures", BuiltinCallback::String(format_cb_client_termfeatures)),
+    builtin(c"client_termname", BuiltinCallback::String(format_cb_client_termname)),
+    builtin(c"client_termtype", BuiltinCallback::String(format_cb_client_termtype)),
+    builtin(c"client_theme", BuiltinCallback::String(format_cb_client_theme)),
     builtin(c"client_tty", BuiltinCallback::String(format_cb_client_tty)),
     builtin(c"client_uid", BuiltinCallback::String(format_cb_client_uid)),
-    builtin(
-        c"client_user",
-        BuiltinCallback::String(format_cb_client_user),
-    ),
-    builtin(
-        c"client_utf8",
-        BuiltinCallback::String(format_cb_client_utf8),
-    ),
-    builtin(
-        c"client_width",
-        BuiltinCallback::String(format_cb_client_width),
-    ),
-    builtin(
-        c"client_written",
-        BuiltinCallback::String(format_cb_client_written),
-    ),
-    builtin(
-        c"config_files",
-        BuiltinCallback::String(format_cb_config_files),
-    ),
-    builtin(
-        c"cursor_blinking",
-        BuiltinCallback::String(format_cb_cursor_blinking),
-    ),
-    builtin(
-        c"cursor_character",
-        BuiltinCallback::String(format_cb_cursor_character),
-    ),
-    builtin(
-        c"cursor_colour",
-        BuiltinCallback::String(format_cb_cursor_colour),
-    ),
-    builtin(
-        c"cursor_flag",
-        BuiltinCallback::String(format_cb_cursor_flag),
-    ),
-    builtin(
-        c"cursor_shape",
-        BuiltinCallback::String(format_cb_cursor_shape),
-    ),
-    builtin(
-        c"cursor_very_visible",
-        BuiltinCallback::String(format_cb_cursor_very_visible),
-    ),
+    builtin(c"client_user", BuiltinCallback::String(format_cb_client_user)),
+    builtin(c"client_utf8", BuiltinCallback::String(format_cb_client_utf8)),
+    builtin(c"client_width", BuiltinCallback::String(format_cb_client_width)),
+    builtin(c"client_written", BuiltinCallback::String(format_cb_client_written)),
+    builtin(c"config_files", BuiltinCallback::String(format_cb_config_files)),
+    builtin(c"cursor_blinking", BuiltinCallback::String(format_cb_cursor_blinking)),
+    builtin(c"cursor_character", BuiltinCallback::String(format_cb_cursor_character)),
+    builtin(c"cursor_colour", BuiltinCallback::String(format_cb_cursor_colour)),
+    builtin(c"cursor_flag", BuiltinCallback::String(format_cb_cursor_flag)),
+    builtin(c"cursor_shape", BuiltinCallback::String(format_cb_cursor_shape)),
+    builtin(c"cursor_very_visible", BuiltinCallback::String(format_cb_cursor_very_visible)),
     builtin(c"cursor_x", BuiltinCallback::String(format_cb_cursor_x)),
     builtin(c"cursor_y", BuiltinCallback::String(format_cb_cursor_y)),
-    builtin(
-        c"history_added",
-        BuiltinCallback::String(format_cb_history_added),
-    ),
-    builtin(
-        c"history_all_bytes",
-        BuiltinCallback::String(format_cb_history_all_bytes),
-    ),
-    builtin(
-        c"history_bytes",
-        BuiltinCallback::String(format_cb_history_bytes),
-    ),
-    builtin(
-        c"history_collected",
-        BuiltinCallback::String(format_cb_history_collected),
-    ),
-    builtin(
-        c"history_generation",
-        BuiltinCallback::String(format_cb_history_generation),
-    ),
-    builtin(
-        c"history_limit",
-        BuiltinCallback::String(format_cb_history_limit),
-    ),
-    builtin(
-        c"history_size",
-        BuiltinCallback::String(format_cb_history_size),
-    ),
+    builtin(c"history_added", BuiltinCallback::String(format_cb_history_added)),
+    builtin(c"history_all_bytes", BuiltinCallback::String(format_cb_history_all_bytes)),
+    builtin(c"history_bytes", BuiltinCallback::String(format_cb_history_bytes)),
+    builtin(c"history_collected", BuiltinCallback::String(format_cb_history_collected)),
+    builtin(c"history_generation", BuiltinCallback::String(format_cb_history_generation)),
+    builtin(c"history_limit", BuiltinCallback::String(format_cb_history_limit)),
+    builtin(c"history_size", BuiltinCallback::String(format_cb_history_size)),
     builtin(c"host", BuiltinCallback::String(format_cb_host)),
     builtin(c"host_short", BuiltinCallback::String(format_cb_host_short)),
-    builtin(
-        c"insert_flag",
-        BuiltinCallback::String(format_cb_insert_flag),
-    ),
-    builtin(
-        c"keypad_cursor_flag",
-        BuiltinCallback::String(format_cb_keypad_cursor_flag),
-    ),
-    builtin(
-        c"keypad_flag",
-        BuiltinCallback::String(format_cb_keypad_flag),
-    ),
-    builtin(
-        c"last_window_index",
-        BuiltinCallback::String(format_cb_last_window_index),
-    ),
-    builtin(
-        c"mouse_all_flag",
-        BuiltinCallback::String(format_cb_mouse_all_flag),
-    ),
-    builtin(
-        c"mouse_any_flag",
-        BuiltinCallback::String(format_cb_mouse_any_flag),
-    ),
-    builtin(
-        c"mouse_button_flag",
-        BuiltinCallback::String(format_cb_mouse_button_flag),
-    ),
-    builtin(
-        c"mouse_hyperlink",
-        BuiltinCallback::String(format_cb_mouse_hyperlink),
-    ),
+    builtin(c"insert_flag", BuiltinCallback::String(format_cb_insert_flag)),
+    builtin(c"keypad_cursor_flag", BuiltinCallback::String(format_cb_keypad_cursor_flag)),
+    builtin(c"keypad_flag", BuiltinCallback::String(format_cb_keypad_flag)),
+    builtin(c"last_window_index", BuiltinCallback::String(format_cb_last_window_index)),
+    builtin(c"mouse_all_flag", BuiltinCallback::String(format_cb_mouse_all_flag)),
+    builtin(c"mouse_any_flag", BuiltinCallback::String(format_cb_mouse_any_flag)),
+    builtin(c"mouse_button_flag", BuiltinCallback::String(format_cb_mouse_button_flag)),
+    builtin(c"mouse_hyperlink", BuiltinCallback::String(format_cb_mouse_hyperlink)),
     builtin(c"mouse_line", BuiltinCallback::String(format_cb_mouse_line)),
     builtin(c"mouse_pane", BuiltinCallback::String(format_cb_mouse_pane)),
-    builtin(
-        c"mouse_sgr_flag",
-        BuiltinCallback::String(format_cb_mouse_sgr_flag),
-    ),
-    builtin(
-        c"mouse_standard_flag",
-        BuiltinCallback::String(format_cb_mouse_standard_flag),
-    ),
-    builtin(
-        c"mouse_status_line",
-        BuiltinCallback::String(format_cb_mouse_status_line),
-    ),
-    builtin(
-        c"mouse_status_range",
-        BuiltinCallback::String(format_cb_mouse_status_range),
-    ),
-    builtin(
-        c"mouse_utf8_flag",
-        BuiltinCallback::String(format_cb_mouse_utf8_flag),
-    ),
+    builtin(c"mouse_sgr_flag", BuiltinCallback::String(format_cb_mouse_sgr_flag)),
+    builtin(c"mouse_standard_flag", BuiltinCallback::String(format_cb_mouse_standard_flag)),
+    builtin(c"mouse_status_line", BuiltinCallback::String(format_cb_mouse_status_line)),
+    builtin(c"mouse_status_range", BuiltinCallback::String(format_cb_mouse_status_range)),
+    builtin(c"mouse_utf8_flag", BuiltinCallback::String(format_cb_mouse_utf8_flag)),
     builtin(c"mouse_word", BuiltinCallback::String(format_cb_mouse_word)),
     builtin(c"mouse_x", BuiltinCallback::String(format_cb_mouse_x)),
     builtin(c"mouse_y", BuiltinCallback::String(format_cb_mouse_y)),
-    builtin(
-        c"next_session_id",
-        BuiltinCallback::String(format_cb_next_session_id),
-    ),
-    builtin(
-        c"origin_flag",
-        BuiltinCallback::String(format_cb_origin_flag),
-    ),
-    builtin(
-        c"pane_active",
-        BuiltinCallback::String(format_cb_pane_active),
-    ),
-    builtin(
-        c"pane_at_bottom",
-        BuiltinCallback::String(format_cb_pane_at_bottom),
-    ),
-    builtin(
-        c"pane_at_left",
-        BuiltinCallback::String(format_cb_pane_at_left),
-    ),
-    builtin(
-        c"pane_at_right",
-        BuiltinCallback::String(format_cb_pane_at_right),
-    ),
-    builtin(
-        c"pane_at_top",
-        BuiltinCallback::String(format_cb_pane_at_top),
-    ),
+    builtin(c"next_session_id", BuiltinCallback::String(format_cb_next_session_id)),
+    builtin(c"origin_flag", BuiltinCallback::String(format_cb_origin_flag)),
+    builtin(c"pane_active", BuiltinCallback::String(format_cb_pane_active)),
+    builtin(c"pane_at_bottom", BuiltinCallback::String(format_cb_pane_at_bottom)),
+    builtin(c"pane_at_left", BuiltinCallback::String(format_cb_pane_at_left)),
+    builtin(c"pane_at_right", BuiltinCallback::String(format_cb_pane_at_right)),
+    builtin(c"pane_at_top", BuiltinCallback::String(format_cb_pane_at_top)),
     builtin(c"pane_bg", BuiltinCallback::String(format_cb_pane_bg)),
-    builtin(
-        c"pane_bottom",
-        BuiltinCallback::String(format_cb_pane_bottom),
-    ),
-    builtin(
-        c"pane_command_duration",
-        BuiltinCallback::String(format_cb_pane_command_duration),
-    ),
-    builtin(
-        c"pane_command_end_time",
-        BuiltinCallback::Time(format_cb_pane_command_end_time),
-    ),
-    builtin(
-        c"pane_command_running",
-        BuiltinCallback::String(format_cb_pane_command_running),
-    ),
-    builtin(
-        c"pane_command_start_time",
-        BuiltinCallback::Time(format_cb_pane_command_start_time),
-    ),
-    builtin(
-        c"pane_command_status",
-        BuiltinCallback::String(format_cb_pane_command_status),
-    ),
-    builtin(
-        c"pane_current_command",
-        BuiltinCallback::String(format_cb_current_command),
-    ),
-    builtin(
-        c"pane_current_path",
-        BuiltinCallback::String(format_cb_current_path),
-    ),
+    builtin(c"pane_bottom", BuiltinCallback::String(format_cb_pane_bottom)),
+    builtin(c"pane_command_duration", BuiltinCallback::String(format_cb_pane_command_duration)),
+    builtin(c"pane_command_end_time", BuiltinCallback::Time(format_cb_pane_command_end_time)),
+    builtin(c"pane_command_running", BuiltinCallback::String(format_cb_pane_command_running)),
+    builtin(c"pane_command_start_time", BuiltinCallback::Time(format_cb_pane_command_start_time)),
+    builtin(c"pane_command_status", BuiltinCallback::String(format_cb_pane_command_status)),
+    builtin(c"pane_current_command", BuiltinCallback::String(format_cb_current_command)),
+    builtin(c"pane_current_path", BuiltinCallback::String(format_cb_current_path)),
     builtin(c"pane_dead", BuiltinCallback::String(format_cb_pane_dead)),
-    builtin(
-        c"pane_dead_signal",
-        BuiltinCallback::String(format_cb_pane_dead_signal),
-    ),
-    builtin(
-        c"pane_dead_status",
-        BuiltinCallback::String(format_cb_pane_dead_status),
-    ),
-    builtin(
-        c"pane_dead_time",
-        BuiltinCallback::Time(format_cb_pane_dead_time),
-    ),
+    builtin(c"pane_dead_signal", BuiltinCallback::String(format_cb_pane_dead_signal)),
+    builtin(c"pane_dead_status", BuiltinCallback::String(format_cb_pane_dead_status)),
+    builtin(c"pane_dead_time", BuiltinCallback::Time(format_cb_pane_dead_time)),
     builtin(c"pane_fg", BuiltinCallback::String(format_cb_pane_fg)),
     builtin(c"pane_flags", BuiltinCallback::String(format_cb_pane_flags)),
-    builtin(
-        c"pane_floating_flag",
-        BuiltinCallback::String(format_cb_pane_floating_flag),
-    ),
-    builtin(
-        c"pane_format",
-        BuiltinCallback::String(format_cb_pane_format),
-    ),
-    builtin(
-        c"pane_height",
-        BuiltinCallback::String(format_cb_pane_height),
-    ),
+    builtin(c"pane_floating_flag", BuiltinCallback::String(format_cb_pane_floating_flag)),
+    builtin(c"pane_format", BuiltinCallback::String(format_cb_pane_format)),
+    builtin(c"pane_height", BuiltinCallback::String(format_cb_pane_height)),
     builtin(c"pane_id", BuiltinCallback::String(format_cb_pane_id)),
-    builtin(
-        c"pane_in_mode",
-        BuiltinCallback::String(format_cb_pane_in_mode),
-    ),
+    builtin(c"pane_in_mode", BuiltinCallback::String(format_cb_pane_in_mode)),
     builtin(c"pane_index", BuiltinCallback::String(format_cb_pane_index)),
-    builtin(
-        c"pane_input_off",
-        BuiltinCallback::String(format_cb_pane_input_off),
-    ),
-    builtin(
-        c"pane_key_mode",
-        BuiltinCallback::String(format_cb_pane_key_mode),
-    ),
+    builtin(c"pane_input_off", BuiltinCallback::String(format_cb_pane_input_off)),
+    builtin(c"pane_key_mode", BuiltinCallback::String(format_cb_pane_key_mode)),
     builtin(c"pane_last", BuiltinCallback::String(format_cb_pane_last)),
-    builtin(
-        c"pane_last_output_time",
-        BuiltinCallback::Time(format_cb_pane_last_output_time),
-    ),
-    builtin(
-        c"pane_last_prompt_time",
-        BuiltinCallback::Time(format_cb_pane_last_prompt_time),
-    ),
+    builtin(c"pane_last_output_time", BuiltinCallback::Time(format_cb_pane_last_output_time)),
+    builtin(c"pane_last_prompt_time", BuiltinCallback::Time(format_cb_pane_last_prompt_time)),
     builtin(c"pane_left", BuiltinCallback::String(format_cb_pane_left)),
-    builtin(
-        c"pane_marked",
-        BuiltinCallback::String(format_cb_pane_marked),
-    ),
-    builtin(
-        c"pane_marked_set",
-        BuiltinCallback::String(format_cb_pane_marked_set),
-    ),
-    builtin(
-        c"pane_modal_flag",
-        BuiltinCallback::String(format_cb_pane_modal_flag),
-    ),
+    builtin(c"pane_marked", BuiltinCallback::String(format_cb_pane_marked)),
+    builtin(c"pane_marked_set", BuiltinCallback::String(format_cb_pane_marked_set)),
+    builtin(c"pane_modal_flag", BuiltinCallback::String(format_cb_pane_modal_flag)),
     builtin(c"pane_mode", BuiltinCallback::String(format_cb_pane_mode)),
-    builtin(
-        c"pane_output_generation",
-        BuiltinCallback::String(format_cb_pane_output_generation),
-    ),
+    builtin(c"pane_output_generation", BuiltinCallback::String(format_cb_pane_output_generation)),
     builtin(c"pane_path", BuiltinCallback::String(format_cb_pane_path)),
-    builtin(
-        c"pane_pb_progress",
-        BuiltinCallback::String(format_cb_pane_pb_progress),
-    ),
-    builtin(
-        c"pane_pb_state",
-        BuiltinCallback::String(format_cb_pane_pb_state),
-    ),
+    builtin(c"pane_pb_progress", BuiltinCallback::String(format_cb_pane_pb_progress)),
+    builtin(c"pane_pb_state", BuiltinCallback::String(format_cb_pane_pb_state)),
     builtin(c"pane_pid", BuiltinCallback::String(format_cb_pane_pid)),
     builtin(c"pane_pipe", BuiltinCallback::String(format_cb_pane_pipe)),
-    builtin(
-        c"pane_pipe_pid",
-        BuiltinCallback::String(format_cb_pane_pipe_pid),
-    ),
-    builtin(
-        c"pane_private_modes",
-        BuiltinCallback::String(format_cb_pane_private_modes),
-    ),
+    builtin(c"pane_pipe_pid", BuiltinCallback::String(format_cb_pane_pipe_pid)),
+    builtin(c"pane_private_modes", BuiltinCallback::String(format_cb_pane_private_modes)),
     builtin(c"pane_right", BuiltinCallback::String(format_cb_pane_right)),
-    builtin(
-        c"pane_search_string",
-        BuiltinCallback::String(format_cb_pane_search_string),
-    ),
-    builtin(
-        c"pane_start_command",
-        BuiltinCallback::String(format_cb_start_command),
-    ),
-    builtin(
-        c"pane_start_command_list",
-        BuiltinCallback::String(format_cb_start_command_list),
-    ),
-    builtin(
-        c"pane_start_path",
-        BuiltinCallback::String(format_cb_start_path),
-    ),
-    builtin(
-        c"pane_synchronized",
-        BuiltinCallback::String(format_cb_pane_synchronized),
-    ),
+    builtin(c"pane_search_string", BuiltinCallback::String(format_cb_pane_search_string)),
+    builtin(c"pane_start_command", BuiltinCallback::String(format_cb_start_command)),
+    builtin(c"pane_start_command_list", BuiltinCallback::String(format_cb_start_command_list)),
+    builtin(c"pane_start_path", BuiltinCallback::String(format_cb_start_path)),
+    builtin(c"pane_synchronized", BuiltinCallback::String(format_cb_pane_synchronized)),
     builtin(c"pane_tabs", BuiltinCallback::String(format_cb_pane_tabs)),
     builtin(c"pane_title", BuiltinCallback::String(format_cb_pane_title)),
     builtin(c"pane_top", BuiltinCallback::String(format_cb_pane_top)),
     builtin(c"pane_tty", BuiltinCallback::String(format_cb_pane_tty)),
-    builtin(
-        c"pane_unseen_changes",
-        BuiltinCallback::String(format_cb_pane_unseen_changes),
-    ),
-    builtin(
-        c"pane_unzoomed_height",
-        BuiltinCallback::String(format_cb_pane_unzoomed_height),
-    ),
-    builtin(
-        c"pane_unzoomed_width",
-        BuiltinCallback::String(format_cb_pane_unzoomed_width),
-    ),
+    builtin(c"pane_unseen_changes", BuiltinCallback::String(format_cb_pane_unseen_changes)),
+    builtin(c"pane_unzoomed_height", BuiltinCallback::String(format_cb_pane_unzoomed_height)),
+    builtin(c"pane_unzoomed_width", BuiltinCallback::String(format_cb_pane_unzoomed_width)),
     builtin(c"pane_width", BuiltinCallback::String(format_cb_pane_width)),
     builtin(c"pane_x", BuiltinCallback::String(format_cb_pane_x)),
     builtin(c"pane_y", BuiltinCallback::String(format_cb_pane_y)),
     builtin(c"pane_z", BuiltinCallback::String(format_cb_pane_z)),
-    builtin(
-        c"pane_zoomed_flag",
-        BuiltinCallback::String(format_cb_pane_zoomed_flag),
-    ),
+    builtin(c"pane_zoomed_flag", BuiltinCallback::String(format_cb_pane_zoomed_flag)),
     builtin(c"pid", BuiltinCallback::String(format_cb_pid)),
-    builtin(
-        c"scroll_region_lower",
-        BuiltinCallback::String(format_cb_scroll_region_lower),
-    ),
-    builtin(
-        c"scroll_region_upper",
-        BuiltinCallback::String(format_cb_scroll_region_upper),
-    ),
-    builtin(
-        c"server_sessions",
-        BuiltinCallback::String(format_cb_server_sessions),
-    ),
-    builtin(
-        c"session_active",
-        BuiltinCallback::String(format_cb_session_active),
-    ),
-    builtin(
-        c"session_activity",
-        BuiltinCallback::Time(format_cb_session_activity),
-    ),
-    builtin(
-        c"session_activity_flag",
-        BuiltinCallback::String(format_cb_session_activity_flag),
-    ),
-    builtin(
-        c"session_alert",
-        BuiltinCallback::String(format_cb_session_alert),
-    ),
-    builtin(
-        c"session_alerts",
-        BuiltinCallback::String(format_cb_session_alerts),
-    ),
-    builtin(
-        c"session_attached",
-        BuiltinCallback::String(format_cb_session_attached),
-    ),
-    builtin(
-        c"session_attached_list",
-        BuiltinCallback::String(format_cb_session_attached_list),
-    ),
-    builtin(
-        c"session_bell_flag",
-        BuiltinCallback::String(format_cb_session_bell_flag),
-    ),
-    builtin(
-        c"session_created",
-        BuiltinCallback::Time(format_cb_session_created),
-    ),
-    builtin(
-        c"session_format",
-        BuiltinCallback::String(format_cb_session_format),
-    ),
-    builtin(
-        c"session_group",
-        BuiltinCallback::String(format_cb_session_group),
-    ),
-    builtin(
-        c"session_group_attached",
-        BuiltinCallback::String(format_cb_session_group_attached),
-    ),
-    builtin(
-        c"session_group_attached_list",
-        BuiltinCallback::String(format_cb_session_group_attached_list),
-    ),
-    builtin(
-        c"session_group_list",
-        BuiltinCallback::String(format_cb_session_group_list),
-    ),
-    builtin(
-        c"session_group_many_attached",
-        BuiltinCallback::String(format_cb_session_group_many_attached),
-    ),
-    builtin(
-        c"session_group_size",
-        BuiltinCallback::String(format_cb_session_group_size),
-    ),
-    builtin(
-        c"session_grouped",
-        BuiltinCallback::String(format_cb_session_grouped),
-    ),
+    builtin(c"scroll_region_lower", BuiltinCallback::String(format_cb_scroll_region_lower)),
+    builtin(c"scroll_region_upper", BuiltinCallback::String(format_cb_scroll_region_upper)),
+    builtin(c"server_sessions", BuiltinCallback::String(format_cb_server_sessions)),
+    builtin(c"session_active", BuiltinCallback::String(format_cb_session_active)),
+    builtin(c"session_activity", BuiltinCallback::Time(format_cb_session_activity)),
+    builtin(c"session_activity_flag", BuiltinCallback::String(format_cb_session_activity_flag)),
+    builtin(c"session_alert", BuiltinCallback::String(format_cb_session_alert)),
+    builtin(c"session_alerts", BuiltinCallback::String(format_cb_session_alerts)),
+    builtin(c"session_attached", BuiltinCallback::String(format_cb_session_attached)),
+    builtin(c"session_attached_list", BuiltinCallback::String(format_cb_session_attached_list)),
+    builtin(c"session_bell_flag", BuiltinCallback::String(format_cb_session_bell_flag)),
+    builtin(c"session_created", BuiltinCallback::Time(format_cb_session_created)),
+    builtin(c"session_format", BuiltinCallback::String(format_cb_session_format)),
+    builtin(c"session_group", BuiltinCallback::String(format_cb_session_group)),
+    builtin(c"session_group_attached", BuiltinCallback::String(format_cb_session_group_attached)),
+    builtin(c"session_group_attached_list", BuiltinCallback::String(format_cb_session_group_attached_list)),
+    builtin(c"session_group_list", BuiltinCallback::String(format_cb_session_group_list)),
+    builtin(c"session_group_many_attached", BuiltinCallback::String(format_cb_session_group_many_attached)),
+    builtin(c"session_group_size", BuiltinCallback::String(format_cb_session_group_size)),
+    builtin(c"session_grouped", BuiltinCallback::String(format_cb_session_grouped)),
     builtin(c"session_id", BuiltinCallback::String(format_cb_session_id)),
-    builtin(
-        c"session_last_attached",
-        BuiltinCallback::Time(format_cb_session_last_attached),
-    ),
-    builtin(
-        c"session_many_attached",
-        BuiltinCallback::String(format_cb_session_many_attached),
-    ),
-    builtin(
-        c"session_marked",
-        BuiltinCallback::String(format_cb_session_marked),
-    ),
-    builtin(
-        c"session_name",
-        BuiltinCallback::String(format_cb_session_name),
-    ),
-    builtin(
-        c"session_path",
-        BuiltinCallback::String(format_cb_session_path),
-    ),
-    builtin(
-        c"session_silence_flag",
-        BuiltinCallback::String(format_cb_session_silence_flag),
-    ),
-    builtin(
-        c"session_stack",
-        BuiltinCallback::String(format_cb_session_stack),
-    ),
-    builtin(
-        c"session_windows",
-        BuiltinCallback::String(format_cb_session_windows),
-    ),
-    builtin(
-        c"sixel_support",
-        BuiltinCallback::String(format_cb_sixel_support),
-    ),
-    builtin(
-        c"socket_path",
-        BuiltinCallback::String(format_cb_socket_path),
-    ),
+    builtin(c"session_last_attached", BuiltinCallback::Time(format_cb_session_last_attached)),
+    builtin(c"session_many_attached", BuiltinCallback::String(format_cb_session_many_attached)),
+    builtin(c"session_marked", BuiltinCallback::String(format_cb_session_marked)),
+    builtin(c"session_name", BuiltinCallback::String(format_cb_session_name)),
+    builtin(c"session_path", BuiltinCallback::String(format_cb_session_path)),
+    builtin(c"session_silence_flag", BuiltinCallback::String(format_cb_session_silence_flag)),
+    builtin(c"session_stack", BuiltinCallback::String(format_cb_session_stack)),
+    builtin(c"session_windows", BuiltinCallback::String(format_cb_session_windows)),
+    builtin(c"sixel_support", BuiltinCallback::String(format_cb_sixel_support)),
+    builtin(c"socket_path", BuiltinCallback::String(format_cb_socket_path)),
     builtin(c"start_time", BuiltinCallback::Time(format_cb_start_time)),
-    builtin(
-        c"synchronized_output_flag",
-        BuiltinCallback::String(format_cb_synchronized_output_flag),
-    ),
-    builtin(
-        c"tree_mode_format",
-        BuiltinCallback::String(format_cb_tree_mode_format),
-    ),
+    builtin(c"synchronized_output_flag", BuiltinCallback::String(format_cb_synchronized_output_flag)),
+    builtin(c"tree_mode_format", BuiltinCallback::String(format_cb_tree_mode_format)),
     builtin(c"uid", BuiltinCallback::String(format_cb_uid)),
     builtin(c"user", BuiltinCallback::String(format_cb_user)),
     builtin(c"version", BuiltinCallback::String(format_cb_version)),
-    builtin(
-        c"window_active",
-        BuiltinCallback::String(format_cb_window_active),
-    ),
-    builtin(
-        c"window_active_clients",
-        BuiltinCallback::String(format_cb_window_active_clients),
-    ),
-    builtin(
-        c"window_active_clients_list",
-        BuiltinCallback::String(format_cb_window_active_clients_list),
-    ),
-    builtin(
-        c"window_active_sessions",
-        BuiltinCallback::String(format_cb_window_active_sessions),
-    ),
-    builtin(
-        c"window_active_sessions_list",
-        BuiltinCallback::String(format_cb_window_active_sessions_list),
-    ),
-    builtin(
-        c"window_activity",
-        BuiltinCallback::Time(format_cb_window_activity),
-    ),
-    builtin(
-        c"window_activity_flag",
-        BuiltinCallback::String(format_cb_window_activity_flag),
-    ),
-    builtin(
-        c"window_bell_flag",
-        BuiltinCallback::String(format_cb_window_bell_flag),
-    ),
-    builtin(
-        c"window_bigger",
-        BuiltinCallback::String(format_cb_window_bigger),
-    ),
-    builtin(
-        c"window_cell_height",
-        BuiltinCallback::String(format_cb_window_cell_height),
-    ),
-    builtin(
-        c"window_cell_width",
-        BuiltinCallback::String(format_cb_window_cell_width),
-    ),
-    builtin(
-        c"window_end_flag",
-        BuiltinCallback::String(format_cb_window_end_flag),
-    ),
-    builtin(
-        c"window_flags",
-        BuiltinCallback::String(format_cb_window_flags),
-    ),
-    builtin(
-        c"window_format",
-        BuiltinCallback::String(format_cb_window_format),
-    ),
-    builtin(
-        c"window_height",
-        BuiltinCallback::String(format_cb_window_height),
-    ),
+    builtin(c"window_active", BuiltinCallback::String(format_cb_window_active)),
+    builtin(c"window_active_clients", BuiltinCallback::String(format_cb_window_active_clients)),
+    builtin(c"window_active_clients_list", BuiltinCallback::String(format_cb_window_active_clients_list)),
+    builtin(c"window_active_sessions", BuiltinCallback::String(format_cb_window_active_sessions)),
+    builtin(c"window_active_sessions_list", BuiltinCallback::String(format_cb_window_active_sessions_list)),
+    builtin(c"window_activity", BuiltinCallback::Time(format_cb_window_activity)),
+    builtin(c"window_activity_flag", BuiltinCallback::String(format_cb_window_activity_flag)),
+    builtin(c"window_bell_flag", BuiltinCallback::String(format_cb_window_bell_flag)),
+    builtin(c"window_bigger", BuiltinCallback::String(format_cb_window_bigger)),
+    builtin(c"window_cell_height", BuiltinCallback::String(format_cb_window_cell_height)),
+    builtin(c"window_cell_width", BuiltinCallback::String(format_cb_window_cell_width)),
+    builtin(c"window_end_flag", BuiltinCallback::String(format_cb_window_end_flag)),
+    builtin(c"window_flags", BuiltinCallback::String(format_cb_window_flags)),
+    builtin(c"window_format", BuiltinCallback::String(format_cb_window_format)),
+    builtin(c"window_height", BuiltinCallback::String(format_cb_window_height)),
     builtin(c"window_id", BuiltinCallback::String(format_cb_window_id)),
-    builtin(
-        c"window_index",
-        BuiltinCallback::String(format_cb_window_index),
-    ),
-    builtin(
-        c"window_last_flag",
-        BuiltinCallback::String(format_cb_window_last_flag),
-    ),
-    builtin(
-        c"window_layout",
-        BuiltinCallback::String(format_cb_window_layout),
-    ),
-    builtin(
-        c"window_linked",
-        BuiltinCallback::String(format_cb_window_linked),
-    ),
-    builtin(
-        c"window_linked_sessions",
-        BuiltinCallback::String(format_cb_window_linked_sessions),
-    ),
-    builtin(
-        c"window_linked_sessions_list",
-        BuiltinCallback::String(format_cb_window_linked_sessions_list),
-    ),
-    builtin(
-        c"window_manual_height",
-        BuiltinCallback::String(format_cb_window_manual_height),
-    ),
-    builtin(
-        c"window_manual_width",
-        BuiltinCallback::String(format_cb_window_manual_width),
-    ),
-    builtin(
-        c"window_marked_flag",
-        BuiltinCallback::String(format_cb_window_marked_flag),
-    ),
-    builtin(
-        c"window_modal_pane",
-        BuiltinCallback::String(format_cb_window_modal_pane),
-    ),
-    builtin(
-        c"window_name",
-        BuiltinCallback::String(format_cb_window_name),
-    ),
-    builtin(
-        c"window_offset_x",
-        BuiltinCallback::String(format_cb_window_offset_x),
-    ),
-    builtin(
-        c"window_offset_y",
-        BuiltinCallback::String(format_cb_window_offset_y),
-    ),
-    builtin(
-        c"window_panes",
-        BuiltinCallback::String(format_cb_window_panes),
-    ),
-    builtin(
-        c"window_raw_flags",
-        BuiltinCallback::String(format_cb_window_raw_flags),
-    ),
-    builtin(
-        c"window_silence_flag",
-        BuiltinCallback::String(format_cb_window_silence_flag),
-    ),
-    builtin(
-        c"window_stack_index",
-        BuiltinCallback::String(format_cb_window_stack_index),
-    ),
-    builtin(
-        c"window_start_flag",
-        BuiltinCallback::String(format_cb_window_start_flag),
-    ),
-    builtin(
-        c"window_visible_layout",
-        BuiltinCallback::String(format_cb_window_visible_layout),
-    ),
-    builtin(
-        c"window_width",
-        BuiltinCallback::String(format_cb_window_width),
-    ),
-    builtin(
-        c"window_zoomed_flag",
-        BuiltinCallback::String(format_cb_window_zoomed_flag),
-    ),
+    builtin(c"window_index", BuiltinCallback::String(format_cb_window_index)),
+    builtin(c"window_last_flag", BuiltinCallback::String(format_cb_window_last_flag)),
+    builtin(c"window_layout", BuiltinCallback::String(format_cb_window_layout)),
+    builtin(c"window_linked", BuiltinCallback::String(format_cb_window_linked)),
+    builtin(c"window_linked_sessions", BuiltinCallback::String(format_cb_window_linked_sessions)),
+    builtin(c"window_linked_sessions_list", BuiltinCallback::String(format_cb_window_linked_sessions_list)),
+    builtin(c"window_manual_height", BuiltinCallback::String(format_cb_window_manual_height)),
+    builtin(c"window_manual_width", BuiltinCallback::String(format_cb_window_manual_width)),
+    builtin(c"window_marked_flag", BuiltinCallback::String(format_cb_window_marked_flag)),
+    builtin(c"window_modal_pane", BuiltinCallback::String(format_cb_window_modal_pane)),
+    builtin(c"window_name", BuiltinCallback::String(format_cb_window_name)),
+    builtin(c"window_offset_x", BuiltinCallback::String(format_cb_window_offset_x)),
+    builtin(c"window_offset_y", BuiltinCallback::String(format_cb_window_offset_y)),
+    builtin(c"window_panes", BuiltinCallback::String(format_cb_window_panes)),
+    builtin(c"window_raw_flags", BuiltinCallback::String(format_cb_window_raw_flags)),
+    builtin(c"window_silence_flag", BuiltinCallback::String(format_cb_window_silence_flag)),
+    builtin(c"window_stack_index", BuiltinCallback::String(format_cb_window_stack_index)),
+    builtin(c"window_start_flag", BuiltinCallback::String(format_cb_window_start_flag)),
+    builtin(c"window_visible_layout", BuiltinCallback::String(format_cb_window_visible_layout)),
+    builtin(c"window_width", BuiltinCallback::String(format_cb_window_width)),
+    builtin(c"window_zoomed_flag", BuiltinCallback::String(format_cb_window_zoomed_flag)),
     builtin(c"wrap_flag", BuiltinCallback::String(format_cb_wrap_flag)),
 ];
 /// The builtin row for `key`, compared by raw bytes the way `strcmp` and
 /// `bsearch` compared them.
 fn format_table_get(key: &[u8]) -> Option<&'static BuiltinEntry> {
     FORMAT_TABLE
-        .binary_search_by(|entry| entry.key.to_bytes().cmp(key))
+        .binary_search_by(|entry| {
+            entry
+                .key
+                .to_bytes()
+                .cmp(key)
+        })
         .ok()
         .map(|at| &FORMAT_TABLE[at])
 }
@@ -4492,8 +5070,17 @@ pub unsafe extern "C" fn format_merge(mut ft: *mut format_tree, mut from: *mut f
         // Only values already resolved to a string carry over: an unresolved
         // callback, a timestamp and the builtin table all stay behind.
         let entry = &(&(*from).entries)[at];
-        if let Some(value) = entry.value.as_ref() {
-            format_add_owned(ft, entry.key.as_ptr(), value.clone());
+        if let Some(value) = entry
+            .value
+            .as_ref()
+        {
+            format_add_owned(
+                ft,
+                entry
+                    .key
+                    .as_ptr(),
+                value.clone(),
+            );
         }
         at = at.wrapping_add(1);
     }
@@ -4579,17 +5166,19 @@ unsafe fn format_create_child(
 pub unsafe extern "C" fn format_free(mut ft: *mut format_tree) {
     // The entries own their key and value storage and go first, the order in
     // which C released them before dropping the client reference.
-    (*ft).entries.clear();
-    if !(*ft).client.is_null() {
+    (*ft)
+        .entries
+        .clear();
+    if !(*ft)
+        .client
+        .is_null()
+    {
         server_client_unref((*ft).client);
     }
     drop(Box::from_raw(ft));
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_log_debug(
-    mut ft: *mut format_tree,
-    mut prefix: *const ::core::ffi::c_char,
-) {
+pub unsafe extern "C" fn format_log_debug(mut ft: *mut format_tree, mut prefix: *const ::core::ffi::c_char) {
     if log_get_level() == 0 as ::core::ffi::c_int {
         return;
     }
@@ -4633,24 +5222,27 @@ pub unsafe fn format_each(ft: *mut format_tree, mut visit: impl FnMut(&CStr, Opt
             let value = seconds_value(time);
             // Read out as pointers, so no borrow of the entry list is alive
             // while the visitor runs.
-            let key = CStr::from_ptr((&(*ft).entries)[at].key.as_ptr());
+            let key = CStr::from_ptr(
+                (&(*ft).entries)[at]
+                    .key
+                    .as_ptr(),
+            );
             visit(key, Some(&value));
         } else {
             // Resolving may run a lazy producer that reads the tree, so it
             // happens before anything of the entry is taken out.
             format_entry_resolve(ft, at);
             let entry = &(&(*ft).entries)[at];
-            let key = entry.key.as_ptr();
+            let key = entry
+                .key
+                .as_ptr();
             let value = entry
                 .value
                 .as_ref()
                 .map_or(::core::ptr::null(), |value| value.as_ptr());
             // A timestamp added with a zero second count still has no value at
             // all, and reaches the visitor as `None` exactly as it did in C.
-            visit(
-                CStr::from_ptr(key),
-                (!value.is_null()).then(|| CStr::from_ptr(value)),
-            );
+            visit(CStr::from_ptr(key), (!value.is_null()).then(|| CStr::from_ptr(value)));
         }
         at = at.wrapping_add(1);
     }
@@ -4669,35 +5261,21 @@ pub(crate) unsafe fn format_add(
 }
 
 /// Installs a key with a value the caller already owns.
-pub(crate) unsafe fn format_add_owned(
-    ft: *mut format_tree,
-    key: *const ::core::ffi::c_char,
-    value: CString,
-) {
+pub(crate) unsafe fn format_add_owned(ft: *mut format_tree, key: *const ::core::ffi::c_char, value: CString) {
     format_set_entry(ft, key, Some(value), 0 as time_t, None);
 }
 /// Installs a key holding a timestamp, formatted only when something reads it.
-pub(crate) unsafe fn format_add_time(
-    ft: *mut format_tree,
-    key: *const ::core::ffi::c_char,
-    seconds: time_t,
-) {
+pub(crate) unsafe fn format_add_time(ft: *mut format_tree, key: *const ::core::ffi::c_char, seconds: time_t) {
     // A zero second count is kept as it arrives; C never read it as "no
     // timestamp" at this point either, and normalising it here would change
     // which branch every later read takes.
     format_set_entry(ft, key, None, seconds, None);
 }
 /// Installs a key whose value is only computed if something reads it.
-pub unsafe fn format_add_cb(
-    ft: *mut format_tree,
-    key: *const ::core::ffi::c_char,
-    cb: StringCallback,
-) {
+pub unsafe fn format_add_cb(ft: *mut format_tree, key: *const ::core::ffi::c_char, cb: StringCallback) {
     format_set_entry(ft, key, None, 0 as time_t, Some(cb));
 }
-unsafe extern "C" fn format_quote_shell(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn format_quote_shell(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut at: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4727,9 +5305,7 @@ unsafe extern "C" fn format_quote_shell(
     *at = '\0' as ::core::ffi::c_char;
     return out;
 }
-unsafe extern "C" fn format_quote_shell_single(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn format_quote_shell_single(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut at: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4770,9 +5346,7 @@ unsafe extern "C" fn format_quote_shell_single(
     *at = '\0' as ::core::ffi::c_char;
     return out;
 }
-unsafe extern "C" fn format_quote_style(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn format_quote_style(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut at: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4857,9 +5431,7 @@ pub unsafe extern "C" fn format_pretty_time(
         return xstrdup(&raw mut s as *mut ::core::ffi::c_char);
     }
     if tm.tm_year == now_tm.tm_year && tm.tm_mon == now_tm.tm_mon
-        || age
-            < (28 as ::core::ffi::c_int * 24 as ::core::ffi::c_int * 3600 as ::core::ffi::c_int)
-                as time_t
+        || age < (28 as ::core::ffi::c_int * 24 as ::core::ffi::c_int * 3600 as ::core::ffi::c_int) as time_t
     {
         strftime(
             &raw mut s as *mut ::core::ffi::c_char,
@@ -4972,11 +5544,7 @@ unsafe extern "C" fn format_relative_time(mut t: time_t) -> *mut ::core::ffi::c_
 unsafe extern "C" fn format_time_difference(mut t: time_t) -> *mut ::core::ffi::c_char {
     let mut now: time_t = time(::core::ptr::null_mut::<time_t>());
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    xasprintf(
-        &raw mut out,
-        b"%ld\0".as_ptr() as *const ::core::ffi::c_char,
-        now - t,
-    );
+    xasprintf(&raw mut out, b"%ld\0".as_ptr() as *const ::core::ffi::c_char, now - t);
     return out;
 }
 unsafe extern "C" fn format_find(
@@ -4985,11 +5553,9 @@ unsafe extern "C" fn format_find(
     mut modifiers: uint64_t,
     mut time_format: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut found: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut saved: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut s: [::core::ffi::c_char; 512] = [0; 512];
-    let mut array_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut t: time_t = 0 as time_t;
     let mut tm: tm = tm {
@@ -5005,59 +5571,43 @@ unsafe extern "C" fn format_find(
         tm_gmtoff: 0,
         tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
     };
-    o = options_parse_get(
-        global_options,
-        key,
-        &raw mut array_key,
-        0 as ::core::ffi::c_int,
-    );
-    if o.is_null() && !(*ft).wp.is_null() {
-        o = options_parse_get(
-            (*(*ft).wp).options,
-            key,
-            &raw mut array_key,
-            0 as ::core::ffi::c_int,
-        );
+    let mut option = options_parse_get(global_options, key, false);
+    if option.is_none()
+        && !(*ft)
+            .wp
+            .is_null()
+    {
+        option = options_parse_get((*(*ft).wp).options, key, false);
     }
-    if o.is_null() && !(*ft).w.is_null() {
-        o = options_parse_get(
-            (*(*ft).w).options,
-            key,
-            &raw mut array_key,
-            0 as ::core::ffi::c_int,
-        );
+    if option.is_none()
+        && !(*ft)
+            .w
+            .is_null()
+    {
+        option = options_parse_get((*(*ft).w).options, key, false);
     }
-    if o.is_null() {
-        o = options_parse_get(
-            global_w_options,
-            key,
-            &raw mut array_key,
-            0 as ::core::ffi::c_int,
-        );
+    if option.is_none() {
+        option = options_parse_get(global_w_options, key, false);
     }
-    if o.is_null() && !(*ft).s.is_null() {
-        o = options_parse_get(
-            (*(*ft).s).options,
-            key,
-            &raw mut array_key,
-            0 as ::core::ffi::c_int,
-        );
+    if option.is_none()
+        && !(*ft)
+            .s
+            .is_null()
+    {
+        option = options_parse_get((*(*ft).s).options, key, false);
     }
-    if o.is_null() {
-        o = options_parse_get(
-            global_s_options,
-            key,
-            &raw mut array_key,
-            0 as ::core::ffi::c_int,
-        );
+    if option.is_none() {
+        option = options_parse_get(global_s_options, key, false);
     }
     '_found: {
-        if !o.is_null() {
+        if let Some((o, array_key)) = option {
             // The rest of this function hands `found` to `free`, so the
             // option's owned value is copied back into a C allocation here.
+            let array_key = array_key
+                .as_deref()
+                .map_or(::core::ptr::null(), CStr::as_ptr);
             let value = options_to_string(o, array_key, 1 as ::core::ffi::c_int);
             found = xstrdup(value.as_ptr());
-            free(array_key as *mut ::core::ffi::c_void);
         } else {
             let builtin = format_table_get(CStr::from_ptr(key).to_bytes());
             if let Some(entry) = builtin {
@@ -5072,8 +5622,7 @@ unsafe extern "C" fn format_find(
                     BuiltinCallback::String(callback) => {
                         // The rest of this function hands `found` to `free`, so
                         // the value is copied back into a C allocation here.
-                        found = callback(ft)
-                            .map_or(::core::ptr::null_mut(), |value| xstrdup(value.as_ptr()));
+                        found = callback(ft).map_or(::core::ptr::null_mut(), |value| xstrdup(value.as_ptr()));
                     }
                 }
             } else {
@@ -5096,7 +5645,10 @@ unsafe extern "C" fn format_find(
                 } else {
                     if !modifiers & FORMAT_TIMESTRING as uint64_t != 0 {
                         let mut envent = None;
-                        if !(*ft).s.is_null() {
+                        if !(*ft)
+                            .s
+                            .is_null()
+                        {
                             envent = environment::find_entry((*(*ft).s).environ, key);
                         }
                         if envent.is_none() {
@@ -5104,7 +5656,7 @@ unsafe extern "C" fn format_find(
                         }
                         if let Some(envent) = envent {
                             if let EnvironmentValue::Value(value) = envent.value() {
-                                found = xstrdup(value);
+                                found = xstrdup(value.as_ptr());
                                 break '_found;
                             }
                         }
@@ -5213,11 +5765,9 @@ unsafe extern "C" fn format_check_time(
         return 1 as ::core::ffi::c_int;
     }
     t = t.wrapping_sub((*es).start_time);
-    format_log(
-        es,
-        b"format_check_time\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "reached time limit ({t})"),
-    );
+    format_log(es, b"format_check_time\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "reached time limit ({t})")
+    });
     return 0 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn format_unescape(
@@ -5436,10 +5986,7 @@ unsafe extern "C" fn format_free_modifiers(mut list: *mut format_modifier, mut c
     let mut i: u_int = 0;
     i = 0 as u_int;
     while i < count {
-        cmd_free_argv(
-            (*list.offset(i as isize)).argc,
-            (*list.offset(i as isize)).argv,
-        );
+        cmd_free_argv((*list.offset(i as isize)).argc, (*list.offset(i as isize)).argv);
         i = i.wrapping_add(1);
     }
     free(list as *mut ::core::ffi::c_void);
@@ -5455,8 +6002,7 @@ unsafe extern "C" fn format_build_modifiers(
     let mut c: ::core::ffi::c_char = 0;
     let mut last: [::core::ffi::c_char; 4] =
         ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b"X;:\0");
-    let mut argv: *mut *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
+    let mut argv: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut argc: ::core::ffi::c_int = 0;
     *count = 0 as u_int;
@@ -5554,8 +6100,7 @@ unsafe extern "C" fn format_build_modifiers(
             } else {
                 argv = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
                 argc = 0 as ::core::ffi::c_int;
-                if *(*__ctype_b_loc())
-                    .offset(*cp.offset(1isize) as u_char as ::core::ffi::c_int as isize)
+                if *(*__ctype_b_loc()).offset(*cp.offset(1isize) as u_char as ::core::ffi::c_int as isize)
                     as ::core::ffi::c_int
                     & C2Rust_Unnamed::_ISpunct.0 as ::core::ffi::c_int as ::core::ffi::c_ushort
                         as ::core::ffi::c_int
@@ -5570,10 +6115,8 @@ unsafe extern "C" fn format_build_modifiers(
                     if end.is_null() {
                         break;
                     }
-                    argv = xcalloc(
-                        1 as size_t,
-                        ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
-                    ) as *mut *mut ::core::ffi::c_char;
+                    argv = xcalloc(1 as size_t, ::core::mem::size_of::<*mut ::core::ffi::c_char>())
+                        as *mut *mut ::core::ffi::c_char;
                     value = format_unescape(
                         es,
                         cp.offset(1 as ::core::ffi::c_int as isize),
@@ -5588,8 +6131,7 @@ unsafe extern "C" fn format_build_modifiers(
                     last[0usize] = *cp.offset(1isize);
                     cp = cp.offset(1);
                     loop {
-                        if *cp.offset(0isize) as ::core::ffi::c_int
-                            == last[0usize] as ::core::ffi::c_int
+                        if *cp.offset(0isize) as ::core::ffi::c_int == last[0usize] as ::core::ffi::c_int
                             && format_is_end(*cp.offset(1isize)) != 0
                         {
                             cp = cp.offset(1);
@@ -5693,7 +6235,9 @@ unsafe extern "C" fn format_match(
     };
     let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if (*fm).argc >= 1 as ::core::ffi::c_int {
-        s = *(*fm).argv.offset(0isize);
+        s = *(*fm)
+            .argv
+            .offset(0isize);
     }
     if !(strchr(s, 'p' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
         return format_match_fuzzy(pattern, text, 1 as ::core::ffi::c_int);
@@ -5716,13 +6260,8 @@ unsafe extern "C" fn format_match(
         if regcomp(&raw mut r, pattern, flags) != 0 as ::core::ffi::c_int {
             return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        if regexec(
-            &raw mut r,
-            text,
-            0 as size_t,
-            ::core::ptr::null_mut::<regmatch_t>(),
-            0 as ::core::ffi::c_int,
-        ) != 0 as ::core::ffi::c_int
+        if regexec(&raw mut r, text, 0 as size_t, ::core::ptr::null_mut::<regmatch_t>(), 0 as ::core::ffi::c_int)
+            != 0 as ::core::ffi::c_int
         {
             regfree(&raw mut r);
             return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
@@ -5740,7 +6279,13 @@ unsafe extern "C" fn format_sub(
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut flags: ::core::ffi::c_int = REG_EXTENDED;
     if (*fm).argc >= 3 as ::core::ffi::c_int
-        && !strchr(*(*fm).argv.offset(2isize), 'i' as ::core::ffi::c_int).is_null()
+        && !strchr(
+            *(*fm)
+                .argv
+                .offset(2isize),
+            'i' as ::core::ffi::c_int,
+        )
+        .is_null()
     {
         flags |= REG_ICASE;
     }
@@ -5759,10 +6304,24 @@ unsafe extern "C" fn format_search(
     let mut regex: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*fm).argc >= 1 as ::core::ffi::c_int {
-        if !strchr(*(*fm).argv.offset(0isize), 'i' as ::core::ffi::c_int).is_null() {
+        if !strchr(
+            *(*fm)
+                .argv
+                .offset(0isize),
+            'i' as ::core::ffi::c_int,
+        )
+        .is_null()
+        {
             ignore = 1 as ::core::ffi::c_int;
         }
-        if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int).is_null() {
+        if !strchr(
+            *(*fm)
+                .argv
+                .offset(0isize),
+            'r' as ::core::ffi::c_int,
+        )
+        .is_null()
+        {
             regex = 1 as ::core::ffi::c_int;
         }
     }
@@ -5822,20 +6381,16 @@ unsafe extern "C" fn format_bool_op_n(
         }
         expanded = format_expand1(es, raw);
         free(raw as *mut ::core::ffi::c_void);
-        format_log(
-            es,
-            b"format_bool_op_n\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"operator ");
-                message.c_str(if and != 0 {
-                    b"&&\0".as_ptr() as *const ::core::ffi::c_char
-                } else {
-                    b"||\0".as_ptr() as *const ::core::ffi::c_char
-                });
-                message.bytes(b" has operand: ");
-                message.c_str(expanded);
-            },
-        );
+        format_log(es, b"format_bool_op_n\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"operator ");
+            message.c_str(if and != 0 {
+                b"&&\0".as_ptr() as *const ::core::ffi::c_char
+            } else {
+                b"||\0".as_ptr() as *const ::core::ffi::c_char
+            });
+            message.bytes(b" has operand: ");
+            message.c_str(expanded);
+        });
         if and != 0 {
             result = (result != 0 && format_true(expanded) != 0) as ::core::ffi::c_int;
         } else {
@@ -5909,13 +6464,7 @@ unsafe extern "C" fn format_loop_sessions(
     let mut l: *mut *mut session = ::core::ptr::null_mut::<*mut session>();
     let mut i: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
-    if format_choose(
-        es,
-        fmt,
-        &raw mut all,
-        &raw mut active,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if format_choose(es, fmt, &raw mut all, &raw mut active, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
         all = xstrdup(fmt);
         active = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -5924,14 +6473,21 @@ unsafe extern "C" fn format_loop_sessions(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         s = *l.offset(i as isize);
-        format_log(
-            es,
-            b"format_loop_sessions\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "session loop: ${}", (*s).id.get()),
-        );
+        format_log(es, b"format_loop_sessions\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(
+                message,
+                "session loop: ${}",
+                (*s).id
+                    .get()
+            )
+        });
         if !active.is_null()
-            && !(*ft).c.is_null()
-            && !(*(*ft).c).session.is_null()
+            && !(*ft)
+                .c
+                .is_null()
+            && !(*(*ft).c)
+                .session
+                .is_null()
             && (*s).id == (*(*(*ft).c).session).id
         {
             r#use = active;
@@ -5939,22 +6495,12 @@ unsafe extern "C" fn format_loop_sessions(
             r#use = all;
         }
         nft = format_create_child(ft, c, item, FORMAT_NONE, (*ft).flags);
-        format_add(
-            nft,
-            b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{i}"),
-        );
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
-                )
-            },
-        );
+        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{i}")
+        });
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int)
+        });
         format_defaults(
             nft,
             (*ft).c,
@@ -5981,12 +6527,13 @@ unsafe extern "C" fn format_window_name(
     let mut ft: *mut format_tree = (*es).ft;
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if (*ft).s.is_null() {
-        format_log(
-            es,
-            b"format_window_name\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"window name but no session"),
-        );
+    if (*ft)
+        .s
+        .is_null()
+    {
+        format_log(es, b"format_window_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"window name but no session")
+        });
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
     name = format_expand1(es, fmt);
@@ -6007,41 +6554,22 @@ unsafe extern "C" fn format_add_window_neighbour(
     mut s: *mut session,
     mut prefix: *const ::core::ffi::c_char,
 ) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     let mut oname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut prefixed: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    xasprintf(
-        &raw mut key,
-        b"%s_window_index\0".as_ptr() as *const ::core::ffi::c_char,
-        prefix,
-    );
+    xasprintf(&raw mut key, b"%s_window_index\0".as_ptr() as *const ::core::ffi::c_char, prefix);
     format_add(nft, key, |message| write!(message, "{}", (*wl).idx as u32));
     free(key as *mut ::core::ffi::c_void);
-    xasprintf(
-        &raw mut key,
-        b"%s_window_active\0".as_ptr() as *const ::core::ffi::c_char,
-        prefix,
-    );
-    format_add(nft, key, |message| {
-        write!(message, "{}", (wl == (*s).curw) as ::core::ffi::c_int)
-    });
+    xasprintf(&raw mut key, b"%s_window_active\0".as_ptr() as *const ::core::ffi::c_char, prefix);
+    format_add(nft, key, |message| write!(message, "{}", (wl == (*s).curw) as ::core::ffi::c_int));
     free(key as *mut ::core::ffi::c_void);
     o = options_first((*(*wl).window).options);
     while !o.is_null() {
         oname = options_name(o);
         if *oname as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
-            xasprintf(
-                &raw mut prefixed,
-                b"%s_%s\0".as_ptr() as *const ::core::ffi::c_char,
-                prefix,
-                oname,
-            );
-            let oval = options_to_string(
-                o,
-                ::core::ptr::null::<::core::ffi::c_char>(),
-                1 as ::core::ffi::c_int,
-            );
+            xasprintf(&raw mut prefixed, b"%s_%s\0".as_ptr() as *const ::core::ffi::c_char, prefix, oname);
+            let oval = options_to_string(o, ::core::ptr::null::<::core::ffi::c_char>(), 1 as ::core::ffi::c_int);
             format_add(nft, prefixed, |message| message.bytes(oval.as_bytes()));
             free(prefixed as *mut ::core::ffi::c_void);
         }
@@ -6089,20 +6617,12 @@ unsafe extern "C" fn format_loop_windows(
     let mut i: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
     if s.is_null() {
-        format_log(
-            es,
-            b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"window loop but no session"),
-        );
+        format_log(es, b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"window loop but no session")
+        });
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    if format_choose(
-        es,
-        fmt,
-        &raw mut all,
-        &raw mut active,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if format_choose(es, fmt, &raw mut all, &raw mut active, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
         all = xstrdup(fmt);
         active = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -6112,19 +6632,16 @@ unsafe extern "C" fn format_loop_windows(
     while i < n {
         wl = *l.offset(i as isize);
         w = (*wl).window;
-        format_log(
-            es,
-            b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                // `%u` reinterprets the signed window index.
-                write!(
-                    message,
-                    "window loop: {} @{}",
-                    (*wl).idx as u32,
-                    (*w).id.get()
-                );
-            },
-        );
+        format_log(es, b"format_loop_windows\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            // `%u` reinterprets the signed window index.
+            write!(
+                message,
+                "window loop: {} @{}",
+                (*wl).idx as u32,
+                (*w).id
+                    .get()
+            );
+        });
         if !active.is_null() && wl == (*s).curw {
             r#use = active;
         } else {
@@ -6134,54 +6651,35 @@ unsafe extern "C" fn format_loop_windows(
             ft,
             c,
             item,
-            (FORMAT_WINDOW | (*w).id.get()) as ::core::ffi::c_int,
+            (FORMAT_WINDOW
+                | (*w)
+                    .id
+                    .get()) as ::core::ffi::c_int,
             (*ft).flags,
         ) as *mut format_tree;
-        format_add(
-            nft,
-            b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{i}"),
-        );
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
-                )
-            },
-        );
-        if i > 0 as ::core::ffi::c_int
-            && *l.offset((i - 1 as ::core::ffi::c_int) as isize) == (*s).curw
-        {
-            format_add(
-                nft,
-                b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"1"),
-            );
+        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{i}")
+        });
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int)
+        });
+        if i > 0 as ::core::ffi::c_int && *l.offset((i - 1 as ::core::ffi::c_int) as isize) == (*s).curw {
+            format_add(nft, b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"1")
+            });
         } else {
-            format_add(
-                nft,
-                b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"0"),
-            );
+            format_add(nft, b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"0")
+            });
         }
-        if (i + 1 as ::core::ffi::c_int) < n
-            && *l.offset((i + 1 as ::core::ffi::c_int) as isize) == (*s).curw
-        {
-            format_add(
-                nft,
-                b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"1"),
-            );
+        if (i + 1 as ::core::ffi::c_int) < n && *l.offset((i + 1 as ::core::ffi::c_int) as isize) == (*s).curw {
+            format_add(nft, b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"1")
+            });
         } else {
-            format_add(
-                nft,
-                b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"0"),
-            );
+            format_add(nft, b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"0")
+            });
         }
         if (i + 1 as ::core::ffi::c_int) < n {
             format_add_window_neighbour(
@@ -6250,21 +6748,16 @@ unsafe extern "C" fn format_loop_panes(
     let mut l: *mut *mut window_pane = ::core::ptr::null_mut::<*mut window_pane>();
     let mut i: ::core::ffi::c_int = 0;
     let mut n: ::core::ffi::c_int = 0;
-    if (*ft).w.is_null() {
-        format_log(
-            es,
-            b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"pane loop but no window"),
-        );
+    if (*ft)
+        .w
+        .is_null()
+    {
+        format_log(es, b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"pane loop but no window")
+        });
         return ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
-    if format_choose(
-        es,
-        fmt,
-        &raw mut all,
-        &raw mut active,
-        0 as ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if format_choose(es, fmt, &raw mut all, &raw mut active, 0 as ::core::ffi::c_int) != 0 as ::core::ffi::c_int
     {
         all = xstrdup(fmt);
         active = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -6273,11 +6766,15 @@ unsafe extern "C" fn format_loop_panes(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         wp = *l.offset(i as isize);
-        format_log(
-            es,
-            b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "pane loop: %{}", (*wp).id.get()),
-        );
+        format_log(es, b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(
+                message,
+                "pane loop: %{}",
+                (*wp)
+                    .id
+                    .get()
+            )
+        });
         if !active.is_null() && wp == (*(*ft).w).active {
             r#use = active;
         } else {
@@ -6287,25 +6784,18 @@ unsafe extern "C" fn format_loop_panes(
             ft,
             c,
             item,
-            (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
+            (FORMAT_PANE
+                | (*wp)
+                    .id
+                    .get()) as ::core::ffi::c_int,
             (*ft).flags,
         ) as *mut format_tree;
-        format_add(
-            nft,
-            b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{i}"),
-        );
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
-                )
-            },
-        );
+        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{i}")
+        });
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int)
+        });
         format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
         next.ft = nft;
@@ -6323,7 +6813,7 @@ unsafe extern "C" fn format_loop_add_option(
     mut es: *mut format_expand_state,
     mut fmt: *const ::core::ffi::c_char,
     buffer: &mut Vec<u8>,
-    mut o: *mut options_entry,
+    mut o: *mut OptionEntry,
     mut n: u_int,
     mut i: u_int,
 ) {
@@ -6349,100 +6839,62 @@ unsafe extern "C" fn format_loop_add_option(
             tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
         },
     };
-    let mut oe: *const options_table_entry = options_table_entry(o);
+    let mut oe: *const OptionDef = options_table_entry(o);
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut is_array: ::core::ffi::c_int = options_is_array(o);
-    format_log(
-        es,
-        b"format_loop_add_option\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
-            message.bytes(b"option loop: ");
-            message.c_str(name);
-        },
-    );
+    format_log(es, b"format_loop_add_option\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"option loop: ");
+        message.c_str(name);
+    });
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
-    format_add(
-        nft,
-        b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(name),
-    );
-    let s = options_to_string(
-        o,
-        ::core::ptr::null::<::core::ffi::c_char>(),
-        0 as ::core::ffi::c_int,
-    );
-    format_add(
-        nft,
-        b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(s.as_bytes()),
-    );
-    format_add(
-        nft,
-        b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{is_array}"),
-    );
-    format_add(
-        nft,
-        b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b""),
-    );
-    format_add(
-        nft,
-        b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b""),
-    );
-    format_add(
-        nft,
-        b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{is_array}"),
-    );
-    format_add(
-        nft,
-        b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{is_array}"),
-    );
-    format_add(
-        nft,
-        b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{n}"),
-    );
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
-        format_add(
-            nft,
-            b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+    format_add(nft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
+    let s = options_to_string(o, ::core::ptr::null::<::core::ffi::c_char>(), 0 as ::core::ffi::c_int);
+    format_add(nft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(s.as_bytes())
+    });
+    format_add(nft, b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{is_array}")
+    });
+    format_add(nft, b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b""));
+    format_add(nft, b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"")
+    });
+    format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{is_array}")
+    });
+    format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{is_array}")
+    });
+    format_add(nft, b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{n}")
+    });
+    if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::HOOK)
+    {
+        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
-    format_add(
-        nft,
-        b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", oe.is_null() as ::core::ffi::c_int),
-    );
+    format_add(nft, b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", oe.is_null() as ::core::ffi::c_int)
+    });
     if options_next(o).is_null() {
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
-    format_add(
-        nft,
-        b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{i}"),
-    );
+    format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{i}"));
     format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
     format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
     next.ft = nft;
@@ -6455,8 +6907,8 @@ unsafe extern "C" fn format_loop_add_array_item(
     mut es: *mut format_expand_state,
     mut fmt: *const ::core::ffi::c_char,
     buffer: &mut Vec<u8>,
-    mut o: *mut options_entry,
-    mut a: *mut options_array_item,
+    mut o: *mut OptionEntry,
+    mut a: *mut OptionArrayItem,
     mut n: ::core::ffi::c_int,
     mut i: u_int,
 ) {
@@ -6482,116 +6934,78 @@ unsafe extern "C" fn format_loop_add_array_item(
             tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
         },
     };
-    let mut oe: *const options_table_entry = options_table_entry(o);
+    let mut oe: *const OptionDef = options_table_entry(o);
     let mut name: *const ::core::ffi::c_char = options_name(o);
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     array_key = options_array_item_key(a);
-    format_log(
-        es,
-        b"format_loop_add_array_item\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
-            message.bytes(b"option loop: ");
-            message.c_str(name);
-            message.bytes(b"[");
-            message.c_str(array_key);
-            message.bytes(b"]");
-        },
-    );
+    format_log(es, b"format_loop_add_array_item\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"option loop: ");
+        message.c_str(name);
+        message.bytes(b"[");
+        message.c_str(array_key);
+        message.bytes(b"]");
+    });
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
-    format_add(
-        nft,
-        b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(name),
-    );
+    format_add(nft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
     let s = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-    format_add(
-        nft,
-        b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(s.as_bytes()),
-    );
-    format_add(
-        nft,
-        b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"1"),
-    );
-    format_add(
-        nft,
-        b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(array_key),
-    );
-    format_add(
-        nft,
-        b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(array_key),
-    );
+    format_add(nft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(s.as_bytes())
+    });
+    format_add(nft, b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"1"));
+    format_add(nft, b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.c_str(array_key)
+    });
+    format_add(nft, b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.c_str(array_key)
+    });
     if std::ptr::addr_eq(a, options_array_first(o)) {
-        format_add(
-            nft,
-            b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+        format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
     if options_array_next(a).is_null() {
-        format_add(
-            nft,
-            b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+        format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
-    format_add(
-        nft,
-        b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", n as u32),
-    );
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
-        format_add(
-            nft,
-            b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+    format_add(nft, b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", n as u32)
+    });
+    if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::HOOK)
+    {
+        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
-    format_add(
-        nft,
-        b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{}", oe.is_null() as ::core::ffi::c_int),
-    );
+    format_add(nft, b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{}", oe.is_null() as ::core::ffi::c_int)
+    });
     if options_array_next(a).is_null() && options_next(o).is_null() {
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"1"),
-        );
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"1")
+        });
     } else {
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b"0"),
-        );
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"0")
+        });
     }
-    format_add(
-        nft,
-        b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{i}"),
-    );
+    format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{i}"));
     format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
     format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
     next.ft = nft;
@@ -6606,9 +7020,9 @@ unsafe extern "C" fn format_loop_options(
     mut flags: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
     let mut ft: *mut format_tree = (*es).ft;
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut a: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
     let mut buffer = Vec::new();
     let mut i: u_int = 0 as u_int;
     let mut n: u_int = 0;
@@ -6625,22 +7039,27 @@ unsafe extern "C" fn format_loop_options(
         if !(strchr(flags, 'w' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
             if global != 0 {
                 oo = global_w_options;
-            } else if !(*ft).w.is_null() {
+            } else if !(*ft)
+                .w
+                .is_null()
+            {
                 oo = (*(*ft).w).options;
             }
-        } else if !(strchr(flags, 's' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-            .is_null()
-        {
+        } else if !(strchr(flags, 's' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
             if global != 0 {
                 oo = global_s_options;
-            } else if !(*ft).s.is_null() {
+            } else if !(*ft)
+                .s
+                .is_null()
+            {
                 oo = (*(*ft).s).options;
             }
-        } else if !(strchr(flags, 'p' as ::core::ffi::c_int) as *const ::core::ffi::c_char)
-            .is_null()
-        {
+        } else if !(strchr(flags, 'p' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null() {
             if global == 0 {
-                if !(*ft).wp.is_null() {
+                if !(*ft)
+                    .wp
+                    .is_null()
+                {
                     oo = (*(*ft).wp).options;
                 }
             }
@@ -6706,7 +7125,7 @@ unsafe extern "C" fn format_loop_environ(
             tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
         },
     };
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
+    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut buffer = Vec::new();
     let mut i: u_int = 0 as u_int;
@@ -6714,98 +7133,80 @@ unsafe extern "C" fn format_loop_environ(
         || *flags as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
         || strcmp(flags, b"s\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
-        if !(*ft).s.is_null() {
+        if !(*ft)
+            .s
+            .is_null()
+        {
             env = (*(*ft).s).environ;
         }
-    } else if strcmp(flags, b"g\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(flags, b"g\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         env = global_environ;
-    } else if strcmp(flags, b"c\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
-        if !(*ft).client.is_null() {
+    } else if strcmp(flags, b"c\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+        if !(*ft)
+            .client
+            .is_null()
+        {
             env = (*(*ft).client).environ;
         }
     }
     if env.is_null() {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    let entries = environment::snapshot(env);
+    let entries = environment::entries(env);
     let entry_count = entries.len();
-    for envent in entries.iter().copied() {
-        format_log(
-            es,
-            b"format_loop_environ\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"environment loop: ");
-                message.c_str(envent.name());
-            },
-        );
+    for envent in entries {
+        format_log(es, b"format_loop_environ\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"environment loop: ");
+            message.bytes(
+                envent
+                    .name()
+                    .to_bytes(),
+            );
+        });
         nft = format_create_child(ft, c, item, FORMAT_NONE, (*ft).flags);
-        format_add(
-            nft,
-            b"environ_name\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.c_str(envent.name()),
-        );
+        format_add(nft, b"environ_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(
+                envent
+                    .name()
+                    .to_bytes(),
+            )
+        });
         match envent.value() {
             EnvironmentValue::Cleared => {
-                format_add(
-                    nft,
-                    b"environ_value\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| message.bytes(b""),
-                );
+                format_add(nft, b"environ_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                    message.bytes(b"")
+                });
             }
             EnvironmentValue::Value(value) => {
-                format_add(
-                    nft,
-                    b"environ_value\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| message.c_str(value),
-                );
+                format_add(nft, b"environ_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                    message.bytes(value.to_bytes())
+                });
             }
         }
         if envent.is_hidden() {
-            format_add(
-                nft,
-                b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"1"),
-            );
+            format_add(nft, b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"1")
+            });
         } else {
-            format_add(
-                nft,
-                b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"0"),
-            );
+            format_add(nft, b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"0")
+            });
         }
-        format_add(
-            nft,
-            b"environ_removed\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int
-                )
-            },
-        );
+        format_add(nft, b"environ_removed\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int)
+        });
         if i as usize + 1 == entry_count {
-            format_add(
-                nft,
-                b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"1"),
-            );
+            format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"1")
+            });
         } else {
-            format_add(
-                nft,
-                b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"0"),
-            );
+            format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"0")
+            });
         }
-        format_add(
-            nft,
-            b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{i}"),
-        );
+        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{i}")
+        });
         format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
         next.ft = nft;
@@ -6855,31 +7256,17 @@ unsafe extern "C" fn format_loop_clients(
     i = 0 as ::core::ffi::c_int;
     while i < n {
         c = *l.offset(i as isize);
-        format_log(
-            es,
-            b"format_loop_clients\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"client loop: ");
-                message.c_str((*c).name);
-            },
-        );
+        format_log(es, b"format_loop_clients\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"client loop: ");
+            message.c_str((*c).name);
+        });
         nft = format_create_child(ft, c, item, 0 as ::core::ffi::c_int, (*ft).flags);
-        format_add(
-            nft,
-            b"loop_index\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{i}"),
-        );
-        format_add(
-            nft,
-            b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int
-                )
-            },
-        );
+        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{i}")
+        });
+        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", (i == n - 1 as ::core::ffi::c_int) as ::core::ffi::c_int)
+        });
         format_defaults(nft, c, (*ft).s, (*ft).wl, (*ft).wp);
         format_copy_state(&raw mut next, es, 0 as ::core::ffi::c_int);
         next.ft = nft;
@@ -6910,96 +7297,128 @@ unsafe extern "C" fn format_replace_expression(
     let mut operator: C2Rust_Unnamed_44 = C2Rust_Unnamed_44::ADD;
     '_fail: {
         if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"+\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::ADD;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"-\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::SUBTRACT;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"*\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::MULTIPLY;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"/\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::DIVIDE;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"%\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
             || strcmp(
-                *(*mexp).argv.offset(0isize),
+                *(*mexp)
+                    .argv
+                    .offset(0isize),
                 b"m\0".as_ptr() as *const ::core::ffi::c_char,
             ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::MODULUS;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"==\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::EQUAL;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"!=\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::NOT_EQUAL;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b">\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::GREATER_THAN;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"<\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::LESS_THAN;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b">=\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::GREATER_THAN_EQUAL;
         } else if strcmp(
-            *(*mexp).argv.offset(0isize),
+            *(*mexp)
+                .argv
+                .offset(0isize),
             b"<=\0".as_ptr() as *const ::core::ffi::c_char,
         ) == 0 as ::core::ffi::c_int
         {
             operator = C2Rust_Unnamed_44::LESS_THAN_EQUAL;
         } else {
-            format_log(
-                es,
-                b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"expression has no valid operator: '");
-                    message.c_str(*(*mexp).argv.offset(0isize));
-                    message.bytes(b"'");
-                },
-            );
+            format_log(es, b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"expression has no valid operator: '");
+                message.c_str(
+                    *(*mexp)
+                        .argv
+                        .offset(0isize),
+                );
+                message.bytes(b"'");
+            });
             break '_fail;
         }
         if argc >= 2 as ::core::ffi::c_int
-            && !strchr(*(*mexp).argv.offset(1isize), 'f' as ::core::ffi::c_int).is_null()
+            && !strchr(
+                *(*mexp)
+                    .argv
+                    .offset(1isize),
+                'f' as ::core::ffi::c_int,
+            )
+            .is_null()
         {
             use_fp = 1 as ::core::ffi::c_int;
             prec = 2 as u_int;
         }
         if argc >= 3 as ::core::ffi::c_int {
             prec = strtonum(
-                *(*mexp).argv.offset(2isize),
+                *(*mexp)
+                    .argv
+                    .offset(2isize),
                 -(FORMAT_MAX_PRECISION as ::core::ffi::c_longlong),
                 FORMAT_MAX_PRECISION as ::core::ffi::c_longlong,
                 &raw mut errstr,
@@ -7012,25 +7431,22 @@ unsafe extern "C" fn format_replace_expression(
                         message.bytes(b"expression precision ");
                         message.c_str(errstr);
                         message.bytes(b": ");
-                        message.c_str(*(*mexp).argv.offset(2isize));
+                        message.c_str(
+                            *(*mexp)
+                                .argv
+                                .offset(2isize),
+                        );
                     },
                 );
                 break '_fail;
             }
         }
-        if format_choose(
-            es,
-            copy,
-            &raw mut left,
-            &raw mut right,
-            1 as ::core::ffi::c_int,
-        ) != 0 as ::core::ffi::c_int
+        if format_choose(es, copy, &raw mut left, &raw mut right, 1 as ::core::ffi::c_int)
+            != 0 as ::core::ffi::c_int
         {
-            format_log(
-                es,
-                b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"expression syntax error"),
-            );
+            format_log(es, b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"expression syntax error")
+            });
         } else {
             mleft = strtod(left, &raw mut endch);
             if *endch as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -7100,20 +7516,16 @@ unsafe extern "C" fn format_replace_expression(
                                 as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::GREATER_THAN => {
-                            result =
-                                (mleft > mright) as ::core::ffi::c_int as ::core::ffi::c_double;
+                            result = (mleft > mright) as ::core::ffi::c_int as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::GREATER_THAN_EQUAL => {
-                            result =
-                                (mleft >= mright) as ::core::ffi::c_int as ::core::ffi::c_double;
+                            result = (mleft >= mright) as ::core::ffi::c_int as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::LESS_THAN => {
-                            result =
-                                (mleft < mright) as ::core::ffi::c_int as ::core::ffi::c_double;
+                            result = (mleft < mright) as ::core::ffi::c_int as ::core::ffi::c_double;
                         }
                         C2Rust_Unnamed_44::LESS_THAN_EQUAL => {
-                            result =
-                                (mleft <= mright) as ::core::ffi::c_int as ::core::ffi::c_double;
+                            result = (mleft <= mright) as ::core::ffi::c_int as ::core::ffi::c_double;
                         }
                         _ => {}
                     }
@@ -7152,24 +7564,28 @@ unsafe extern "C" fn format_replace_expression(
     return ::core::ptr::null_mut::<::core::ffi::c_char>();
 }
 pub(crate) unsafe fn format_handle_cycle_due(c: *mut client, due: DueDeadline) {
-    let key = (*c).model_key.expect("client missing model key");
-    assert_eq!(
-        due.owner,
-        DeadlineOwner::Client(key),
-        "format cycle deadline owner changed"
-    );
-    assert_eq!(
-        due.kind,
-        DeadlineKind::ClientFormatCycle,
-        "format cycle deadline kind changed"
-    );
-    if (*c).message_string.is_none() && (*c).prompt.is_null() {
+    let key = (*c)
+        .model_key
+        .expect("client missing model key");
+    assert_eq!(due.owner, DeadlineOwner::Client(key), "format cycle deadline owner changed");
+    assert_eq!(due.kind, DeadlineKind::ClientFormatCycle, "format cycle deadline kind changed");
+    if (*c)
+        .message_string
+        .is_none()
+        && (*c)
+            .prompt
+            .is_null()
+    {
         (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
     }
 }
 unsafe extern "C" fn format_cycle_start_timer(mut c: *mut client) {
-    let core = (*c).core_handle.expect("client missing core handle");
-    let key = (*c).model_key.expect("client missing model key");
+    let core = (*c)
+        .core_handle
+        .expect("client missing core handle");
+    let key = (*c)
+        .model_key
+        .expect("client missing model key");
     let owner = DeadlineOwner::Client(key);
     if !core.is_armed(owner, DeadlineKind::ClientFormatCycle) {
         core.try_arm(
@@ -7218,7 +7634,11 @@ unsafe extern "C" fn format_cycle(
         .start_time
         .wrapping_div(count.wrapping_mul(FORMAT_CYCLE_PERIOD as u_int) as uint64_t)
         .wrapping_rem(n as uint64_t) as u_int;
-    if n > 1 as u_int && !(*ft).client.is_null() {
+    if n > 1 as u_int
+        && !(*ft)
+            .client
+            .is_null()
+    {
         format_cycle_start_timer((*ft).client);
     }
     start = frames;
@@ -7307,24 +7727,20 @@ unsafe extern "C" fn format_replace(
     while i < count {
         fm = list.offset(i as isize);
         if format_logging(ft) != 0 {
-            format_log(
-                es,
-                b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    write!(message, "modifier {i} is ");
-                    message.c_str(&raw mut (*fm).modifier as *mut ::core::ffi::c_char);
-                },
-            );
+            format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                write!(message, "modifier {i} is ");
+                message.c_str(&raw mut (*fm).modifier as *mut ::core::ffi::c_char);
+            });
             j = 0 as ::core::ffi::c_int;
             while j < (*fm).argc {
-                format_log(
-                    es,
-                    b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| {
-                        write!(message, "modifier {i} argument {j}: ");
-                        message.c_str(*(*fm).argv.offset(j as isize));
-                    },
-                );
+                format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                    write!(message, "modifier {i} argument {j}: ");
+                    message.c_str(
+                        *(*fm)
+                            .argv
+                            .offset(j as isize),
+                    );
+                });
                 j += 1;
             }
         }
@@ -7354,7 +7770,9 @@ unsafe extern "C" fn format_replace(
                 61 => {
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
                         limit = strtonum(
-                            *(*fm).argv.offset(0isize),
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
                             -(FORMAT_MAX_WIDTH as ::core::ffi::c_longlong),
                             FORMAT_MAX_WIDTH as ::core::ffi::c_longlong,
                             &raw mut errstr,
@@ -7363,16 +7781,23 @@ unsafe extern "C" fn format_replace(
                             limit = 0 as ::core::ffi::c_int;
                         }
                         if (*fm).argc >= 2 as ::core::ffi::c_int
-                            && !(*(*fm).argv.offset(1isize)).is_null()
+                            && !(*(*fm)
+                                .argv
+                                .offset(1isize))
+                            .is_null()
                         {
-                            marker = *(*fm).argv.offset(1isize);
+                            marker = *(*fm)
+                                .argv
+                                .offset(1isize);
                         }
                     }
                 }
                 112 => {
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
                         width = strtonum(
-                            *(*fm).argv.offset(0isize),
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
                             -(FORMAT_MAX_WIDTH as ::core::ffi::c_longlong),
                             FORMAT_MAX_WIDTH as ::core::ffi::c_longlong,
                             &raw mut errstr,
@@ -7386,7 +7811,9 @@ unsafe extern "C" fn format_replace(
                     modifiers = (modifiers as ::core::ffi::c_ulonglong | FORMAT_CYCLE) as uint64_t;
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
                         cycle_count = strtonum(
-                            *(*fm).argv.offset(0isize),
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
                             1 as ::core::ffi::c_longlong,
                             100 as ::core::ffi::c_longlong,
                             &raw mut errstr,
@@ -7400,9 +7827,7 @@ unsafe extern "C" fn format_replace(
                     modifiers |= FORMAT_WIDTH as uint64_t;
                 }
                 101 => {
-                    if !((*fm).argc < 1 as ::core::ffi::c_int
-                        || (*fm).argc > 3 as ::core::ffi::c_int)
-                    {
+                    if !((*fm).argc < 1 as ::core::ffi::c_int || (*fm).argc > 3 as ::core::ffi::c_int) {
                         mexp = fm;
                     }
                 }
@@ -7418,11 +7843,23 @@ unsafe extern "C" fn format_replace(
                 99 => {
                     modifiers |= FORMAT_COLOUR as uint64_t;
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
-                        if !strchr(*(*fm).argv.offset(0isize), 'f' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'f' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_COLOUR_ESC_FG as uint64_t;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'b' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'b' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_COLOUR_ESC_BG as uint64_t;
                         }
@@ -7436,15 +7873,33 @@ unsafe extern "C" fn format_replace(
                 }
                 73 => {
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
-                        if !strchr(*(*fm).argv.offset(0isize), 'f' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'f' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_CLIENT_TERMFEAT as uint64_t;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'c' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'c' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_CLIENT_TERMCAP as uint64_t;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'e' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'e' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_CLIENT_ENVIRON as uint64_t;
                         }
@@ -7453,41 +7908,87 @@ unsafe extern "C" fn format_replace(
                 116 => {
                     modifiers |= FORMAT_TIMESTRING as uint64_t;
                     if (*fm).argc >= 1 as ::core::ffi::c_int {
-                        if !strchr(*(*fm).argv.offset(0isize), 'p' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'p' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_PRETTY as uint64_t;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'r' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             modifiers |= FORMAT_RELATIVE as uint64_t;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'd' as ::core::ffi::c_int)
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'd' as ::core::ffi::c_int,
+                        )
+                        .is_null()
+                        {
+                            modifiers = (modifiers as ::core::ffi::c_ulonglong | FORMAT_DIFFERENCE) as uint64_t;
+                        } else if (*fm).argc >= 2 as ::core::ffi::c_int
+                            && !strchr(
+                                *(*fm)
+                                    .argv
+                                    .offset(0isize),
+                                'f' as ::core::ffi::c_int,
+                            )
                             .is_null()
                         {
-                            modifiers = (modifiers as ::core::ffi::c_ulonglong | FORMAT_DIFFERENCE)
-                                as uint64_t;
-                        } else if (*fm).argc >= 2 as ::core::ffi::c_int
-                            && !strchr(*(*fm).argv.offset(0isize), 'f' as ::core::ffi::c_int)
-                                .is_null()
-                        {
                             free(time_format as *mut ::core::ffi::c_void);
-                            time_format = format_strip(es, *(*fm).argv.offset(1isize));
+                            time_format = format_strip(
+                                es,
+                                *(*fm)
+                                    .argv
+                                    .offset(1isize),
+                            );
                         }
                     }
                 }
                 113 => {
                     if (*fm).argc < 1 as ::core::ffi::c_int {
                         modifiers |= FORMAT_QUOTE_SHELL as uint64_t;
-                    } else if !strchr(*(*fm).argv.offset(0isize), 's' as ::core::ffi::c_int)
-                        .is_null()
+                    } else if !strchr(
+                        *(*fm)
+                            .argv
+                            .offset(0isize),
+                        's' as ::core::ffi::c_int,
+                    )
+                    .is_null()
                     {
                         modifiers |= FORMAT_QUOTE_SHELL_SQ as uint64_t;
-                    } else if !strchr(*(*fm).argv.offset(0isize), 'e' as ::core::ffi::c_int)
+                    } else if !strchr(
+                        *(*fm)
+                            .argv
+                            .offset(0isize),
+                        'e' as ::core::ffi::c_int,
+                    )
+                    .is_null()
+                        || !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'h' as ::core::ffi::c_int,
+                        )
                         .is_null()
-                        || !strchr(*(*fm).argv.offset(0isize), 'h' as ::core::ffi::c_int).is_null()
                     {
                         modifiers |= FORMAT_QUOTE_STYLE as uint64_t;
-                    } else if !strchr(*(*fm).argv.offset(0isize), 'a' as ::core::ffi::c_int)
-                        .is_null()
+                    } else if !strchr(
+                        *(*fm)
+                            .argv
+                            .offset(0isize),
+                        'a' as ::core::ffi::c_int,
+                    )
+                    .is_null()
                     {
                         modifiers |= FORMAT_QUOTE_ARGUMENTS as uint64_t;
                     }
@@ -7500,11 +8001,22 @@ unsafe extern "C" fn format_replace(
                 }
                 78 => {
                     if (*fm).argc < 1 as ::core::ffi::c_int
-                        || !strchr(*(*fm).argv.offset(0isize), 'w' as ::core::ffi::c_int).is_null()
+                        || !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'w' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                     {
                         modifiers |= FORMAT_WINDOW_NAME as uint64_t;
-                    } else if !strchr(*(*fm).argv.offset(0isize), 's' as ::core::ffi::c_int)
-                        .is_null()
+                    } else if !strchr(
+                        *(*fm)
+                            .argv
+                            .offset(0isize),
+                        's' as ::core::ffi::c_int,
+                    )
+                    .is_null()
                     {
                         modifiers |= FORMAT_SESSION_NAME as uint64_t;
                     }
@@ -7515,21 +8027,43 @@ unsafe extern "C" fn format_replace(
                         (*sc).order = sort_order::SORT_INDEX;
                         (*sc).reversed = 0 as ::core::ffi::c_int;
                     } else {
-                        if !strchr(*(*fm).argv.offset(0isize), 'i' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'i' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_INDEX;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'n' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'n' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_NAME;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 't' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            't' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_ACTIVITY;
                         } else {
                             (*sc).order = sort_order::SORT_INDEX;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'r' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).reversed = 1 as ::core::ffi::c_int;
                         } else {
@@ -7543,21 +8077,43 @@ unsafe extern "C" fn format_replace(
                         (*sc).order = sort_order::SORT_ORDER;
                         (*sc).reversed = 0 as ::core::ffi::c_int;
                     } else {
-                        if !strchr(*(*fm).argv.offset(0isize), 'i' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'i' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_ORDER;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'n' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'n' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_NAME;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 't' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            't' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_ACTIVITY;
                         } else {
                             (*sc).order = sort_order::SORT_ORDER;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'r' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).reversed = 1 as ::core::ffi::c_int;
                         } else {
@@ -7571,17 +8127,34 @@ unsafe extern "C" fn format_replace(
                     if (*fm).argc < 1 as ::core::ffi::c_int {
                         (*sc).reversed = 0 as ::core::ffi::c_int;
                     } else {
-                        if !strchr(*(*fm).argv.offset(0isize), 'i' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'i' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_INDEX;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'z' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'z' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_Z;
                         } else {
                             (*sc).order = sort_order::SORT_CREATION;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'r' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).reversed = 1 as ::core::ffi::c_int;
                         } else {
@@ -7592,14 +8165,17 @@ unsafe extern "C" fn format_replace(
                 79 => {
                     modifiers |= FORMAT_OPTIONS as uint64_t;
                     if (*fm).argc == 1 as ::core::ffi::c_int {
-                        loop_flags = *(*fm).argv.offset(0isize);
+                        loop_flags = *(*fm)
+                            .argv
+                            .offset(0isize);
                     }
                 }
                 86 => {
-                    modifiers =
-                        (modifiers as ::core::ffi::c_ulonglong | FORMAT_ENVIRON) as uint64_t;
+                    modifiers = (modifiers as ::core::ffi::c_ulonglong | FORMAT_ENVIRON) as uint64_t;
                     if (*fm).argc == 1 as ::core::ffi::c_int {
-                        loop_flags = *(*fm).argv.offset(0isize);
+                        loop_flags = *(*fm)
+                            .argv
+                            .offset(0isize);
                     }
                 }
                 76 => {
@@ -7608,21 +8184,43 @@ unsafe extern "C" fn format_replace(
                         (*sc).order = sort_order::SORT_ORDER;
                         (*sc).reversed = 0 as ::core::ffi::c_int;
                     } else {
-                        if !strchr(*(*fm).argv.offset(0isize), 'i' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'i' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_ORDER;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 'n' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'n' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_NAME;
-                        } else if !strchr(*(*fm).argv.offset(0isize), 't' as ::core::ffi::c_int)
-                            .is_null()
+                        } else if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            't' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).order = sort_order::SORT_ACTIVITY;
                         } else {
                             (*sc).order = sort_order::SORT_ORDER;
                         }
-                        if !strchr(*(*fm).argv.offset(0isize), 'r' as ::core::ffi::c_int).is_null()
+                        if !strchr(
+                            *(*fm)
+                                .argv
+                                .offset(0isize),
+                            'r' as ::core::ffi::c_int,
+                        )
+                        .is_null()
                         {
                             (*sc).reversed = 1 as ::core::ffi::c_int;
                         } else {
@@ -7679,21 +8277,36 @@ unsafe extern "C" fn format_replace(
             || modifiers & FORMAT_CLIENT_TERMFEAT as uint64_t != 0
             || modifiers & FORMAT_CLIENT_ENVIRON as uint64_t != 0
         {
-            if (*ft).c.is_null()
-                || (*(*ft).c).tty.term.is_null()
+            if (*ft)
+                .c
+                .is_null()
+                || (*(*ft).c)
+                    .tty
+                    .term
+                    .is_null()
                 || (*(*ft).c).flags & CLIENT_UNATTACHEDFLAGS as uint64_t != 0
             {
                 value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
             } else {
                 if modifiers & FORMAT_CLIENT_TERMCAP as uint64_t != 0 {
-                    if tty_term_has_name((*(*ft).c).tty.term, copy) != 0 {
+                    if tty_term_has_name(
+                        &*(*(*ft).c)
+                            .tty
+                            .term,
+                        CStr::from_ptr(copy).to_bytes(),
+                    ) {
                         value = xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char);
                     } else {
                         value = xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
                     }
                 }
                 if modifiers & FORMAT_CLIENT_TERMFEAT as uint64_t != 0 {
-                    if tty_feature_present((*(*ft).c).tty.term, copy) != 0 {
+                    if tty_feature_present(
+                        &*(*(*ft).c)
+                            .tty
+                            .term,
+                        CStr::from_ptr(copy).to_bytes(),
+                    ) {
                         value = xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char);
                     } else {
                         value = xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
@@ -7702,10 +8315,8 @@ unsafe extern "C" fn format_replace(
                 if modifiers & FORMAT_CLIENT_ENVIRON as uint64_t != 0 {
                     value = match environment::find_entry((*(*ft).c).environ, copy) {
                         Some(envent) => match envent.value() {
-                            EnvironmentValue::Value(environ_value) => xstrdup(environ_value),
-                            EnvironmentValue::Cleared => {
-                                xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char)
-                            }
+                            EnvironmentValue::Value(environ_value) => xstrdup(environ_value.as_ptr()),
+                            EnvironmentValue::Cleared => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
                         },
                         None => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
                     };
@@ -7713,51 +8324,33 @@ unsafe extern "C" fn format_replace(
             }
         } else if modifiers as ::core::ffi::c_ulonglong & FORMAT_CYCLE != 0 {
             value = format_cycle(es, copy, cycle_count);
-            format_log(
-                es,
-                b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"cycle '");
-                    message.c_str(copy);
-                    message.bytes(b"' is: ");
-                    message.c_str(value);
-                },
-            );
+            format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"cycle '");
+                message.c_str(copy);
+                message.bytes(b"' is: ");
+                message.c_str(value);
+            });
         } else if modifiers & FORMAT_LITERAL as uint64_t != 0 {
-            format_log(
-                es,
-                b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"literal string is '");
-                    message.c_str(copy);
-                    message.bytes(b"'");
-                },
-            );
+            format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"literal string is '");
+                message.c_str(copy);
+                message.bytes(b"'");
+            });
             value = format_unescape(es, copy, strlen(copy));
         } else if modifiers & FORMAT_CHARACTER as uint64_t != 0 {
             new = format_expand1(es, copy);
-            c = strtonum(
-                new,
-                32 as ::core::ffi::c_longlong,
-                126 as ::core::ffi::c_longlong,
-                &raw mut errstr,
-            ) as ::core::ffi::c_int;
+            c = strtonum(new, 32 as ::core::ffi::c_longlong, 126 as ::core::ffi::c_longlong, &raw mut errstr)
+                as ::core::ffi::c_int;
             if !errstr.is_null() {
                 value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
             } else {
-                xasprintf(
-                    &raw mut value,
-                    b"%c\0".as_ptr() as *const ::core::ffi::c_char,
-                    c,
-                );
+                xasprintf(&raw mut value, b"%c\0".as_ptr() as *const ::core::ffi::c_char, c);
             }
             free(new as *mut ::core::ffi::c_void);
         } else if modifiers & FORMAT_COLOUR as uint64_t != 0 {
             new = format_expand1(es, copy);
             if modifiers & (FORMAT_COLOUR_ESC_FG | FORMAT_COLOUR_ESC_BG) as uint64_t != 0 {
-                if strcasecmp(new, b"none\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
-                {
+                if strcasecmp(new, b"none\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
                     value = xstrdup(b"\x1B[0m\0".as_ptr() as *const ::core::ffi::c_char);
                 } else {
                     let background = modifiers & FORMAT_COLOUR_ESC_BG as uint64_t != 0;
@@ -7765,7 +8358,12 @@ unsafe extern "C" fn format_replace(
                         .ok()
                         .and_then(|colour| colour_toescape((*ft).c, colour, background))
                         .unwrap_or_default();
-                    value = xstrndup(escape.as_ptr().cast(), escape.len());
+                    value = xstrndup(
+                        escape
+                            .as_ptr()
+                            .cast(),
+                        escape.len(),
+                    );
                 }
             } else {
                 let colour = Colour::try_from(CStr::from_ptr(new).to_bytes()).ok();
@@ -7828,47 +8426,36 @@ unsafe extern "C" fn format_replace(
                 } else if !search.is_null() {
                     new = format_expand1(es, copy);
                     if wp.is_null() {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"search '");
-                                message.c_str(new);
-                                message.bytes(b"' but no pane");
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"search '");
+                            message.c_str(new);
+                            message.bytes(b"' but no pane");
+                        });
                         value = xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
                     } else {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"search '");
-                                message.c_str(new);
-                                write!(message, "' pane %{}", (*wp).id.get());
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"search '");
+                            message.c_str(new);
+                            write!(
+                                message,
+                                "' pane %{}",
+                                (*wp)
+                                    .id
+                                    .get()
+                            );
+                        });
                         value = format_search(search, wp, new);
                     }
                     free(new as *mut ::core::ffi::c_void);
                     break '_done;
                 } else if modifiers & FORMAT_REPEAT as uint64_t != 0 {
-                    if format_choose(
-                        es,
-                        copy,
-                        &raw mut left,
-                        &raw mut right,
-                        1 as ::core::ffi::c_int,
-                    ) != 0 as ::core::ffi::c_int
+                    if format_choose(es, copy, &raw mut left, &raw mut right, 1 as ::core::ffi::c_int)
+                        != 0 as ::core::ffi::c_int
                     {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"repeat syntax error: ");
-                                message.c_str(copy);
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"repeat syntax error: ");
+                            message.c_str(copy);
+                        });
                     } else {
                         nrep = strtonum(
                             right,
@@ -7931,45 +8518,28 @@ unsafe extern "C" fn format_replace(
                     }
                     break '_done;
                 } else if !cmp.is_null() {
-                    if format_choose(
-                        es,
-                        copy,
-                        &raw mut left,
-                        &raw mut right,
-                        1 as ::core::ffi::c_int,
-                    ) != 0 as ::core::ffi::c_int
+                    if format_choose(es, copy, &raw mut left, &raw mut right, 1 as ::core::ffi::c_int)
+                        != 0 as ::core::ffi::c_int
                     {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"compare ");
-                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
-                                message.bytes(b" syntax error: ");
-                                message.c_str(copy);
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"compare ");
+                            message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                            message.bytes(b" syntax error: ");
+                            message.c_str(copy);
+                        });
                     } else {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"compare ");
-                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
-                                message.bytes(b" left is: ");
-                                message.c_str(left);
-                            },
-                        );
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"compare ");
-                                message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
-                                message.bytes(b" right is: ");
-                                message.c_str(right);
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"compare ");
+                            message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                            message.bytes(b" left is: ");
+                            message.c_str(left);
+                        });
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"compare ");
+                            message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                            message.bytes(b" right is: ");
+                            message.c_str(right);
+                        });
                         if strcmp(
                             &raw mut (*cmp).modifier as *mut ::core::ffi::c_char,
                             b"==\0".as_ptr() as *const ::core::ffi::c_char,
@@ -8045,16 +8615,14 @@ unsafe extern "C" fn format_replace(
                     if *copy as ::core::ffi::c_int == '?' as ::core::ffi::c_int {
                         cp = copy.offset(1 as ::core::ffi::c_int as isize);
                         loop {
-                            cp2 =
-                                format_skip1(es, cp, b",\0".as_ptr() as *const ::core::ffi::c_char);
+                            cp2 = format_skip1(es, cp, b",\0".as_ptr() as *const ::core::ffi::c_char);
                             if cp2.is_null() {
                                 format_log(
                                     es,
                                     b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
                                     |message| {
                                         message.bytes(b"no condition matched in '");
-                                        message
-                                            .c_str(copy.offset(1 as ::core::ffi::c_int as isize));
+                                        message.c_str(copy.offset(1 as ::core::ffi::c_int as isize));
                                         message.bytes(b"'; using last arg");
                                     },
                                 );
@@ -8075,12 +8643,10 @@ unsafe extern "C" fn format_replace(
                                     found = format_expand1(es, condition);
                                     if strcmp(found, condition) == 0 as ::core::ffi::c_int {
                                         free(found as *mut ::core::ffi::c_void);
-                                        found =
-                                            xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+                                        found = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
                                         format_log(
                                             es,
-                                            b"format_replace\0".as_ptr()
-                                                as *const ::core::ffi::c_char,
+                                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
                                             |message| {
                                                 message.bytes(b"condition '");
                                                 message.c_str(condition);
@@ -8101,11 +8667,7 @@ unsafe extern "C" fn format_replace(
                                     );
                                 }
                                 cp = cp2.offset(1 as ::core::ffi::c_int as isize);
-                                cp2 = format_skip1(
-                                    es,
-                                    cp,
-                                    b",\0".as_ptr() as *const ::core::ffi::c_char,
-                                );
+                                cp2 = format_skip1(es, cp, b",\0".as_ptr() as *const ::core::ffi::c_char);
                                 if format_true(found) != 0 {
                                     format_log(
                                         es,
@@ -8141,18 +8703,14 @@ unsafe extern "C" fn format_replace(
                                     if cp2.is_null() {
                                         format_log(
                                             es,
-                                            b"format_replace\0".as_ptr()
-                                                as *const ::core::ffi::c_char,
+                                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
                                             |message| {
                                                 message.bytes(b"no condition matched in '");
-                                                message.c_str(
-                                                    copy.offset(1 as ::core::ffi::c_int as isize),
-                                                );
+                                                message.c_str(copy.offset(1 as ::core::ffi::c_int as isize));
                                                 message.bytes(b"'; using empty string");
                                             },
                                         );
-                                        value =
-                                            xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+                                        value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
                                         break;
                                     } else {
                                         cp = cp2.offset(1 as ::core::ffi::c_int as isize);
@@ -8169,15 +8727,11 @@ unsafe extern "C" fn format_replace(
                         as *const ::core::ffi::c_char)
                         .is_null()
                     {
-                        format_log(
-                            es,
-                            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"expanding inner format '");
-                                message.c_str(copy);
-                                message.bytes(b"'");
-                            },
-                        );
+                        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"expanding inner format '");
+                            message.c_str(copy);
+                            message.bytes(b"'");
+                        });
                         value = format_expand1(es, copy);
                     } else {
                         value = format_find(ft, copy, modifiers, time_format);
@@ -8208,14 +8762,10 @@ unsafe extern "C" fn format_replace(
                     break '_done;
                 }
             }
-            format_log(
-                es,
-                b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"failed ");
-                    message.c_str(copy0);
-                },
-            );
+            format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"failed ");
+                message.c_str(copy0);
+            });
             free(sub as *mut ::core::ffi::c_void);
             format_free_modifiers(list, count);
             free(copy0 as *mut ::core::ffi::c_void);
@@ -8235,21 +8785,27 @@ unsafe extern "C" fn format_replace(
     }
     i = 0 as u_int;
     while i < nsub {
-        left = format_expand1(es, *(**sub.offset(i as isize)).argv.offset(0isize));
-        right = format_expand1(es, *(**sub.offset(i as isize)).argv.offset(1isize));
-        new = format_sub(*sub.offset(i as isize), value, left, right);
-        format_log(
+        left = format_expand1(
             es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"substitute '");
-                message.c_str(left);
-                message.bytes(b"' to '");
-                message.c_str(right);
-                message.bytes(b"': ");
-                message.c_str(new);
-            },
+            *(**sub.offset(i as isize))
+                .argv
+                .offset(0isize),
         );
+        right = format_expand1(
+            es,
+            *(**sub.offset(i as isize))
+                .argv
+                .offset(1isize),
+        );
+        new = format_sub(*sub.offset(i as isize), value, left, right);
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"substitute '");
+            message.c_str(left);
+            message.bytes(b"' to '");
+            message.c_str(right);
+            message.bytes(b"': ");
+            message.c_str(new);
+        });
         free(value as *mut ::core::ffi::c_void);
         value = new;
         free(right as *mut ::core::ffi::c_void);
@@ -8260,112 +8816,69 @@ unsafe extern "C" fn format_replace(
         new = format_trim_left(value, limit as u_int);
         if !marker.is_null() && strcmp(new, value) != 0 as ::core::ffi::c_int {
             free(value as *mut ::core::ffi::c_void);
-            xasprintf(
-                &raw mut value,
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                new,
-                marker,
-            );
+            xasprintf(&raw mut value, b"%s%s\0".as_ptr() as *const ::core::ffi::c_char, new, marker);
             free(new as *mut ::core::ffi::c_void);
         } else {
             free(value as *mut ::core::ffi::c_void);
             value = new;
         }
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(message, "applied length limit {limit}: ");
-                message.c_str(value);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "applied length limit {limit}: ");
+            message.c_str(value);
+        });
     } else if limit < 0 as ::core::ffi::c_int {
         new = format_trim_right(value, -limit as u_int);
         if !marker.is_null() && strcmp(new, value) != 0 as ::core::ffi::c_int {
             free(value as *mut ::core::ffi::c_void);
-            xasprintf(
-                &raw mut value,
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                marker,
-                new,
-            );
+            xasprintf(&raw mut value, b"%s%s\0".as_ptr() as *const ::core::ffi::c_char, marker, new);
             free(new as *mut ::core::ffi::c_void);
         } else {
             free(value as *mut ::core::ffi::c_void);
             value = new;
         }
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(message, "applied length limit {limit}: ");
-                message.c_str(value);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "applied length limit {limit}: ");
+            message.c_str(value);
+        });
     }
     if width > 0 as ::core::ffi::c_int {
         new = utf8_padcstr(value, width as u_int);
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(message, "applied padding width {width}: ");
-                message.c_str(value);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "applied padding width {width}: ");
+            message.c_str(value);
+        });
     } else if width < 0 as ::core::ffi::c_int {
         new = utf8_rpadcstr(value, -width as u_int);
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(message, "applied padding width {width}: ");
-                message.c_str(value);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "applied padding width {width}: ");
+            message.c_str(value);
+        });
     }
     if modifiers & FORMAT_LENGTH as uint64_t != 0 {
-        xasprintf(
-            &raw mut new,
-            b"%zu\0".as_ptr() as *const ::core::ffi::c_char,
-            strlen(value),
-        );
+        xasprintf(&raw mut new, b"%zu\0".as_ptr() as *const ::core::ffi::c_char, strlen(value));
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"replacing with length: ");
-                message.c_str(new);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"replacing with length: ");
+            message.c_str(new);
+        });
     }
     if modifiers & FORMAT_WIDTH as uint64_t != 0 {
-        xasprintf(
-            &raw mut new,
-            b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-            format_width(value),
-        );
+        xasprintf(&raw mut new, b"%u\0".as_ptr() as *const ::core::ffi::c_char, format_width(value));
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        format_log(
-            es,
-            b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                message.bytes(b"replacing with width: ");
-                message.c_str(new);
-            },
-        );
+        format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(b"replacing with width: ");
+            message.c_str(new);
+        });
     }
     valuelen = strlen(value);
     while (*len).wrapping_sub(*off) < valuelen.wrapping_add(1 as size_t) {
-        *buf = xreallocarray(*buf as *mut ::core::ffi::c_void, 2 as size_t, *len)
-            as *mut ::core::ffi::c_char;
+        *buf = xreallocarray(*buf as *mut ::core::ffi::c_void, 2 as size_t, *len) as *mut ::core::ffi::c_char;
         *len = (*len).wrapping_mul(2 as size_t);
     }
     memcpy(
@@ -8374,17 +8887,13 @@ unsafe extern "C" fn format_replace(
         valuelen,
     );
     *off = (*off).wrapping_add(valuelen);
-    format_log(
-        es,
-        b"format_replace\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
-            message.bytes(b"replaced '");
-            message.c_str(copy0);
-            message.bytes(b"' with '");
-            message.c_str(value);
-            message.bytes(b"'");
-        },
-    );
+    format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"replaced '");
+        message.c_str(copy0);
+        message.bytes(b"' with '");
+        message.c_str(value);
+        message.bytes(b"'");
+    });
     free(value as *mut ::core::ffi::c_void);
     free(sub as *mut ::core::ffi::c_void);
     format_free_modifiers(list, count);
@@ -8417,25 +8926,19 @@ unsafe extern "C" fn format_expand1(
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if (*es).r#loop == FORMAT_LOOP_LIMIT as u_int {
-        format_log(
-            es,
-            b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                // `%u` reinterprets the signed loop-limit constant.
-                write!(message, "reached loop limit ({})", FORMAT_LOOP_LIMIT as u32);
-            },
-        );
+        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            // `%u` reinterprets the signed loop-limit constant.
+            write!(message, "reached loop limit ({})", FORMAT_LOOP_LIMIT as u32);
+        });
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    (*es).r#loop = (*es).r#loop.wrapping_add(1);
-    format_log(
-        es,
-        b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
-            message.bytes(b"expanding format: ");
-            message.c_str(fmt);
-        },
-    );
+    (*es).r#loop = (*es)
+        .r#loop
+        .wrapping_add(1);
+    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"expanding format: ");
+        message.c_str(fmt);
+    });
     if (*es).flags & FORMAT_EXPAND_TIME != 0
         && !(strchr(fmt, '%' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null()
     {
@@ -8450,24 +8953,18 @@ unsafe extern "C" fn format_expand1(
             &raw mut (*es).tm,
         ) == 0 as size_t
         {
-            format_log(
-                es,
-                b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b"format is too long"),
-            );
+            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"format is too long")
+            });
             return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
         if format_logging(ft) != 0
             && strcmp(&raw mut expanded as *mut ::core::ffi::c_char, fmt) != 0 as ::core::ffi::c_int
         {
-            format_log(
-                es,
-                b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"after time expanded: ");
-                    message.c_str(&raw mut expanded as *mut ::core::ffi::c_char);
-                },
-            );
+            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"after time expanded: ");
+                message.c_str(&raw mut expanded as *mut ::core::ffi::c_char);
+            });
         }
         fmt = &raw mut expanded as *mut ::core::ffi::c_char;
     }
@@ -8477,8 +8974,8 @@ unsafe extern "C" fn format_expand1(
     while *fmt as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         if *fmt as ::core::ffi::c_int != '#' as ::core::ffi::c_int {
             while len.wrapping_sub(off) < 2 as size_t {
-                buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
-                    as *mut ::core::ffi::c_char;
+                buf =
+                    xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len) as *mut ::core::ffi::c_char;
                 len = len.wrapping_mul(2 as size_t);
             }
             let c2rust_fresh10 = fmt;
@@ -8517,31 +9014,21 @@ unsafe extern "C" fn format_expand1(
                     }
                     n = ptr.offset_from(fmt) as size_t;
                     name = xstrndup(fmt, n);
-                    format_log(
-                        es,
-                        b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                        |message| {
-                            message.bytes(b"found #(): ");
-                            message.c_str(name);
-                        },
-                    );
+                    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                        message.bytes(b"found #(): ");
+                        message.c_str(name);
+                    });
                     if (*ft).flags & FORMAT_NOJOBS != 0 || (*es).flags & FORMAT_EXPAND_NOJOBS != 0 {
                         out = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                        format_log(
-                            es,
-                            b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| message.bytes(b"#() is disabled"),
-                        );
+                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"#() is disabled")
+                        });
                     } else {
                         out = format_job_get(es, name);
-                        format_log(
-                            es,
-                            b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"#() result: ");
-                                message.c_str(out);
-                            },
-                        );
+                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"#() result: ");
+                            message.c_str(out);
+                        });
                     }
                     free(name as *mut ::core::ffi::c_void);
                     outlen = strlen(out);
@@ -8563,22 +9050,17 @@ unsafe extern "C" fn format_expand1(
                 123 => {
                     ptr = format_skip1(
                         es,
-                        (fmt as *mut ::core::ffi::c_char)
-                            .offset(-(2 as ::core::ffi::c_int as isize)),
+                        (fmt as *mut ::core::ffi::c_char).offset(-(2 as ::core::ffi::c_int as isize)),
                         b"}\0".as_ptr() as *const ::core::ffi::c_char,
                     );
                     if ptr.is_null() {
                         break;
                     }
                     n = ptr.offset_from(fmt) as size_t;
-                    format_log(
-                        es,
-                        b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                        |message| {
-                            message.bytes(b"found #{}: ");
-                            message.c_str_precision(fmt, n as ::core::ffi::c_int);
-                        },
-                    );
+                    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                        message.bytes(b"found #{}: ");
+                        message.c_str_precision(fmt, n as ::core::ffi::c_int);
+                    });
                     if format_replace(es, fmt, n, &raw mut buf, &raw mut len, &raw mut off)
                         != 0 as ::core::ffi::c_int
                     {
@@ -8588,11 +9070,8 @@ unsafe extern "C" fn format_expand1(
                     continue;
                 }
                 91 | 35 => {
-                    ptr = fmt.offset(
-                        -((ch == '[' as ::core::ffi::c_int) as ::core::ffi::c_int as isize),
-                    );
-                    n = (2 as ::core::ffi::c_int
-                        - (ch == '[' as ::core::ffi::c_int) as ::core::ffi::c_int)
+                    ptr = fmt.offset(-((ch == '[' as ::core::ffi::c_int) as ::core::ffi::c_int as isize));
+                    n = (2 as ::core::ffi::c_int - (ch == '[' as ::core::ffi::c_int) as ::core::ffi::c_int)
                         as size_t;
                     while *ptr as ::core::ffi::c_int == '#' as ::core::ffi::c_int {
                         ptr = ptr.offset(1);
@@ -8604,11 +9083,9 @@ unsafe extern "C" fn format_expand1(
                             fmt.offset(-(2 as ::core::ffi::c_int as isize)),
                             b"]\0".as_ptr() as *const ::core::ffi::c_char,
                         );
-                        format_log(
-                            es,
-                            b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| write!(message, "found #*{n}["),
-                        );
+                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            write!(message, "found #*{n}[")
+                        });
                         while len.wrapping_sub(off) < n.wrapping_add(2 as size_t) {
                             buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
                                 as *mut ::core::ffi::c_char;
@@ -8616,8 +9093,7 @@ unsafe extern "C" fn format_expand1(
                         }
                         memcpy(
                             buf.offset(off as isize) as *mut ::core::ffi::c_void,
-                            fmt.offset(-(2 as ::core::ffi::c_int as isize))
-                                as *const ::core::ffi::c_void,
+                            fmt.offset(-(2 as ::core::ffi::c_int as isize)) as *const ::core::ffi::c_void,
                             n.wrapping_add(1 as size_t),
                         );
                         off = off.wrapping_add(n.wrapping_add(1 as size_t));
@@ -8631,8 +9107,7 @@ unsafe extern "C" fn format_expand1(
                     if fmt > style_end {
                         if ch >= 'A' as ::core::ffi::c_int && ch <= 'Z' as ::core::ffi::c_int {
                             s = format_upper[(ch - 'A' as ::core::ffi::c_int) as usize];
-                        } else if ch >= 'a' as ::core::ffi::c_int && ch <= 'z' as ::core::ffi::c_int
-                        {
+                        } else if ch >= 'a' as ::core::ffi::c_int && ch <= 'z' as ::core::ffi::c_int {
                             s = format_lower[(ch - 'a' as ::core::ffi::c_int) as usize];
                         }
                     }
@@ -8651,16 +9126,12 @@ unsafe extern "C" fn format_expand1(
                         continue;
                     } else {
                         n = strlen(s);
-                        format_log(
-                            es,
-                            b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                            |message| {
-                                message.bytes(b"found #");
-                                message.narrow_char(ch);
-                                message.bytes(b": ");
-                                message.c_str(s);
-                            },
-                        );
+                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                            message.bytes(b"found #");
+                            message.narrow_char(ch);
+                            message.bytes(b": ");
+                            message.c_str(s);
+                        });
                         if format_replace(es, s, n, &raw mut buf, &raw mut len, &raw mut off)
                             != 0 as ::core::ffi::c_int
                         {
@@ -8671,17 +9142,13 @@ unsafe extern "C" fn format_expand1(
                     }
                 }
             }
-            format_log(
-                es,
-                b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| {
-                    message.bytes(b"found #");
-                    message.narrow_char(ch);
-                },
-            );
+            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"found #");
+                message.narrow_char(ch);
+            });
             while len.wrapping_sub(off) < 2 as size_t {
-                buf = xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len)
-                    as *mut ::core::ffi::c_char;
+                buf =
+                    xreallocarray(buf as *mut ::core::ffi::c_void, 2 as size_t, len) as *mut ::core::ffi::c_char;
                 len = len.wrapping_mul(2 as size_t);
             }
             let c2rust_fresh13 = off;
@@ -8690,15 +9157,13 @@ unsafe extern "C" fn format_expand1(
         }
     }
     *buf.offset(off as isize) = '\0' as ::core::ffi::c_char;
-    format_log(
-        es,
-        b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| {
-            message.bytes(b"result is: ");
-            message.c_str(buf);
-        },
-    );
-    (*es).r#loop = (*es).r#loop.wrapping_sub(1);
+    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        message.bytes(b"result is: ");
+        message.c_str(buf);
+    });
+    (*es).r#loop = (*es)
+        .r#loop
+        .wrapping_sub(1);
     return buf;
 }
 #[unsafe(no_mangle)]
@@ -8892,10 +9357,7 @@ pub unsafe fn format_create_from_state_no_jobs(
     format_create_defaults_no_jobs(item, c, (*fs).s, (*fs).wl, (*fs).wp)
 }
 
-pub unsafe fn format_create_from_target(
-    core: CoreHandle,
-    item: *mut cmdq_item,
-) -> *mut format_tree {
+pub unsafe fn format_create_from_target(core: CoreHandle, item: *mut cmdq_item) -> *mut format_tree {
     let tc = cmdq_get_target_client(item);
     format_create_from_state(core, item, tc, cmdq_get_target(item))
 }
@@ -8913,7 +9375,11 @@ pub unsafe extern "C" fn format_defaults(
     mut wp: *mut window_pane,
 ) {
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    if !c.is_null() && !(*c).name.is_null() {
+    if !c.is_null()
+        && !(*c)
+            .name
+            .is_null()
+    {
         log_debug(
             b"%s: c=%s\0".as_ptr() as *const ::core::ffi::c_char,
             b"format_defaults\0".as_ptr() as *const ::core::ffi::c_char,
@@ -8929,7 +9395,8 @@ pub unsafe extern "C" fn format_defaults(
         log_debug(
             b"%s: s=$%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"format_defaults\0".as_ptr() as *const ::core::ffi::c_char,
-            (*s).id.get(),
+            (*s).id
+                .get(),
         );
     } else {
         log_debug(
@@ -8953,7 +9420,9 @@ pub unsafe extern "C" fn format_defaults(
         log_debug(
             b"%s: wp=%%%u\0".as_ptr() as *const ::core::ffi::c_char,
             b"format_defaults\0".as_ptr() as *const ::core::ffi::c_char,
-            (*wp).id.get(),
+            (*wp)
+                .id
+                .get(),
         );
     } else {
         log_debug(
@@ -9006,7 +9475,10 @@ unsafe extern "C" fn format_defaults_session(mut ft: *mut format_tree, mut s: *m
     (*ft).s = s;
 }
 unsafe extern "C" fn format_defaults_client(mut ft: *mut format_tree, mut c: *mut client) {
-    if (*ft).s.is_null() {
+    if (*ft)
+        .s
+        .is_null()
+    {
         (*ft).s = (*c).session;
     }
     (*ft).c = c;
@@ -9016,7 +9488,10 @@ pub unsafe extern "C" fn format_defaults_window(mut ft: *mut format_tree, mut w:
     (*ft).w = w;
 }
 unsafe extern "C" fn format_defaults_winlink(mut ft: *mut format_tree, mut wl: *mut winlink) {
-    if (*ft).w.is_null() {
+    if (*ft)
+        .w
+        .is_null()
+    {
         format_defaults_window(ft, (*wl).window);
     }
     (*ft).wl = wl;
@@ -9024,20 +9499,28 @@ unsafe extern "C" fn format_defaults_winlink(mut ft: *mut format_tree, mut wl: *
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn format_defaults_pane(mut ft: *mut format_tree, mut wp: *mut window_pane) {
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    if (*ft).w.is_null() {
+    if (*ft)
+        .w
+        .is_null()
+    {
         format_defaults_window(ft, (*wp).window);
     }
     (*ft).wp = wp;
-    wme = (*wp).modes.tqh_first;
-    if !wme.is_null() && (*(*wme).mode).formats.is_some() {
-        (*(*wme).mode).formats.expect("non-null function pointer")(wme, ft);
+    wme = (*wp)
+        .modes
+        .tqh_first;
+    if !wme.is_null()
+        && (*(*wme).mode)
+            .formats
+            .is_some()
+    {
+        (*(*wme).mode)
+            .formats
+            .expect("non-null function pointer")(wme, ft);
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn format_defaults_paste_buffer(
-    mut ft: *mut format_tree,
-    mut pb: *mut paste_buffer,
-) {
+pub unsafe extern "C" fn format_defaults_paste_buffer(mut ft: *mut format_tree, mut pb: *mut paste_buffer) {
     (*ft).pb = pb;
 }
 unsafe extern "C" fn format_is_word_separator(
@@ -9047,12 +9530,20 @@ unsafe extern "C" fn format_is_word_separator(
     if utf8_cstrhas(ws, &raw const (*gc).character) != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).flags.contains(CellFlags::TAB) {
+    if (*gc)
+        .flags
+        .contains(CellFlags::TAB)
+    {
         return 1 as ::core::ffi::c_int;
     }
-    return ((*gc).character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && (*gc).character.first_byte() as ::core::ffi::c_int == ' ' as ::core::ffi::c_int)
-        as ::core::ffi::c_int;
+    return ((*gc)
+        .character
+        .len() as ::core::ffi::c_int
+        == 1 as ::core::ffi::c_int
+        && (*gc)
+            .character
+            .first_byte() as ::core::ffi::c_int
+            == ' ' as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 /// The scratch array the two grid walks below filled cell by cell, and the walk
 /// `utf8_tocstr` then made over it.
@@ -9099,17 +9590,25 @@ impl GridCells {
         }
 
         let appended = data.as_bytes();
-        if self.bytes.try_reserve(appended.len()).is_err() {
+        if self
+            .bytes
+            .try_reserve(appended.len())
+            .is_err()
+        {
             // `errno` is the refused allocation's, as it was when `reallocarray`
             // returned NULL under C.
             unsafe {
                 fatal(
                     c"xreallocarray: allocating %zu bytes".as_ptr(),
-                    (self.bytes.len() + appended.len()) as size_t,
+                    (self
+                        .bytes
+                        .len()
+                        + appended.len()) as size_t,
                 );
             }
         }
-        self.bytes.extend_from_slice(appended);
+        self.bytes
+            .extend_from_slice(appended);
     }
 
     /// The collected value, or nothing when the walk reached no cell at all.
@@ -9130,10 +9629,10 @@ impl GridCells {
 
 /// The word at given coordinates: the cells around them that no word separator
 /// interrupts, following a wrapped line in either direction.
-pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Option<CString> {
+pub unsafe fn format_grid_word(gd: *mut Grid, mut x: u_int, mut y: u_int) -> Option<CString> {
     let mut gc = Cell::default();
     let ws = options_get_string(global_s_options, c"word-separators".as_ptr());
-    let mut gl: *const grid_line;
+    let mut gl: *const Line;
 
     // Step 1: walk back to the separator in front of the word. Reaching the
     // start of the text instead leaves `found` unset, so the collecting walk
@@ -9141,7 +9640,10 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
     let mut found = false;
     loop {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if !gc.flags.contains(CellFlags::PADDING) && format_is_word_separator(ws, &raw mut gc) != 0
+        if !gc
+            .flags
+            .contains(CellFlags::PADDING)
+            && format_is_word_separator(ws, &raw mut gc) != 0
         {
             found = true;
             break;
@@ -9151,7 +9653,10 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
                 break;
             }
             gl = grid_peek_line(gd, y - 1);
-            if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0 {
+            if !(*gl)
+                .flags
+                .contains(LineFlags::WRAPPED)
+            {
                 break;
             }
             y -= 1;
@@ -9171,11 +9676,14 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
         if found {
             let end = grid_line_length(gd, y);
             if end == 0 as u_int || x == end - 1 {
-                if y == (*gd).hsize + (*gd).sy - 1 {
+                if y == (*gd).history_size + (*gd).height - 1 {
                     break;
                 }
                 gl = grid_peek_line(gd, y);
-                if (*gl).flags as ::core::ffi::c_int & GRID_LINE_WRAPPED == 0 {
+                if !(*gl)
+                    .flags
+                    .contains(LineFlags::WRAPPED)
+                {
                     break;
                 }
                 y += 1;
@@ -9187,7 +9695,10 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
         found = true;
 
         grid_get_cell(gd, x, y, &raw mut gc);
-        if gc.flags.contains(CellFlags::PADDING) {
+        if gc
+            .flags
+            .contains(CellFlags::PADDING)
+        {
             continue;
         }
         if format_is_word_separator(ws, &raw mut gc) != 0 {
@@ -9199,15 +9710,21 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
 }
 
 /// The line at the given coordinate, up to its last used cell.
-pub unsafe fn format_grid_line(gd: *mut grid, y: u_int) -> Option<CString> {
+pub unsafe fn format_grid_line(gd: *mut Grid, y: u_int) -> Option<CString> {
     let mut gc = Cell::default();
     let mut cells = GridCells::new();
 
     let mut x = 0 as u_int;
     while x < grid_line_length(gd, y) {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if !gc.flags.contains(CellFlags::PADDING) {
-            if gc.flags.contains(CellFlags::TAB) {
+        if !gc
+            .flags
+            .contains(CellFlags::PADDING)
+        {
+            if gc
+                .flags
+                .contains(CellFlags::TAB)
+            {
                 // A tab reads back as the tab itself, not as the spacing the
                 // cell holds.
                 let mut tab = Cell::default().character;
@@ -9223,19 +9740,17 @@ pub unsafe fn format_grid_line(gd: *mut grid, y: u_int) -> Option<CString> {
 }
 
 /// The hyperlink at given coordinates, or nothing when the cell carries none.
-pub unsafe fn format_grid_hyperlink(
-    gd: *mut grid,
-    mut x: u_int,
-    y: u_int,
-    s: *mut screen,
-) -> Option<CString> {
+pub unsafe fn format_grid_hyperlink(gd: *mut Grid, mut x: u_int, y: u_int, s: *mut Screen) -> Option<CString> {
     let mut gc = Cell::default();
 
     // A padding cell continues the character to its left, which is the cell
     // that carries the link.
     loop {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if !gc.flags.contains(CellFlags::PADDING) {
+        if !gc
+            .flags
+            .contains(CellFlags::PADDING)
+        {
             break;
         }
         if x == 0 as u_int {
@@ -9244,11 +9759,15 @@ pub unsafe fn format_grid_hyperlink(
         x -= 1;
     }
 
-    if (*s).hyperlinks.is_null() {
-        return None;
-    }
-    let hyperlink = hyperlinks_get((*s).hyperlinks, gc.link?)?;
-    Some(copied_hyperlink(hyperlink.uri().as_ptr()))
+    let links = (*s)
+        .hyperlinks
+        .as_mut()?;
+    let hyperlink = hyperlinks_get(links, gc.link?)?;
+    Some(copied_hyperlink(
+        hyperlink
+            .uri()
+            .as_ptr(),
+    ))
 }
 
 /// The URI `xstrdup` used to return.
@@ -9261,7 +9780,10 @@ pub unsafe fn format_grid_hyperlink(
 unsafe fn copied_hyperlink(uri: *const ::core::ffi::c_char) -> CString {
     let bytes = CStr::from_ptr(uri).to_bytes_with_nul();
     let mut owned = Vec::new();
-    if owned.try_reserve_exact(bytes.len()).is_err() {
+    if owned
+        .try_reserve_exact(bytes.len())
+        .is_err()
+    {
         fatal(c"xstrdup".as_ptr());
     }
     owned.extend_from_slice(bytes);
@@ -9269,30 +9791,7 @@ unsafe fn copied_hyperlink(uri: *const ::core::ffi::c_char) -> CString {
 }
 
 pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const MODE_INSERT: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const MODE_KCURSOR: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const MODE_KKEYPAD: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const MODE_WRAP: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const MODE_MOUSE_STANDARD: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const MODE_MOUSE_BUTTON: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const MODE_CURSOR_BLINKING: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const MODE_MOUSE_UTF8: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const MODE_MOUSE_SGR: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const MODE_FOCUSON: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const MODE_ORIGIN: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const MODE_KEYS_EXTENDED: ::core::ffi::c_int = 32768;
-pub const MODE_CURSOR_VERY_VISIBLE: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const MODE_CURSOR_BLINKING_SET: ::core::ffi::c_int = 0x20000 as ::core::ffi::c_int;
-pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 262144;
-pub const MODE_THEME_UPDATES: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
-pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
-    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
-pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+
 pub const WINDOW_PANE_NO_MODE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_ZOOMED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const PANE_INPUTOFF: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
@@ -9304,16 +9803,12 @@ pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int =
-    WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
+pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
 pub const WINDOW_SIZE_MANUAL: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const PANE_STATUS_TOP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const PANE_STATUS_BOTTOM: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const PANE_SCROLLBARS_ALWAYS: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const LAYOUT_CELL_FLOATING: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const TERM_256COLOURS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const TERM_RGBCOLOURS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const TTY_STARTED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWSTATUS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
@@ -9321,10 +9816,8 @@ pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CLIENT_UTF8: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL_NEWLAYOUTS: ::core::ffi::c_ulonglong =
-    0x800000000 as ::core::ffi::c_ulonglong;
+pub const CLIENT_CONTROL_NEWLAYOUTS: ::core::ffi::c_ulonglong = 0x800000000 as ::core::ffi::c_ulonglong;
 pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-pub const OPTIONS_TABLE_IS_HOOK: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_FORCE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -9345,7 +9838,11 @@ mod tests {
         let mut buffer = vec![b'x', b','];
 
         unsafe {
-            append_c_string_bytes(&mut buffer, raw.as_ptr().cast());
+            append_c_string_bytes(
+                &mut buffer,
+                raw.as_ptr()
+                    .cast(),
+            );
         }
         buffer.push(b',');
         append_decimal(&mut buffer, 42);
@@ -9357,10 +9854,7 @@ mod tests {
     fn format_byte_boundary_adds_one_terminator_and_preserves_empty_semantics() {
         unsafe {
             let value = format_bytes(&[b'a', 0xff, b'b']);
-            assert_eq!(
-                CStr::from_ptr(value).to_bytes_with_nul(),
-                &[b'a', 0xff, b'b', 0]
-            );
+            assert_eq!(CStr::from_ptr(value).to_bytes_with_nul(), &[b'a', 0xff, b'b', 0]);
             free(value.cast());
 
             let empty = format_bytes(&[]);
@@ -9387,8 +9881,7 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
 
         use super::super::*;
@@ -9406,22 +9899,14 @@ mod tests {
 
         #[test]
         fn value_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "format-add-value",
-                MESSAGE_SIZE,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("format-add-value", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// `try_build_c_string` copies the assembled bytes into a second buffer. That
         /// reservation is a different allocation from the ByteWriter itself.
         #[test]
         fn terminated_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "format-add-terminated",
-                MESSAGE_SIZE + 1,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("format-add-terminated", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         #[test]
@@ -9432,7 +9917,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -9444,12 +9931,13 @@ mod tests {
                 "proceeds child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "proceeds child never finished format_add",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean format-add allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format-add allocation directory");
         }
 
         fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
@@ -9460,7 +9948,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -9474,12 +9964,13 @@ mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} finished format_add after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean format-add allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format-add allocation directory");
         }
 
         #[test]
@@ -9496,18 +9987,30 @@ mod tests {
             text.resize(MESSAGE_SIZE, b'x');
 
             unsafe {
-                let ft =
-                    format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
-                format_add(ft, KEY.as_ptr().cast(), |message| {
-                    message.c_str(EXISTING.as_ptr().cast())
-                });
+                let ft = format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
+                format_add(
+                    ft,
+                    KEY.as_ptr()
+                        .cast(),
+                    |message| {
+                        message.c_str(
+                            EXISTING
+                                .as_ptr()
+                                .cast(),
+                        )
+                    },
+                );
                 arm_interposer();
-                format_add(ft, KEY.as_ptr().cast(), |message| message.bytes(&text));
+                format_add(
+                    ft,
+                    KEY.as_ptr()
+                        .cast(),
+                    |message| message.bytes(&text),
+                );
                 format_free(ft);
             }
 
-            std::fs::write(PROCEEDED, b"1")
-                .expect("failed to record format-add allocation progress");
+            std::fs::write(PROCEEDED, b"1").expect("failed to record format-add allocation progress");
         }
     }
 
@@ -9556,12 +10059,15 @@ mod tests {
 
             /// Produces the value a real callback would return.
             fn produce(&self) -> Option<CString> {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                self.value.map(CString::from)
+                self.calls
+                    .fetch_add(1, Ordering::SeqCst);
+                self.value
+                    .map(CString::from)
             }
 
             fn calls(&self) -> usize {
-                self.calls.load(Ordering::SeqCst)
+                self.calls
+                    .load(Ordering::SeqCst)
             }
         }
 
@@ -9604,8 +10110,13 @@ mod tests {
             unsafe {
                 format_each(ft, |key, value| {
                     collected.push((
-                        key.to_bytes().to_vec(),
-                        value.map(|value| value.to_bytes().to_vec()),
+                        key.to_bytes()
+                            .to_vec(),
+                        value.map(|value| {
+                            value
+                                .to_bytes()
+                                .to_vec()
+                        }),
                     ));
                 });
             }
@@ -9641,10 +10152,22 @@ mod tests {
                 .iter()
                 .map(|entry| {
                     (
-                        entry.key.as_bytes().to_vec(),
-                        entry.value.as_ref().map(|value| value.as_bytes().to_vec()),
+                        entry
+                            .key
+                            .as_bytes()
+                            .to_vec(),
+                        entry
+                            .value
+                            .as_ref()
+                            .map(|value| {
+                                value
+                                    .as_bytes()
+                                    .to_vec()
+                            }),
                         entry.time,
-                        entry.cb.is_some(),
+                        entry
+                            .cb
+                            .is_some(),
                     )
                 })
                 .collect()
@@ -9653,18 +10176,41 @@ mod tests {
         /// Adds a plain string value through the entry point the callers use.
         unsafe fn add_value(ft: *mut format_tree, key: &[u8], value: &[u8]) {
             unsafe {
-                format_add(ft, key.as_ptr().cast::<c_char>(), |message| {
-                    message.c_str(value.as_ptr().cast::<c_char>())
-                })
+                format_add(
+                    ft,
+                    key.as_ptr()
+                        .cast::<c_char>(),
+                    |message| {
+                        message.c_str(
+                            value
+                                .as_ptr()
+                                .cast::<c_char>(),
+                        )
+                    },
+                )
             };
         }
 
         unsafe fn add_time(ft: *mut format_tree, key: &[u8], seconds: time_t) {
-            unsafe { format_add_time(ft, key.as_ptr().cast::<c_char>(), seconds) };
+            unsafe {
+                format_add_time(
+                    ft,
+                    key.as_ptr()
+                        .cast::<c_char>(),
+                    seconds,
+                )
+            };
         }
 
         unsafe fn add_lazy(ft: *mut format_tree, key: &[u8], cb: StringCallback) {
-            unsafe { format_add_cb(ft, key.as_ptr().cast::<c_char>(), cb) };
+            unsafe {
+                format_add_cb(
+                    ft,
+                    key.as_ptr()
+                        .cast::<c_char>(),
+                    cb,
+                )
+            };
         }
 
         /// `strcmp` ordered the C tree by unsigned bytes, so a key is neither folded
@@ -9678,15 +10224,13 @@ mod tests {
                 add_value(ft, b"Beta\0", b"1\0");
                 add_value(ft, b"alpha\0", b"0\0");
 
-                let keys: Vec<Vec<u8>> = stored(ft).into_iter().map(|entry| entry.0).collect();
+                let keys: Vec<Vec<u8>> = stored(ft)
+                    .into_iter()
+                    .map(|entry| entry.0)
+                    .collect();
                 assert_eq!(
                     keys,
-                    vec![
-                        b"Beta".to_vec(),
-                        b"alpha".to_vec(),
-                        b"beta".to_vec(),
-                        b"\x80high".to_vec(),
-                    ]
+                    vec![b"Beta".to_vec(), b"alpha".to_vec(), b"beta".to_vec(), b"\x80high".to_vec(),]
                 );
                 format_free(ft);
             }
@@ -9700,10 +10244,7 @@ mod tests {
                 let ft = tree();
                 add_value(ft, b"raw\0", b"\xff\xfe ok\0");
 
-                assert_eq!(
-                    stored(ft),
-                    vec![(b"raw".to_vec(), Some(b"\xff\xfe ok".to_vec()), 0, false)]
-                );
+                assert_eq!(stored(ft), vec![(b"raw".to_vec(), Some(b"\xff\xfe ok".to_vec()), 0, false)]);
                 format_free(ft);
             }
         }
@@ -9747,10 +10288,7 @@ mod tests {
                 format_entry_resolve(ft, 0);
 
                 assert_eq!(NULL_SOURCE.calls(), 1);
-                assert_eq!(
-                    stored(ft),
-                    vec![(b"empty".to_vec(), Some(Vec::new()), 0, true)]
-                );
+                assert_eq!(stored(ft), vec![(b"empty".to_vec(), Some(Vec::new()), 0, true)]);
                 format_free(ft);
             }
         }
@@ -9819,16 +10357,9 @@ mod tests {
                 let ft = tree();
                 format_merge(ft, from);
 
-                assert_eq!(
-                    stored(ft),
-                    vec![(b"copied".to_vec(), Some(b"yes".to_vec()), 0, false)]
-                );
+                assert_eq!(stored(ft), vec![(b"copied".to_vec(), Some(b"yes".to_vec()), 0, false)]);
                 assert_eq!(MERGE_SOURCE.calls(), 0);
-                assert_eq!(
-                    stored(from).len(),
-                    4,
-                    "the source tree is only read by a merge"
-                );
+                assert_eq!(stored(from).len(), 4, "the source tree is only read by a merge");
 
                 format_free(ft);
                 format_free(from);
@@ -9857,10 +10388,7 @@ mod tests {
                     .iter()
                     .position(|(key, _)| key == b"host")
                     .expect("the builtin table must be reported");
-                assert!(
-                    builtin_host < own,
-                    "the builtin table comes before the tree's entries"
-                );
+                assert!(builtin_host < own, "the builtin table comes before the tree's entries");
                 assert_ne!(
                     collected[builtin_host].1,
                     Some(b"mine".to_vec()),
@@ -9897,10 +10425,7 @@ mod tests {
                     .expect("the tree's own segment must be reported");
                 assert_eq!(
                     collected[own..],
-                    [
-                        (b"zzz_never".to_vec(), None),
-                        (b"zzz_stamp".to_vec(), Some(b"4242".to_vec())),
-                    ]
+                    [(b"zzz_never".to_vec(), None), (b"zzz_stamp".to_vec(), Some(b"4242".to_vec())),]
                 );
 
                 format_free(ft);
@@ -9925,10 +10450,7 @@ mod tests {
                         .iter()
                         .filter(|(key, _)| key == b"zzz_empty")
                         .collect::<Vec<_>>(),
-                    vec![
-                        &(b"zzz_empty".to_vec(), Some(Vec::new())),
-                        &(b"zzz_empty".to_vec(), Some(Vec::new())),
-                    ]
+                    vec![&(b"zzz_empty".to_vec(), Some(Vec::new())), &(b"zzz_empty".to_vec(), Some(Vec::new())),]
                 );
                 format_free(ft);
             }
@@ -9941,7 +10463,9 @@ mod tests {
             arm_builtin_table();
             unsafe {
                 assert_eq!(
-                    (&raw const start_time).read().tv_sec,
+                    (&raw const start_time)
+                        .read()
+                        .tv_sec,
                     0,
                     "no server has set the start time"
                 );
@@ -9991,10 +10515,16 @@ mod tests {
 
                 let collected = collect(ft);
 
-                assert!(collected.contains(&(
-                    b"socket_path".to_vec(),
-                    Some(c"/nonexistent/soma-format-entry-tests".to_bytes().to_vec()),
-                )));
+                assert!(
+                    collected.contains(&(
+                        b"socket_path".to_vec(),
+                        Some(
+                            c"/nonexistent/soma-format-entry-tests"
+                                .to_bytes()
+                                .to_vec()
+                        ),
+                    ))
+                );
                 format_free(ft);
             }
         }
@@ -10034,15 +10564,12 @@ mod tests {
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::global_options_guard;
         use crate::app::tmux::global_s_options;
-        use crate::config::options::{
-            options_create, options_default, options_free, options_search,
-        };
+        use crate::config::options::{options_create, options_default, options_free, options_search};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
         use crate::terminal::grid::{grid_create, grid_default_cell, grid_destroy, grid_set_cell};
-        use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_put};
+        use crate::terminal::hyperlinks::{Hyperlinks, hyperlinks_put};
 
         use super::super::*;
 
@@ -10075,9 +10602,7 @@ mod tests {
                 "format-grid-growth",
                 LINE_CHILD,
                 fail_size,
-                &format!(
-                    "fatal: Cannot allocate memory: xreallocarray: allocating {logical} bytes"
-                ),
+                &format!("fatal: Cannot allocate memory: xreallocarray: allocating {logical} bytes"),
             );
         }
 
@@ -10087,9 +10612,7 @@ mod tests {
                 "format-grid-cstring",
                 LINE_CHILD,
                 FINAL_FAIL_SIZE,
-                &format!(
-                    "fatal: Cannot allocate memory: xreallocarray: allocating {FINAL_FAIL_SIZE} bytes"
-                ),
+                &format!("fatal: Cannot allocate memory: xreallocarray: allocating {FINAL_FAIL_SIZE} bytes"),
             );
         }
 
@@ -10109,11 +10632,7 @@ mod tests {
         #[test]
         fn grid_producers_proceed_without_the_injected_failure() {
             prove_proceeds("format-grid-line-proceeds", LINE_CHILD, line_bytes());
-            prove_proceeds(
-                "format-grid-hyperlink-proceeds",
-                HYPERLINK_CHILD,
-                vec![b'h'; URI_LEN],
-            );
+            prove_proceeds("format-grid-hyperlink-proceeds", HYPERLINK_CHILD, vec![b'h'; URI_LEN]);
         }
 
         fn prove_fatal(case: &str, child_test: &str, fail_size: usize, expected_fatal: &str) {
@@ -10124,7 +10643,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -10138,11 +10659,15 @@ mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} finished the producer after a refused allocation",
             );
             assert!(
-                !run_root.join(VALUE).exists(),
+                !run_root
+                    .join(VALUE)
+                    .exists(),
                 "{case} returned a value after a refused allocation",
             );
 
@@ -10156,7 +10681,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "{case} child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -10168,14 +10695,13 @@ mod tests {
                 "{case} child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "{case} child never finished the producer",
             );
             let value = std::fs::read(run_root.join(VALUE)).expect("failed to read produced value");
-            assert_eq!(
-                value, expected,
-                "{case} dropped or rewrote the produced bytes"
-            );
+            assert_eq!(value, expected, "{case} dropped or rewrote the produced bytes");
 
             std::fs::remove_dir_all(&run_root).expect("failed to clean grid allocation directory");
         }
@@ -10224,25 +10750,28 @@ mod tests {
             let _prepared = Prepared::new();
 
             let gd = unsafe { grid_create(LINE_CELLS as u_int, 1, 0) };
-            for (x, byte) in line_bytes().into_iter().enumerate() {
+            for (x, byte) in line_bytes()
+                .into_iter()
+                .enumerate()
+            {
                 put_cell(gd, x as u_int, &[byte], 1);
             }
             // The screen's links are not read here. Building them first keeps their
             // allocations off the reservation under test.
-            let links = unsafe { hyperlinks_init() };
+            let links = unsafe { Hyperlinks::new() };
 
             arm_interposer();
             let value = unsafe { format_grid_line(gd, 0) };
-            let bytes = value.expect("a line of cells has a value").into_bytes();
+            let bytes = value
+                .expect("a line of cells has a value")
+                .into_bytes();
             assert_eq!(bytes, line_bytes(), "the line producer dropped raw bytes");
             std::fs::write(VALUE, &bytes).expect("failed to record the line value");
 
             assert_size_zero_sentinel_and_first_nul();
 
-            unsafe {
-                hyperlinks_free(links);
-                grid_destroy(gd);
-            }
+            drop(links);
+            unsafe { grid_destroy(gd) };
             std::fs::write(PROCEEDED, b"1").expect("failed to record line progress");
         }
 
@@ -10255,32 +10784,29 @@ mod tests {
             let _prepared = Prepared::new();
 
             let gd = unsafe { grid_create(4, 1, 0) };
-            let mut screen: screen = unsafe { ::core::mem::zeroed() };
+            let mut screen = Screen::default();
             let uri = CString::new(vec![b'h'; URI_LEN]).expect("the URI has no NUL");
             unsafe {
-                screen.hyperlinks = hyperlinks_init();
-                let inner = hyperlinks_put(screen.hyperlinks, uri.as_ptr(), c"id".as_ptr());
+                screen.hyperlinks = Some(Hyperlinks::new());
+                let inner = hyperlinks_put(screen.hyperlinks_ptr(), uri.as_ptr(), c"id".as_ptr());
                 assert!(inner.is_some(), "hyperlinks_put rejected the URI");
                 let mut gc = grid_default_cell;
-                gc.character.set_bytes(b"a");
+                gc.character
+                    .set_bytes(b"a");
                 gc.link = inner;
                 grid_set_cell(gd, 0, 0, &raw const gc);
             }
 
             arm_interposer();
             let value = unsafe { format_grid_hyperlink(gd, 0, 0, &raw mut screen) };
-            let bytes = value.expect("the linked cell has a hyperlink").into_bytes();
-            assert_eq!(
-                bytes,
-                vec![b'h'; URI_LEN],
-                "the hyperlink copy dropped bytes"
-            );
+            let bytes = value
+                .expect("the linked cell has a hyperlink")
+                .into_bytes();
+            assert_eq!(bytes, vec![b'h'; URI_LEN], "the hyperlink copy dropped bytes");
             std::fs::write(VALUE, &bytes).expect("failed to record the hyperlink");
 
-            unsafe {
-                hyperlinks_free(screen.hyperlinks);
-                grid_destroy(gd);
-            }
+            drop(screen);
+            unsafe { grid_destroy(gd) };
             std::fs::write(PROCEEDED, b"1").expect("failed to record hyperlink progress");
         }
 
@@ -10310,7 +10836,7 @@ mod tests {
             unsafe { grid_destroy(gd) };
         }
 
-        fn put_cell(gd: *mut grid, x: u_int, bytes: &[u8], width: u_char) {
+        fn put_cell(gd: *mut Grid, x: u_int, bytes: &[u8], width: u_char) {
             unsafe {
                 let mut gc = grid_default_cell;
                 gc.character = Utf8Char::from_parts(bytes, width);
@@ -10333,10 +10859,7 @@ mod tests {
             fn new() -> Self {
                 let guard = global_options_guard();
                 unsafe {
-                    assert!(
-                        global_s_options.is_null(),
-                        "another test left session options behind",
-                    );
+                    assert!(global_s_options.is_null(), "another test left session options behind",);
                     global_s_options = options_create(::core::ptr::null_mut());
                     let entry = options_search(c"word-separators".as_ptr());
                     assert!(!entry.is_null(), "word-separators is not a known option");
@@ -10345,7 +10868,9 @@ mod tests {
                         "word-separators has no default",
                     );
                 }
-                Self { _options: guard }
+                Self {
+                    _options: guard,
+                }
             }
         }
 
@@ -10378,21 +10903,19 @@ mod tests {
 
         use crate::app::server::tests::message::global_options_guard;
         use crate::app::tmux::global_s_options;
-        use crate::config::options::{
-            options_create, options_default, options_free, options_search,
-        };
+        use crate::config::options::{options_create, options_default, options_free, options_search};
         use crate::terminal::grid::{
-            CellFlags, GRID_LINE_WRAPPED, grid_create, grid_default_cell, grid_destroy,
-            grid_set_cell, grid_set_padding, grid_set_tab,
+            CellFlags, LineFlags, grid_create, grid_default_cell, grid_destroy, grid_set_cell, grid_set_padding,
+            grid_set_tab,
         };
-        use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_put};
+        use crate::terminal::hyperlinks::{Hyperlinks, hyperlinks_put};
 
         use super::super::*;
 
         /// A grid, plus the session options the word producer reads its separators
         /// from. Both are process-global, so the guard is held for the whole case.
         struct GridFixture {
-            gd: *mut grid,
+            gd: *mut Grid,
             _options: MutexGuard<'static, ()>,
         }
 
@@ -10400,10 +10923,7 @@ mod tests {
             fn new(sx: u_int, sy: u_int) -> Self {
                 let guard = global_options_guard();
                 unsafe {
-                    assert!(
-                        global_s_options.is_null(),
-                        "another test left session options behind",
-                    );
+                    assert!(global_s_options.is_null(), "another test left session options behind",);
                     global_s_options = options_create(::core::ptr::null_mut());
                     let entry = options_search(c"word-separators".as_ptr());
                     assert!(!entry.is_null(), "word-separators is not a known option");
@@ -10421,7 +10941,10 @@ mod tests {
             /// Writes `text`'s bytes one per cell, as a run of plain single-width
             /// characters.
             fn write(&self, x: u_int, y: u_int, text: &[u8]) {
-                for (offset, byte) in text.iter().enumerate() {
+                for (offset, byte) in text
+                    .iter()
+                    .enumerate()
+                {
                     self.put(x + offset as u_int, y, &[*byte], 1, CellFlags::empty());
                 }
             }
@@ -10431,7 +10954,8 @@ mod tests {
                 unsafe {
                     let mut gc = grid_default_cell;
                     gc.character = Utf8Char::from_parts(bytes, width);
-                    gc.flags.insert(flags);
+                    gc.flags
+                        .insert(flags);
                     grid_set_cell(self.gd, x, y, &raw const gc);
                 }
             }
@@ -10439,7 +10963,9 @@ mod tests {
             fn wrap(&self, y: u_int) {
                 unsafe {
                     let gl = grid_get_line(self.gd, y);
-                    (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_WRAPPED) as u16;
+                    (*gl)
+                        .flags
+                        .insert(LineFlags::WRAPPED);
                 }
             }
 
@@ -10510,8 +11036,22 @@ mod tests {
             unsafe { grid_set_padding(grid.gd, 1, 0, Colour::Default) };
             grid.put(2, 0, "e\u{301}".as_bytes(), 1, CellFlags::empty());
 
-            assert_eq!(grid.word(0, 0), Some("你e\u{301}".as_bytes().to_vec()));
-            assert_eq!(grid.word(1, 0), Some("你e\u{301}".as_bytes().to_vec()));
+            assert_eq!(
+                grid.word(0, 0),
+                Some(
+                    "你e\u{301}"
+                        .as_bytes()
+                        .to_vec()
+                )
+            );
+            assert_eq!(
+                grid.word(1, 0),
+                Some(
+                    "你e\u{301}"
+                        .as_bytes()
+                        .to_vec()
+                )
+            );
         }
 
         /// A word runs through a wrapped line in both directions, which is why the
@@ -10562,7 +11102,14 @@ mod tests {
             unsafe { grid_set_padding(grid.gd, 1, 0, Colour::Default) };
             grid.put(2, 0, b"x", 1, CellFlags::empty());
 
-            assert_eq!(grid.line(0), Some("你x".as_bytes().to_vec()));
+            assert_eq!(
+                grid.line(0),
+                Some(
+                    "你x"
+                        .as_bytes()
+                        .to_vec()
+                )
+            );
         }
 
         /// A tab cell holds the spaces it covers, but the line reads back the tab
@@ -10573,7 +11120,7 @@ mod tests {
             grid.write(0, 0, b"a");
             unsafe {
                 let mut gc = grid_default_cell;
-                grid_set_tab(&raw mut gc, 4);
+                grid_set_tab(&mut gc, 4);
                 grid_set_cell(grid.gd, 1, 0, &raw const gc);
                 // The columns a tab covers are its padding, as they are on a screen.
                 for x in 2..5 {
@@ -10626,24 +11173,21 @@ mod tests {
         // -- hyperlinks -------------------------------------------------------------
 
         /// A screen holding one link, and the cell at the origin carrying it.
-        fn with_linked_cell(body: impl FnOnce(&GridFixture, *mut screen)) {
+        fn with_linked_cell(body: impl FnOnce(&GridFixture, *mut Screen)) {
             let grid = GridFixture::new(20, 2);
             unsafe {
-                let mut s: screen = ::core::mem::zeroed();
-                s.hyperlinks = hyperlinks_init();
+                let mut s = Screen::default();
+                s.hyperlinks = Some(Hyperlinks::new());
 
-                let inner = hyperlinks_put(
-                    s.hyperlinks,
-                    c"https://example.invalid/".as_ptr(),
-                    c"id".as_ptr(),
-                );
+                let inner =
+                    hyperlinks_put(s.hyperlinks_ptr(), c"https://example.invalid/".as_ptr(), c"id".as_ptr());
                 let mut gc = grid_default_cell;
-                gc.character.set_bytes(b"a");
+                gc.character
+                    .set_bytes(b"a");
                 gc.link = inner;
                 grid_set_cell(grid.gd, 0, 0, &raw const gc);
 
                 body(&grid, &raw mut s);
-                hyperlinks_free(s.hyperlinks);
             }
         }
 
@@ -10678,7 +11222,7 @@ mod tests {
             let grid = GridFixture::new(20, 2);
             grid.write(0, 0, b"a");
             unsafe {
-                let mut s: screen = ::core::mem::zeroed();
+                let mut s = Screen::default();
                 let uri = format_grid_hyperlink(grid.gd, 0, 0, &raw mut s);
                 assert!(uri.is_none(), "a screen with no links produced one");
             }
@@ -10687,8 +11231,8 @@ mod tests {
 
     mod job {
         use super::super::{
-            FormatJobState, OwnedFormatBytes, format_job, format_job_closed_for_key,
-            format_shutdown_jobs, retire_format_job,
+            FormatJobState, OwnedFormatBytes, format_job, format_job_closed_for_key, format_shutdown_jobs,
+            retire_format_job,
         };
         use crate::app::core::CoreState;
         use crate::app::driver::{RoleDriver, run_role};
@@ -10709,12 +11253,7 @@ mod tests {
             let job = Box::new(format_job::for_test(core, state));
             let key = unsafe {
                 match core.with_registry(|registry| {
-                    registry.try_insert_format_job(
-                        FormatJobScope::Role,
-                        7,
-                        b"printf old".to_vec(),
-                        job,
-                    )
+                    registry.try_insert_format_job(FormatJobScope::Role, 7, b"printf old".to_vec(), job)
                 }) {
                     Ok(key) => key,
                     Err(_) => panic!("format job fixture insertion failed"),
@@ -10770,10 +11309,7 @@ mod tests {
                 .args(["--exact", test, "--nocapture", "--test-threads=1"])
                 .status()
                 .expect("failed to launch isolated format shutdown child");
-            assert!(
-                status.success(),
-                "isolated format shutdown child failed: {status}"
-            );
+            assert!(status.success(), "isolated format shutdown child failed: {status}");
         }
 
         #[test]
@@ -10795,9 +11331,15 @@ mod tests {
 
                 assert!(core.has_pending_format_start());
                 core.with_registry(|registry| {
-                    let job = registry.format_job(key).expect("restart owner disappeared");
+                    let job = registry
+                        .format_job(key)
+                        .expect("restart owner disappeared");
                     assert!(matches!(job.state, FormatJobState::Queued(_)));
-                    assert_eq!(job.expanded.payload(), b"printf newest");
+                    assert_eq!(
+                        job.expanded
+                            .payload(),
+                        b"printf newest"
+                    );
                 });
             }
         }
@@ -10827,15 +11369,22 @@ mod tests {
                             .format_job_key(FormatJobScope::Role, 7, b"printf old")
                             .is_none()
                     );
-                    assert!(registry.format_job(key).is_none());
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_none()
+                    );
                 });
-                assert!(
-                    core.has_pending_format_start(),
-                    "stale tickets stay queued for cutoff accounting"
-                );
+                assert!(core.has_pending_format_start(), "stale tickets stay queued for cutoff accounting");
 
                 format_job_closed_for_key(core, key);
-                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+                core.with_registry(|registry| {
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_none()
+                    )
+                });
             }
         }
 
@@ -10853,14 +11402,30 @@ mod tests {
                             .format_job_key(FormatJobScope::Role, 7, b"printf old")
                             .is_none()
                     );
-                    assert!(registry.format_job(key).is_some());
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_some()
+                    );
                 });
 
                 format_job_closed_for_key(core, key);
-                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+                core.with_registry(|registry| {
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_none()
+                    )
+                });
 
                 format_job_closed_for_key(core, key);
-                core.with_registry(|registry| assert!(registry.format_job(key).is_none()));
+                core.with_registry(|registry| {
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_none()
+                    )
+                });
             }
         }
 
@@ -10875,8 +11440,17 @@ mod tests {
                 format_job_closed_for_key(core, key);
                 assert!(!core.has_pending_format_start());
                 core.with_registry(|registry| {
-                    assert!(registry.format_job(key).is_none());
-                    assert_eq!(registry.format_job_keys_all().count(), 0);
+                    assert!(
+                        registry
+                            .format_job(key)
+                            .is_none()
+                    );
+                    assert_eq!(
+                        registry
+                            .format_job_keys_all()
+                            .count(),
+                        0
+                    );
                 });
             }
         }
@@ -10891,7 +11465,12 @@ mod tests {
                 core.with_registry(|registry| registry.detach_format_job_index(key));
                 format_shutdown_jobs(core);
                 core.with_registry(|registry| {
-                    assert_eq!(registry.format_job_keys_all().count(), 0)
+                    assert_eq!(
+                        registry
+                            .format_job_keys_all()
+                            .count(),
+                        0
+                    )
                 });
             }
         }
@@ -10913,15 +11492,15 @@ mod tests {
                 crate::app::tmux::socket_path = c"/tmp/soma-format-job-test".as_ptr();
                 crate::config::cfg::cfg_finished = 0;
                 run_role(|| async {
-                    let mut driver =
-                        RoleDriver::start().expect("failed to start format shutdown driver");
-                    let core = driver.io_context().core_handle();
+                    let mut driver = RoleDriver::start().expect("failed to start format shutdown driver");
+                    let core = driver
+                        .io_context()
+                        .core_handle();
                     let key = insert_job(core, FormatJobState::Idle);
                     let owner = core.with_registry(|registry| {
                         registry
                             .format_job_mut(key)
-                            .expect("format owner disappeared")
-                            as *mut format_job
+                            .expect("format owner disappeared") as *mut format_job
                     });
                     let process = job_run(
                         &mut driver.io_context(),
@@ -10953,7 +11532,12 @@ mod tests {
                         .expect("format owner shutdown exceeded test deadline")
                         .expect("format owner shutdown failed");
                     core.with_registry(|registry| {
-                        assert_eq!(registry.format_job_keys_all().count(), 0);
+                        assert_eq!(
+                            registry
+                                .format_job_keys_all()
+                                .count(),
+                            0
+                        );
                     });
 
                     let reap_deadline = Instant::now() + Duration::from_secs(2);
@@ -10964,10 +11548,7 @@ mod tests {
                             break;
                         }
                         assert_eq!(reaped, 0, "format child reap failed");
-                        assert!(
-                            Instant::now() < reap_deadline,
-                            "format child did not exit after close"
-                        );
+                        assert!(Instant::now() < reap_deadline, "format child did not exit after close");
                         sleep(Duration::from_millis(10)).await;
                     }
 
@@ -10997,8 +11578,7 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_get_level, log_open};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
         use crate::platform::bytes::{c_string_bytes, try_build_bytes, try_build_c_string};
         use crate::platform::libc_bindings::snprintf;
@@ -11039,8 +11619,7 @@ mod tests {
         }
 
         unsafe fn with_expand_state(flags: c_int, body: impl FnOnce(*mut format_expand_state)) {
-            let ft =
-                format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, flags);
+            let ft = format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, flags);
             let mut es: format_expand_state = zeroed();
             es.ft = ft;
             body(&raw mut es);
@@ -11051,21 +11630,14 @@ mod tests {
         /// them. The closure must not run either, including side effects.
         #[test]
         fn logging_disabled_does_not_run_the_builder() {
-            assert_eq!(
-                unsafe { log_get_level() },
-                0,
-                "another test left logging enabled"
-            );
+            assert_eq!(unsafe { log_get_level() }, 0, "another test left logging enabled");
             let called = Cell::new(false);
             unsafe {
                 with_expand_state(0, |es| {
                     format_log(es, c"format_log".as_ptr(), |_| called.set(true));
                 });
             }
-            assert!(
-                !called.get(),
-                "a disabled log still ran the message builder"
-            );
+            assert!(!called.get(), "a disabled log still ran the message builder");
         }
 
         #[test]
@@ -11079,10 +11651,7 @@ mod tests {
                     });
                 });
             }
-            assert!(
-                called.get(),
-                "FORMAT_VERBOSE must still assemble the message"
-            );
+            assert!(called.get(), "FORMAT_VERBOSE must still assemble the message");
         }
 
         #[test]
@@ -11094,10 +11663,7 @@ mod tests {
                 writer.bytes(b"' found: ");
                 writer.c_str(value.as_ptr());
             });
-            assert_eq!(
-                native,
-                c_reference!(b"format '%s' found: %s\0", value.as_ptr(), value.as_ptr())
-            );
+            assert_eq!(native, c_reference!(b"format '%s' found: %s\0", value.as_ptr(), value.as_ptr()));
 
             let terminated = try_build_c_string(|writer| {
                 writer.bytes(b"head");
@@ -11124,19 +11690,13 @@ mod tests {
             let unsigned = built(|writer| {
                 write!(writer, "window loop: {} @{}", idx as u32, id);
             });
-            assert_eq!(
-                unsigned,
-                c_reference!(b"window loop: %u @%u\0", idx as u32, id)
-            );
+            assert_eq!(unsigned, c_reference!(b"window loop: %u @%u\0", idx as u32, id));
 
             let signed = built(|writer| {
                 write!(writer, "applied length limit {limit}: ");
                 unsafe { writer.c_str(text.as_ptr()) };
             });
-            assert_eq!(
-                signed,
-                c_reference!(b"applied length limit %d: %s\0", limit, text.as_ptr())
-            );
+            assert_eq!(signed, c_reference!(b"applied length limit %d: %s\0", limit, text.as_ptr()));
 
             let size = built(|writer| write!(writer, "found #*{n}["));
             assert_eq!(size, c_reference!(b"found #*%zu[\0", n));
@@ -11167,10 +11727,7 @@ mod tests {
                 writer.bytes(b"found #{}: ");
                 writer.c_str_precision(key.as_ptr(), n as c_int);
             });
-            assert_eq!(
-                precision_arg,
-                c_reference!(b"found #{}: %.*s\0", n as c_int, key.as_ptr())
-            );
+            assert_eq!(precision_arg, c_reference!(b"found #{}: %.*s\0", n as c_int, key.as_ptr()));
         }
 
         #[test]
@@ -11220,34 +11777,21 @@ mod tests {
                         append_fixed_float(writer, precision as u_int, value);
                     });
                     let reference = c_reference!(b"%.*f\0", precision, value);
-                    assert_eq!(
-                        native,
-                        reference,
-                        "precision {precision}, value bits {:#018x}",
-                        value.to_bits(),
-                    );
+                    assert_eq!(native, reference, "precision {precision}, value bits {:#018x}", value.to_bits(),);
                 }
             }
         }
 
         #[test]
         fn message_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "format-log-message",
-                MESSAGE_SIZE,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("format-log-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// `try_build_c_string` copies the assembled bytes into a second buffer. That
         /// reservation is a different allocation from the ByteWriter itself.
         #[test]
         fn terminated_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "format-log-terminated",
-                MESSAGE_SIZE + 1,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("format-log-terminated", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         #[test]
@@ -11258,7 +11802,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -11270,12 +11816,13 @@ mod tests {
                 "proceeds child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "proceeds child never finished format_log",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean format-log allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format-log allocation directory");
         }
 
         fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
@@ -11286,7 +11833,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -11300,12 +11849,13 @@ mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} finished format_log after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean format-log allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean format-log allocation directory");
         }
 
         #[test]
@@ -11328,8 +11878,7 @@ mod tests {
                 });
             }
 
-            std::fs::write(PROCEEDED, b"1")
-                .expect("failed to record format-log allocation progress");
+            std::fs::write(PROCEEDED, b"1").expect("failed to record format-log allocation progress");
         }
     }
 
@@ -11352,8 +11901,7 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
 
         use super::super::*;
@@ -11379,8 +11927,7 @@ mod tests {
         #[test]
         fn a_pane_without_a_start_command_has_no_value() {
             unsafe {
-                let ft =
-                    format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
+                let ft = format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
                 let value = format_cb_start_command_list(ft);
                 format_free(ft);
                 assert!(value.is_none(), "a tree without a pane produced a value");
@@ -11396,10 +11943,7 @@ mod tests {
         #[test]
         fn arguments_are_quoted_and_separated_by_one_space() {
             assert_eq!(start_command_list(&[b"a"]), Some(b"'a'".to_vec()));
-            assert_eq!(
-                start_command_list(&[b"a", b"b c", b""]),
-                Some(b"'a' 'b c' ''".to_vec()),
-            );
+            assert_eq!(start_command_list(&[b"a", b"b c", b""]), Some(b"'a' 'b c' ''".to_vec()),);
         }
 
         /// The quoting rules are C's and unchanged: an apostrophe closes the quoting,
@@ -11408,17 +11952,12 @@ mod tests {
         fn arguments_keep_their_raw_bytes_inside_the_quoting() {
             assert_eq!(start_command_list(&[b"it's"]), Some(br"'it'\''s'".to_vec()));
             assert_eq!(start_command_list(&[br"a\b"]), Some(br"'a\b'".to_vec()));
-            assert_eq!(
-                start_command_list(&[b"one\ntwo", b"\xff\xfe"]),
-                Some(b"'one\ntwo' '\xff\xfe'".to_vec()),
-            );
+            assert_eq!(start_command_list(&[b"one\ntwo", b"\xff\xfe"]), Some(b"'one\ntwo' '\xff\xfe'".to_vec()),);
         }
 
         #[test]
         fn no_config_file_joins_to_an_empty_value() {
-            if !isolated_config_case(
-                "format::tests::scratch::no_config_file_joins_to_an_empty_value",
-            ) {
+            if !isolated_config_case("format::tests::scratch::no_config_file_joins_to_an_empty_value") {
                 return;
             }
             assert_eq!(config_files(&[]), Some(Vec::new()));
@@ -11431,10 +11970,7 @@ mod tests {
             ) {
                 return;
             }
-            assert_eq!(
-                config_files(&[b"/etc/tmux.conf"]),
-                Some(b"/etc/tmux.conf".to_vec()),
-            );
+            assert_eq!(config_files(&[b"/etc/tmux.conf"]), Some(b"/etc/tmux.conf".to_vec()),);
             assert_eq!(
                 config_files(&[b"/etc/tmux.conf", b"/home/.tmux.conf"]),
                 Some(b"/etc/tmux.conf,/home/.tmux.conf".to_vec()),
@@ -11446,18 +11982,13 @@ mod tests {
         /// ambiguous.
         #[test]
         fn config_file_names_keep_their_raw_bytes() {
-            if !isolated_config_case(
-                "format::tests::scratch::config_file_names_keep_their_raw_bytes",
-            ) {
+            if !isolated_config_case("format::tests::scratch::config_file_names_keep_their_raw_bytes") {
                 return;
             }
             assert_eq!(config_files(&[b""]), Some(Vec::new()));
             assert_eq!(config_files(&[b"", b"/a"]), Some(b",/a".to_vec()));
             assert_eq!(config_files(&[b"/a,b", b"/c"]), Some(b"/a,b,/c".to_vec()));
-            assert_eq!(
-                config_files(&[b"/etc/\xff\xfe.conf"]),
-                Some(b"/etc/\xff\xfe.conf".to_vec()),
-            );
+            assert_eq!(config_files(&[b"/etc/\xff\xfe.conf"]), Some(b"/etc/\xff\xfe.conf".to_vec()),);
         }
 
         // -- a refused growth ------------------------------------------------------
@@ -11505,7 +12036,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -11517,7 +12050,9 @@ mod tests {
                 "proceeds child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "proceeds child never finished joining",
             );
 
@@ -11532,7 +12067,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused growth did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -11546,12 +12083,12 @@ mod tests {
             );
             assert_timestamped_fatal(
                 &log,
-                &format!(
-                    "fatal: Cannot allocate memory: xreallocarray: allocating {fail_size} bytes"
-                ),
+                &format!("fatal: Cannot allocate memory: xreallocarray: allocating {fail_size} bytes"),
             );
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} finished joining after a refused growth",
             );
 
@@ -11568,7 +12105,9 @@ mod tests {
             let name = vec![b'x'; CONFIG_NAME_LEN];
             let value = config_files_armed(&[&name]);
             assert_eq!(
-                value.as_deref().map(CStr::to_bytes),
+                value
+                    .as_deref()
+                    .map(CStr::to_bytes),
                 Some(name.as_slice()),
                 "the child joined something other than its one file name",
             );
@@ -11585,10 +12124,7 @@ mod tests {
 
             let argument = vec![b'x'; ARGUMENT_LEN];
             let value = start_command_list_armed(&[b"a", &argument]);
-            assert!(
-                value.is_some(),
-                "the child joined no value for two arguments",
-            );
+            assert!(value.is_some(), "the child joined no value for two arguments",);
 
             mark_proceeded();
         }
@@ -11601,11 +12137,18 @@ mod tests {
             if std::env::var_os(CHILD_ENV).is_some() {
                 return true;
             }
-            let run_root = new_run_root(test.rsplit("::").next().expect("named test"));
+            let run_root = new_run_root(
+                test.rsplit("::")
+                    .next()
+                    .expect("named test"),
+            );
             let output = run_child(&run_root, CHILD_ENV, test, 0, None);
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
-                output.status.success() && stdout.contains("1 passed;"),
+                output
+                    .status
+                    .success()
+                    && stdout.contains("1 passed;"),
                 "isolated config case {test} failed: {}\nstdout:\n{stdout}\nstderr:\n{}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr),
@@ -11625,14 +12168,19 @@ mod tests {
         /// Publishes `names` as the config file list for one read of the callback, then
         /// puts the list back.
         fn read_config_files(names: &[&[u8]], arm: bool) -> Option<CString> {
-            assert!(
-                std::env::var_os(CHILD_ENV).is_some(),
-                "config fixture requires an isolated child",
-            );
+            assert!(std::env::var_os(CHILD_ENV).is_some(), "config fixture requires an isolated child",);
 
-            let owned: Vec<CString> = names.iter().map(|name| c_string(name)).collect();
-            let mut table: Vec<*mut ::core::ffi::c_char> =
-                owned.iter().map(|name| name.as_ptr().cast_mut()).collect();
+            let owned: Vec<CString> = names
+                .iter()
+                .map(|name| c_string(name))
+                .collect();
+            let mut table: Vec<*mut ::core::ffi::c_char> = owned
+                .iter()
+                .map(|name| {
+                    name.as_ptr()
+                        .cast_mut()
+                })
+                .collect();
 
             unsafe {
                 cfg_files = table.as_mut_ptr();
@@ -11666,13 +12214,19 @@ mod tests {
                 .collect();
             let mut argv: Vec<*mut ::core::ffi::c_char> = owned
                 .iter()
-                .map(|argument| argument.as_ptr().cast_mut())
+                .map(|argument| {
+                    argument
+                        .as_ptr()
+                        .cast_mut()
+                })
                 .collect();
 
             // Only the two fields the callback reads are written. Dropping the
             // MaybeUninit allocation releases storage without dropping a partial pane.
             let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
-            let wp = storage.as_mut_ptr().cast::<window_pane>();
+            let wp = storage
+                .as_mut_ptr()
+                .cast::<window_pane>();
             unsafe {
                 ::core::ptr::write(&raw mut (*wp).argc, argv.len() as ::core::ffi::c_int);
                 ::core::ptr::write(&raw mut (*wp).argv, argv.as_mut_ptr());
@@ -11691,9 +12245,7 @@ mod tests {
 
         /// One tree for one callback read. The tree has no client, item or jobs: these
         /// two callbacks read nothing else from it.
-        unsafe fn with_tree(
-            read: impl FnOnce(*mut format_tree) -> Option<CString>,
-        ) -> Option<CString> {
+        unsafe fn with_tree(read: impl FnOnce(*mut format_tree) -> Option<CString>) -> Option<CString> {
             let ft = format_create_no_jobs(::core::ptr::null_mut(), ::core::ptr::null_mut(), 0, 0);
             let value = read(ft);
             format_free(ft);

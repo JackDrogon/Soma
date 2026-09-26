@@ -25,8 +25,8 @@ use tokio::sync::{mpsc, watch};
 use crate::platform::libc_bindings::{SocketShutdown, shutdown};
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals,
-    TerminalCause, TransitBytes,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
+    TransitBytes,
 };
 use crate::runtime::io::{PollableTaskResource, TransportTaskResource};
 
@@ -133,15 +133,7 @@ impl JobTransport {
         keep_write: bool,
         producer: ResourceFlowProducer,
     ) -> Self {
-        Self::new(
-            source,
-            JobEndpoint::Stream(resource),
-            output,
-            events,
-            control,
-            keep_write,
-            producer,
-        )
+        Self::new(source, JobEndpoint::Stream(resource), output, events, control, keep_write, producer)
     }
 
     pub(crate) fn pollable(
@@ -153,15 +145,7 @@ impl JobTransport {
         keep_write: bool,
         producer: ResourceFlowProducer,
     ) -> Self {
-        Self::new(
-            source,
-            JobEndpoint::Pollable(resource),
-            output,
-            events,
-            control,
-            keep_write,
-            producer,
-        )
+        Self::new(source, JobEndpoint::Pollable(resource), output, events, control, keep_write, producer)
     }
 
     fn new(
@@ -205,10 +189,11 @@ impl JobTransport {
 
     fn collect_queued_output(&mut self) {
         let mut collected = 0;
-        while collected < JOB_OUTPUT_CAPACITY
-            && self.buffered_write_len() < JOB_OUTPUT_COALESCE_LIMIT
-        {
-            let Ok(bytes) = self.output.try_recv() else {
+        while collected < JOB_OUTPUT_CAPACITY && self.buffered_write_len() < JOB_OUTPUT_COALESCE_LIMIT {
+            let Ok(bytes) = self
+                .output
+                .try_recv()
+            else {
                 break;
             };
             self.append_output(bytes);
@@ -219,7 +204,11 @@ impl JobTransport {
     fn buffered_write_len(&self) -> usize {
         self.current_write
             .as_ref()
-            .map_or(0, |pending| pending.remaining().len())
+            .map_or(0, |pending| {
+                pending
+                    .remaining()
+                    .len()
+            })
     }
 
     pub(crate) async fn run(mut self) -> IoTaskExit {
@@ -229,7 +218,9 @@ impl JobTransport {
             crate::runtime::trace::poll_transport(source, self.drive()).await
         };
         #[cfg(not(feature = "usdt-probes"))]
-        let cause = self.drive().await;
+        let cause = self
+            .drive()
+            .await;
         let _ = self
             .events
             .send(JobDriverEvent::Terminal {
@@ -246,7 +237,8 @@ impl JobTransport {
         };
         IoTaskExit::new(
             self.source,
-            self.producer.read_fence(terminal),
+            self.producer
+                .read_fence(terminal),
             self.producer
                 .write_fence(if self.write_closed || self.handoff_drained {
                     TerminalCause::Drained
@@ -259,11 +251,17 @@ impl JobTransport {
 
     async fn drive(&mut self) -> JobTerminalCause {
         loop {
-            let control = *self.control.borrow();
+            let control = *self
+                .control
+                .borrow();
             match control {
                 JobControl::Running => {}
                 JobControl::Close => return JobTerminalCause::Cancelled,
-                JobControl::Handoff => return self.drain_for_handoff().await,
+                JobControl::Handoff => {
+                    return self
+                        .drain_for_handoff()
+                        .await;
+                }
             }
             if self
                 .current_write
@@ -275,7 +273,14 @@ impl JobTransport {
             }
             if !self.write_closed {
                 self.collect_queued_output();
-                if self.current_write.is_none() && self.output.is_closed() && !self.keep_write {
+                if self
+                    .current_write
+                    .is_none()
+                    && self
+                        .output
+                        .is_closed()
+                    && !self.keep_write
+                {
                     if let Err(error) = self.shutdown_write() {
                         return terminal_from_error(&error);
                     }
@@ -287,7 +292,11 @@ impl JobTransport {
                 match self.probe_write_once() {
                     Ok(written) => {
                         self.write_probe = true;
-                        if self.producer.report_write(written).await.is_err()
+                        if self
+                            .producer
+                            .report_write(written)
+                            .await
+                            .is_err()
                             || self
                                 .events
                                 .send(JobDriverEvent::WriteProgress {
@@ -302,20 +311,25 @@ impl JobTransport {
                         continue;
                     }
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => return terminal_from_error(&error),
                 }
             }
 
-            let wants_read = self.pending_output.is_none();
-            let wants_write = self.current_write.is_some();
+            let wants_read = self
+                .pending_output
+                .is_none();
+            let wants_write = self
+                .current_write
+                .is_some();
             let accepts_output = !self.write_closed
-                && !self.output.is_closed()
+                && !self
+                    .output
+                    .is_closed()
                 && self.buffered_write_len() < JOB_OUTPUT_COALESCE_LIMIT;
-            let events = self.events.clone();
+            let events = self
+                .events
+                .clone();
             let wake = tokio::select! {
                 biased;
                 changed = self.control.changed() => {
@@ -335,7 +349,11 @@ impl JobTransport {
             match wake {
                 JobWake::Control(JobControl::Running) => {}
                 JobWake::Control(JobControl::Close) => return JobTerminalCause::Cancelled,
-                JobWake::Control(JobControl::Handoff) => return self.drain_for_handoff().await,
+                JobWake::Control(JobControl::Handoff) => {
+                    return self
+                        .drain_for_handoff()
+                        .await;
+                }
                 JobWake::OutputPermit(Ok(permit)) => {
                     permit.send(JobDriverEvent::Output {
                         source: self.source,
@@ -349,7 +367,12 @@ impl JobTransport {
                     return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
                 }
                 JobWake::Output(Some(bytes)) => self.append_output(bytes),
-                JobWake::Output(None) if !self.keep_write && self.current_write.is_none() => {
+                JobWake::Output(None)
+                    if !self.keep_write
+                        && self
+                            .current_write
+                            .is_none() =>
+                {
                     if let Err(error) = self.shutdown_write() {
                         return terminal_from_error(&error);
                     }
@@ -360,13 +383,19 @@ impl JobTransport {
                     Ok(Some(bytes)) => {
                         // The bytes stay counted whether they reach the event
                         // channel or stay parked in `pending_output`.
-                        match self.events.try_send(JobDriverEvent::Output {
-                            source: self.source,
-                            bytes: TransitBytes::hold(bytes),
-                        }) {
+                        match self
+                            .events
+                            .try_send(JobDriverEvent::Output {
+                                source: self.source,
+                                bytes: TransitBytes::hold(bytes),
+                            }) {
                             Ok(()) => {}
                             Err(mpsc::error::TrySendError::Full(event)) => {
-                                let JobDriverEvent::Output { bytes, .. } = event else {
+                                let JobDriverEvent::Output {
+                                    bytes,
+                                    ..
+                                } = event
+                                else {
                                     unreachable!("job read generated a non-output event")
                                 };
                                 self.pending_output = Some(bytes);
@@ -378,10 +407,7 @@ impl JobTransport {
                     }
                     Ok(None) => return JobTerminalCause::Eof,
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) if error.raw_os_error() == Some(Errno::EIO as i32) => {
                         return JobTerminalCause::Eof;
                     }
@@ -392,7 +418,11 @@ impl JobTransport {
                     Ok(0) => {}
                     Ok(written) => {
                         self.write_probe = true;
-                        if self.producer.report_write(written).await.is_err()
+                        if self
+                            .producer
+                            .report_write(written)
+                            .await
+                            .is_err()
                             || self
                                 .events
                                 .send(JobDriverEvent::WriteProgress {
@@ -406,10 +436,7 @@ impl JobTransport {
                         }
                     }
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => return terminal_from_error(&error),
                 },
                 JobWake::Write(Err(error)) => return terminal_from_error(&error),
@@ -418,7 +445,9 @@ impl JobTransport {
     }
 
     async fn drain_for_handoff(&mut self) -> JobTerminalCause {
-        if let Some(bytes) = self.pending_output.take()
+        if let Some(bytes) = self
+            .pending_output
+            .take()
             && self
                 .events
                 .send(JobDriverEvent::Output {
@@ -441,7 +470,10 @@ impl JobTransport {
                 self.write_probe = false;
             }
             self.collect_queued_output();
-            if self.current_write.is_none() {
+            if self
+                .current_write
+                .is_none()
+            {
                 self.handoff_drained = true;
                 return JobTerminalCause::Cancelled;
             }
@@ -451,7 +483,11 @@ impl JobTransport {
                 match self.probe_write_once() {
                     Ok(written) => {
                         self.write_probe = true;
-                        if self.producer.report_write(written).await.is_err()
+                        if self
+                            .producer
+                            .report_write(written)
+                            .await
+                            .is_err()
                             || self
                                 .events
                                 .send(JobDriverEvent::WriteProgress {
@@ -466,10 +502,7 @@ impl JobTransport {
                         continue;
                     }
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => return terminal_from_error(&error),
                 }
             }
@@ -481,7 +514,11 @@ impl JobTransport {
                 Ok(0) => {}
                 Ok(written) => {
                     self.write_probe = true;
-                    if self.producer.report_write(written).await.is_err()
+                    if self
+                        .producer
+                        .report_write(written)
+                        .await
+                        .is_err()
                         || self
                             .events
                             .send(JobDriverEvent::WriteProgress {
@@ -494,11 +531,8 @@ impl JobTransport {
                         return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                }
                 Err(error) => return terminal_from_error(&error),
             }
         }
@@ -511,11 +545,9 @@ impl JobTransport {
                 .stream()
                 .expect("job stream task lost stream")
                 .try_read(&mut bytes)?,
-            JobEndpoint::Pollable(resource) => {
-                resource.registration.try_io(Interest::READABLE, |lease| {
-                    read(lease, &mut bytes).map_err(errno_to_io)
-                })?
-            }
+            JobEndpoint::Pollable(resource) => resource
+                .registration
+                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))?,
         };
         if read == 0 {
             return Ok(None);
@@ -534,17 +566,12 @@ impl JobTransport {
                 .stream()
                 .expect("job stream task lost stream")
                 .try_write(pending.remaining())?,
-            JobEndpoint::Pollable(resource) => {
-                resource.registration.try_io(Interest::WRITABLE, |lease| {
-                    write(lease, pending.remaining()).map_err(errno_to_io)
-                })?
-            }
+            JobEndpoint::Pollable(resource) => resource
+                .registration
+                .try_io(Interest::WRITABLE, |lease| write(lease, pending.remaining()).map_err(errno_to_io))?,
         };
         if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "job write made no progress",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "job write made no progress"));
         }
         pending.advance(written);
         Ok(written)
@@ -568,10 +595,7 @@ impl JobTransport {
             }
         };
         if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "job write made no progress",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "job write made no progress"));
         }
         pending.advance(written);
         Ok(written)
@@ -583,7 +607,9 @@ impl JobTransport {
                 .stream()
                 .expect("job stream task lost stream")
                 .as_raw_fd(),
-            JobEndpoint::Pollable(resource) => resource.as_fd().as_raw_fd(),
+            JobEndpoint::Pollable(resource) => resource
+                .as_fd()
+                .as_raw_fd(),
         };
         if unsafe { shutdown(fd, SocketShutdown::SHUT_WR.0 as core::ffi::c_int) } == -1 {
             return Err(io::Error::last_os_error());
@@ -703,10 +729,7 @@ mod tests {
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .status()
             .expect("failed to launch isolated JobTransport child");
-        assert!(
-            status.success(),
-            "isolated JobTransport child failed: {status}"
-        );
+        assert!(status.success(), "isolated JobTransport child failed: {status}");
     }
 
     fn stream_harness(stream: StdUnixStream) -> TransportHarness {
@@ -718,7 +741,9 @@ mod tests {
         let resource = resources
             .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
             .expect("failed to register JobTransport stream");
-        let source = resources.source(resource).expect("stream lost its epoch");
+        let source = resources
+            .source(resource)
+            .expect("stream lost its epoch");
         let lease = resources
             .try_lease_transport(resource)
             .expect("failed to lease JobTransport stream");
@@ -749,7 +774,9 @@ mod tests {
         let resource = resources
             .try_register(UnregisteredResource::fd(writer), ModelLink::Role)
             .expect("failed to register JobTransport pipe");
-        let source = resources.source(resource).expect("pipe lost its epoch");
+        let source = resources
+            .source(resource)
+            .expect("pipe lost its epoch");
         let lease = resources
             .try_lease_pollable(resource)
             .expect("failed to lease JobTransport pipe");
@@ -783,8 +810,16 @@ mod tests {
                     .await
                     .expect("JobTransport event channel closed")
                 {
-                    JobDriverEvent::WriteProgress { bytes, .. } => return bytes,
-                    JobDriverEvent::Output { .. } | JobDriverEvent::Terminal { .. } => {}
+                    JobDriverEvent::WriteProgress {
+                        bytes,
+                        ..
+                    } => return bytes,
+                    JobDriverEvent::Output {
+                        ..
+                    }
+                    | JobDriverEvent::Terminal {
+                        ..
+                    } => {}
                 }
             }
         })
@@ -843,9 +878,13 @@ mod tests {
         let mut harness = stream_harness(stream);
         let mut written = PendingWrite::hold(b"written-pending".to_vec());
         written.advance(7);
-        harness.transport.current_write = Some(written);
+        harness
+            .transport
+            .current_write = Some(written);
 
-        harness.transport.append_output(b"-next".to_vec());
+        harness
+            .transport
+            .append_output(b"-next".to_vec());
 
         assert_eq!(
             harness
@@ -876,16 +915,26 @@ mod tests {
             }
             let producer_finished = Arc::new(AtomicBool::new(false));
             let finished = Arc::clone(&producer_finished);
-            let output = harness.output.clone();
+            let output = harness
+                .output
+                .clone();
             let producer = tokio::task::spawn_local(async move {
                 for _ in 0..20_000 {
-                    if output.send(vec![b'x']).await.is_err() {
+                    if output
+                        .send(vec![b'x'])
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
                 finished.store(true, Ordering::Release);
             });
-            let transport = tokio::task::spawn_local(harness.transport.run());
+            let transport = tokio::task::spawn_local(
+                harness
+                    .transport
+                    .run(),
+            );
 
             let written = next_write_progress(&mut harness.events).await;
             assert!(written > 0);
@@ -900,7 +949,9 @@ mod tests {
                 .expect("failed to close JobTransport");
             join_transport_while_draining(transport, &mut harness.events, &mut harness.data).await;
             drop(harness.output);
-            producer.await.expect("output producer panicked");
+            producer
+                .await
+                .expect("output producer panicked");
         }));
     }
 
@@ -947,13 +998,14 @@ mod tests {
                 .expect("failed to queue the chunk");
 
             let baseline = live_counts();
-            let transport = tokio::task::spawn_local(harness.transport.run());
-            let unwritten = timeout(
-                Duration::from_secs(5),
-                settle_held_payload(baseline.payload_bytes),
-            )
-            .await
-            .expect("the job write task did not park");
+            let transport = tokio::task::spawn_local(
+                harness
+                    .transport
+                    .run(),
+            );
+            let unwritten = timeout(Duration::from_secs(5), settle_held_payload(baseline.payload_bytes))
+                .await
+                .expect("the job write task did not park");
             assert!(
                 (1..length).contains(&unwritten),
                 "the task must hold the tail the descriptor refused: {unwritten}"
@@ -986,8 +1038,8 @@ mod tests {
             let (stream, peer) = StdUnixStream::pair().expect("failed to create socket pair");
             set_socket_send_buffer_size(&stream, 4096)
                 .expect("failed to reduce JobTransport socket send capacity");
-            let send_capacity = socket_send_buffer_size(&stream)
-                .expect("failed to read JobTransport socket send capacity");
+            let send_capacity =
+                socket_send_buffer_size(&stream).expect("failed to read JobTransport socket send capacity");
             peer.set_nonblocking(true)
                 .expect("failed to make socket peer nonblocking");
             let peer = UnixStream::from_std(peer).expect("failed to create Tokio socket peer");
@@ -1007,7 +1059,11 @@ mod tests {
                     .await
                     .expect("failed to queue socket payload");
             }
-            let transport = tokio::task::spawn_local(harness.transport.run());
+            let transport = tokio::task::spawn_local(
+                harness
+                    .transport
+                    .run(),
+            );
 
             let mut write_progress = next_write_progress(&mut harness.events).await;
             let marker = b"reverse-while-blocked";
@@ -1122,10 +1178,7 @@ mod tests {
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let (reader, writer) = pipe2(OFlag::O_NONBLOCK).expect("failed to create pipe");
-            assert_eq!(
-                fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size pipe"),
-                4096
-            );
+            assert_eq!(fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size pipe"), 4096);
             // One byte holds the pipe's only page: the kernel refuses a large
             // write and does not report the pipe writable until it is read.
             assert_eq!(write(&writer, b"x").expect("failed to occupy pipe"), 1);
@@ -1135,7 +1188,11 @@ mod tests {
                 .send(vec![b'y'; 12_288])
                 .await
                 .expect("failed to queue large pipe write");
-            let transport = tokio::task::spawn_local(harness.transport.run());
+            let transport = tokio::task::spawn_local(
+                harness
+                    .transport
+                    .run(),
+            );
 
             // Upstream's evbuffer write waits for the reader instead of
             // squeezing shrinking writes into the page's remaining room.
@@ -1151,11 +1208,12 @@ mod tests {
             let written = next_write_progress(&mut harness.events).await;
             assert_eq!(written, 4096, "a freed slot takes one whole page");
             let mut actual = vec![0; written + 1];
-            assert_eq!(
-                nix::unistd::read(&reader, &mut actual).expect("failed to read pipe output"),
-                written
+            assert_eq!(nix::unistd::read(&reader, &mut actual).expect("failed to read pipe output"), written);
+            assert!(
+                actual[..written]
+                    .iter()
+                    .all(|byte| *byte == b'y')
             );
-            assert!(actual[..written].iter().all(|byte| *byte == b'y'));
 
             harness
                 .control
@@ -1178,13 +1236,9 @@ mod tests {
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let pty = openpty(None, None).expect("failed to create JobTransport PTY");
-            let flags = fcntl(&pty.master, FcntlArg::F_GETFL)
-                .expect("failed to read PTY master flags");
-            fcntl(
-                &pty.master,
-                FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
-            )
-            .expect("failed to make PTY master nonblocking");
+            let flags = fcntl(&pty.master, FcntlArg::F_GETFL).expect("failed to read PTY master flags");
+            fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK))
+                .expect("failed to make PTY master nonblocking");
 
             let tail = b"\0soma-pty-tail:\x01\x7f\x80\xff";
             let mut child = Command::new("/usr/bin/printf")
@@ -1195,7 +1249,11 @@ mod tests {
                 .spawn()
                 .expect("failed to spawn private PTY writer");
             let mut harness = pollable_harness(pty.master);
-            let mut transport = tokio::task::spawn_local(harness.transport.run());
+            let mut transport = tokio::task::spawn_local(
+                harness
+                    .transport
+                    .run(),
+            );
 
             let mut output = Vec::new();
             let mut terminal_count = 0;
@@ -1244,7 +1302,9 @@ mod tests {
 
             assert_eq!(output, tail);
             assert_eq!(terminal_count, 1);
-            let status = child.wait().expect("failed to wait for private PTY writer");
+            let status = child
+                .wait()
+                .expect("failed to wait for private PTY writer");
             assert!(status.success(), "private PTY writer failed: {status}");
             eprintln!(
                 "PTY EIO trace: output_bytes={} terminal_count={terminal_count} joined={joined}",

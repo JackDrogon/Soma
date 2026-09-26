@@ -11,8 +11,7 @@ use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::config::options::options_string_to_style;
 use crate::format::draw::format_draw;
 use crate::format::{
-    format_add, format_create, format_create_defaults, format_defaults, format_expand_time,
-    format_free,
+    format_add, format_create, format_create_defaults, format_defaults, format_expand_time, format_free,
 };
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
@@ -21,56 +20,46 @@ use crate::platform::opaque::OpaqueCString;
 use crate::platform::xmalloc::{xcalloc, xmalloc};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::terminal::colour::{AnsiColour, Colour};
-pub use crate::terminal::grid::{Cell, grid};
+pub use crate::terminal::grid::Cell;
 use crate::terminal::grid::{grid_cells_equal, grid_compare};
-pub use crate::terminal::screen::{
-    Hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
-    screen_titles, screen_write_cline,
-};
-use crate::terminal::screen::{screen_free, screen_init, screen_resize};
-pub use crate::terminal::screen_write::screen_write_ctx;
-use crate::terminal::screen_write::{
-    screen_write_cursormove, screen_write_fast_copy, screen_write_putc, screen_write_start,
-    screen_write_stop,
-};
+pub use crate::terminal::screen::{CursorStyle, Screen};
+use crate::terminal::screen::{ScreenMode, screen_free, screen_init, screen_resize};
+pub use crate::terminal::screen_write::ScreenWriter;
+use crate::terminal::screen_write::{screen_write_cursormove, screen_write_fast_copy, screen_write_putc};
 use crate::terminal::style::{
     Align, Style, style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
 pub use crate::terminal::style::{format_tree, style_line_entry, style_range, style_ranges};
+use crate::terminal::tty::TtyFlags;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::prompt::{
-    prompt, prompt_create_data, prompt_draw_data, prompt_free_cb, prompt_input_cb,
-    prompt_key_result, prompt_result, prompt_type,
+    prompt, prompt_create_data, prompt_draw_data, prompt_free_cb, prompt_input_cb, prompt_key_result,
+    prompt_result, prompt_type,
 };
 use crate::ui::prompt::{
-    prompt_closed, prompt_create, prompt_draw, prompt_free, prompt_incremental_start, prompt_key,
-    prompt_mouse, prompt_set_options, prompt_update,
+    prompt_closed, prompt_create, prompt_draw, prompt_free, prompt_incremental_start, prompt_key, prompt_mouse,
+    prompt_set_options, prompt_update,
 };
 use std::time::Duration;
 use tokio::time::Instant;
 
-pub use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{CmdFlow, CmdResult};
 pub use crate::command::cmd_queue::cmdq_item;
 
-pub use crate::config::options::options_entry;
+use crate::config::options::OptionEntry;
 
 use crate::config::options::{
-    options_array_get_index, options_array_item_string, options_get, options_get_number,
-    options_get_string,
+    options_array_get_index, options_array_item_string, options_get, options_get_number, options_get_string,
 };
 
-pub use crate::terminal::screen_write::screen_write_citem;
-
 pub use crate::config::key_string::Key;
-pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct status_line {
-    pub screen: screen,
-    pub active: *mut screen,
+    pub screen: Screen,
+    pub active: *mut Screen,
     pub references: ::core::ffi::c_int,
     pub prompt_cx: u_int,
     pub style: Cell,
@@ -96,8 +85,6 @@ pub struct status_prompt_data {
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 pub const MOUSE_BUTTON_1: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const TTY_NOCURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const TTY_FREEZE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const PROMPT_SINGLE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_INCREMENTAL: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_ACCEPT: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
@@ -121,8 +108,12 @@ pub const FORMAT_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const FORMAT_FORCE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 unsafe fn status_client_deadline(c: *mut client) -> (CoreHandle, DeadlineOwner) {
-    let core = (*c).core_handle.expect("client missing core handle");
-    let key = (*c).model_key.expect("client missing model key");
+    let core = (*c)
+        .core_handle
+        .expect("client missing core handle");
+    let key = (*c)
+        .model_key
+        .expect("client missing model key");
     (core, DeadlineOwner::Client(key))
 }
 
@@ -135,7 +126,13 @@ unsafe fn status_arm_deadline(c: *mut client, kind: DeadlineKind, after: Duratio
     }
     .expect("client missing status deadline order");
     core.try_arm(owner, kind, order, Instant::now() + after)
-        .unwrap_or_else(|_| fatalx(b"status deadline registration failed\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"status deadline registration failed\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
 }
 
 unsafe fn status_timer_due(c: *mut client) {
@@ -143,19 +140,18 @@ unsafe fn status_timer_due(c: *mut client) {
     if s.is_null() {
         return;
     }
-    if (*c).message_string.is_none() && (*c).prompt.is_null() {
+    if (*c)
+        .message_string
+        .is_none()
+        && (*c)
+            .prompt
+            .is_null()
+    {
         (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
     }
-    let interval = options_get_number(
-        (*s).options,
-        b"status-interval\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    let interval = options_get_number((*s).options, b"status-interval\0".as_ptr() as *const ::core::ffi::c_char);
     if interval != 0 {
-        status_arm_deadline(
-            c,
-            DeadlineKind::ClientStatus,
-            Duration::from_secs(interval as u64),
-        );
+        status_arm_deadline(c, DeadlineKind::ClientStatus, Duration::from_secs(interval as u64));
     }
     log_debug(
         b"client %p, status interval %d\0".as_ptr() as *const ::core::ffi::c_char,
@@ -168,11 +164,7 @@ pub unsafe extern "C" fn status_timer_start(mut c: *mut client) {
     let mut s: *mut session = (*c).session;
     let (core, owner) = status_client_deadline(c);
     core.disarm(owner, DeadlineKind::ClientStatus);
-    if !s.is_null()
-        && options_get_number(
-            (*s).options,
-            b"status\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
+    if !s.is_null() && options_get_number((*s).options, b"status\0".as_ptr() as *const ::core::ffi::c_char) != 0
     {
         status_timer_due(c);
     }
@@ -193,21 +185,19 @@ pub unsafe extern "C" fn status_timer_start_all() {
     c = server_clients.tqh_first;
     while !c.is_null() {
         status_timer_start(c);
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_update_cache(mut s: *mut session) {
-    (*s).statuslines = options_get_number(
-        (*s).options,
-        b"status\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u_int;
+    (*s).statuslines =
+        options_get_number((*s).options, b"status\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
     if (*s).statuslines == 0 as u_int {
         (*s).statusat = -1 as ::core::ffi::c_int;
-    } else if options_get_number(
-        (*s).options,
-        b"status-position\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_longlong
+    } else if options_get_number((*s).options, b"status-position\0".as_ptr() as *const ::core::ffi::c_char)
+        == 0 as ::core::ffi::c_longlong
     {
         (*s).statusat = 0 as ::core::ffi::c_int;
     } else {
@@ -223,7 +213,10 @@ pub unsafe extern "C" fn status_at_line(mut c: *mut client) -> ::core::ffi::c_in
     if (*s).statusat != 1 as ::core::ffi::c_int {
         return (*s).statusat;
     }
-    return (*c).tty.sy.wrapping_sub(status_line_size(c)) as ::core::ffi::c_int;
+    return (*c)
+        .tty
+        .height
+        .wrapping_sub(status_line_size(c)) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_line_size(mut c: *mut client) -> u_int {
@@ -232,10 +225,8 @@ pub unsafe extern "C" fn status_line_size(mut c: *mut client) -> u_int {
         return 0 as u_int;
     }
     if s.is_null() {
-        return options_get_number(
-            global_s_options,
-            b"status\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as u_int;
+        return options_get_number(global_s_options, b"status\0".as_ptr() as *const ::core::ffi::c_char)
+            as u_int;
     }
     return (*s).statuslines;
 }
@@ -248,21 +239,14 @@ pub unsafe extern "C" fn status_prompt_line_at(mut c: *mut client) -> u_int {
     if lines == 0 as u_int {
         return 0 as u_int;
     }
-    line = options_get_number(
-        (*s).options,
-        b"message-line\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u_int;
+    line = options_get_number((*s).options, b"message-line\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
     if line >= lines {
         return lines.wrapping_sub(1 as u_int);
     }
     return line;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_get_range(
-    mut c: *mut client,
-    mut x: u_int,
-    mut y: u_int,
-) -> *mut style_range {
+pub unsafe extern "C" fn status_get_range(mut c: *mut client, mut x: u_int, mut y: u_int) -> *mut style_range {
     let mut sl: *mut status_line = &raw mut (*c).status;
     if y as usize
         >= ::core::mem::size_of::<[style_line_entry; 5]>()
@@ -278,8 +262,14 @@ pub unsafe extern "C" fn status_get_range(
 unsafe extern "C" fn status_push_screen(mut c: *mut client) {
     let mut sl: *mut status_line = &raw mut (*c).status;
     if (*sl).active == &raw mut (*sl).screen {
-        (*sl).active = xmalloc(::core::mem::size_of::<screen>()) as *mut screen;
-        screen_init((*sl).active, (*c).tty.sx, status_line_size(c), 0 as u_int);
+        (*sl).active = Box::into_raw(Box::new(Screen::default()));
+        screen_init(
+            (*sl).active,
+            (*c).tty
+                .width,
+            status_line_size(c),
+            0 as u_int,
+        );
     }
     (*sl).references += 1;
 }
@@ -288,7 +278,7 @@ unsafe extern "C" fn status_pop_screen(mut c: *mut client) {
     (*sl).references -= 1;
     if (*sl).references == 0 as ::core::ffi::c_int {
         screen_free((*sl).active);
-        free((*sl).active as *mut ::core::ffi::c_void);
+        drop(Box::from_raw((*sl).active));
         (*sl).active = &raw mut (*sl).screen;
     }
 }
@@ -306,7 +296,13 @@ pub unsafe extern "C" fn status_init(mut c: *mut client) {
         );
         i = i.wrapping_add(1);
     }
-    screen_init(&raw mut (*sl).screen, (*c).tty.sx, 1 as u_int, 0 as u_int);
+    screen_init(
+        &raw mut (*sl).screen,
+        (*c).tty
+            .width,
+        1 as u_int,
+        0 as u_int,
+    );
     (*sl).active = &raw mut (*sl).screen;
 }
 #[unsafe(no_mangle)]
@@ -326,7 +322,7 @@ pub unsafe extern "C" fn status_free(mut c: *mut client) {
     }
     if (*sl).active != &raw mut (*sl).screen {
         screen_free((*sl).active);
-        free((*sl).active as *mut ::core::ffi::c_void);
+        drop(Box::from_raw((*sl).active));
     }
     screen_free(&raw mut (*sl).screen);
 }
@@ -335,25 +331,18 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
     let mut sl: *mut status_line = &raw mut (*c).status;
     let mut sle: *mut style_line_entry = ::core::ptr::null_mut::<style_line_entry>();
     let mut s: *mut session = (*c).session;
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
+    let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut gc: Cell = Cell::default();
     let mut lines: u_int = 0;
     let mut i: u_int = 0;
     let mut n: u_int = 0;
-    let mut width: u_int = (*c).tty.sx;
+    let mut width: u_int = (*c)
+        .tty
+        .width;
     let mut flags: ::core::ffi::c_int = 0;
     let mut force: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut changed: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     log_debug(
@@ -364,7 +353,12 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
         fatalx(b"not the active screen\0".as_ptr() as *const ::core::ffi::c_char);
     }
     lines = status_line_size(c);
-    if (*c).tty.sy == 0 as u_int || lines == 0 as u_int {
+    if (*c)
+        .tty
+        .height
+        == 0 as u_int
+        || lines == 0 as u_int
+    {
         return 1 as ::core::ffi::c_int;
     }
     flags = FORMAT_STATUS;
@@ -372,7 +366,8 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
         flags |= FORMAT_FORCE;
     }
     ft = format_create(
-        (*c).core_handle.expect("client missing core handle"),
+        (*c).core_handle
+            .expect("client missing core handle"),
         c,
         ::core::ptr::null_mut::<cmdq_item>(),
         FORMAT_NONE,
@@ -385,12 +380,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    style_apply(
-        &raw mut gc,
-        (*s).options,
-        b"status-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ft,
-    );
+    style_apply(&raw mut gc, (*s).options, b"status-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
     // Colour options still hold the C encoding.
     let fg = Colour::try_from(options_get_number(
         (*s).options,
@@ -416,16 +406,23 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
             ::core::mem::size_of::<Cell>(),
         );
     }
-    if (*(*sl).screen.grid).sx != width || (*(*sl).screen.grid).sy != lines {
-        screen_resize(&raw mut (*sl).screen, width, lines, 0 as ::core::ffi::c_int);
+    if (*(*sl)
+        .screen
+        .grid)
+        .width
+        != width
+        || (*(*sl)
+            .screen
+            .grid)
+            .height
+            != lines
+    {
+        screen_resize(&raw mut (*sl).screen, width, lines, false);
         force = 1 as ::core::ffi::c_int;
         changed = force;
     }
-    screen_write_start(&raw mut ctx, &raw mut (*sl).screen);
-    o = options_get(
-        (*s).options,
-        b"status-format\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    ctx = ScreenWriter::start(&raw mut (*sl).screen);
+    o = options_get((*s).options, b"status-format\0".as_ptr() as *const ::core::ffi::c_char);
     if o.is_null() {
         n = 0 as u_int;
         while n < width.wrapping_mul(lines) {
@@ -452,7 +449,9 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
                 sle = (&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize);
                 expanded = format_expand_time(ft, options_array_item_string(item));
                 if force == 0
-                    && !(*sle).expanded.is_null()
+                    && !(*sle)
+                        .expanded
+                        .is_null()
                     && strcmp(expanded, (*sle).expanded) == 0 as ::core::ffi::c_int
                 {
                     free(expanded as *mut ::core::ffi::c_void);
@@ -485,7 +484,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
             i = i.wrapping_add(1);
         }
     }
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
     format_free(ft);
     log_debug(
         b"%s exit: force=%d, changed=%d\0".as_ptr() as *const ::core::ffi::c_char,
@@ -522,18 +521,17 @@ mod tests {
         use crate::app::server::tests::message::MessageLog;
         use crate::app::tmux::{global_options, global_s_options};
         use crate::config::options::{
-            options, options_create, options_default, options_free, options_search,
+            OptionStore, options_create, options_default, options_free, options_search,
         };
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
         use crate::terminal::tty::tty;
 
         use super::super::*;
 
         /// Gives one option its table default in an already-created set.
-        unsafe fn default_option(set: *mut options, name: &CStr) {
+        unsafe fn default_option(set: *mut OptionStore, name: &CStr) {
             let entry = options_search(name.as_ptr());
             assert!(!entry.is_null(), "{name:?} is not a known option");
             assert!(!options_default(set, entry).is_null());
@@ -548,10 +546,7 @@ mod tests {
 
         impl StatusOptions {
             unsafe fn install() -> Self {
-                assert!(
-                    global_s_options.is_null(),
-                    "another test left session options behind",
-                );
+                assert!(global_s_options.is_null(), "another test left session options behind",);
                 global_s_options = options_create(::core::ptr::null_mut());
                 default_option(global_s_options, c"status");
                 default_option(global_options, c"extended-keys");
@@ -604,24 +599,47 @@ mod tests {
             }
 
             fn pointer(&mut self) -> *mut client {
-                self.storage.as_mut_ptr()
+                self.storage
+                    .as_mut_ptr()
             }
 
             /// The message this client is showing, as the bytes a reader sees, or
             /// `None` when it is showing none.
             fn shown(&self) -> Option<Vec<u8>> {
-                unsafe { (*self.storage.as_ptr()).message_string.as_ref() }
-                    .map(|message| message.as_bytes().to_vec())
+                unsafe {
+                    (*self
+                        .storage
+                        .as_ptr())
+                    .message_string
+                    .as_ref()
+                }
+                .map(|message| {
+                    message
+                        .as_bytes()
+                        .to_vec()
+                })
             }
 
-            fn tty_flags(&self) -> ::core::ffi::c_int {
-                unsafe { (*self.storage.as_ptr()).tty.flags }
+            fn tty_flags(&self) -> TtyFlags {
+                unsafe {
+                    (*self
+                        .storage
+                        .as_ptr())
+                    .tty
+                    .flags
+                }
             }
 
             /// How many owners the status line has: the message pushes one screen and
             /// has to pop exactly that one back.
             fn screen_references(&self) -> ::core::ffi::c_int {
-                unsafe { (*self.storage.as_ptr()).status.references }
+                unsafe {
+                    (*self
+                        .storage
+                        .as_ptr())
+                    .status
+                    .references
+                }
             }
 
             /// What the server log recorded, oldest first.
@@ -641,7 +659,9 @@ mod tests {
         impl Drop for MessageClient {
             fn drop(&mut self) {
                 unsafe {
-                    let c = self.storage.as_mut_ptr();
+                    let c = self
+                        .storage
+                        .as_mut_ptr();
                     status_message_clear(c);
                     status_free(c);
                 }
@@ -657,7 +677,9 @@ mod tests {
             client.show(|message| message.bytes(b"broken \xff\xfe utf-8"));
 
             assert_eq!(
-                client.shown().as_deref(),
+                client
+                    .shown()
+                    .as_deref(),
                 Some(&b"broken \xff\xfe utf-8"[..]),
             );
         }
@@ -671,7 +693,12 @@ mod tests {
 
             client.show(|message| message.bytes(b"visible\0hidden"));
 
-            assert_eq!(client.shown().as_deref(), Some(&b"visible"[..]));
+            assert_eq!(
+                client
+                    .shown()
+                    .as_deref(),
+                Some(&b"visible"[..])
+            );
         }
 
         /// Preserve the old non-NULL empty string: a client showing an empty message
@@ -683,7 +710,12 @@ mod tests {
 
             client.show(|_message| {});
 
-            assert_eq!(client.shown().as_deref(), Some(&b""[..]));
+            assert_eq!(
+                client
+                    .shown()
+                    .as_deref(),
+                Some(&b""[..])
+            );
         }
 
         /// Showing a message freezes the terminal under it, and clearing it hands the
@@ -692,16 +724,21 @@ mod tests {
         fn clearing_a_message_releases_it_and_the_terminal() {
             let mut client = MessageClient::new("clear");
             client.show(|message| message.bytes(b"shown"));
-            assert_eq!(
-                client.tty_flags() & (TTY_FREEZE | TTY_NOCURSOR),
-                TTY_FREEZE | TTY_NOCURSOR
+            assert!(
+                client
+                    .tty_flags()
+                    .contains(TtyFlags::FREEZE | TtyFlags::NO_CURSOR)
             );
             assert_eq!(client.screen_references(), 1);
 
             unsafe { status_message_clear(client.pointer()) };
 
             assert_eq!(client.shown(), None);
-            assert_eq!(client.tty_flags() & (TTY_FREEZE | TTY_NOCURSOR), 0);
+            assert!(
+                !client
+                    .tty_flags()
+                    .intersects(TtyFlags::FREEZE | TtyFlags::NO_CURSOR)
+            );
             assert_eq!(client.screen_references(), 0);
         }
 
@@ -716,7 +753,7 @@ mod tests {
 
             assert_eq!(client.shown(), None);
             assert_eq!(client.screen_references(), references);
-            assert_eq!(client.tty_flags(), 0);
+            assert_eq!(client.tty_flags(), TtyFlags::empty());
         }
 
         /// A new message replaces the one before it, which is released rather than
@@ -728,7 +765,12 @@ mod tests {
             client.show(|message| message.bytes(b"first"));
             client.show(|message| message.bytes(b"second"));
 
-            assert_eq!(client.shown().as_deref(), Some(&b"second"[..]));
+            assert_eq!(
+                client
+                    .shown()
+                    .as_deref(),
+                Some(&b"second"[..])
+            );
             assert_eq!(client.screen_references(), 1);
         }
 
@@ -738,11 +780,7 @@ mod tests {
         fn a_message_that_never_expires_still_accepts_keys() {
             let mut client = MessageClient::new("ignore-keys");
 
-            unsafe {
-                status_message_set(client.pointer(), 0, 0, 1, 0, |message| {
-                    message.bytes(b"stays")
-                })
-            };
+            unsafe { status_message_set(client.pointer(), 0, 0, 1, 0, |message| message.bytes(b"stays")) };
 
             assert_eq!(unsafe { (*client.pointer()).message_ignore_keys }, 0);
         }
@@ -754,14 +792,18 @@ mod tests {
         fn a_message_can_leave_the_terminal_unfrozen() {
             let mut client = MessageClient::new("no-freeze");
 
-            unsafe {
-                status_message_set(client.pointer(), 0, 0, 0, 1, |message| {
-                    message.bytes(b"live")
-                })
-            };
+            unsafe { status_message_set(client.pointer(), 0, 0, 0, 1, |message| message.bytes(b"live")) };
 
-            assert_eq!(client.tty_flags() & TTY_FREEZE, 0);
-            assert_eq!(client.tty_flags() & TTY_NOCURSOR, TTY_NOCURSOR);
+            assert!(
+                !client
+                    .tty_flags()
+                    .contains(TtyFlags::FREEZE)
+            );
+            assert!(
+                client
+                    .tty_flags()
+                    .contains(TtyFlags::NO_CURSOR)
+            );
         }
 
         /// The server log names the client the message was shown to.
@@ -781,15 +823,10 @@ mod tests {
             let log = unsafe { MessageLog::new(1000, 0) };
 
             unsafe {
-                status_message_set(::core::ptr::null_mut(), 0, 0, 0, 0, |message| {
-                    message.bytes(b"no client")
-                })
+                status_message_set(::core::ptr::null_mut(), 0, 0, 0, 0, |message| message.bytes(b"no client"))
             };
 
-            assert_eq!(
-                log.stored(),
-                vec![(b"message: no client".to_vec(), 0 as u_int)],
-            );
+            assert_eq!(log.stored(), vec![(b"message: no client".to_vec(), 0 as u_int)],);
         }
 
         /// Bytes the child's message carries. The length is odd and unusual so no
@@ -805,22 +842,14 @@ mod tests {
         /// `xvasprintf`, and it reports what `xvasprintf` reported.
         #[test]
         fn message_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "status-message",
-                MESSAGE_SIZE,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("status-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// The second: the assembled bytes are copied into an independent
         /// NUL-terminated buffer, which is the one the client goes on to own.
         #[test]
         fn nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "status-message-nul",
-                MESSAGE_SIZE + 1,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("status-message-nul", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// Negative control: the same child and the same payload with only the refused
@@ -834,7 +863,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -846,12 +877,13 @@ mod tests {
                 "control child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "control child never recorded its message",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the message allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
         }
 
         fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
@@ -862,7 +894,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -876,12 +910,13 @@ mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} recorded a message after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the message allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
         }
 
         /// The child shows one large message to no client, which is the shortest path
@@ -906,27 +941,17 @@ mod tests {
             text.resize(MESSAGE_SIZE, b'x');
 
             arm_interposer();
-            unsafe {
-                status_message_set(::core::ptr::null_mut(), 0, 0, 0, 0, |message| {
-                    message.bytes(&text)
-                })
-            };
+            unsafe { status_message_set(::core::ptr::null_mut(), 0, 0, 0, 0, |message| message.bytes(&text)) };
 
             let mut expected = b"message: ".to_vec();
             expected.extend_from_slice(&text);
-            assert_eq!(
-                log.stored(),
-                vec![(expected, 0 as u_int)],
-                "the message did not reach the server log",
-            );
+            assert_eq!(log.stored(), vec![(expected, 0 as u_int)], "the message did not reach the server log",);
             std::fs::write(PROCEEDED, b"1").expect("failed to record message allocation progress");
         }
     }
 }
 
-unsafe extern "C" fn status_message_escape(
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe extern "C" fn status_message_escape(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut p: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -938,7 +963,11 @@ unsafe extern "C" fn status_message_escape(
         }
         cp = cp.offset(1);
     }
-    out = xmalloc(strlen(s).wrapping_add(n).wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
+    out = xmalloc(
+        strlen(s)
+            .wrapping_add(n)
+            .wrapping_add(1 as size_t),
+    ) as *mut ::core::ffi::c_char;
     p = out;
     cp = s;
     while *cp as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -1002,41 +1031,43 @@ pub(crate) unsafe fn status_message_set(
         ) as ::core::ffi::c_int;
     }
     if delay > 0 as ::core::ffi::c_int {
-        status_arm_deadline(
-            c,
-            DeadlineKind::ClientMessage,
-            Duration::from_millis(delay as u64),
-        );
+        status_arm_deadline(c, DeadlineKind::ClientMessage, Duration::from_millis(delay as u64));
     }
     if delay != 0 as ::core::ffi::c_int {
         (*c).message_ignore_keys = ignore_keys;
     }
     (*c).message_ignore_styles = ignore_styles;
     if no_freeze == 0 {
-        (*c).tty.flags |= TTY_FREEZE;
+        (*c).tty
+            .flags |= TtyFlags::FREEZE;
     }
-    (*c).tty.flags |= TTY_NOCURSOR;
+    (*c).tty
+        .flags |= TtyFlags::NO_CURSOR;
     (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
 }
 
 /// Stops showing a message and releases it. Doing this to a client that has no
 /// message must stay free, because every key press reaches it.
 pub(crate) unsafe fn status_message_clear(c: *mut client) {
-    if (*c).message_string.take().is_none() {
+    if (*c)
+        .message_string
+        .take()
+        .is_none()
+    {
         return;
     }
     // A prompt is still using the frozen terminal it shares with the message.
-    if (*c).prompt.is_null() {
-        (*c).tty.flags &= !(TTY_NOCURSOR | TTY_FREEZE);
+    if (*c)
+        .prompt
+        .is_null()
+    {
+        (*c).tty
+            .flags &= !(TtyFlags::NO_CURSOR | TtyFlags::FREEZE);
     }
     (*c).flags |= CLIENT_ALLREDRAWFLAGS as uint64_t;
     status_pop_screen(c);
 }
-unsafe extern "C" fn status_message_area(
-    mut c: *mut client,
-    mut area_x: *mut u_int,
-    mut area_w: *mut u_int,
-) {
+unsafe extern "C" fn status_message_area(mut c: *mut client, mut area_x: *mut u_int, mut area_w: *mut u_int) {
     let mut s: *mut session = (*c).session;
     let mut sy: *mut Style = ::core::ptr::null_mut::<Style>();
     let mut w: u_int = 0;
@@ -1045,25 +1076,47 @@ unsafe extern "C" fn status_message_area(
         b"message-style\0".as_ptr() as *const ::core::ffi::c_char,
         ::core::ptr::null_mut::<format_tree>(),
     );
-    if let Some(width) = sy.as_ref().and_then(|sy| sy.width) {
+    if let Some(width) = sy
+        .as_ref()
+        .and_then(|sy| sy.width)
+    {
         if (*sy).width_percentage {
-            w = (*c).tty.sx.wrapping_mul(width).wrapping_div(100 as u_int);
+            w = (*c)
+                .tty
+                .width
+                .wrapping_mul(width)
+                .wrapping_div(100 as u_int);
         } else {
             w = width;
         }
     } else {
-        w = (*c).tty.sx;
+        w = (*c)
+            .tty
+            .width;
     }
-    if w == 0 as u_int || w > (*c).tty.sx {
-        w = (*c).tty.sx;
+    if w == 0 as u_int
+        || w > (*c)
+            .tty
+            .width
+    {
+        w = (*c)
+            .tty
+            .width;
     }
     if !sy.is_null() {
         match (*sy).align {
             Align::Centre | Align::AbsoluteCentre => {
-                *area_x = (*c).tty.sx.wrapping_sub(w).wrapping_div(2 as u_int);
+                *area_x = (*c)
+                    .tty
+                    .width
+                    .wrapping_sub(w)
+                    .wrapping_div(2 as u_int);
             }
             Align::Right => {
-                *area_x = (*c).tty.sx.wrapping_sub(w);
+                *area_x = (*c)
+                    .tty
+                    .width
+                    .wrapping_sub(w);
             }
             _ => {
                 *area_x = 0 as u_int;
@@ -1077,47 +1130,9 @@ unsafe extern "C" fn status_message_area(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ffi::c_int {
     let mut sl: *mut status_line = &raw mut (*c).status;
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
+    let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut s: *mut session = (*c).session;
-    let mut old_screen: screen = screen {
-        title: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        titles: ::core::ptr::null_mut::<screen_titles>(),
-        ntitles: 0,
-        grid: ::core::ptr::null_mut::<grid>(),
-        cx: 0,
-        cy: 0,
-        cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        default_cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        ccolour: 0,
-        default_ccolour: 0,
-        rupper: 0,
-        rlower: 0,
-        mode: 0,
-        default_mode: 0,
-        saved_cx: 0,
-        saved_cy: 0,
-        saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: Cell::ZEROED,
-        saved_flags: 0,
-        tabs: ::core::ptr::null_mut::<bitstr_t>(),
-        sel: ::core::ptr::null_mut::<screen_sel>(),
-        write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        progress_bar: progress_bar {
-            state: progress_bar_state::PROGRESS_BAR_HIDDEN,
-            progress: 0,
-        },
-    };
+    let mut old_screen: Screen = Screen::default();
     let mut lines: u_int = 0;
     let mut messageline: u_int = 0;
     let mut ax: u_int = 0;
@@ -1127,38 +1142,45 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
     let mut msgfmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut msg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if (*c).tty.sx == 0 as u_int || (*c).tty.sy == 0 as u_int {
+    if (*c)
+        .tty
+        .width
+        == 0 as u_int
+        || (*c)
+            .tty
+            .height
+            == 0 as u_int
+    {
         return 0 as ::core::ffi::c_int;
     }
-    memcpy(
-        &raw mut old_screen as *mut ::core::ffi::c_void,
-        (*sl).active as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<screen>(),
-    );
+    // Moved out: `screen_init` below overwrites the active screen unread.
+    old_screen = ::core::ptr::read((*sl).active);
     lines = status_line_size(c);
     if lines <= 1 as u_int {
         lines = 1 as u_int;
     }
-    screen_init((*sl).active, (*c).tty.sx, lines, 0 as u_int);
+    screen_init(
+        (*sl).active,
+        (*c).tty
+            .width,
+        lines,
+        0 as u_int,
+    );
     messageline = status_prompt_line_at(c);
     if messageline > lines.wrapping_sub(1 as u_int) {
         messageline = lines.wrapping_sub(1 as u_int);
     }
     status_message_area(c, &raw mut ax, &raw mut aw);
     ft = format_create_defaults(
-        (*c).core_handle.expect("client missing core handle"),
+        (*c).core_handle
+            .expect("client missing core handle"),
         ::core::ptr::null_mut::<cmdq_item>(),
         c,
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    style_apply(
-        &raw mut gc,
-        (*s).options,
-        b"message-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ft,
-    );
+    style_apply(&raw mut gc, (*s).options, b"message-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
     // Only reached through the status redraw path, which tests for a message
     // first; a client without one draws its status line instead.
     let message = (*c)
@@ -1167,37 +1189,27 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
         .expect("status message redraw without a message");
     if (*c).message_ignore_styles != 0 {
         msg = status_message_escape(message.as_ptr());
-        format_add(
-            ft,
-            b"message\0".as_ptr() as *const ::core::ffi::c_char,
-            |formatted| formatted.c_str(msg),
-        );
+        format_add(ft, b"message\0".as_ptr() as *const ::core::ffi::c_char, |formatted| formatted.c_str(msg));
         free(msg as *mut ::core::ffi::c_void);
     } else {
-        format_add(
-            ft,
-            b"message\0".as_ptr() as *const ::core::ffi::c_char,
-            |formatted| formatted.c_str(message.as_ptr()),
-        );
+        format_add(ft, b"message\0".as_ptr() as *const ::core::ffi::c_char, |formatted| {
+            formatted.c_str(message.as_ptr())
+        });
     }
-    format_add(
-        ft,
-        b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char,
-        |formatted| write!(formatted, "{}", 0 as ::core::ffi::c_int),
-    );
-    msgfmt = options_get_string(
-        (*s).options,
-        b"message-format\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    format_add(ft, b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char, |formatted| {
+        write!(formatted, "{}", 0 as ::core::ffi::c_int)
+    });
+    msgfmt = options_get_string((*s).options, b"message-format\0".as_ptr() as *const ::core::ffi::c_char);
     expanded = format_expand_time(ft, msgfmt);
     format_free(ft);
-    screen_write_start(&raw mut ctx, (*sl).active);
+    ctx = ScreenWriter::start((*sl).active);
     screen_write_fast_copy(
         &raw mut ctx,
         &raw mut (*sl).screen,
         0 as u_int,
         0 as u_int,
-        (*c).tty.sx,
+        (*c).tty
+            .width,
         lines,
     );
     screen_write_cursormove(
@@ -1214,7 +1226,7 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
         ::core::ptr::null_mut::<style_ranges>(),
         0 as ::core::ffi::c_int,
     );
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
     free(expanded as *mut ::core::ffi::c_void);
     if grid_compare((*(*sl).active).grid, old_screen.grid) == 0 as ::core::ffi::c_int {
         screen_free(&raw mut old_screen);
@@ -1246,20 +1258,19 @@ unsafe extern "C" fn status_prompt_free_callback(mut data: *mut ::core::ffi::c_v
     }
     free(spd as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn status_prompt_accept(
+unsafe fn status_prompt_accept(
     _item: *mut cmdq_item,
     mut data: *mut ::core::ffi::c_void,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
+) -> CmdResult {
     let mut c: *mut client = data as *mut client;
-    if !(*c).prompt.is_null() {
-        status_prompt_key(
-            c,
-            Key::from_char('y'),
-            ::core::ptr::null_mut::<MouseEvent>(),
-        );
+    if !(*c)
+        .prompt
+        .is_null()
+    {
+        status_prompt_key(c, Key::from_char('y'), ::core::ptr::null_mut::<MouseEvent>());
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    return Ok(CmdFlow::Normal);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_prompt_set(
@@ -1274,7 +1285,9 @@ pub unsafe extern "C" fn status_prompt_set(
     mut prompt_type_0: prompt_type,
 ) {
     let mut pd: prompt_create_data = prompt_create_data {
-        core: (*c).core_handle.expect("client missing core handle"),
+        core: (*c)
+            .core_handle
+            .expect("client missing core handle"),
         fs: ::core::ptr::null_mut::<cmd_find_state>(),
         prompt: ::core::ptr::null::<::core::ffi::c_char>(),
         input: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -1284,12 +1297,12 @@ pub unsafe extern "C" fn status_prompt_set(
         command_style: Cell::ZEROED,
         style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         command_style_str: ::core::ptr::null::<::core::ffi::c_char>(),
-        cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        command_cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        ccolour: 0,
-        command_ccolour: 0,
-        cmode: 0,
-        command_cmode: 0,
+        cstyle: CursorStyle::Default,
+        command_cstyle: CursorStyle::Default,
+        ccolour: Colour::Basic(AnsiColour::Black),
+        command_ccolour: Colour::Basic(AnsiColour::Black),
+        cmode: ScreenMode::empty(),
+        command_cmode: ScreenMode::empty(),
         message_format: ::core::ptr::null::<::core::ffi::c_char>(),
         keys: 0,
         word_separators: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -1302,8 +1315,7 @@ pub unsafe extern "C" fn status_prompt_set(
     status_message_clear(c);
     status_prompt_clear(c);
     status_push_screen(c);
-    spd = xcalloc(1 as size_t, ::core::mem::size_of::<status_prompt_data>())
-        as *mut status_prompt_data;
+    spd = xcalloc(1 as size_t, ::core::mem::size_of::<status_prompt_data>()) as *mut status_prompt_data;
     (*spd).c = c;
     (*spd).inputcb = inputcb;
     (*spd).freecb = freecb;
@@ -1327,13 +1339,13 @@ pub unsafe extern "C" fn status_prompt_set(
                 prompt_key_result,
             ) -> prompt_result,
     ) as prompt_input_cb;
-    pd.freecb =
-        Some(status_prompt_free_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ())
-            as prompt_free_cb;
+    pd.freecb = Some(status_prompt_free_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ())
+        as prompt_free_cb;
     pd.data = spd as *mut ::core::ffi::c_void;
     (*c).prompt = prompt_create(&raw mut pd);
     if !flags & PROMPT_INCREMENTAL != 0 && !flags & PROMPT_NOFREEZE != 0 {
-        (*c).tty.flags |= TTY_FREEZE;
+        (*c).tty
+            .flags |= TtyFlags::FREEZE;
     }
     (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
     prompt_incremental_start((*c).prompt);
@@ -1342,14 +1354,7 @@ pub unsafe extern "C" fn status_prompt_set(
             c,
             cmdq_get_callback1(
                 b"status_prompt_accept\0".as_ptr() as *const ::core::ffi::c_char,
-                Some(
-                    status_prompt_accept
-                        as unsafe extern "C" fn(
-                            *mut cmdq_item,
-                            *mut ::core::ffi::c_void,
-                            &mut crate::app::driver::IoContext<'_>,
-                        ) -> cmd_retval,
-                ),
+                status_prompt_accept,
                 c as *mut ::core::ffi::c_void,
             ),
         );
@@ -1357,12 +1362,16 @@ pub unsafe extern "C" fn status_prompt_set(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_prompt_clear(mut c: *mut client) {
-    if (*c).prompt.is_null() {
+    if (*c)
+        .prompt
+        .is_null()
+    {
         return;
     }
     prompt_free((*c).prompt);
     (*c).prompt = ::core::ptr::null_mut::<prompt>();
-    (*c).tty.flags &= !(TTY_NOCURSOR | TTY_FREEZE);
+    (*c).tty
+        .flags &= !(TtyFlags::NO_CURSOR | TtyFlags::FREEZE);
     (*c).flags |= CLIENT_ALLREDRAWFLAGS as uint64_t;
     status_pop_screen(c);
 }
@@ -1372,7 +1381,10 @@ pub unsafe extern "C" fn status_prompt_update(
     mut msg: *const ::core::ffi::c_char,
     mut input: *const ::core::ffi::c_char,
 ) {
-    if (*c).prompt.is_null() {
+    if (*c)
+        .prompt
+        .is_null()
+    {
         return;
     }
     prompt_update((*c).prompt, msg, input);
@@ -1381,64 +1393,28 @@ pub unsafe extern "C" fn status_prompt_update(
 unsafe extern "C" fn status_prompt_screen_line(mut c: *mut client) -> u_int {
     let mut tty: *mut tty = &raw mut (*c).tty;
     let mut n: u_int = 0;
-    if options_get_number(
-        (*(*c).session).options,
-        b"status-position\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_longlong
+    if options_get_number((*(*c).session).options, b"status-position\0".as_ptr() as *const ::core::ffi::c_char)
+        == 0 as ::core::ffi::c_longlong
     {
         return status_prompt_line_at(c);
     }
     n = status_line_size(c).wrapping_sub(status_prompt_line_at(c));
-    if n <= (*tty).sy {
-        return (*tty).sy.wrapping_sub(n);
+    if n <= (*tty).height {
+        return (*tty)
+            .height
+            .wrapping_sub(n);
     }
-    return (*tty).sy.wrapping_sub(1 as u_int);
+    return (*tty)
+        .height
+        .wrapping_sub(1 as u_int);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi::c_int {
     let mut sl: *mut status_line = &raw mut (*c).status;
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
-    let mut old_screen: screen = screen {
-        title: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        titles: ::core::ptr::null_mut::<screen_titles>(),
-        ntitles: 0,
-        grid: ::core::ptr::null_mut::<grid>(),
-        cx: 0,
-        cy: 0,
-        cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        default_cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        ccolour: 0,
-        default_ccolour: 0,
-        rupper: 0,
-        rlower: 0,
-        mode: 0,
-        default_mode: 0,
-        saved_cx: 0,
-        saved_cy: 0,
-        saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: Cell::ZEROED,
-        saved_flags: 0,
-        tabs: ::core::ptr::null_mut::<bitstr_t>(),
-        sel: ::core::ptr::null_mut::<screen_sel>(),
-        write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        progress_bar: progress_bar {
-            state: progress_bar_state::PROGRESS_BAR_HIDDEN,
-            progress: 0,
-        },
-    };
+    let mut ctx: ScreenWriter = ScreenWriter::default();
+    let mut old_screen: Screen = Screen::default();
     let mut pdd: prompt_draw_data = prompt_draw_data {
-        ctx: ::core::ptr::null_mut::<screen_write_ctx>(),
+        ctx: ::core::ptr::null_mut::<ScreenWriter>(),
         cursor_x: ::core::ptr::null_mut::<u_int>(),
         area_x: 0,
         area_width: 0,
@@ -1448,31 +1424,43 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi
     let mut ax: u_int = 0;
     let mut aw: u_int = 0;
     let mut promptline: u_int = 0;
-    if (*c).tty.sx == 0 as u_int || (*c).tty.sy == 0 as u_int {
+    if (*c)
+        .tty
+        .width
+        == 0 as u_int
+        || (*c)
+            .tty
+            .height
+            == 0 as u_int
+    {
         return 0 as ::core::ffi::c_int;
     }
-    memcpy(
-        &raw mut old_screen as *mut ::core::ffi::c_void,
-        (*sl).active as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<screen>(),
-    );
+    // Moved out: `screen_init` below overwrites the active screen unread.
+    old_screen = ::core::ptr::read((*sl).active);
     lines = status_line_size(c);
     if lines <= 1 as u_int {
         lines = 1 as u_int;
     }
-    screen_init((*sl).active, (*c).tty.sx, lines, 0 as u_int);
+    screen_init(
+        (*sl).active,
+        (*c).tty
+            .width,
+        lines,
+        0 as u_int,
+    );
     promptline = status_prompt_line_at(c);
     if promptline > lines.wrapping_sub(1 as u_int) {
         promptline = lines.wrapping_sub(1 as u_int);
     }
     status_message_area(c, &raw mut ax, &raw mut aw);
-    screen_write_start(&raw mut ctx, (*sl).active);
+    ctx = ScreenWriter::start((*sl).active);
     screen_write_fast_copy(
         &raw mut ctx,
         &raw mut (*sl).screen,
         0 as u_int,
         0 as u_int,
-        (*c).tty.sx,
+        (*c).tty
+            .width,
         lines,
     );
     pdd.ctx = &raw mut ctx;
@@ -1481,7 +1469,7 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi
     pdd.prompt_line = promptline;
     pdd.cursor_x = &raw mut (*sl).prompt_cx;
     prompt_draw((*c).prompt, &raw mut pdd);
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
     if grid_compare((*(*sl).active).grid, old_screen.grid) == 0 as ::core::ffi::c_int {
         screen_free(&raw mut old_screen);
         return 0 as ::core::ffi::c_int;
@@ -1490,13 +1478,11 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi
     return 1 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_cursor(
-    mut c: *mut client,
-    mut cx: *mut u_int,
-    mut cy: *mut u_int,
-) {
+pub unsafe extern "C" fn status_prompt_cursor(mut c: *mut client, mut cx: *mut u_int, mut cy: *mut u_int) {
     *cy = status_prompt_screen_line(c);
-    *cx = (*c).status.prompt_cx;
+    *cx = (*c)
+        .status
+        .prompt_cx;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_prompt_key(
@@ -1522,10 +1508,18 @@ pub unsafe extern "C" fn status_prompt_key(
     } else {
         result = prompt_key((*c).prompt, key, &raw mut redraw);
     }
-    if redraw != 0 && !(*c).prompt.is_null() {
+    if redraw != 0
+        && !(*c)
+            .prompt
+            .is_null()
+    {
         (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
     }
-    if !(*c).prompt.is_null() && prompt_closed((*c).prompt) != 0 {
+    if !(*c)
+        .prompt
+        .is_null()
+        && prompt_closed((*c).prompt) != 0
+    {
         status_prompt_clear(c);
     }
     return result;

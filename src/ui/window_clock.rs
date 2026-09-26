@@ -3,16 +3,15 @@ pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::terminal::colour::{AnsiColour, Colour};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::screen::Screen;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_clearscreen, screen_write_cursormove, screen_write_putc, screen_write_puts,
-    screen_write_start, screen_write_stop,
 };
 use crate::terminal::tty_keys::MouseEvent;
 
 use crate::app::log::fatalx;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
@@ -21,10 +20,8 @@ pub use crate::mux::session::session;
 use crate::mux::window::window_pane_reset_mode;
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::terminal::grid::{Cell, CellFlags, grid_default_cell};
-use crate::terminal::screen::{screen_free, screen_init, screen_resize};
+use crate::terminal::screen::{ScreenMode, screen_free, screen_init, screen_resize};
 use crate::terminal::style::style_apply;
-
-pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::config::key_string::Key;
 pub use crate::platform::libc_bindings::{
@@ -35,14 +32,12 @@ use crate::platform::libc_bindings::{
 };
 use std::time::Duration;
 use tokio::time::Instant;
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_clock_mode_data {
-    pub screen: screen,
+    pub screen: Screen,
     pub tim: time_t,
     pub timer_deadline_order: Option<DeadlineDispatchOrder>,
 }
-pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut window_clock_mode: window_mode = window_mode {
@@ -55,13 +50,11 @@ pub static mut window_clock_mode: window_mode = window_mode {
                 *mut window_mode_entry,
                 *mut cmdq_item,
                 *mut cmd_find_state,
-                *mut args,
-            ) -> *mut screen,
+                *mut Args,
+            ) -> *mut Screen,
     ),
     free: Some(window_clock_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(
-        window_clock_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
-    ),
+    resize: Some(window_clock_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
     update: None,
     style_changed: None,
     key: Some(
@@ -609,8 +602,7 @@ unsafe extern "C" fn window_clock_start_timer(mut wme: *mut window_mode_entry) {
     };
     let mut delay: ::core::ffi::c_long = 0;
     clock_gettime(CLOCK_REALTIME, &raw mut ts);
-    delay = (1000000 as __syscall_slong_t - ts.tv_nsec / 1000 as __syscall_slong_t)
-        as ::core::ffi::c_long;
+    delay = (1000000 as __syscall_slong_t - ts.tv_nsec / 1000 as __syscall_slong_t) as ::core::ffi::c_long;
     if delay <= 0 {
         delay = 1000000;
     }
@@ -618,27 +610,35 @@ unsafe extern "C" fn window_clock_start_timer(mut wme: *mut window_mode_entry) {
     let order = (*data)
         .timer_deadline_order
         .expect("clock mode has no deadline order");
-    core.try_arm(
-        owner,
-        DeadlineKind::WindowClock,
-        order,
-        Instant::now() + Duration::from_micros(delay as u64),
-    )
-    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    core.try_arm(owner, DeadlineKind::WindowClock, order, Instant::now() + Duration::from_micros(delay as u64))
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"out of memory\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
 }
 unsafe fn window_clock_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
     let wp = (*wme).wp;
-    let core = (*wp).model.expect("clock mode pane has no core owner");
-    let pane = (*wp).key.expect("clock mode pane has no model key");
+    let core = (*wp)
+        .model
+        .expect("clock mode pane has no core owner");
+    let pane = (*wp)
+        .key
+        .expect("clock mode pane has no model key");
     let instance = (*wme)
         .instance
         .expect("clock mode has no instance identity");
-    (core, DeadlineOwner::UiMode { pane, instance })
+    (
+        core,
+        DeadlineOwner::UiMode {
+            pane,
+            instance,
+        },
+    )
 }
-pub(crate) unsafe fn window_clock_handle_deadline(
-    mut wme: *mut window_mode_entry,
-    due: DueDeadline,
-) {
+pub(crate) unsafe fn window_clock_handle_deadline(mut wme: *mut window_mode_entry, due: DueDeadline) {
     let (_, owner) = window_clock_deadline_owner(wme);
     if due.owner != owner || due.kind != DeadlineKind::WindowClock {
         return;
@@ -686,24 +686,43 @@ unsafe extern "C" fn window_clock_init(
     mut wme: *mut window_mode_entry,
     _item: *mut cmdq_item,
     _fs: *mut cmd_find_state,
-    _args: *mut args,
-) -> *mut screen {
+    _args: *mut Args,
+) -> *mut Screen {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_clock_mode_data;
-    let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
+    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
     let (core, _) = window_clock_deadline_owner(wme);
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
-    let mut owner: Box<window_clock_mode_data> = Box::new(::core::mem::zeroed());
-    owner.timer_deadline_order = Some(deadline_order);
-    data = Box::into_raw(owner);
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"out of memory\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
+    // Zeroed bytes are not a valid screen, so the data stays uninitialised
+    // until `screen_init` below writes it.
+    data = Box::into_raw(Box::<window_clock_mode_data>::new_zeroed()).cast();
+    (*data).timer_deadline_order = Some(deadline_order);
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).tim = time(::core::ptr::null_mut::<time_t>());
     window_clock_start_timer(wme);
     s = &raw mut (*data).screen;
-    screen_init(s, (*(*wp).base.grid).sx, (*(*wp).base.grid).sy, 0 as u_int);
-    (*s).mode &= !MODE_CURSOR;
+    screen_init(
+        s,
+        (*(*wp)
+            .base
+            .grid)
+            .width,
+        (*(*wp)
+            .base
+            .grid)
+            .height,
+        0 as u_int,
+    );
+    (*s).mode
+        .remove(ScreenMode::CURSOR);
     window_clock_draw_screen(wme);
     return s;
 }
@@ -714,14 +733,10 @@ unsafe extern "C" fn window_clock_free(mut wme: *mut window_mode_entry) {
     screen_free(&raw mut (*data).screen);
     drop(Box::from_raw(data));
 }
-unsafe extern "C" fn window_clock_resize(
-    mut wme: *mut window_mode_entry,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn window_clock_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
     let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
-    let mut s: *mut screen = &raw mut (*data).screen;
-    screen_resize(s, sx, sy, 0 as ::core::ffi::c_int);
+    let mut s: *mut Screen = &raw mut (*data).screen;
+    screen_resize(s, sx, sy, false);
     window_clock_draw_screen(wme);
 }
 unsafe extern "C" fn window_clock_key(
@@ -738,19 +753,10 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut w: *mut window = (*wp).window;
     let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
+    let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut colour: Colour = Colour::Basic(AnsiColour::Black);
     let mut style: ::core::ffi::c_int = 0;
-    let mut s: *mut screen = &raw mut (*data).screen;
+    let mut s: *mut Screen = &raw mut (*data).screen;
     let mut gc: Cell = Cell::default();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut tim: [::core::ffi::c_char; 64] = [0; 64];
@@ -763,26 +769,21 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
     let mut y: u_int = 0;
     let mut idx: u_int = 0;
     ft = format_create_defaults(
-        (*wp).model.expect("clock mode pane has no core owner"),
+        (*wp)
+            .model
+            .expect("clock mode pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
         wp,
     );
-    style_apply(
-        &raw mut gc,
-        (*w).options,
-        b"clock-mode-colour\0".as_ptr() as *const ::core::ffi::c_char,
-        ft,
-    );
+    style_apply(&raw mut gc, (*w).options, b"clock-mode-colour\0".as_ptr() as *const ::core::ffi::c_char, ft);
     format_free(ft);
     colour = gc.foreground;
-    style = options_get_number(
-        (*w).options,
-        b"clock-mode-style\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as ::core::ffi::c_int;
-    screen_write_start(&raw mut ctx, s);
+    style = options_get_number((*w).options, b"clock-mode-style\0".as_ptr() as *const ::core::ffi::c_char)
+        as ::core::ffi::c_int;
+    ctx = ScreenWriter::start(s);
     t = time(::core::ptr::null_mut::<time_t>());
     tm = localtime(&raw mut t) as *mut tm;
     if style == 0 as ::core::ffi::c_int || style == 2 as ::core::ffi::c_int {
@@ -830,17 +831,21 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         );
     }
     screen_write_clearscreen(&raw mut ctx, Colour::Default);
-    if ((*(*s).grid).sx as size_t)
+    if ((*(*s).grid).width as size_t)
         < (6 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char))
-        || (*(*s).grid).sy < 6 as u_int
+        || (*(*s).grid).height < 6 as u_int
     {
-        if (*(*s).grid).sx as size_t >= strlen(&raw mut tim as *mut ::core::ffi::c_char)
-            && (*(*s).grid).sy != 0 as u_int
+        if (*(*s).grid).width as size_t >= strlen(&raw mut tim as *mut ::core::ffi::c_char)
+            && (*(*s).grid).height != 0 as u_int
         {
-            x = ((*(*s).grid).sx.wrapping_div(2 as u_int) as size_t).wrapping_sub(
-                strlen(&raw mut tim as *mut ::core::ffi::c_char).wrapping_div(2 as size_t),
-            ) as u_int;
-            y = (*(*s).grid).sy.wrapping_div(2 as u_int);
+            x = ((*(*s).grid)
+                .width
+                .wrapping_div(2 as u_int) as size_t)
+                .wrapping_sub(strlen(&raw mut tim as *mut ::core::ffi::c_char).wrapping_div(2 as size_t))
+                as u_int;
+            y = (*(*s).grid)
+                .height
+                .wrapping_div(2 as u_int);
             screen_write_cursormove(
                 &raw mut ctx,
                 x as ::core::ffi::c_int,
@@ -852,20 +857,23 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
                 ::core::mem::size_of::<Cell>(),
             );
-            gc.flags.insert(CellFlags::NO_PALETTE);
+            gc.flags
+                .insert(CellFlags::NO_PALETTE);
             gc.foreground = colour;
             screen_write_puts(&raw mut ctx, &raw mut gc, |out| {
                 out.c_str(&raw const tim as *const ::core::ffi::c_char)
             });
         }
-        screen_write_stop(&raw mut ctx);
+        ctx.finish();
         return;
     }
-    x = ((*(*s).grid).sx.wrapping_div(2 as u_int) as size_t)
+    x = ((*(*s).grid)
+        .width
+        .wrapping_div(2 as u_int) as size_t)
         .wrapping_sub((3 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char)))
         as u_int;
     y = (*(*s).grid)
-        .sy
+        .height
         .wrapping_div(2 as u_int)
         .wrapping_sub(3 as u_int);
     memcpy(
@@ -873,7 +881,8 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    gc.flags.insert(CellFlags::NO_PALETTE);
+    gc.flags
+        .insert(CellFlags::NO_PALETTE);
     gc.background = colour;
     gc.foreground = colour;
     ptr = &raw mut tim as *mut ::core::ffi::c_char;
@@ -916,5 +925,5 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         }
         ptr = ptr.offset(1);
     }
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
 }

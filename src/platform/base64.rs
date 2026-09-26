@@ -49,7 +49,10 @@ pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
             chunk[2] & 0x3f,
         ];
         let slot = target.get_mut(length..length + 4)?;
-        for (out, index) in slot.iter_mut().zip(quantum) {
+        for (out, index) in slot
+            .iter_mut()
+            .zip(quantum)
+        {
             *out = ALPHABET[usize::from(index)];
         }
         length += 4;
@@ -58,7 +61,12 @@ pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
     // Final partial quantum: zero-fill the missing input and pad the output.
     let rest = chunks.remainder();
     if !rest.is_empty() {
-        let input = [rest[0], rest.get(1).copied().unwrap_or(0)];
+        let input = [
+            rest[0],
+            rest.get(1)
+                .copied()
+                .unwrap_or(0),
+        ];
         let slot = target.get_mut(length..length + 4)?;
         slot[0] = ALPHABET[usize::from(input[0] >> 2)];
         slot[1] = ALPHABET[usize::from(((input[0] & 0x03) << 4) | (input[1] >> 4))];
@@ -81,7 +89,10 @@ pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
 /// output does not fit in `target` (the C `-1`).
 #[must_use]
 pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
-    let text = src.split(|&b| b == 0).next().unwrap_or_default();
+    let text = src
+        .split(|&b| b == 0)
+        .next()
+        .unwrap_or_default();
     let mut index = 0;
     let mut state = 0;
     let mut position = 0;
@@ -136,7 +147,9 @@ pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
 
     // Step 2: padding rules. One pad ends a 3-character quantum, two pads a
     // 2-character one; only whitespace may follow.
-    let mut rest = text[position..].iter().copied();
+    let mut rest = text[position..]
+        .iter()
+        .copied();
     match state {
         0 | 1 => return None,
         2 => {
@@ -150,7 +163,10 @@ pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
         return None;
     }
     // Non-zero leftover bits mean the text was not produced by an encoder.
-    if target.get(index).is_some_and(|&b| b != 0) {
+    if target
+        .get(index)
+        .is_some_and(|&b| b != 0)
+    {
         return None;
     }
     Some(index)
@@ -200,13 +216,15 @@ mod tests {
     fn ntop_matches_libresolv() {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for _ in 0..20_000 {
-            let src: Vec<u8> = (0..rng.below(40)).map(|_| rng.next() as u8).collect();
-            let full = src.len().div_ceil(3) * 4 + 1;
-            let size = if rng.below(4) == 0 {
-                rng.below(full + 2)
-            } else {
-                full
-            };
+            let src: Vec<u8> = (0..rng.below(40))
+                .map(|_| rng.next() as u8)
+                .collect();
+            let full = src
+                .len()
+                .div_ceil(3)
+                * 4
+                + 1;
+            let size = if rng.below(4) == 0 { rng.below(full + 2) } else { full };
             let (c_len, c_target) = c_ntop(&src, size);
             let mut target = vec![0xa5; size];
             let ours = b64_ntop(&src, &mut target);
@@ -230,8 +248,16 @@ mod tests {
         for round in 0..60_000 {
             let text: Vec<u8> = if round % 3 == 0 {
                 // Valid encodings, sometimes with whitespace and trailing noise.
-                let raw: Vec<u8> = (0..rng.below(24)).map(|_| rng.next() as u8).collect();
-                let mut enc = vec![0; raw.len().div_ceil(3) * 4 + 1];
+                let raw: Vec<u8> = (0..rng.below(24))
+                    .map(|_| rng.next() as u8)
+                    .collect();
+                let mut enc = vec![
+                    0;
+                    raw.len()
+                        .div_ceil(3)
+                        * 4
+                        + 1
+                ];
                 let n = b64_ntop(&raw, &mut enc).unwrap();
                 enc.truncate(n);
                 if rng.below(3) == 0 && !enc.is_empty() {
@@ -244,7 +270,10 @@ mod tests {
                     .map(|_| POOL[rng.below(POOL.len())])
                     .collect()
             };
-            let exact = text.len().div_ceil(4) * 3;
+            let exact = text
+                .len()
+                .div_ceil(4)
+                * 3;
             let size = match rng.below(4) {
                 0 => rng.below(exact + 3),
                 1 => exact + 4,
@@ -261,10 +290,7 @@ mod tests {
                 None => assert_eq!(c_len, -1, "text={text:?} size={size}"),
             }
         }
-        assert!(
-            accepted > 10_000,
-            "corpus must exercise the success path: {accepted}"
-        );
+        assert!(accepted > 10_000, "corpus must exercise the success path: {accepted}");
     }
 
     #[test]

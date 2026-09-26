@@ -206,7 +206,8 @@ impl NativeResourceSnapshot {
             self.payload_storage,
             self.coverage(),
             self.faults,
-            self.first_fault.unwrap_or("none"),
+            self.first_fault
+                .unwrap_or("none"),
         )
     }
 }
@@ -230,22 +231,21 @@ impl ResourceCensus {
     /// Record that `family` has reported. Contributors call this even when they
     /// own nothing, which is what distinguishes a true zero from a gap.
     pub(crate) fn cover(&mut self, family: OwnerFamily) {
-        self.snapshot.reported |= family.bit();
+        self.snapshot
+            .reported |= family.bit();
     }
 
     pub(crate) fn fault(&mut self, reason: &'static str) {
-        self.snapshot.faults += 1;
-        self.snapshot.first_fault.get_or_insert(reason);
+        self.snapshot
+            .faults += 1;
+        self.snapshot
+            .first_fault
+            .get_or_insert(reason);
     }
 
     /// Subtract with the failure recorded rather than saturated: a negative
     /// difference means the two sides of an invariant disagree.
-    pub(crate) fn checked_difference(
-        &mut self,
-        larger: usize,
-        smaller: usize,
-        reason: &'static str,
-    ) -> usize {
+    pub(crate) fn checked_difference(&mut self, larger: usize, smaller: usize, reason: &'static str) -> usize {
         match larger.checked_sub(smaller) {
             Some(difference) => difference,
             None => {
@@ -269,14 +269,22 @@ impl ResourceCensus {
         if live.imbalances != 0 {
             self.fault("a lifetime witness was released without a matching hold");
         }
-        self.snapshot.tasks_live = live.tasks;
-        self.snapshot.join_debt = live.join_debt;
-        self.snapshot.roots = live.roots;
-        self.snapshot.leases = live.leases;
-        self.snapshot.owned_fds = live.descriptors;
-        self.snapshot.registrations = live.registrations;
-        self.snapshot.payload_bytes += live.payload_bytes;
-        self.snapshot.payload_storage += live.payload_storage;
+        self.snapshot
+            .tasks_live = live.tasks;
+        self.snapshot
+            .join_debt = live.join_debt;
+        self.snapshot
+            .roots = live.roots;
+        self.snapshot
+            .leases = live.leases;
+        self.snapshot
+            .owned_fds = live.descriptors;
+        self.snapshot
+            .registrations = live.registrations;
+        self.snapshot
+            .payload_bytes += live.payload_bytes;
+        self.snapshot
+            .payload_storage += live.payload_storage;
     }
 
     /// Tasks a resource table is still expecting to join.
@@ -285,30 +293,33 @@ impl ResourceCensus {
     /// lease is held by a running task, so a lease with no task behind it is a
     /// borrower that outlived the task it was leased for.
     pub(crate) fn add_tracked_tasks(&mut self, tracked: usize) {
-        self.snapshot.tracked_tasks += tracked;
+        self.snapshot
+            .tracked_tasks += tracked;
     }
 
     /// Message slots of one bounded channel. `reserved` is what neither the
     /// queue nor the free pool accounts for: permits a producer still holds.
     pub(crate) fn add_message_slots(&mut self, capacity: usize, available: usize, queued: usize) {
         let accounted = available + queued;
-        let reserved = self.checked_difference(
-            capacity,
-            accounted,
-            "message slots exceed the channel capacity",
-        );
-        self.snapshot.msg_capacity += capacity;
-        self.snapshot.msg_available += available;
-        self.snapshot.msg_queued += queued;
-        self.snapshot.msg_reserved += reserved;
+        let reserved = self.checked_difference(capacity, accounted, "message slots exceed the channel capacity");
+        self.snapshot
+            .msg_capacity += capacity;
+        self.snapshot
+            .msg_available += available;
+        self.snapshot
+            .msg_queued += queued;
+        self.snapshot
+            .msg_reserved += reserved;
     }
 
     pub(crate) fn add_byte_credits(&mut self, capacity: usize, available: usize) {
-        let held =
-            self.checked_difference(capacity, available, "byte credits exceed the credit pool");
-        self.snapshot.byte_capacity += capacity;
-        self.snapshot.byte_available += available;
-        self.snapshot.byte_held += held;
+        let held = self.checked_difference(capacity, available, "byte credits exceed the credit pool");
+        self.snapshot
+            .byte_capacity += capacity;
+        self.snapshot
+            .byte_available += available;
+        self.snapshot
+            .byte_held += held;
     }
 
     /// Payload an owner currently holds, with the storage that backs it.
@@ -316,8 +327,10 @@ impl ResourceCensus {
         if storage < bytes {
             self.fault("payload exceeds the storage holding it");
         }
-        self.snapshot.payload_bytes += bytes;
-        self.snapshot.payload_storage += storage;
+        self.snapshot
+            .payload_bytes += bytes;
+        self.snapshot
+            .payload_storage += storage;
     }
 
     /// Payload an owner has accepted but whose storage it cannot point at,
@@ -325,12 +338,19 @@ impl ResourceCensus {
     /// byte count as its own capacity would invent an allocation, so the
     /// storage side is left to whoever really holds the buffer.
     pub(crate) fn add_unbacked_payload(&mut self, bytes: usize) {
-        self.snapshot.payload_bytes += bytes;
+        self.snapshot
+            .payload_bytes += bytes;
     }
 
     fn finish(mut self) -> NativeResourceSnapshot {
         self.adopt_witnessed_lifetimes();
-        if self.snapshot.leases > self.snapshot.tracked_tasks {
+        if self
+            .snapshot
+            .leases
+            > self
+                .snapshot
+                .tracked_tasks
+        {
             self.fault("a root lease outlived every tracked task");
         }
         self.snapshot
@@ -376,10 +396,12 @@ pub(crate) fn collect(io: &mut IoContext<'_>) -> NativeResourceSnapshot {
 
     io.census_flow(&mut census);
     crate::runtime::channel::census(&mut census);
-    io.resources().census(&mut census);
+    io.resources()
+        .census(&mut census);
     census_endpoints(io, &mut census);
     crate::control::census(io, &mut census);
-    io.jobs.census(&mut census);
+    io.jobs
+        .census(&mut census);
     crate::app::file::census(io, &mut census);
     crate::process::proc::census(&mut census);
     crate::terminal::tty::census(io, &mut census);
@@ -417,10 +439,7 @@ pub(crate) fn emit_native_resource_proof(
     phase: &'static str,
     snapshot: NativeResourceSnapshot,
 ) {
-    println!(
-        "native-resource-proof case={case} phase={phase} {}",
-        snapshot.fields()
-    );
+    println!("native-resource-proof case={case} phase={phase} {}", snapshot.fields());
 }
 
 #[cfg(test)]
@@ -435,7 +454,12 @@ mod tests {
                 census.cover(family);
             }
         }
-        assert_eq!(census.finish().coverage(), "peer");
+        assert_eq!(
+            census
+                .finish()
+                .coverage(),
+            "peer"
+        );
     }
 
     #[test]
@@ -446,8 +470,16 @@ mod tests {
         }
         let snapshot = census.finish();
         assert_eq!(snapshot.coverage(), "complete");
-        assert!(snapshot.fields().contains("roots=0"));
-        assert!(snapshot.fields().contains("first_fault=none"));
+        assert!(
+            snapshot
+                .fields()
+                .contains("roots=0")
+        );
+        assert!(
+            snapshot
+                .fields()
+                .contains("first_fault=none")
+        );
     }
 
     #[test]
@@ -458,10 +490,7 @@ mod tests {
         census.add_payload(16, 8);
         let snapshot = census.finish();
         assert_eq!(snapshot.faults, 3);
-        assert_eq!(
-            snapshot.first_fault,
-            Some("message slots exceed the channel capacity")
-        );
+        assert_eq!(snapshot.first_fault, Some("message slots exceed the channel capacity"));
         assert_eq!(snapshot.msg_reserved, 0);
         assert_eq!(snapshot.byte_held, 0);
     }
@@ -514,12 +543,12 @@ mod tests {
         use crate::app::endpoint::NativeEndpoint;
         use crate::runtime::build_current_thread;
         use crate::runtime::flow::{
-            DestructiveReadResult, IoTaskExit, ReadAttemptOutcome, ResourceFlowProducer,
-            TransitBytes, data_entry,
+            DestructiveReadResult, IoTaskExit, ReadAttemptOutcome, ResourceFlowProducer, TransitBytes,
+            data_entry,
         };
         use crate::runtime::io::{
-            HandoffEndpoint, IoResources, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome,
-            TaskFailure, TaskMetadata, UnregisteredResource,
+            HandoffEndpoint, IoResources, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, TaskFailure,
+            TaskMetadata, UnregisteredResource,
         };
         use crate::runtime::witness::watch;
 
@@ -553,16 +582,14 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
-                let source = resources.source(resource).expect("resource disappeared");
+                let source = resources
+                    .source(resource)
+                    .expect("resource disappeared");
                 let lease = resources
                     .try_lease_transport(resource)
                     .expect("failed to lease the census test stream");
@@ -583,11 +610,7 @@ mod tests {
                 );
                 assert_eq!(live.roots, start.roots + 1);
                 assert_eq!(live.owned_fds, start.owned_fds + 1);
-                assert_eq!(
-                    live.registrations,
-                    start.registrations + 1,
-                    "a Tokio socket root stays registered"
-                );
+                assert_eq!(live.registrations, start.registrations + 1, "a Tokio socket root stays registered");
                 assert_eq!(live.leases, start.leases + 1);
                 assert_eq!(live.tasks_live, start.tasks_live + 1);
                 assert_eq!(live.join_debt, start.join_debt + 1);
@@ -620,14 +643,15 @@ mod tests {
                 assert_eq!(leaked.join_debt, start.join_debt);
                 assert_eq!(leaked.leases, start.leases + 1);
                 assert_eq!(leaked.faults, 1);
-                assert_eq!(
-                    leaked.first_fault,
-                    Some("a root lease outlived every tracked task")
-                );
+                assert_eq!(leaked.first_fault, Some("a root lease outlived every tracked task"));
 
                 // The cancelled task faulted the resource, so release runs through the
                 // failed-close path; it still refuses to close while the lease is held.
-                assert!(resources.try_close_failed(resource).is_err());
+                assert!(
+                    resources
+                        .try_close_failed(resource)
+                        .is_err()
+                );
                 drop(lease);
                 resources
                     .try_close_failed(resource)
@@ -660,16 +684,14 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
-                let source = resources.source(resource).expect("resource disappeared");
+                let source = resources
+                    .source(resource)
+                    .expect("resource disappeared");
 
                 let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
                 resources
@@ -701,11 +723,7 @@ mod tests {
                     settled,
                 );
                 assert_eq!(settled.tasks_live, start.tasks_live);
-                assert_eq!(
-                    settled.join_debt,
-                    start.join_debt + 1,
-                    "an unobserved exit is still debt"
-                );
+                assert_eq!(settled.join_debt, start.join_debt + 1, "an unobserved exit is still debt");
 
                 let (task, exit) = tasks
                     .join_next_with_id()
@@ -739,16 +757,14 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
-                let source = resources.source(resource).expect("resource disappeared");
+                let source = resources
+                    .source(resource)
+                    .expect("resource disappeared");
 
                 let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
                 let mut tasks = JoinSet::new();
@@ -775,14 +791,14 @@ mod tests {
                 // Reaping destroys the future, so the live count falls -- but no owner
                 // observed the exit, so the debt is exactly what stays behind.
                 tasks.abort_all();
-                while tasks.join_next().await.is_some() {}
+                while tasks
+                    .join_next()
+                    .await
+                    .is_some()
+                {}
                 let reaped = collect_after_owners();
                 assert_eq!(reaped.tasks_live, start.tasks_live);
-                assert_eq!(
-                    reaped.join_debt,
-                    start.join_debt + 1,
-                    "only an observed exit settles the debt"
-                );
+                assert_eq!(reaped.join_debt, start.join_debt + 1, "only an observed exit settles the debt");
             }));
         }
 
@@ -845,16 +861,11 @@ mod tests {
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
                 let start = baseline();
-                let (stream, mut peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
-                resources
-                    .fail_next_admission_for_test(crate::runtime::io::AdmissionStage::Registration);
+                resources.fail_next_admission_for_test(crate::runtime::io::AdmissionStage::Registration);
                 let rejected = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect_err("the injected admission failure did not reject the stream")
                     .into_resource()
                     .expect("the rejected admission dropped its descriptor");
@@ -883,14 +894,10 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, mut peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
                 let lease = resources
                     .try_lease_transport(resource)
@@ -947,14 +954,10 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, mut peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
                 resources
                     .begin_quiesce(resource, QuiesceIntent::Handoff)
@@ -996,8 +999,7 @@ mod tests {
         #[test]
         fn a_retained_descriptor_is_rejected_by_the_bounded_eof_check() {
             let (_held, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
-            let error =
-                bounded_peer_read(&mut peer).expect_err("a retained descriptor produced EOF");
+            let error = bounded_peer_read(&mut peer).expect_err("a retained descriptor produced EOF");
             assert!(
                 error.kind() == ErrorKind::TimedOut || error.kind() == ErrorKind::WouldBlock,
                 "bounded EOF check accepted a retained descriptor: {error:?}"
@@ -1010,14 +1012,10 @@ mod tests {
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
                 let start = baseline();
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
                 resources
                     .begin_quiesce(resource, QuiesceIntent::Suspend)
@@ -1044,16 +1042,14 @@ mod tests {
                     "baseline",
                     start,
                 );
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
-                let source = resources.source(resource).expect("resource disappeared");
+                let source = resources
+                    .source(resource)
+                    .expect("resource disappeared");
 
                 let (sender, mut receiver) = data_entry();
                 let pool = |receiver: &crate::runtime::flow::DataEntryReceiver| {
@@ -1093,8 +1089,7 @@ mod tests {
                 // Taking the chunk out of the queue does not return its credit: the
                 // consumer now holds the payload, so the credit is still committed and
                 // the bytes are still counted.
-                let crate::runtime::flow::TryDataEntry::Ready(fact) = receiver.try_recv_entry()
-                else {
+                let crate::runtime::flow::TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
                     panic!("the census test payload disappeared");
                 };
                 let dequeued = pool(&receiver);
@@ -1128,16 +1123,14 @@ mod tests {
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
                 let start = baseline();
-                let (stream, _peer) =
-                    StdUnixStream::pair().expect("failed to create a socket pair");
+                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Role,
-                    )
+                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
                     .expect("failed to register the census test stream");
-                let source = resources.source(resource).expect("resource disappeared");
+                let source = resources
+                    .source(resource)
+                    .expect("resource disappeared");
 
                 let (sender, mut receiver) = data_entry();
                 let mut producer = ResourceFlowProducer::new(source, sender);
@@ -1155,8 +1148,7 @@ mod tests {
                     .expect("failed to advance the census test epoch");
                 assert_eq!(baseline().payload_bytes, start.payload_bytes + 12);
 
-                let crate::runtime::flow::TryDataEntry::Ready(stale) = receiver.try_recv_entry()
-                else {
+                let crate::runtime::flow::TryDataEntry::Ready(stale) = receiver.try_recv_entry() else {
                     panic!("the stale census test payload disappeared");
                 };
                 assert!(
@@ -1189,25 +1181,13 @@ mod tests {
             let observer = TransitBytes::hold(observer_bytes);
 
             let both = baseline();
-            assert_eq!(
-                both.payload_bytes,
-                start.payload_bytes + retained_len + observer_len
-            );
-            assert_eq!(
-                both.payload_storage,
-                start.payload_storage + retained_storage + observer_storage
-            );
+            assert_eq!(both.payload_bytes, start.payload_bytes + retained_len + observer_len);
+            assert_eq!(both.payload_storage, start.payload_storage + retained_storage + observer_storage);
 
             drop(observer);
             let leak_stays_visible = baseline();
-            assert_eq!(
-                leak_stays_visible.payload_bytes,
-                start.payload_bytes + retained_len
-            );
-            assert_eq!(
-                leak_stays_visible.payload_storage,
-                start.payload_storage + retained_storage
-            );
+            assert_eq!(leak_stays_visible.payload_bytes, start.payload_bytes + retained_len);
+            assert_eq!(leak_stays_visible.payload_storage, start.payload_storage + retained_storage);
 
             drop(retained);
             let released = baseline();
@@ -1223,8 +1203,7 @@ mod tests {
 
             // SAFETY: the endpoint is created and freed here without ever being opened,
             // so no task or resource root observes it.
-            let endpoint =
-                unsafe { NativeEndpoint::create(descriptor, ModelLink::Role, true, true) };
+            let endpoint = unsafe { NativeEndpoint::create(descriptor, ModelLink::Role, true, true) };
             let census_endpoint = |endpoint: *mut NativeEndpoint| {
                 let mut census = ResourceCensus::new();
                 unsafe { (*endpoint).census(&mut census) };
@@ -1232,15 +1211,8 @@ mod tests {
             };
 
             let pending_state = census_endpoint(endpoint);
-            assert_eq!(
-                pending_state.owned_fds,
-                start.owned_fds + 1,
-                "a pending endpoint holds its FD"
-            );
-            assert_eq!(
-                pending_state.roots, start.roots,
-                "no resource root exists yet"
-            );
+            assert_eq!(pending_state.owned_fds, start.owned_fds + 1, "a pending endpoint holds its FD");
+            assert_eq!(pending_state.roots, start.roots, "no resource root exists yet");
             assert_eq!(
                 pending_state.registrations, start.registrations,
                 "a pending descriptor has not registered with the reactor"
@@ -1278,16 +1250,14 @@ mod tests {
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
                 let (_reader, writer) = pipe2(OFlag::O_NONBLOCK).expect("failed to create a pipe");
-                fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096))
-                    .expect("failed to size the census test pipe");
+                fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size the census test pipe");
                 while nix::unistd::write(&writer, b"x").is_ok() {}
 
                 let start = write_path_report(None, std::ptr::null_mut());
                 let mut state = IoState::default();
                 // No reads: the endpoint under test is the writing end of a pipe.
-                let endpoint = unsafe {
-                    NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true)
-                };
+                let endpoint =
+                    unsafe { NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true) };
                 unsafe { (*endpoint).open(&mut state.context()) };
 
                 let chunk = vec![b'e'; 1024];
@@ -1341,7 +1311,10 @@ mod tests {
             if let Some(state) = state {
                 // SAFETY: the endpoint outlives every report taken of it below.
                 unsafe { (*endpoint).census(&mut census) };
-                state.context().resources().census(&mut census);
+                state
+                    .context()
+                    .resources()
+                    .census(&mut census);
             }
             crate::runtime::channel::census(&mut census);
             census.finish()

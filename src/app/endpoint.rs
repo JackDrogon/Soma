@@ -39,10 +39,14 @@ pub(crate) enum EndpointEvent {
     Output,
     /// The descriptor took `bytes` more of the queued output -- or, with
     /// `bytes` 0, became writable after `request_writable` asked for it.
-    WriteProgress { bytes: usize },
+    WriteProgress {
+        bytes: usize,
+    },
     /// The endpoint stopped on EOF or an I/O failure. It is always the last
     /// event: bytes read before it were already reported as `Output`.
-    Terminal { cause: JobTerminalCause },
+    Terminal {
+        cause: JobTerminalCause,
+    },
 }
 
 /// Fused resources that asked to be serviced, oldest first. Each one is queued
@@ -72,14 +76,20 @@ impl EndpointReadyQueue {
     fn lock(&self) -> MutexGuard<'_, ReadyState> {
         // Nothing panics while holding the lock, and a queue of identities is
         // valid in any state a panic could have left it in.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn push(&self, endpoint: Arc<EndpointWaker>) {
         let role = {
             let mut state = self.lock();
-            state.ready.push_back(endpoint);
-            state.role.take()
+            state
+                .ready
+                .push_back(endpoint);
+            state
+                .role
+                .take()
         };
         if let Some(role) = role {
             role.wake();
@@ -90,21 +100,35 @@ impl EndpointReadyQueue {
     /// next endpoint to queue itself.
     pub(crate) fn poll_ready(&self, context: &mut Context<'_>) -> Poll<()> {
         let mut state = self.lock();
-        if !state.ready.is_empty() {
+        if !state
+            .ready
+            .is_empty()
+        {
             return Poll::Ready(());
         }
-        state.role = Some(context.waker().clone());
+        state.role = Some(
+            context
+                .waker()
+                .clone(),
+        );
         Poll::Pending
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.lock().ready.len()
+        self.lock()
+            .ready
+            .len()
     }
 
     /// Take the oldest queued endpoint. From here on it may queue itself again.
     pub(crate) fn pop(&self) -> Option<ResourceEpoch> {
-        let endpoint = self.lock().ready.pop_front()?;
-        endpoint.queued.store(false, Ordering::Release);
+        let endpoint = self
+            .lock()
+            .ready
+            .pop_front()?;
+        endpoint
+            .queued
+            .store(false, Ordering::Release);
         Some(endpoint.source)
     }
 }
@@ -124,10 +148,16 @@ impl Wake for EndpointWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        if self.queued.swap(true, Ordering::AcqRel) {
+        if self
+            .queued
+            .swap(true, Ordering::AcqRel)
+        {
             return;
         }
-        if let Some(queue) = self.queue.upgrade() {
+        if let Some(queue) = self
+            .queue
+            .upgrade()
+        {
             queue.push(Arc::clone(self));
         }
     }
@@ -190,7 +220,8 @@ impl Outgoing {
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        self.bytes.extend_from_slice(bytes);
+        self.bytes
+            .extend_from_slice(bytes);
     }
 
     /// Forget what the descriptor took. A drained buffer gives its storage
@@ -199,10 +230,20 @@ impl Outgoing {
     /// stays amortised.
     fn advance(&mut self, written: usize) {
         self.written += written;
-        if self.written == self.bytes.len() {
+        if self.written
+            == self
+                .bytes
+                .len()
+        {
             *self = Self::default();
-        } else if self.written >= self.bytes.len() - self.written {
-            self.bytes.drain(..self.written);
+        } else if self.written
+            >= self
+                .bytes
+                .len()
+                - self.written
+        {
+            self.bytes
+                .drain(..self.written);
             self.written = 0;
         }
     }
@@ -236,11 +277,13 @@ impl EndpointHandle {
     }
 
     pub(crate) fn get(self) -> *mut NativeEndpoint {
-        self.0.cast()
+        self.0
+            .cast()
     }
 
     pub fn is_null(self) -> bool {
-        self.0.is_null()
+        self.0
+            .is_null()
     }
 }
 
@@ -254,22 +297,15 @@ impl NativeEndpoint {
         write_enabled: bool,
     ) -> *mut Self {
         setblocking(fd.as_raw_fd(), 0);
-        Box::into_raw(Box::new(Self::pending(
-            Descriptor::owned(fd),
-            model,
-            read_enabled,
-            write_enabled,
-        )))
+        Box::into_raw(Box::new(Self::pending(Descriptor::owned(fd), model, read_enabled, write_enabled)))
     }
 
-    fn pending(
-        fd: Descriptor<OwnedFd>,
-        model: ModelLink,
-        read_enabled: bool,
-        write_enabled: bool,
-    ) -> Self {
+    fn pending(fd: Descriptor<OwnedFd>, model: ModelLink, read_enabled: bool, write_enabled: bool) -> Self {
         Self {
-            state: EndpointState::Pending { fd, model },
+            state: EndpointState::Pending {
+                fd,
+                model,
+            },
             outgoing: Outgoing::default(),
             write_enabled,
             writable_requested: false,
@@ -283,8 +319,15 @@ impl NativeEndpoint {
         if !matches!(self.state, EndpointState::Pending { .. }) {
             return;
         }
-        let EndpointState::Pending { fd, model } =
-            std::mem::replace(&mut self.state, EndpointState::Failed { retained: None })
+        let EndpointState::Pending {
+            fd,
+            model,
+        } = std::mem::replace(
+            &mut self.state,
+            EndpointState::Failed {
+                retained: None,
+            },
+        )
         else {
             return;
         };
@@ -304,7 +347,10 @@ impl NativeEndpoint {
             .resources()
             .source(resource)
             .expect("new endpoint has no epoch");
-        let Ok(registration) = io.resources().try_register_polled(resource) else {
+        let Ok(registration) = io
+            .resources()
+            .try_register_polled(resource)
+        else {
             self.retain_open_failure(io, resource, source);
             self.terminal = Some(failed);
             return;
@@ -313,7 +359,9 @@ impl NativeEndpoint {
             resource,
             source,
             registration,
-            waker: io.endpoint_ready().waker(source),
+            waker: io
+                .endpoint_ready()
+                .waker(source),
         });
         // Only a service polls the registration, and polling is what arms its
         // readiness waker, so an endpoint with work to do asks for one now.
@@ -322,22 +370,22 @@ impl NativeEndpoint {
         }
     }
 
-    fn retain_open_failure(
-        &mut self,
-        io: &mut IoContext<'_>,
-        resource: ResourceId,
-        source: ResourceEpoch,
-    ) {
+    fn retain_open_failure(&mut self, io: &mut IoContext<'_>, resource: ResourceId, source: ResourceEpoch) {
         let retained = retire_root(io, resource, source)
             .is_err()
             .then_some((resource, source));
-        self.state = EndpointState::Failed { retained };
+        self.state = EndpointState::Failed {
+            retained,
+        };
     }
 
     pub(crate) fn source(&self) -> Option<ResourceEpoch> {
         match &self.state {
             EndpointState::Open(endpoint) => Some(endpoint.source),
-            EndpointState::Closing { source, .. } => Some(*source),
+            EndpointState::Closing {
+                source,
+                ..
+            } => Some(*source),
             _ => None,
         }
     }
@@ -348,25 +396,22 @@ impl NativeEndpoint {
 
     pub(crate) fn write(&mut self, bytes: &[u8]) {
         if bytes.is_empty()
-            || self.terminal.is_some()
-            || !matches!(
-                self.state,
-                EndpointState::Pending { .. } | EndpointState::Open(_)
-            )
+            || self
+                .terminal
+                .is_some()
+            || !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_))
         {
             return;
         }
-        self.outgoing.push(bytes);
+        self.outgoing
+            .push(bytes);
         if self.write_enabled {
             self.request_service();
         }
     }
 
     pub(crate) fn set_write_enabled(&mut self, enabled: bool) {
-        if !matches!(
-            self.state,
-            EndpointState::Pending { .. } | EndpointState::Open(_)
-        ) {
+        if !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_)) {
             return;
         }
         self.write_enabled = enabled;
@@ -379,11 +424,10 @@ impl NativeEndpoint {
     /// enabling EV_WRITE earns a write callback. Queued output answers through
     /// its own write progress instead.
     pub(crate) fn request_writable(&mut self) {
-        if self.terminal.is_some()
-            || !matches!(
-                self.state,
-                EndpointState::Pending { .. } | EndpointState::Open(_)
-            )
+        if self
+            .terminal
+            .is_some()
+            || !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_))
         {
             return;
         }
@@ -392,13 +436,19 @@ impl NativeEndpoint {
     }
 
     fn wants_write(&self) -> bool {
-        self.write_enabled && !self.outgoing.pending().is_empty()
+        self.write_enabled
+            && !self
+                .outgoing
+                .pending()
+                .is_empty()
     }
 
     /// Bytes queued but not yet written to the descriptor (upstream:
     /// EVBUFFER_LENGTH(bufferevent output)).
     pub(crate) fn pending_write_bytes(&self) -> usize {
-        self.outgoing.pending().len()
+        self.outgoing
+            .pending()
+            .len()
     }
 
     /// Report what this endpoint owns: the output the descriptor has not taken,
@@ -407,24 +457,40 @@ impl NativeEndpoint {
     #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
         census.add_payload(
-            self.outgoing.pending().len(),
-            self.outgoing.bytes.capacity(),
+            self.outgoing
+                .pending()
+                .len(),
+            self.outgoing
+                .bytes
+                .capacity(),
         );
-        census.add_payload(self.ingress.len(), self.ingress.capacity());
+        census.add_payload(
+            self.ingress
+                .len(),
+            self.ingress
+                .capacity(),
+        );
     }
 
     pub(crate) fn set_read_enabled(&mut self, enabled: bool) {
         let was_enabled = std::mem::replace(&mut self.read_enabled, enabled);
         // Readiness that is already set raises no new edge, so the read this
         // permits must be asked for here or it could wait forever.
-        if enabled && !was_enabled && self.terminal.is_none() {
+        if enabled
+            && !was_enabled
+            && self
+                .terminal
+                .is_none()
+        {
             self.request_service();
         }
     }
 
     fn request_service(&self) {
         if let EndpointState::Open(endpoint) = &self.state {
-            endpoint.waker.wake_by_ref();
+            endpoint
+                .waker
+                .wake_by_ref();
         }
     }
 
@@ -440,19 +506,36 @@ impl NativeEndpoint {
         let EndpointState::Open(endpoint) = &self.state else {
             return [None, None];
         };
-        if self.terminal.is_some() {
+        if self
+            .terminal
+            .is_some()
+        {
             return [None, None];
         }
         let mut context = Context::from_waker(&endpoint.waker);
-        let registration = &endpoint.registration.registration;
+        let registration = &endpoint
+            .registration
+            .registration;
         let mut again = false;
 
         // Step 1: one write attempt out of the queued output or, with nothing
         // queued, the writable callback the owner asked for.
-        let write = if self.write_enabled && !self.outgoing.pending().is_empty() {
-            poll_write(registration, &mut context, self.outgoing.pending())
+        let write = if self.write_enabled
+            && !self
+                .outgoing
+                .pending()
+                .is_empty()
+        {
+            poll_write(
+                registration,
+                &mut context,
+                self.outgoing
+                    .pending(),
+            )
         } else if self.writable_requested {
-            registration.poll_write_ready(&mut context).map_ok(|_| 0)
+            registration
+                .poll_write_ready(&mut context)
+                .map_ok(|_| 0)
         } else {
             Poll::Pending
         };
@@ -460,13 +543,22 @@ impl NativeEndpoint {
             Poll::Pending => None,
             Poll::Ready(Ok(bytes)) => {
                 self.writable_requested = false;
-                self.outgoing.advance(bytes);
+                self.outgoing
+                    .advance(bytes);
                 // Still ready after a full write: go again next turn. After a
                 // short one the readiness is cleared and this arms the waker.
-                if !self.outgoing.pending().is_empty() {
-                    again |= registration.poll_write_ready(&mut context).is_ready();
+                if !self
+                    .outgoing
+                    .pending()
+                    .is_empty()
+                {
+                    again |= registration
+                        .poll_write_ready(&mut context)
+                        .is_ready();
                 }
-                Some(EndpointEvent::WriteProgress { bytes })
+                Some(EndpointEvent::WriteProgress {
+                    bytes,
+                })
             }
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {
                 again = true;
@@ -475,7 +567,12 @@ impl NativeEndpoint {
             Poll::Ready(Err(error)) => {
                 let cause = terminal_from_error(&error);
                 self.terminal = Some(cause);
-                return [Some(EndpointEvent::Terminal { cause }), None];
+                return [
+                    Some(EndpointEvent::Terminal {
+                        cause,
+                    }),
+                    None,
+                ];
             }
         };
 
@@ -489,7 +586,9 @@ impl NativeEndpoint {
             Poll::Pending => None,
             Poll::Ready(Ok(0)) => Some(self.stop(JobTerminalCause::Eof)),
             Poll::Ready(Ok(_)) => {
-                again |= registration.poll_read_ready(&mut context).is_ready();
+                again |= registration
+                    .poll_read_ready(&mut context)
+                    .is_ready();
                 Some(EndpointEvent::Output)
             }
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {
@@ -498,15 +597,17 @@ impl NativeEndpoint {
             }
             // A PTY master reports its slave's last close as EIO once the tail
             // has been read.
-            Poll::Ready(Err(error))
-                if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) =>
-            {
+            Poll::Ready(Err(error)) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
                 Some(self.stop(JobTerminalCause::Eof))
             }
             Poll::Ready(Err(error)) => Some(self.stop(terminal_from_error(&error))),
         };
 
-        if again && self.terminal.is_none() {
+        if again
+            && self
+                .terminal
+                .is_none()
+        {
             self.request_service();
         }
         [write_event, read_event]
@@ -514,11 +615,16 @@ impl NativeEndpoint {
 
     fn stop(&mut self, cause: JobTerminalCause) -> EndpointEvent {
         self.terminal = Some(cause);
-        EndpointEvent::Terminal { cause }
+        EndpointEvent::Terminal {
+            cause,
+        }
     }
 
     fn try_close_open_failure(&mut self, io: &mut IoContext<'_>) -> Result<(), EndpointCloseError> {
-        let EndpointState::Failed { retained } = self.state else {
+        let EndpointState::Failed {
+            retained,
+        } = self.state
+        else {
             return Ok(());
         };
         if let Some((resource, source)) = retained {
@@ -540,10 +646,7 @@ fn poll_write(
         let attempt = ready.try_io(|descriptor| {
             let written = rustix::io::write(descriptor.get_ref(), bytes)?;
             if written == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "endpoint write made no progress",
-                ));
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "endpoint write made no progress"));
             }
             Ok(written)
         });
@@ -597,16 +700,24 @@ fn retire_root(
     resource: ResourceId,
     source: ResourceEpoch,
 ) -> Result<(), EndpointCloseError> {
-    let lifecycle = io.resources().lifecycle(resource)?;
+    let lifecycle = io
+        .resources()
+        .lifecycle(resource)?;
     if lifecycle == ResourceLifecycle::Closed {
         return Ok(());
     }
-    if io.resources().source(resource)? != source {
+    if io
+        .resources()
+        .source(resource)?
+        != source
+    {
         return Err(ResourceOperationError::MissingResource.into());
     }
     match lifecycle {
         ResourceLifecycle::Faulted(_) => {
-            return Ok(io.resources_mut().try_close_failed(resource)?);
+            return Ok(io
+                .resources_mut()
+                .try_close_failed(resource)?);
         }
         ResourceLifecycle::Active => io
             .resources_mut()
@@ -614,7 +725,10 @@ fn retire_root(
         ResourceLifecycle::Quiescing(QuiesceIntent::Close) => {}
         _ => return Err(EndpointCloseError::InvalidState),
     }
-    match io.resources_mut().finish_quiesce(resource)? {
+    match io
+        .resources_mut()
+        .finish_quiesce(resource)?
+    {
         QuiesceOutcome::Closed => Ok(()),
         _ => Err(ResourceOperationError::WrongResourceKind.into()),
     }
@@ -624,11 +738,11 @@ fn unique_endpoint_pointers(
     endpoints: &[*mut NativeEndpoint],
 ) -> Result<Vec<*mut NativeEndpoint>, EndpointCloseError> {
     let mut unique = Vec::new();
-    unique.try_reserve_exact(endpoints.len()).map_err(|_| {
-        EndpointCloseError::ContinuationRegistration(
-            ContinuationRegistrationError::StorageUnavailable,
-        )
-    })?;
+    unique
+        .try_reserve_exact(endpoints.len())
+        .map_err(|_| {
+            EndpointCloseError::ContinuationRegistration(ContinuationRegistrationError::StorageUnavailable)
+        })?;
     for &endpoint in endpoints {
         if endpoint.is_null() {
             return Err(EndpointCloseError::NullEndpoint);
@@ -655,19 +769,24 @@ pub(crate) unsafe fn begin_close_set(
     endpoints: &[*mut NativeEndpoint],
 ) -> Result<CoreStep, EndpointCloseError> {
     let endpoints = unique_endpoint_pointers(endpoints)?;
-    for (index, &pointer) in endpoints.iter().enumerate() {
+    for (index, &pointer) in endpoints
+        .iter()
+        .enumerate()
+    {
         let EndpointState::Open(endpoint) = &(*pointer).state else {
             continue;
         };
-        let lifecycle = io.resources().lifecycle(endpoint.resource)?;
+        let lifecycle = io
+            .resources()
+            .lifecycle(endpoint.resource)?;
         let shares_root = endpoints[..index].iter().any(|&other| {
             matches!(&(*other).state, EndpointState::Open(other) if other.resource == endpoint.resource)
         });
-        if io.resources().source(endpoint.resource)? != endpoint.source
-            || !matches!(
-                lifecycle,
-                ResourceLifecycle::Active | ResourceLifecycle::Faulted(_)
-            )
+        if io
+            .resources()
+            .source(endpoint.resource)?
+            != endpoint.source
+            || !matches!(lifecycle, ResourceLifecycle::Active | ResourceLifecycle::Faulted(_))
             || shares_root
         {
             return Err(EndpointCloseError::InvalidState);
@@ -677,7 +796,9 @@ pub(crate) unsafe fn begin_close_set(
     for &pointer in &endpoints {
         let state = &mut (*pointer).state;
         *state = match std::mem::replace(state, EndpointState::Closed) {
-            EndpointState::Pending { .. } => EndpointState::Closed,
+            EndpointState::Pending {
+                ..
+            } => EndpointState::Closed,
             EndpointState::Open(endpoint) => EndpointState::Closing {
                 resource: endpoint.resource,
                 source: endpoint.source,
@@ -698,14 +819,21 @@ pub(crate) unsafe fn poll_close_set(
     for &pointer in &endpoints {
         (*pointer).try_close_open_failure(io)?;
         match (*pointer).state {
-            EndpointState::Closing { resource, source } => {
+            EndpointState::Closing {
+                resource,
+                source,
+            } => {
                 retire_root(io, resource, source)?;
                 (*pointer).state = EndpointState::Closed;
             }
             EndpointState::Closed => {}
-            EndpointState::Pending { .. }
+            EndpointState::Pending {
+                ..
+            }
             | EndpointState::Open(_)
-            | EndpointState::Failed { .. } => {
+            | EndpointState::Failed {
+                ..
+            } => {
                 return Err(EndpointCloseError::InvalidState);
             }
         }
@@ -759,7 +887,11 @@ pub(crate) unsafe fn endpoint_dispatch(driver: &mut RoleDriver) {
         let Some(endpoint) = found else {
             return;
         };
-        for event in (*endpoint).service().into_iter().flatten() {
+        for event in (*endpoint)
+            .service()
+            .into_iter()
+            .flatten()
+        {
             if crate::mux::window::window_pane_endpoint_event(io, source, &event) {
                 continue;
             }
@@ -792,8 +924,7 @@ mod tests {
     const CLOSE_PROTOCOL_CHILD_TEST: &str =
         "app::endpoint::tests::close_protocol_pending_barriers_and_failures_child";
     const OPEN_ADMISSION_CHILD_ENV: &str = "SOMA_WP8_ENDPOINT_OPEN_ADMISSION_CHILD";
-    const OPEN_ADMISSION_CHILD_TEST: &str =
-        "app::endpoint::tests::open_admission_rollback_and_retry_child";
+    const OPEN_ADMISSION_CHILD_TEST: &str = "app::endpoint::tests::open_admission_rollback_and_retry_child";
     const FUSED_IO_CHILD_ENV: &str = "SOMA_ENDPOINT_FUSED_IO_CHILD";
     const FUSED_IO_CHILD_TEST: &str = "app::endpoint::tests::fused_io_child";
 
@@ -869,7 +1000,12 @@ mod tests {
         let mut events = Vec::new();
         driver.dispatch_endpoint_turn(|_, source| unsafe {
             if (*endpoint).is_source(source) {
-                events.extend((*endpoint).service().into_iter().flatten());
+                events.extend(
+                    (*endpoint)
+                        .service()
+                        .into_iter()
+                        .flatten(),
+                );
             }
         });
         events
@@ -906,25 +1042,29 @@ mod tests {
         endpoint: *mut NativeEndpoint,
         expected: &[u8],
     ) -> io::Result<()> {
-        while unsafe { (*endpoint).ingress.len() } < expected.len() {
-            assert_eq!(
-                next_events(driver, endpoint).await?,
-                [EndpointEvent::Output]
-            );
+        while unsafe {
+            (*endpoint)
+                .ingress
+                .len()
+        } < expected.len()
+        {
+            assert_eq!(next_events(driver, endpoint).await?, [EndpointEvent::Output]);
         }
-        assert_eq!(unsafe { (*endpoint).ingress.as_slice() }, expected);
+        assert_eq!(
+            unsafe {
+                (*endpoint)
+                    .ingress
+                    .as_slice()
+            },
+            expected
+        );
         Ok(())
     }
 
     /// The witnessed descriptor resources: roots, leases, descriptors and
     /// reactor registrations. A closed endpoint must give every one back.
     fn descriptor_counts(counts: LiveCounts) -> [usize; 4] {
-        [
-            counts.roots,
-            counts.leases,
-            counts.descriptors,
-            counts.registrations,
-        ]
+        [counts.roots, counts.leases, counts.descriptors, counts.registrations]
     }
 
     /// Every `NativeEndpoint::open` admission failure owes the owner the same
@@ -932,17 +1072,16 @@ mod tests {
     /// root is retired, and the ordinary close set retires the endpoint.
     fn assert_open_failure_is_retired(driver: &mut RoleDriver, endpoint: &mut NativeEndpoint) {
         assert!(
-            matches!(
-                endpoint.terminal,
-                Some(JobTerminalCause::Failed(io::ErrorKind::Other, None))
-            ),
+            matches!(endpoint.terminal, Some(JobTerminalCause::Failed(io::ErrorKind::Other, None))),
             "open failure did not preserve a terminal failure cause"
         );
         // `retained: None` is only reachable through a completed retirement,
         // so the root descriptor was really closed rather than parked.
         assert!(matches!(
             endpoint.state,
-            EndpointState::Failed { retained: None }
+            EndpointState::Failed {
+                retained: None
+            }
         ));
 
         let pointer = endpoint as *mut NativeEndpoint;
@@ -998,19 +1137,23 @@ mod tests {
             assert_eq!(unwritten, b"never serviced".len());
             assert_eq!(
                 unsafe {
-                    begin_close_set(
-                        &mut driver.io_context(),
-                        &[open_pointer, sibling_pointer, open_pointer],
-                    )
+                    begin_close_set(&mut driver.io_context(), &[open_pointer, sibling_pointer, open_pointer])
                 }
                 .expect("open endpoint close failed"),
                 CoreStep::Complete
             );
             for (endpoint, root) in [(&open, open_root), (&sibling, sibling_root)] {
                 assert!(matches!(endpoint.state, EndpointState::Closed));
-                assert!(endpoint.source().is_none());
+                assert!(
+                    endpoint
+                        .source()
+                        .is_none()
+                );
                 assert!(matches!(
-                    driver.io_context().resources().lifecycle(root),
+                    driver
+                        .io_context()
+                        .resources()
+                        .lifecycle(root),
                     Ok(ResourceLifecycle::Closed)
                 ));
             }
@@ -1034,10 +1177,7 @@ mod tests {
             let mut io = driver.io_context();
             let pinned_root = io
                 .resources_mut()
-                .try_register(
-                    UnregisteredResource::fd(OwnedFd::from(pinned_stream)),
-                    ModelLink::Role,
-                )
+                .try_register(UnregisteredResource::fd(OwnedFd::from(pinned_stream)), ModelLink::Role)
                 .expect("failed to register pinned endpoint root");
             let pinned_source = io
                 .resources()
@@ -1060,9 +1200,7 @@ mod tests {
             let pinned_pointer = &mut *pinned as *mut NativeEndpoint;
             assert!(matches!(
                 unsafe { poll_close_set(&mut driver.io_context(), &[pinned_pointer]) },
-                Err(EndpointCloseError::Resource(
-                    ResourceOperationError::InvariantOutstandingLease
-                ))
+                Err(EndpointCloseError::Resource(ResourceOperationError::InvariantOutstandingLease))
             ));
             assert!(matches!(pinned.state, EndpointState::Closing { .. }));
             drop(pin);
@@ -1081,10 +1219,7 @@ mod tests {
             let mut io = driver.io_context();
             let failure_root = io
                 .resources_mut()
-                .try_register(
-                    UnregisteredResource::fd(OwnedFd::from(failure_stream)),
-                    ModelLink::Role,
-                )
+                .try_register(UnregisteredResource::fd(OwnedFd::from(failure_stream)), ModelLink::Role)
                 .expect("failed to register open-failure root");
             let failure_source = io
                 .resources()
@@ -1095,20 +1230,22 @@ mod tests {
                 .try_lease_pollable(failure_root)
                 .expect("failed to lease open-failure root");
             let mut failure = Box::new(NativeEndpoint {
-                state: EndpointState::Failed { retained: None },
+                state: EndpointState::Failed {
+                    retained: None,
+                },
                 ..pending_endpoint(UnixStream::pair()?.0)
             });
             failure.retain_open_failure(&mut io, failure_root, failure_source);
             assert!(matches!(
                 failure.state,
-                EndpointState::Failed { retained: Some(_) }
+                EndpointState::Failed {
+                    retained: Some(_)
+                }
             ));
             let failure_pointer = &mut *failure as *mut NativeEndpoint;
             assert!(matches!(
                 unsafe { begin_close_set(&mut driver.io_context(), &[failure_pointer]) },
-                Err(EndpointCloseError::Resource(
-                    ResourceOperationError::InvariantOutstandingLease
-                ))
+                Err(EndpointCloseError::Resource(ResourceOperationError::InvariantOutstandingLease))
             ));
             drop(failure_lease);
             assert_eq!(
@@ -1118,7 +1255,10 @@ mod tests {
             );
             assert!(matches!(failure.state, EndpointState::Closed));
             assert!(matches!(
-                driver.io_context().resources().lifecycle(failure_root),
+                driver
+                    .io_context()
+                    .resources()
+                    .lifecycle(failure_root),
                 Ok(ResourceLifecycle::Closed)
             ));
 
@@ -1128,7 +1268,9 @@ mod tests {
                 baseline,
                 "closed endpoints kept a root, lease, descriptor or registration"
             );
-            driver.shutdown().await
+            driver
+                .shutdown()
+                .await
         })?
     }
 
@@ -1160,11 +1302,7 @@ mod tests {
                 .fail_next_admission_for_test(AdmissionStage::Registration);
             registration.open(&mut driver.io_context());
             assert_open_failure_is_retired(&mut driver, &mut registration);
-            assert_eq!(
-                registration_peer.read(&mut byte)?,
-                0,
-                "rejected registration leaked its descriptor"
-            );
+            assert_eq!(registration_peer.read(&mut byte)?, 0, "rejected registration leaked its descriptor");
 
             // A registered descriptor whose class cannot be polled fails at
             // the reactor registration, so the rollback starts from a live root.
@@ -1178,7 +1316,13 @@ mod tests {
             let (retry_stream, mut retry_peer) = UnixStream::pair()?;
             let mut retry = open_endpoint(&mut driver, retry_stream);
             let retry_pointer = &mut *retry as *mut NativeEndpoint;
-            assert_eq!(driver.io_context().resources().tracked_task_count(), 0);
+            assert_eq!(
+                driver
+                    .io_context()
+                    .resources()
+                    .tracked_task_count(),
+                0
+            );
             retry_peer.write_all(RETRY_PROBE)?;
             read_until(&mut driver, retry_pointer, RETRY_PROBE).await?;
             assert_eq!(
@@ -1187,15 +1331,13 @@ mod tests {
                 CoreStep::Complete
             );
             assert!(matches!(retry.state, EndpointState::Closed));
-            assert_eq!(
-                retry_peer.read(&mut byte)?,
-                0,
-                "closed endpoint leaked its descriptor"
-            );
+            assert_eq!(retry_peer.read(&mut byte)?, 0, "closed endpoint leaked its descriptor");
             drop((registration, unpollable, retry));
             assert_eq!(descriptor_counts(live_counts()), baseline);
 
-            driver.shutdown().await
+            driver
+                .shutdown()
+                .await
         })?
     }
 
@@ -1223,8 +1365,16 @@ mod tests {
                 baseline,
                 "a fused endpoint kept a root, lease, descriptor or registration"
             );
-            assert_eq!(driver.io_context().resources().tracked_task_count(), 0);
-            driver.shutdown().await
+            assert_eq!(
+                driver
+                    .io_context()
+                    .resources()
+                    .tracked_task_count(),
+                0
+            );
+            driver
+                .shutdown()
+                .await
         })?
     }
 
@@ -1232,9 +1382,7 @@ mod tests {
     /// again after maintenance. A second read before the owner has consumed
     /// and re-enabled -- what made the kernel wait in `n_tty_read` -- must
     /// not happen, however ready the PTY is.
-    async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(
-        driver: &mut RoleDriver,
-    ) -> io::Result<()> {
+    async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(driver: &mut RoleDriver) -> io::Result<()> {
         let pty = nix::pty::openpty(None, None)?;
         let mut slave = File::from(pty.slave);
         let endpoint = unsafe { NativeEndpoint::create(pty.master, ModelLink::Role, true, true) };
@@ -1256,19 +1404,32 @@ mod tests {
                 "the endpoint read again before its owner re-enabled it"
             );
         }
-        assert_eq!(unsafe { (*endpoint).ingress.as_slice() }, b"first");
+        assert_eq!(
+            unsafe {
+                (*endpoint)
+                    .ingress
+                    .as_slice()
+            },
+            b"first"
+        );
 
         // Re-enabling queues the endpoint itself: its readiness is still set,
         // so no new edge would ever ask for the read.
         unsafe {
-            (*endpoint).ingress.clear();
+            (*endpoint)
+                .ingress
+                .clear();
             (*endpoint).set_read_enabled(true);
         }
         read_until(driver, endpoint, b"second").await?;
 
         // Data written before the slave's last close arrives before its EOF,
         // which a PTY master reports as EIO.
-        unsafe { (*endpoint).ingress.clear() };
+        unsafe {
+            (*endpoint)
+                .ingress
+                .clear()
+        };
         slave.write_all(b"tail")?;
         drop(slave);
         let mut outputs = 0;
@@ -1285,7 +1446,14 @@ mod tests {
             }
         }
         assert!(outputs >= 1, "EOF overtook the PTY tail");
-        assert_eq!(unsafe { (*endpoint).ingress.as_slice() }, b"tail");
+        assert_eq!(
+            unsafe {
+                (*endpoint)
+                    .ingress
+                    .as_slice()
+            },
+            b"tail"
+        );
         assert_eq!(unsafe { (*endpoint).terminal }, Some(JobTerminalCause::Eof));
         assert!(stays_idle(driver).await, "a stopped endpoint kept polling");
         assert!(service_turn(driver, endpoint).is_empty());
@@ -1314,10 +1482,20 @@ mod tests {
         // The first read waits for the reactor to report the data; after that
         // the readiness stays set and each turn takes one more quantum.
         assert_eq!(next_events(driver, pointer).await?, [EndpointEvent::Output]);
-        assert_eq!(endpoint.ingress.len(), JOB_READ_QUANTUM);
+        assert_eq!(
+            endpoint
+                .ingress
+                .len(),
+            JOB_READ_QUANTUM
+        );
         for expected in [2 * JOB_READ_QUANTUM, total] {
             assert_eq!(service_turn(driver, pointer), [EndpointEvent::Output]);
-            assert_eq!(endpoint.ingress.len(), expected);
+            assert_eq!(
+                endpoint
+                    .ingress
+                    .len(),
+                expected
+            );
         }
         // The next attempt finds nothing: its WouldBlock clears readiness and
         // the endpoint waits for the peer instead of being queued again.
@@ -1335,9 +1513,7 @@ mod tests {
     /// Every successful write reports its progress to the owner; a refused
     /// write waits for readiness instead of probing again, and the peer
     /// draining its side is what resumes the output, byte for byte.
-    async fn writes_report_progress_and_wait_for_readiness(
-        driver: &mut RoleDriver,
-    ) -> io::Result<()> {
+    async fn writes_report_progress_and_wait_for_readiness(driver: &mut RoleDriver) -> io::Result<()> {
         let (stream, mut peer) = UnixStream::pair()?;
         rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096)?;
         let mut endpoint = open_endpoint(driver, stream);
@@ -1354,21 +1530,19 @@ mod tests {
         let mut events = next_events(driver, pointer).await?;
         for _ in 0..64 {
             match events.as_slice() {
-                [EndpointEvent::WriteProgress { bytes }] => progressed += bytes,
+                [
+                    EndpointEvent::WriteProgress {
+                        bytes,
+                    },
+                ] => progressed += bytes,
                 [] => break,
                 other => panic!("unexpected write events: {other:?}"),
             }
             events = service_turn(driver, pointer);
         }
-        assert!(
-            (1..payload.len()).contains(&progressed),
-            "the socket did not push back: {progressed}"
-        );
+        assert!((1..payload.len()).contains(&progressed), "the socket did not push back: {progressed}");
         assert_eq!(endpoint.pending_write_bytes(), payload.len() - progressed);
-        assert!(
-            stays_idle(driver).await,
-            "a refused write kept retrying instead of waiting for readiness"
-        );
+        assert!(stays_idle(driver).await, "a refused write kept retrying instead of waiting for readiness");
 
         let mut received = Vec::new();
         let mut buffer = vec![0; JOB_READ_QUANTUM];
@@ -1379,7 +1553,10 @@ mod tests {
                 continue;
             }
             for event in next_events(driver, pointer).await? {
-                let EndpointEvent::WriteProgress { bytes } = event else {
+                let EndpointEvent::WriteProgress {
+                    bytes,
+                } = event
+                else {
                     panic!("unexpected write event: {event:?}");
                 };
                 progressed += bytes;
@@ -1389,7 +1566,10 @@ mod tests {
         assert_eq!(received, payload);
         assert_eq!(endpoint.pending_write_bytes(), 0);
         assert_eq!(
-            endpoint.outgoing.bytes.capacity(),
+            endpoint
+                .outgoing
+                .bytes
+                .capacity(),
             0,
             "drained output kept its storage"
         );
@@ -1405,9 +1585,7 @@ mod tests {
     /// Upstream's control output enables EV_WRITE and is called back only once
     /// the descriptor is writable. With nothing queued and a full pipe, asking
     /// for that callback must wait for the reader, not answer at once.
-    async fn a_write_callback_waits_for_a_writable_descriptor(
-        driver: &mut RoleDriver,
-    ) -> io::Result<()> {
+    async fn a_write_callback_waits_for_a_writable_descriptor(driver: &mut RoleDriver) -> io::Result<()> {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
         let (reader, writer) = nix::unistd::pipe2(OFlag::O_NONBLOCK)?;
@@ -1425,17 +1603,16 @@ mod tests {
             if stays_idle(driver).await {
                 break;
             }
-            assert!(
-                service_turn(driver, endpoint).is_empty(),
-                "a full pipe answered the write callback"
-            );
+            assert!(service_turn(driver, endpoint).is_empty(), "a full pipe answered the write callback");
         }
 
         let mut drained = vec![0; filled];
         assert_eq!(nix::unistd::read(&reader, &mut drained)?, filled);
         assert_eq!(
             next_events(driver, endpoint).await?,
-            [EndpointEvent::WriteProgress { bytes: 0 }]
+            [EndpointEvent::WriteProgress {
+                bytes: 0
+            }]
         );
         // One request earns one callback.
         assert!(stays_idle(driver).await);
@@ -1465,23 +1642,21 @@ mod tests {
         }
         assert_eq!(
             next_events(driver, endpoint).await?,
-            [EndpointEvent::WriteProgress { bytes: 4096 }]
+            [EndpointEvent::WriteProgress {
+                bytes: 4096
+            }]
         );
-        assert!(
-            stays_idle(driver).await,
-            "a short write queued the endpoint again instead of waiting"
-        );
+        assert!(stays_idle(driver).await, "a short write queued the endpoint again instead of waiting");
 
         let mut drained = vec![0; 4096];
         assert_eq!(nix::unistd::read(&reader, &mut drained)?, 4096);
         assert_eq!(
             next_events(driver, endpoint).await?,
-            [EndpointEvent::WriteProgress { bytes: 4096 }]
+            [EndpointEvent::WriteProgress {
+                bytes: 4096
+            }]
         );
-        assert_eq!(
-            unsafe { (*endpoint).pending_write_bytes() },
-            10_000 - 2 * 4096
-        );
+        assert_eq!(unsafe { (*endpoint).pending_write_bytes() }, 10_000 - 2 * 4096);
 
         assert_eq!(
             unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }

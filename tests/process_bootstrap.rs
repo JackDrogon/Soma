@@ -13,10 +13,7 @@ fn current_bootstrap_satisfies_the_fixed_behavior_contracts() {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    let run_root = output_root.join(format!(
-        "wp3-bootstrap-selfcontained-{}-{nonce}",
-        std::process::id()
-    ));
+    let run_root = output_root.join(format!("wp3-bootstrap-selfcontained-{}-{nonce}", std::process::id()));
 
     let output = Command::new("/usr/bin/timeout")
         .args([
@@ -44,7 +41,9 @@ fn current_bootstrap_satisfies_the_fixed_behavior_contracts() {
         .expect("failed to launch focused bootstrap runner");
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "focused bootstrap runner failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         run_root.display(),

@@ -21,7 +21,14 @@ fn version_accepts_non_utf8_argv_bytes() {
         .output()
         .expect("failed to execute tmux");
 
-    assert_eq!(output.status.code(), Some(0), "stderr: {:?}", output.stderr);
+    assert_eq!(
+        output
+            .status
+            .code(),
+        Some(0),
+        "stderr: {:?}",
+        output.stderr
+    );
     assert_eq!(output.stdout, b"tmux next-3.9\n");
     assert_eq!(output.stderr, b"");
 }

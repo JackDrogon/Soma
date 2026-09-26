@@ -17,7 +17,9 @@ fn verify_runner_uses_immutable_binary_snapshot() {
         .expect("failed to launch verification-snapshot regression");
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "verification-snapshot regression failed with {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),

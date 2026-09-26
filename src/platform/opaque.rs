@@ -22,7 +22,14 @@ impl<T> OpaqueBox<T> {
     pub fn into_inner(self) -> T {
         let owner = std::mem::ManuallyDrop::new(self);
         // SAFETY: consume the unique allocation without running this wrapper's Drop.
-        unsafe { *Box::from_raw(owner.ptr.as_ptr().cast::<T>()) }
+        unsafe {
+            *Box::from_raw(
+                owner
+                    .ptr
+                    .as_ptr()
+                    .cast::<T>(),
+            )
+        }
     }
 
     #[must_use]
@@ -52,7 +59,12 @@ impl<T> Deref for OpaqueBox<T> {
     #[inline]
     fn deref(&self) -> &T {
         // SAFETY: ptr came from Box::into_raw::<T> and is owned until Drop.
-        unsafe { &*self.ptr.as_ptr().cast::<T>() }
+        unsafe {
+            &*self
+                .ptr
+                .as_ptr()
+                .cast::<T>()
+        }
     }
 }
 
@@ -60,14 +72,25 @@ impl<T> DerefMut for OpaqueBox<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as in Deref; &mut self guarantees exclusive access.
-        unsafe { &mut *self.ptr.as_ptr().cast::<T>() }
+        unsafe {
+            &mut *self
+                .ptr
+                .as_ptr()
+                .cast::<T>()
+        }
     }
 }
 
 impl<T> Drop for OpaqueBox<T> {
     fn drop(&mut self) {
         // SAFETY: ptr came from Box::into_raw::<T> and is dropped exactly once.
-        unsafe { drop(Box::from_raw(self.ptr.as_ptr().cast::<T>())) }
+        unsafe {
+            drop(Box::from_raw(
+                self.ptr
+                    .as_ptr()
+                    .cast::<T>(),
+            ))
+        }
     }
 }
 
@@ -92,20 +115,32 @@ impl OpaqueCString {
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         // SAFETY: ptr came from CString::into_raw and is owned until Drop.
-        unsafe { CStr::from_ptr(self.0.as_ptr()) }.to_bytes()
+        unsafe {
+            CStr::from_ptr(
+                self.0
+                    .as_ptr(),
+            )
+        }
+        .to_bytes()
     }
 
     /// A borrow for the sinks that still take a `const char *`. It is valid
     /// only while this owner is.
     #[inline]
     pub fn as_ptr(&self) -> *const c_char {
-        self.0.as_ptr()
+        self.0
+            .as_ptr()
     }
 }
 
 impl Drop for OpaqueCString {
     fn drop(&mut self) {
         // SAFETY: ptr came from CString::into_raw and is reclaimed exactly once.
-        unsafe { drop(CString::from_raw(self.0.as_ptr())) }
+        unsafe {
+            drop(CString::from_raw(
+                self.0
+                    .as_ptr(),
+            ))
+        }
     }
 }

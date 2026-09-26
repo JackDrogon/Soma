@@ -6,14 +6,12 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 use crate::app::driver::{
-    ContinuationFailure, ContinuationOutcome, ContinuationRegistrationError, IoContext,
-    PendingContinuationId,
+    ContinuationFailure, ContinuationOutcome, ContinuationRegistrationError, IoContext, PendingContinuationId,
 };
 use crate::app::tmux::{
-    HomeCandidate, checkshell, find_home_candidate, global_s_options, ptm_fd, setblocking,
-    shell_argv0,
+    HomeCandidate, checkshell, find_home_candidate, global_s_options, ptm_fd, setblocking, shell_argv0,
 };
-use crate::environment::{environ, environ_copy, environ_for_session, environ_free};
+use crate::environment::{Environment, environ_copy, environ_for_session, environ_free};
 #[cfg(feature = "usdt-probes")]
 use crate::platform::libc_bindings::__errno_location;
 use crate::platform::libc_bindings::{
@@ -24,9 +22,8 @@ use crate::process::job_driver::{
     JobControl, JobDriverEvent, JobOutputSender, JobTerminalCause, JobTransport, job_output_channel,
 };
 use crate::process::{
-    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment, JobEnvironmentCandidates,
-    JobSpawnData, PreparedArgv, PreparedCString, PreparedEnvironment, PreparedEnvironmentVariant,
-    PwdMode, job_child_exec,
+    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment, JobEnvironmentCandidates, JobSpawnData,
+    PreparedArgv, PreparedCString, PreparedEnvironment, PreparedEnvironmentVariant, PwdMode, job_child_exec,
 };
 use crate::runtime::flow::ResourceFlowProducer;
 use crate::runtime::identity::{JobId, ResourceId};
@@ -36,11 +33,10 @@ use crate::runtime::io::{
 };
 
 use crate::app::log::{fatal, log_debug};
-use crate::command::cmd::{cmd_log_argv, cmd_stringify_argv};
+use crate::command::cmd::{argv_words, cmd_log_argv, cmd_stringify_argv};
 use crate::command::cmd_queue::{cmdq_item, cmdq_print_data, cmdq_print_fmt};
 use crate::config::cfg::cfg_finished;
-use crate::config::options::options;
-use crate::config::options::options_get_string;
+use crate::config::options::{OptionStore, options_get_string};
 use crate::mux::session::session;
 use crate::platform::compat::fdforkpty::fdforkpty;
 
@@ -83,17 +79,18 @@ impl JobHandle {
     }
 
     pub fn get(self) -> *mut job {
-        self.0.cast()
+        self.0
+            .cast()
     }
 
     pub fn is_null(self) -> bool {
-        self.0.is_null()
+        self.0
+            .is_null()
     }
 }
 
 pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-pub type job_complete_cb =
-    Option<unsafe fn(*mut job, &mut crate::app::driver::IoContext<'_>) -> ()>;
+pub type job_complete_cb = Option<unsafe fn(*mut job, &mut crate::app::driver::IoContext<'_>) -> ()>;
 pub type job_update_cb = Option<unsafe fn(*mut job, &mut crate::app::driver::IoContext<'_>) -> ()>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -127,13 +124,19 @@ pub(crate) struct JobRegistry {
 
 impl JobRegistry {
     fn next_id(&mut self) -> Option<JobId> {
-        self.next_id = self.next_id.checked_add(1)?;
+        self.next_id = self
+            .next_id
+            .checked_add(1)?;
         JobId::new(self.next_id)
     }
 
     fn insert(&mut self, job: Box<job>) -> *mut job {
-        self.jobs.push(job);
-        (&mut **self.jobs.last_mut().expect("inserted job disappeared")) as *mut job
+        self.jobs
+            .push(job);
+        (&mut **self
+            .jobs
+            .last_mut()
+            .expect("inserted job disappeared")) as *mut job
     }
 
     fn get_mut(&mut self, job: *mut job) -> Option<&mut job> {
@@ -163,7 +166,12 @@ impl JobRegistry {
     #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
         for job in &self.jobs {
-            census.add_payload(job.input.len(), job.input.capacity());
+            census.add_payload(
+                job.input
+                    .len(),
+                job.input
+                    .capacity(),
+            );
         }
         census.cover(crate::runtime::census::OwnerFamily::Job);
     }
@@ -173,7 +181,10 @@ impl JobRegistry {
             .jobs
             .iter()
             .position(|candidate| std::ptr::eq(&**candidate, job))?;
-        Some(self.jobs.swap_remove(index))
+        Some(
+            self.jobs
+                .swap_remove(index),
+        )
     }
 
     fn pointers(&mut self) -> Vec<*mut job> {
@@ -184,7 +195,8 @@ impl JobRegistry {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.jobs.is_empty()
+        self.jobs
+            .is_empty()
     }
 }
 use crate::platform::libc_bindings::_PATH_BSHELL;
@@ -202,17 +214,18 @@ unsafe fn prepare_job_environment_variant(
     pwd: PwdMode,
     shell: *const ::core::ffi::c_char,
     use_late_shell: bool,
-) -> (
-    Option<PreparedEnvironmentVariant>,
-    Option<PreparedEnvironmentVariant>,
-) {
+) -> (Option<PreparedEnvironmentVariant>, Option<PreparedEnvironmentVariant>) {
     let base = match environment {
-        Some(environment) => environment.variant(pwd).ok(),
+        Some(environment) => environment
+            .variant(pwd)
+            .ok(),
         None => None,
     };
     let late_shell = if use_late_shell {
         match base.as_ref() {
-            Some(base) => base.job_default_shell_variant(shell).ok(),
+            Some(base) => base
+                .job_default_shell_variant(shell)
+                .ok(),
             None => None,
         }
     } else {
@@ -250,7 +263,7 @@ pub unsafe fn job_run(
     mut cmd: *const ::core::ffi::c_char,
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
-    mut e: *mut environ,
+    mut e: *mut Environment,
     mut s: *mut session,
     mut cwd: *const ::core::ffi::c_char,
     mut updatecb: job_update_cb,
@@ -261,17 +274,24 @@ pub unsafe fn job_run(
     mut sx: ::core::ffi::c_int,
     mut sy: ::core::ffi::c_int,
 ) -> *mut job {
-    if io.jobs.closing {
+    if io
+        .jobs
+        .closing
+    {
         return ::core::ptr::null_mut();
     }
     let mut job: *mut job = ::core::ptr::null_mut::<job>();
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
+    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
     let mut pid: pid_t = 0;
     let mut out: [::core::ffi::c_int; 2] = [0; 2];
     let mut master: ::core::ffi::c_int = 0;
     let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut set: sigset_t = sigset_t { __val: [0; 16] };
-    let mut oldset: sigset_t = sigset_t { __val: [0; 16] };
+    let mut set: sigset_t = sigset_t {
+        __val: [0; 16],
+    };
+    let mut oldset: sigset_t = sigset_t {
+        __val: [0; 16],
+    };
     let mut ws: winsize = winsize {
         ws_row: 0,
         ws_col: 0,
@@ -280,9 +300,9 @@ pub unsafe fn job_run(
     };
     let mut tty: [::core::ffi::c_char; 32] = [0; 32];
     let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut();
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
 
-    env = environ_for_session(s, (cfg_finished == 0) as ::core::ffi::c_int);
+    env = environ_for_session(s, cfg_finished != 0);
     if !e.is_null() {
         environ_copy(e, env);
     }
@@ -294,25 +314,24 @@ pub unsafe fn job_run(
         } else {
             oo = global_s_options;
         }
-        shell = options_get_string(
-            oo,
-            b"default-shell\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        shell = options_get_string(oo, b"default-shell\0".as_ptr() as *const ::core::ffi::c_char);
         if checkshell(shell) == 0 {
             shell = _PATH_BSHELL.as_ptr();
         }
     }
 
     argv0 = shell_argv0(shell, 0 as ::core::ffi::c_int);
-    let mut command_argv = [argv0, c"-c".as_ptr().cast_mut(), cmd.cast_mut()];
+    let mut command_argv = [
+        argv0,
+        c"-c"
+            .as_ptr()
+            .cast_mut(),
+        cmd.cast_mut(),
+    ];
     let prepared_argv = if cmd.is_null() {
         PreparedArgv::prepare(argc, argv).ok()
     } else {
-        PreparedArgv::prepare(
-            command_argv.len() as ::core::ffi::c_int,
-            command_argv.as_mut_ptr(),
-        )
-        .ok()
+        PreparedArgv::prepare(command_argv.len() as ::core::ffi::c_int, command_argv.as_mut_ptr()).ok()
     };
     let argv_view = prepared_argv
         .as_ref()
@@ -329,9 +348,7 @@ pub unsafe fn job_run(
         _ => None,
     };
     let home_view = match home_candidate {
-        HomeCandidate::Cached(home) | HomeCandidate::ParentEnvironment(home) => {
-            ChildCString::borrowed(home)
-        }
+        HomeCandidate::Cached(home) | HomeCandidate::ParentEnvironment(home) => ChildCString::borrowed(home),
         HomeCandidate::PasswordDatabase(home) => match prepared_home.as_ref() {
             Some(home) => home.child_view(),
             None => ChildCString::failed(home),
@@ -341,33 +358,27 @@ pub unsafe fn job_run(
 
     let prepared_environment = PreparedEnvironment::prepare(env).ok();
     let use_late_shell = !cmd.is_null() && flags & JOB_DEFAULTSHELL != 0;
-    let (preserve_environment, preserve_shell_environment) = prepare_job_environment_variant(
-        prepared_environment.as_ref(),
-        PwdMode::Preserve,
-        shell,
-        use_late_shell,
-    );
+    let (preserve_environment, preserve_shell_environment) =
+        prepare_job_environment_variant(prepared_environment.as_ref(), PwdMode::Preserve, shell, use_late_shell);
     let (requested_environment, requested_shell_environment) = if cwd.is_null() {
+        (None, None)
+    } else {
+        prepare_job_environment_variant(prepared_environment.as_ref(), PwdMode::Set(cwd), shell, use_late_shell)
+    };
+    let (home_environment, home_shell_environment) = if cwd.is_null()
+        || home_view
+            .pointer()
+            .is_null()
+    {
         (None, None)
     } else {
         prepare_job_environment_variant(
             prepared_environment.as_ref(),
-            PwdMode::Set(cwd),
+            PwdMode::Set(home_view.pointer()),
             shell,
             use_late_shell,
         )
     };
-    let (home_environment, home_shell_environment) =
-        if cwd.is_null() || home_view.pointer().is_null() {
-            (None, None)
-        } else {
-            prepare_job_environment_variant(
-                prepared_environment.as_ref(),
-                PwdMode::Set(home_view.pointer()),
-                shell,
-                use_late_shell,
-            )
-        };
     let (root_environment, root_shell_environment) = if cwd.is_null() {
         (None, None)
     } else {
@@ -378,30 +389,23 @@ pub unsafe fn job_run(
             use_late_shell,
         )
     };
-    let preserve_view = job_environment_view(
-        preserve_environment.as_ref(),
-        preserve_shell_environment.as_ref(),
-        use_late_shell,
-    );
+    let preserve_view =
+        job_environment_view(preserve_environment.as_ref(), preserve_shell_environment.as_ref(), use_late_shell);
     let requested_view = job_environment_view(
         requested_environment.as_ref(),
         requested_shell_environment.as_ref(),
         use_late_shell,
     );
-    let home_environment_view = job_environment_view(
-        home_environment.as_ref(),
-        home_shell_environment.as_ref(),
-        use_late_shell,
-    );
-    let root_view = job_environment_view(
-        root_environment.as_ref(),
-        root_shell_environment.as_ref(),
-        use_late_shell,
-    );
+    let home_environment_view =
+        job_environment_view(home_environment.as_ref(), home_shell_environment.as_ref(), use_late_shell);
+    let root_view =
+        job_environment_view(root_environment.as_ref(), root_shell_environment.as_ref(), use_late_shell);
     let shell_fallback = CStr::from_ptr(_PATH_BSHELL.as_ptr());
     let exec_program = if cmd.is_null() {
         if argv_view.prep_failed()
-            || argv_view.pointers().is_null()
+            || argv_view
+                .pointers()
+                .is_null()
             || (*argv_view.pointers()).is_null()
         {
             None
@@ -411,23 +415,22 @@ pub unsafe fn job_run(
     } else {
         Some(CStr::from_ptr(shell))
     };
-    let preserve_path = exec_program
-        .and_then(|program| PreparedExec::prepare_path_for(program, preserve_view).ok());
-    let requested_path = exec_program
-        .and_then(|program| PreparedExec::prepare_path_for(program, requested_view).ok());
-    let home_path = exec_program
-        .and_then(|program| PreparedExec::prepare_path_for(program, home_environment_view).ok());
-    let root_path =
-        exec_program.and_then(|program| PreparedExec::prepare_path_for(program, root_view).ok());
-    let preserve_exec = preserve_path.as_ref().and_then(|path| {
-        PreparedExec::prepare(argv_view, preserve_view, path, shell_fallback).ok()
-    });
-    let requested_exec = requested_path.as_ref().and_then(|path| {
-        PreparedExec::prepare(argv_view, requested_view, path, shell_fallback).ok()
-    });
-    let home_exec = home_path.as_ref().and_then(|path| {
-        PreparedExec::prepare(argv_view, home_environment_view, path, shell_fallback).ok()
-    });
+    let preserve_path =
+        exec_program.and_then(|program| PreparedExec::prepare_path_for(program, preserve_view).ok());
+    let requested_path =
+        exec_program.and_then(|program| PreparedExec::prepare_path_for(program, requested_view).ok());
+    let home_path =
+        exec_program.and_then(|program| PreparedExec::prepare_path_for(program, home_environment_view).ok());
+    let root_path = exec_program.and_then(|program| PreparedExec::prepare_path_for(program, root_view).ok());
+    let preserve_exec = preserve_path
+        .as_ref()
+        .and_then(|path| PreparedExec::prepare(argv_view, preserve_view, path, shell_fallback).ok());
+    let requested_exec = requested_path
+        .as_ref()
+        .and_then(|path| PreparedExec::prepare(argv_view, requested_view, path, shell_fallback).ok());
+    let home_exec = home_path
+        .as_ref()
+        .and_then(|path| PreparedExec::prepare(argv_view, home_environment_view, path, shell_fallback).ok());
     let root_exec = root_path
         .as_ref()
         .and_then(|path| PreparedExec::prepare(argv_view, root_view, path, shell_fallback).ok());
@@ -509,7 +512,7 @@ pub unsafe fn job_run(
         }
         if pid != 0 {
             if cmd.is_null() {
-                cmd_log_argv(argc, argv, c"job_run:");
+                cmd_log_argv(&argv_words(argc, argv), c"job_run:");
                 log_debug(
                     b"%s: cwd=%s, shell=%s\0".as_ptr() as *const ::core::ffi::c_char,
                     b"job_run\0".as_ptr() as *const ::core::ffi::c_char,
@@ -546,16 +549,8 @@ pub unsafe fn job_run(
             }
             _ => {
                 #[cfg(feature = "usdt-probes")]
-                crate::runtime::trace::probes::spawn__parent!(|| (
-                    crate::runtime::trace::SPAWN_JOB,
-                    pid,
-                    0,
-                ));
-                sigprocmask(
-                    SIG_SETMASK,
-                    &raw mut oldset,
-                    ::core::ptr::null_mut::<sigset_t>(),
-                );
+                crate::runtime::trace::probes::spawn__parent!(|| (crate::runtime::trace::SPAWN_JOB, pid, 0,));
+                sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
                 environ_free(env);
                 free(argv0 as *mut ::core::ffi::c_void);
                 let command = if !cmd.is_null() {
@@ -566,7 +561,10 @@ pub unsafe fn job_run(
                     free(raw.cast());
                     command
                 };
-                let Some(id) = io.jobs.next_id() else {
+                let Some(id) = io
+                    .jobs
+                    .next_id()
+                else {
                     kill(pid, SIGTERM);
                     if flags & JOB_PTY != 0 {
                         close(master);
@@ -600,16 +598,14 @@ pub unsafe fn job_run(
                         .resources()
                         .try_lease_pollable(resource)
                         .expect("new job PTY could not be leased");
-                    (
-                        resource,
-                        source,
-                        JobEndpointLease::Pollable(lease),
-                        IoTaskKind::Pollable,
-                    )
+                    (resource, source, JobEndpointLease::Pollable(lease), IoTaskKind::Pollable)
                 } else {
                     close(out[1]);
                     let stream = StdUnixStream::from_raw_fd(out[0]);
-                    if stream.set_nonblocking(true).is_err() {
+                    if stream
+                        .set_nonblocking(true)
+                        .is_err()
+                    {
                         kill(pid, SIGTERM);
                         return ::core::ptr::null_mut();
                     }
@@ -639,12 +635,7 @@ pub unsafe fn job_run(
                         .resources()
                         .try_lease_transport(resource)
                         .expect("new job stream could not be leased");
-                    (
-                        resource,
-                        source,
-                        JobEndpointLease::Stream(lease),
-                        IoTaskKind::Transport,
-                    )
+                    (resource, source, JobEndpointLease::Stream(lease), IoTaskKind::Transport)
                 };
                 let (output, output_receiver) = job_output_channel();
                 let (control, control_receiver) = watch::channel(JobControl::Running);
@@ -676,7 +667,9 @@ pub unsafe fn job_run(
                     let _ = io
                         .resources_mut()
                         .begin_quiesce(resource, QuiesceIntent::Close);
-                    let _ = io.resources_mut().finish_quiesce(resource);
+                    let _ = io
+                        .resources_mut()
+                        .finish_quiesce(resource);
                     kill(pid, SIGTERM);
                     return ::core::ptr::null_mut();
                 }
@@ -704,27 +697,31 @@ pub unsafe fn job_run(
                 });
                 if flags & JOB_PTY != 0 {
                     strlcpy(
-                        native_job.tty.as_mut_ptr(),
+                        native_job
+                            .tty
+                            .as_mut_ptr(),
                         tty.as_ptr(),
-                        native_job.tty.len(),
+                        native_job
+                            .tty
+                            .len(),
                     );
                 }
-                job = io.jobs.insert(native_job);
+                job = io
+                    .jobs
+                    .insert(native_job);
                 log_debug(
                     b"run job %p: %s, pid %ld\0".as_ptr() as *const ::core::ffi::c_char,
                     job,
-                    (*job).command.as_ptr(),
+                    (*job)
+                        .command
+                        .as_ptr(),
                     (*job).pid as ::core::ffi::c_long,
                 );
                 return job;
             }
         }
     }
-    sigprocmask(
-        SIG_SETMASK,
-        &raw mut oldset,
-        ::core::ptr::null_mut::<sigset_t>(),
-    );
+    sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
     environ_free(env);
     free(argv0 as *mut ::core::ffi::c_void);
     return ::core::ptr::null_mut::<job>();
@@ -760,7 +757,10 @@ pub unsafe fn job_transfer(
     pointer: *mut job,
 ) -> Result<Option<JobTransfer>, JobTransferError> {
     let (resource, source, pid, tty, release, terminal) = {
-        let Some(job) = io.jobs.get_mut(pointer) else {
+        let Some(job) = io
+            .jobs
+            .get_mut(pointer)
+        else {
             return Err(ResourceOperationError::MissingResource.into());
         };
         (
@@ -768,19 +768,26 @@ pub unsafe fn job_transfer(
             job.source,
             job.pid,
             job.tty,
-            job.release.as_ref().map(|release| match release {
-                JobRelease::Close => None,
-                JobRelease::Handoff(JobHandoffState::Waiting(id)) => Some(Ok(*id)),
-                JobRelease::Handoff(JobHandoffState::Joined) => Some(Err(())),
-            }),
-            job.terminal.is_some(),
+            job.release
+                .as_ref()
+                .map(|release| match release {
+                    JobRelease::Close => None,
+                    JobRelease::Handoff(JobHandoffState::Waiting(id)) => Some(Ok(*id)),
+                    JobRelease::Handoff(JobHandoffState::Joined) => Some(Err(())),
+                }),
+            job.terminal
+                .is_some(),
         )
     };
 
     let handoff_state = match release {
         None => {
-            let id = PendingContinuationId::new((*pointer).id.get())
-                .expect("job identity produced a zero continuation");
+            let id = PendingContinuationId::new(
+                (*pointer)
+                    .id
+                    .get(),
+            )
+            .expect("job identity produced a zero continuation");
             io.try_register_continuation(id, source)?;
             if let Err(error) = io
                 .resources_mut()
@@ -790,21 +797,28 @@ pub unsafe fn job_transfer(
                 return Err(error.into());
             }
             log_debug(
-                b"transfer job %p: %s\0".as_ptr().cast(),
+                b"transfer job %p: %s\0"
+                    .as_ptr()
+                    .cast(),
                 pointer,
-                (*pointer).command.as_ptr(),
+                (*pointer)
+                    .command
+                    .as_ptr(),
             );
             let job = io
                 .jobs
                 .get_mut(pointer)
                 .expect("job disappeared while starting handoff");
             job.release = Some(JobRelease::Handoff(JobHandoffState::Waiting(id)));
-            let _ = job.control.send(JobControl::Handoff);
+            let _ = job
+                .control
+                .send(JobControl::Handoff);
             return Ok(None);
         }
         Some(None) => {
             return Err(ResourceOperationError::InvalidLifecycle(
-                io.resources().lifecycle(resource)?,
+                io.resources()
+                    .lifecycle(resource)?,
             )
             .into());
         }
@@ -830,7 +844,10 @@ pub unsafe fn job_transfer(
         }
     }
 
-    let QuiesceOutcome::HandedOff(endpoint) = io.resources_mut().finish_quiesce(resource)? else {
+    let QuiesceOutcome::HandedOff(endpoint) = io
+        .resources_mut()
+        .finish_quiesce(resource)?
+    else {
         return Err(ResourceOperationError::WrongResourceKind.into());
     };
     let output = io
@@ -850,35 +867,41 @@ pub unsafe fn job_transfer(
 pub unsafe fn job_free(pointer: *mut job) {
     let job = &mut *pointer;
     log_debug(
-        b"free job %p: %s\0".as_ptr().cast(),
+        b"free job %p: %s\0"
+            .as_ptr()
+            .cast(),
         pointer,
-        job.command.as_ptr(),
+        job.command
+            .as_ptr(),
     );
-    if job.release.is_some() {
+    if job
+        .release
+        .is_some()
+    {
         return;
     }
     job.release = Some(JobRelease::Close);
     if job.pid != -1 {
         kill(job.pid, SIGTERM);
     }
-    let _ = job.control.send(JobControl::Close);
+    let _ = job
+        .control
+        .send(JobControl::Close);
 }
 
 pub unsafe fn job_resize(pointer: *mut job, sx: u_int, sy: u_int) {
     if !(*pointer).flags & JOB_PTY != 0 {
         return;
     }
-    log_debug(
-        b"resize job %p: %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
-        pointer,
-        sx,
-        sy,
-    );
+    log_debug(b"resize job %p: %ux%u\0".as_ptr() as *const ::core::ffi::c_char, pointer, sx, sy);
     (*pointer).pending_resize = Some((sx, sy));
 }
 
 pub unsafe fn job_check_died(io: &mut IoContext<'_>, pid: pid_t, status: ::core::ffi::c_int) {
-    let Some(job) = io.jobs.by_pid_mut(pid) else {
+    let Some(job) = io
+        .jobs
+        .by_pid_mut(pid)
+    else {
         return;
     };
     if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
@@ -893,13 +916,17 @@ pub unsafe fn job_check_died(io: &mut IoContext<'_>, pid: pid_t, status: ::core:
     log_debug(
         b"job died %p: %s, pid %ld\0".as_ptr() as *const ::core::ffi::c_char,
         job as *mut job,
-        job.command.as_ptr(),
+        job.command
+            .as_ptr(),
         job.pid as ::core::ffi::c_long,
     );
     job.status = status;
     job.child_reaped = true;
     job.pid = -1;
-    if job.terminal.is_some() {
+    if job
+        .terminal
+        .is_some()
+    {
         job.state = C2Rust_Unnamed_37::JOB_CLOSED;
     } else {
         job.state = C2Rust_Unnamed_37::JOB_DEAD;
@@ -922,7 +949,10 @@ pub unsafe fn job_take_lines(pointer: *mut job) -> Vec<Vec<u8>> {
     let input = &mut (*pointer).input;
     let mut lines = Vec::new();
     let mut consumed = 0;
-    for (index, byte) in input.iter().enumerate() {
+    for (index, byte) in input
+        .iter()
+        .enumerate()
+    {
         if *byte == b'\n' {
             let mut line = input[consumed..index].to_vec();
             if line.last() == Some(&b'\r') {
@@ -936,41 +966,53 @@ pub unsafe fn job_take_lines(pointer: *mut job) -> Vec<Vec<u8>> {
     lines
 }
 
-pub unsafe fn job_write(
-    pointer: *mut job,
-    bytes: &[u8],
-) -> Result<(), mpsc::error::TrySendError<Vec<u8>>> {
+pub unsafe fn job_write(pointer: *mut job, bytes: &[u8]) -> Result<(), mpsc::error::TrySendError<Vec<u8>>> {
     let bytes = bytes.to_vec();
-    if (*pointer).release.is_some() {
+    if (*pointer)
+        .release
+        .is_some()
+    {
         return Err(mpsc::error::TrySendError::Closed(bytes));
     }
-    (*pointer).output.try_send(bytes)
+    (*pointer)
+        .output
+        .try_send(bytes)
 }
 
 pub unsafe fn job_kill_all(io: &mut IoContext<'_>) {
-    io.jobs.closing = true;
-    let pointers = io.jobs.pointers();
+    io.jobs
+        .closing = true;
+    let pointers = io
+        .jobs
+        .pointers();
     for pointer in pointers {
         job_free(pointer);
     }
 }
 
 pub unsafe fn job_still_running(io: &IoContext<'_>) -> ::core::ffi::c_int {
-    for job in &io.jobs.jobs {
-        if !job.flags & JOB_NOWAIT != 0 && job.state.0 == C2Rust_Unnamed_37::JOB_RUNNING.0 {
+    for job in &io
+        .jobs
+        .jobs
+    {
+        if !job.flags & JOB_NOWAIT != 0
+            && job
+                .state
+                .0
+                == C2Rust_Unnamed_37::JOB_RUNNING.0
+        {
             return 1 as ::core::ffi::c_int;
         }
     }
     0
 }
 
-pub unsafe fn job_print_summary(
-    io: &IoContext<'_>,
-    mut item: *mut cmdq_item,
-    mut blank: ::core::ffi::c_int,
-) {
+pub unsafe fn job_print_summary(io: &IoContext<'_>, mut item: *mut cmdq_item, mut blank: ::core::ffi::c_int) {
     let mut n: u_int = 0 as u_int;
-    for job in &io.jobs.jobs {
+    for job in &io
+        .jobs
+        .jobs
+    {
         if blank != 0 {
             cmdq_print_data(item, b"");
             blank = 0 as ::core::ffi::c_int;
@@ -983,7 +1025,10 @@ pub unsafe fn job_print_summary(
         let status = job.status;
         cmdq_print_fmt(item, |message| {
             write!(message, "Job {n}: ");
-            message.bytes(job.command.as_bytes());
+            message.bytes(
+                job.command
+                    .as_bytes(),
+            );
             write!(message, " [fd={descriptor}, pid={pid}, status={status}]");
         });
         n = n.wrapping_add(1);
@@ -992,7 +1037,10 @@ pub unsafe fn job_print_summary(
 
 pub(crate) unsafe fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
     driver.dispatch_job_turn(|io, event| unsafe { dispatch_job_event(io, event) });
-    let pointers = driver.io_context().jobs.pointers();
+    let pointers = driver
+        .io_context()
+        .jobs
+        .pointers();
     for pointer in pointers {
         drive_job(&mut driver.io_context(), pointer);
     }
@@ -1000,28 +1048,53 @@ pub(crate) unsafe fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
 
 unsafe fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
     let source = match &event {
-        JobDriverEvent::Output { source, .. }
-        | JobDriverEvent::WriteProgress { source, .. }
-        | JobDriverEvent::Terminal { source, .. } => *source,
+        JobDriverEvent::Output {
+            source,
+            ..
+        }
+        | JobDriverEvent::WriteProgress {
+            source,
+            ..
+        }
+        | JobDriverEvent::Terminal {
+            source,
+            ..
+        } => *source,
     };
     let (pointer, update) = {
-        let Some(job) = io.jobs.by_source_mut(source) else {
+        let Some(job) = io
+            .jobs
+            .by_source_mut(source)
+        else {
             return;
         };
         let pointer = job as *mut job;
         if matches!(job.release, Some(JobRelease::Close)) {
-            if let JobDriverEvent::Terminal { cause, .. } = event {
+            if let JobDriverEvent::Terminal {
+                cause,
+                ..
+            } = event
+            {
                 job.terminal = Some(cause);
             }
             return;
         }
         let update = match event {
-            JobDriverEvent::Output { bytes, .. } => {
-                job.input.extend_from_slice(&bytes);
+            JobDriverEvent::Output {
+                bytes,
+                ..
+            } => {
+                job.input
+                    .extend_from_slice(&bytes);
                 job.updatecb
             }
-            JobDriverEvent::WriteProgress { .. } => None,
-            JobDriverEvent::Terminal { cause, .. } => {
+            JobDriverEvent::WriteProgress {
+                ..
+            } => None,
+            JobDriverEvent::Terminal {
+                cause,
+                ..
+            } => {
                 job.terminal = Some(cause);
                 job.state = C2Rust_Unnamed_37::JOB_CLOSED;
                 None
@@ -1038,7 +1111,10 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
     if let Some((sx, sy)) = io
         .jobs
         .get_mut(pointer)
-        .and_then(|job| job.pending_resize.take())
+        .and_then(|job| {
+            job.pending_resize
+                .take()
+        })
     {
         let mut ws = winsize {
             ws_row: sy as ::core::ffi::c_ushort,
@@ -1046,44 +1122,62 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        if let Ok(fd) = io.resources().descriptor((*pointer).resource)
-            && ioctl(
-                fd.as_raw_fd(),
-                TIOCSWINSZ as ::core::ffi::c_ulong,
-                &raw mut ws,
-            ) == -1
+        if let Ok(fd) = io
+            .resources()
+            .descriptor((*pointer).resource)
+            && ioctl(fd.as_raw_fd(), TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1
         {
-            fatal(b"ioctl failed\0".as_ptr().cast());
+            fatal(
+                b"ioctl failed\0"
+                    .as_ptr()
+                    .cast(),
+            );
         }
     }
     let (source, resource, release, complete, ready) = {
-        let Some(job) = io.jobs.get_mut(pointer) else {
+        let Some(job) = io
+            .jobs
+            .get_mut(pointer)
+        else {
             return;
         };
         (
             job.source,
             job.resource,
-            job.release.as_ref().map(|release| match release {
-                JobRelease::Close => 1,
-                JobRelease::Handoff(_) => 2,
-            }),
+            job.release
+                .as_ref()
+                .map(|release| match release {
+                    JobRelease::Close => 1,
+                    JobRelease::Handoff(_) => 2,
+                }),
             job.completecb,
-            job.terminal.is_some() && job.child_reaped,
+            job.terminal
+                .is_some()
+                && job.child_reaped,
         )
     };
-    if io.resources().has_task(source) || release == Some(2) {
+    if io
+        .resources()
+        .has_task(source)
+        || release == Some(2)
+    {
         return;
     }
     if release == Some(1) {
         if matches!(
-            io.resources().lifecycle(resource),
+            io.resources()
+                .lifecycle(resource),
             Ok(crate::runtime::io::ResourceLifecycle::Active)
         ) {
             let _ = io
                 .resources_mut()
                 .begin_quiesce(resource, QuiesceIntent::Close);
         }
-        if io.resources_mut().finish_quiesce(resource).is_ok() {
+        if io
+            .resources_mut()
+            .finish_quiesce(resource)
+            .is_ok()
+        {
             finalize_job(io, pointer);
         }
         return;
@@ -1097,17 +1191,26 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
     let _ = io
         .resources_mut()
         .begin_quiesce(resource, QuiesceIntent::Close);
-    if io.resources_mut().finish_quiesce(resource).is_ok() {
+    if io
+        .resources_mut()
+        .finish_quiesce(resource)
+        .is_ok()
+    {
         finalize_job(io, pointer);
     }
 }
 
 unsafe fn finalize_job(io: &mut IoContext<'_>, pointer: *mut job) {
-    let Some(job) = io.jobs.remove(pointer) else {
+    let Some(job) = io
+        .jobs
+        .remove(pointer)
+    else {
         return;
     };
     if let Some(freecb) = job.freecb
-        && !job.data.is_null()
+        && !job
+            .data
+            .is_null()
     {
         freecb(job.data);
     }

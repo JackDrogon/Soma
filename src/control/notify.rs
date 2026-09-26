@@ -12,8 +12,8 @@ use crate::app::server::clients as server_clients;
 use crate::control::control_notify_fmt;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
-    event_payload_get_client, event_payload_get_pane, event_payload_get_session,
-    event_payload_get_string, event_payload_get_window, event_payload_print,
+    event_payload_get_client, event_payload_get_pane, event_payload_get_session, event_payload_get_string,
+    event_payload_get_window, event_payload_print,
 };
 use crate::events::{events_add_sink, events_cb};
 
@@ -42,20 +42,29 @@ unsafe fn control_pane_mode_changed_cb(
             if !c.is_null()
                 && (*c).flags & CLIENT_CONTROL as uint64_t != 0
                 && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-                && !(*c).control_state.is_null()
+                && !(*c)
+                    .control_state
+                    .is_null()
             {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%pane-mode-changed %{}", (*wp).id.get())
+                    write!(
+                        line,
+                        "%pane-mode-changed %{}",
+                        (*wp)
+                            .id
+                            .get()
+                    )
                 });
             }
-            c = (*c).entry.tqe_next;
+            c = (*c)
+                .entry
+                .tqe_next;
         }
         return;
     }
     // Without a pane item there is nothing to report; an item that prints as
     // nothing is still reported, as an empty pane.
-    let Some(value) = event_payload_print(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char)
-    else {
+    let Some(value) = event_payload_print(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char) else {
         return;
     };
     c = server_clients.tqh_first;
@@ -63,14 +72,18 @@ unsafe fn control_pane_mode_changed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 line.bytes(b"%pane-mode-changed ");
                 line.bytes(value.as_bytes());
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_window_layout_changed_cb(
@@ -81,8 +94,7 @@ unsafe fn control_window_layout_changed_cb(
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut w: *mut window =
-        event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -91,7 +103,14 @@ unsafe fn control_window_layout_changed_cb(
     }
     template = b"%layout-change #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}\0"
         .as_ptr() as *const ::core::ffi::c_char;
-    if (*w).winlinks.tqh_first.is_null() || (*w).layout_root.is_null() {
+    if (*w)
+        .winlinks
+        .tqh_first
+        .is_null()
+        || (*w)
+            .layout_root
+            .is_null()
+    {
         return;
     }
     c = server_clients.tqh_first;
@@ -99,8 +118,12 @@ unsafe fn control_window_layout_changed_cb(
         if !(!(!c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null())
-            || (*c).session.is_null())
+            && !(*c)
+                .control_state
+                .is_null())
+            || (*c)
+                .session
+                .is_null())
         {
             s = (*c).session;
             wl = winlink_find_by_window_id(&raw mut (*s).windows, (*w).id);
@@ -120,7 +143,9 @@ unsafe fn control_window_layout_changed_cb(
                 free(cp as *mut ::core::ffi::c_void);
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_window_pane_changed_cb(
@@ -129,9 +154,12 @@ unsafe fn control_window_pane_changed_cb(
     _sink_data: *mut ::core::ffi::c_void,
 ) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut w: *mut window =
-        event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
-    if w.is_null() || (*w).active.is_null() {
+    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    if w.is_null()
+        || (*w)
+            .active
+            .is_null()
+    {
         return;
     }
     c = server_clients.tqh_first;
@@ -139,18 +167,25 @@ unsafe fn control_window_pane_changed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 write!(
                     line,
                     "%window-pane-changed @{} %{}",
-                    (*w).id.get(),
-                    (*(*w).active).id.get()
+                    (*w).id
+                        .get(),
+                    (*(*w).active)
+                        .id
+                        .get()
                 )
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_window_unlinked_cb(
@@ -160,8 +195,7 @@ unsafe fn control_window_unlinked_cb(
 ) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut cs: *mut session = ::core::ptr::null_mut::<session>();
-    let mut w: *mut window =
-        event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
     }
@@ -170,19 +204,37 @@ unsafe fn control_window_unlinked_cb(
         if !(!(!c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null())
-            || (*c).session.is_null())
+            && !(*c)
+                .control_state
+                .is_null())
+            || (*c)
+                .session
+                .is_null())
         {
             cs = (*c).session;
             if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
-                control_notify_fmt(c, |line| write!(line, "%window-close @{}", (*w).id.get()));
+                control_notify_fmt(c, |line| {
+                    write!(
+                        line,
+                        "%window-close @{}",
+                        (*w).id
+                            .get()
+                    )
+                });
             } else {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%unlinked-window-close @{}", (*w).id.get())
+                    write!(
+                        line,
+                        "%unlinked-window-close @{}",
+                        (*w).id
+                            .get()
+                    )
                 });
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_window_linked_cb(
@@ -192,8 +244,7 @@ unsafe fn control_window_linked_cb(
 ) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut cs: *mut session = ::core::ptr::null_mut::<session>();
-    let mut w: *mut window =
-        event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
     }
@@ -202,19 +253,37 @@ unsafe fn control_window_linked_cb(
         if !(!(!c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null())
-            || (*c).session.is_null())
+            && !(*c)
+                .control_state
+                .is_null())
+            || (*c)
+                .session
+                .is_null())
         {
             cs = (*c).session;
             if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
-                control_notify_fmt(c, |line| write!(line, "%window-add @{}", (*w).id.get()));
+                control_notify_fmt(c, |line| {
+                    write!(
+                        line,
+                        "%window-add @{}",
+                        (*w).id
+                            .get()
+                    )
+                });
             } else {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%unlinked-window-add @{}", (*w).id.get())
+                    write!(
+                        line,
+                        "%unlinked-window-add @{}",
+                        (*w).id
+                            .get()
+                    )
                 });
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_window_renamed_cb(
@@ -224,8 +293,7 @@ unsafe fn control_window_renamed_cb(
 ) {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut cs: *mut session = ::core::ptr::null_mut::<session>();
-    let mut w: *mut window =
-        event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
     }
@@ -234,23 +302,39 @@ unsafe fn control_window_renamed_cb(
         if !(!(!c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null())
-            || (*c).session.is_null())
+            && !(*c)
+                .control_state
+                .is_null())
+            || (*c)
+                .session
+                .is_null())
         {
             cs = (*c).session;
             if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%window-renamed @{} ", (*w).id.get());
+                    write!(
+                        line,
+                        "%window-renamed @{} ",
+                        (*w).id
+                            .get()
+                    );
                     line.c_str((*w).name);
                 });
             } else {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%unlinked-window-renamed @{} ", (*w).id.get());
+                    write!(
+                        line,
+                        "%unlinked-window-renamed @{} ",
+                        (*w).id
+                            .get()
+                    );
                     line.c_str((*w).name);
                 });
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_client_session_changed_cb(
@@ -258,11 +342,14 @@ unsafe fn control_client_session_changed_cb(
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
 ) {
-    let mut cc: *mut client =
-        event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut cc: *mut client = event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    if cc.is_null() || (*cc).session.is_null() {
+    if cc.is_null()
+        || (*cc)
+            .session
+            .is_null()
+    {
         return;
     }
     s = (*cc).session;
@@ -271,24 +358,40 @@ unsafe fn control_client_session_changed_cb(
         if !(!(!c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null())
-            || (*c).session.is_null())
+            && !(*c)
+                .control_state
+                .is_null())
+            || (*c)
+                .session
+                .is_null())
         {
             if cc == c {
                 control_notify_fmt(c, |line| {
-                    write!(line, "%session-changed ${} ", (*s).id.get());
+                    write!(
+                        line,
+                        "%session-changed ${} ",
+                        (*s).id
+                            .get()
+                    );
                     line.c_str((*s).name);
                 });
             } else {
                 control_notify_fmt(c, |line| {
                     line.bytes(b"%client-session-changed ");
                     line.c_str((*cc).name);
-                    write!(line, " ${} ", (*s).id.get());
+                    write!(
+                        line,
+                        " ${} ",
+                        (*s).id
+                            .get()
+                    );
                     line.c_str((*s).name);
                 });
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_client_detached_cb(
@@ -296,8 +399,7 @@ unsafe fn control_client_detached_cb(
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
 ) {
-    let mut cc: *mut client =
-        event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut cc: *mut client = event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     if cc.is_null() {
         return;
@@ -307,14 +409,18 @@ unsafe fn control_client_detached_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 line.bytes(b"%client-detached ");
                 line.c_str((*cc).name);
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_session_renamed_cb(
@@ -322,8 +428,7 @@ unsafe fn control_session_renamed_cb(
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
 ) {
-    let mut s: *mut session =
-        event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut s: *mut session = event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     if s.is_null() {
         return;
@@ -333,14 +438,23 @@ unsafe fn control_session_renamed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
-                write!(line, "%session-renamed ${} ", (*s).id.get());
+                write!(
+                    line,
+                    "%session-renamed ${} ",
+                    (*s).id
+                        .get()
+                );
                 line.c_str((*s).name);
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_session_created_cb(
@@ -354,11 +468,15 @@ unsafe fn control_session_created_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| line.bytes(b"%sessions-changed"));
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_session_closed_cb(
@@ -372,11 +490,15 @@ unsafe fn control_session_closed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| line.bytes(b"%sessions-changed"));
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_session_window_changed_cb(
@@ -384,10 +506,13 @@ unsafe fn control_session_window_changed_cb(
     mut ep: *mut event_payload,
     _sink_data: *mut ::core::ffi::c_void,
 ) {
-    let mut s: *mut session =
-        event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut s: *mut session = event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    if s.is_null() || (*s).curw.is_null() {
+    if s.is_null()
+        || (*s)
+            .curw
+            .is_null()
+    {
         return;
     }
     c = server_clients.tqh_first;
@@ -395,18 +520,25 @@ unsafe fn control_session_window_changed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 write!(
                     line,
                     "%session-window-changed ${} @{}",
-                    (*s).id.get(),
-                    (*(*(*s).curw).window).id.get()
+                    (*s).id
+                        .get(),
+                    (*(*(*s).curw).window)
+                        .id
+                        .get()
                 )
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_paste_buffer_changed_cb(
@@ -425,14 +557,18 @@ unsafe fn control_paste_buffer_changed_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 line.bytes(b"%paste-buffer-changed ");
                 line.c_str(pbname);
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe fn control_paste_buffer_deleted_cb(
@@ -451,14 +587,18 @@ unsafe fn control_paste_buffer_deleted_cb(
         if !c.is_null()
             && (*c).flags & CLIENT_CONTROL as uint64_t != 0
             && !(*c).flags & CLIENT_EXIT as uint64_t != 0
-            && !(*c).control_state.is_null()
+            && !(*c)
+                .control_state
+                .is_null()
         {
             control_notify_fmt(c, |line| {
                 line.bytes(b"%paste-buffer-deleted ");
                 line.c_str(pbname);
             });
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 #[unsafe(no_mangle)]

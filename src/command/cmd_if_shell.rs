@@ -1,6 +1,6 @@
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{
     args_count, args_has, args_make_commands, args_make_commands_free, args_string,
 };
@@ -17,7 +17,7 @@ use crate::format::format_single_from_target;
 pub use crate::mux::session::session;
 use crate::ui::status::status_message_set;
 
-pub use crate::environment::environ;
+pub use crate::environment::Environment;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -30,7 +30,7 @@ pub use crate::command::cmd::cmd_list;
 pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 use crate::command::cmd::cmd_list_free;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 use crate::platform::libc_bindings::{free, toupper};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
 use crate::platform::xmalloc::xcalloc;
@@ -42,48 +42,28 @@ pub struct cmd_if_shell_data {
     pub client: *mut client,
     pub item: *mut cmdq_item,
 }
-pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_if_shell_entry: cmd_entry = cmd_entry {
-    name: b"if-shell\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"if\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_if_shell_entry: cmd_entry = cmd_entry {
+    name: c"if-shell",
+    alias: Some(c"if"),
     args: args_parse {
-        template: b"bFt:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 2 as ::core::ffi::c_int,
-        upper: 3 as ::core::ffi::c_int,
-        cb: Some(
-            cmd_if_shell_args_parse
-                as unsafe extern "C" fn(
-                    *mut args,
-                    u_int,
-                    *mut *mut ::core::ffi::c_char,
-                ) -> args_parse_type,
-        ),
+        template: c"bFt:",
+        lower: 2,
+        upper: 3,
+        cb: Some(cmd_if_shell_args_parse),
     },
-    usage: b"[-bF] [-t target-pane] shell-command command [command]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-bF] [-t target-pane] shell-command command [command]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: CMD_FIND_CANFAIL,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::CAN_FAIL,
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(
-        cmd_if_shell_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_if_shell_exec),
 };
-unsafe extern "C" fn cmd_if_shell_args_parse(
-    _args: *mut args,
+unsafe fn cmd_if_shell_args_parse(
+    _args: *mut Args,
     mut idx: u_int,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
@@ -97,7 +77,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut cdata: *mut cmd_if_shell_data = ::core::ptr::null_mut::<cmd_if_shell_data>();
     let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
@@ -112,21 +92,11 @@ unsafe extern "C" fn cmd_if_shell_exec(
         if *shellcmd as ::core::ffi::c_int != '0' as ::core::ffi::c_int
             && *shellcmd as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
         {
-            cmdlist = args_make_commands_now(
-                io.core_handle(),
-                self_0,
-                item,
-                1 as u_int,
-                0 as ::core::ffi::c_int,
-            );
+            cmdlist =
+                args_make_commands_now(io.core_handle(), self_0, item, 1 as u_int, 0 as ::core::ffi::c_int);
         } else if count == 3 as u_int {
-            cmdlist = args_make_commands_now(
-                io.core_handle(),
-                self_0,
-                item,
-                2 as u_int,
-                0 as ::core::ffi::c_int,
-            );
+            cmdlist =
+                args_make_commands_now(io.core_handle(), self_0, item, 2 as u_int, 0 as ::core::ffi::c_int);
         } else {
             free(shellcmd as *mut ::core::ffi::c_void);
             return cmd_retval::CMD_RETURN_NORMAL;
@@ -140,8 +110,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
         cmd_list_free(cmdlist);
         return cmd_retval::CMD_RETURN_NORMAL;
     }
-    cdata =
-        xcalloc(1 as size_t, ::core::mem::size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
+    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
     (*cdata).cmd_if = args_make_commands_prepare(
         io.core_handle(),
         self_0,
@@ -168,7 +137,10 @@ unsafe extern "C" fn cmd_if_shell_exec(
     } else {
         (*cdata).client = tc;
     }
-    if !(*cdata).client.is_null() {
+    if !(*cdata)
+        .client
+        .is_null()
+    {
         (*(*cdata).client).references += 1;
     }
     if job_run(
@@ -176,7 +148,7 @@ unsafe extern "C" fn cmd_if_shell_exec(
         shellcmd,
         0 as ::core::ffi::c_int,
         ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        ::core::ptr::null_mut::<environ>(),
+        ::core::ptr::null_mut::<Environment>(),
         s,
         server_client_get_cwd(cmdq_get_client(item), s),
         None,
@@ -214,8 +186,7 @@ unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver:
     let mut status: ::core::ffi::c_int = 0;
     status = job_get_status(job);
     if !(status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int)
-        || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int
-            != 0 as ::core::ffi::c_int
+        || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int != 0 as ::core::ffi::c_int
     {
         state = (*cdata).cmd_else;
     } else {
@@ -229,7 +200,10 @@ unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver:
             &raw mut error,
         );
         if cmdlist.is_null() {
-            if (*cdata).item.is_null() {
+            if (*cdata)
+                .item
+                .is_null()
+            {
                 *error = toupper(*error as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
                 status_message_set(
                     c,
@@ -253,16 +227,25 @@ unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver:
             cmd_list_free(cmdlist);
         }
     }
-    if !(*cdata).item.is_null() {
+    if !(*cdata)
+        .item
+        .is_null()
+    {
         cmdq_continue((*cdata).item);
     }
 }
 unsafe extern "C" fn cmd_if_shell_free(mut data: *mut ::core::ffi::c_void) {
     let mut cdata: *mut cmd_if_shell_data = data as *mut cmd_if_shell_data;
-    if !(*cdata).client.is_null() {
+    if !(*cdata)
+        .client
+        .is_null()
+    {
         server_client_unref((*cdata).client);
     }
-    if !(*cdata).cmd_else.is_null() {
+    if !(*cdata)
+        .cmd_else
+        .is_null()
+    {
         args_make_commands_free((*cdata).cmd_else);
     }
     args_make_commands_free((*cdata).cmd_if);

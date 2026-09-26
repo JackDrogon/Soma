@@ -25,12 +25,8 @@ pub unsafe extern "C" fn getdtablecount() -> ::core::ffi::c_int {
     {
         fatal(b"snprintf overflow\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    if glob(
-        &raw mut path as *mut ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
-        None,
-        &raw mut g,
-    ) == 0 as ::core::ffi::c_int
+    if glob(&raw mut path as *mut ::core::ffi::c_char, 0 as ::core::ffi::c_int, None, &raw mut g)
+        == 0 as ::core::ffi::c_int
     {
         n = g.gl_pathc as ::core::ffi::c_int;
     }

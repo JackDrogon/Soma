@@ -142,6 +142,12 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
     （`wp`/`wl`/`gc`/`ud`/`ctx`/`p`/`cp`/`n` 之类改为 `pane`/`winlink`/`cell`/`character`/`writer`…）；
     惯用的极短作用域名（闭包参数、`i` 这类循环下标）与业界通用缩写（`fd`、`utf8`、`rgb`、`tty`）除外。
     只改本切片触及的代码，不为改名扩大范围；保留的 C 函数名随 M13 改名。
+14. **清理 `wrapping_*`**（2026-09-26 用户决定）：C2Rust 把每个无符号运算都译成 `wrapping_*`，严重妨碍阅读。
+    文件切片逐处按语义改写：值有上界（坐标、尺寸、计数、索引）时改回 `+ - * /`；确实依赖回绕的（哈希、序号、
+    刻意的模运算）保留 `wrapping_*` 并注释原因；`x.wrapping_sub(1)` 当哨兵或倒序循环的写法改为 range/迭代器、
+    `checked_*`/`saturating_*` 或 `Option`，行为须与 C 相同；来自外部输入（转义序列参数、选项数值、协议字段）的
+    运算用 `checked_*` 并按 C 的截断/回绕规则显式处理。dev/test 保留 overflow-checks 作为安全网，release 不变。
+    不做全仓机械替换；B0–B2、B4 已完成第一遍的文件由专门的清理切片补做。
 
 ### 3.2 两种切片
 
@@ -502,24 +508,38 @@ B1 于 2026-09-26 出口：V5 `verify --full` PASS（上游 151/151），证据 
 
 类型切片：
 
-- [ ] **B2.T1 `grid_line` → `Line`**：单元格存储改 `Vec<Cell>`，扩展单元格改拥有型容器；M1 + M2 + M7。
-- [ ] **B2.T2 `grid` → `Grid`**：行存储改 `VecDeque<Line>` 或 `Vec<Line>`（以 reflow 与历史裁剪的访问模式选型）；
+- [x] **B2.T1 `grid_line` → `Line`**：单元格存储改 `Vec<Cell>`，扩展单元格改拥有型容器；M1 + M2 + M7。
+  （与 T2 合并执行：行存于 C 数组时不能带 Drop 字段。每格保留 5 字节 `PackedCell` 以免历史内存成倍增长；
+  `ExtendedCell` 存 `Colour`/`Option<LinkId>`；19 步场景快照 SHA 改前改后一致。）
+- [x] **B2.T2 `grid` → `Grid`**（`Vec<Line>`：未转换消费方跨调用持有 `*mut Line`；类型名与标量字段 M13 改名待后续）：行存储改 `VecDeque<Line>` 或 `Vec<Line>`（以 reflow 与历史裁剪的访问模式选型）；
   M3 封装行访问后换表示；`grid_free` 改 Drop。差分测试覆盖 resize/reflow/历史裁剪/清除。
-- [ ] **B2.T3 `screen_sel`、选择区域**：改 Rust 结构与 enum 模式。
-- [ ] **B2.T4 `screen` → `Screen`**：M1 翻转分配；`grid`、备用屏、标题、tab 位、光标样式等字段改拥有型；M7。
-- [ ] **B2.T5 `screen_write_ctx` → `ScreenWriter<'a>`**：`screen_write_citem` 队列改拥有型容器；
+- [x] **B2.T3 `screen_sel`、选择区域**：改 Rust 结构与 enum 模式。（内联 `Option<Selection>` + `ModeKeys`）
+- [x] **B2.T4 `screen` → `Screen`**：M1 翻转分配；`grid`、备用屏、标题、tab 位、光标样式等字段改拥有型；M7。
+  （去 `Copy`/`repr(C)`；`screen_init` 用 `ptr::write`，`screen_free` 回写 default；主 grid 仍为 `*mut`（约 580 处跨调用持有）；
+  `Hyperlinks` 为 RAII 句柄。拆出 **B2.T4b**：`mode` 改 `ScreenMode` bitflags 并合并 `MODE_*`（与 `tty.mode` 共用位）；M13 改名随后。）
+- [x] **B2.T4b `ScreenMode`**（`ALL_MODES` 保留 tmux 的 0xffffff，清位只用 `remove`/`difference`）：`screen.mode`/`default_mode`（及共用位的 `tty.mode` 读取点）改 bitflags，删除各文件重复的 `MODE_*`。
+- [x] **B2.T5 `screen_write_ctx` → `ScreenWriter<'a>`**（2026-09-26：未带 `'a`——input_ctx、prompt、draw.rs 数组与
+  window_copy 双 writer 跨调用持有指针；`finish()` 显式收尾，刷新时机逐处保持；收集队列为 `Vec<WriteLine>`，快照 hash 不变）：`screen_write_citem` 队列改拥有型容器；
   `start/stop` 配对改为构造与 Drop 或显式 `finish`，保持刷新时机。
 
 文件切片：
 
-- [ ] **B2.F1** `terminal/grid.rs`（拆两段：存储与 reflow）。
-- [ ] **B2.F2** `terminal/grid_reader.rs`、`grid_view.rs`。
-- [ ] **B2.F3** `terminal/screen.rs`。
-- [ ] **B2.F4** `terminal/screen_write.rs`（5.5k 行，按“单元格写入 / 行操作 / 滚动与清除 / 批量刷新”拆段）。
+- [x] **B2.F1** `terminal/grid.rs`（拆两段：存储与 reflow）。（C 名 `grid_*` 为薄包装）
+- [x] **B2.F2** `terminal/grid_reader.rs`、`grid_view.rs`。（`GridReader<'a>`，400 个随机 grid 差分）
+- [x] **B2.F3** `terminal/screen.rs`。（mode 字符串 `Display`；`screen_print` 返回 `Vec<u8>`，经差分）
+- [x] **B2.F4** `terminal/screen_write.rs`（5.5k 行，按“单元格写入 / 行操作 / 滚动与清除 / 批量刷新”拆段）。（5404→3732 行）
+- [x] **B2.R 改名收尾**（2026-09-26 补入；`Grid`/`Screen`/`GridFlags`/`LineFlags`/`Osc133Marks`，上游 32/32）：M13 `grid`→`Grid`、`screen`→`Screen` 及标量字段
+  （`sx/sy/hsize/hscrolled/hlimit`、`cx/cy/rupper/rlower/saved_*`）改可读名；`Line.flags` 改 `LineFlags`、`osc133_data` 改名；
+  `screen_alternate_on/off` 标志改 `bool`。各文件切片为避免并发冲突推迟到此。
 
 出口：grid/screen 族无裸指针字段、无 `*_free`；这些文件第一遍完成。
 验证：V0–V2；上游 `capture-pane-*`、`screen-redraw-*` 中涉及 grid 的 case、`cursor-test*`；真实 PTY 全屏程序与 resize；
 热路径 A/B；批次出口 V5。
+
+> 2026-09-26 检查点：类型与文件切片完成，V5 `verify --full` PASS（上游 151/151），证据
+> `_ref/progress/rust-idiom-migration/evidence/b2-b4-exit/20260926/`。出口条件**未全部满足**：`screen.grid` 仍为 `*mut grid`
+> （约 580 处跨调用持有 grid 指针）、`screen_free`/`grid_create`/`grid_destroy` 仍为 C 名薄包装（Screen 仍嵌于 calloc 的 owner），
+> 这些依赖 owner（window_pane、各 mode data）转为拥有型，归 B9/B12；B2.R 改名收尾待做。
 
 ### B3 终端输入与 tty
 
@@ -528,22 +548,31 @@ B1 于 2026-09-26 出口：V5 `verify --full` PASS（上游 151/151），证据 
 
 类型切片：
 
-- [ ] **B3.T1 `input_ctx` → `InputParser`**：状态表改 enum 状态机，参数、中间字符、字符串缓冲改有上界的拥有型容器；
+- [x] **B3.T1 `input_ctx` → `InputParser`**（`enum InputState` + static 转移表；快照 ~50 语料 × 6 种分块 hash 不变；
+  esc/csi 查表、handler 去 `extern "C"` 留 B3.F1）：状态表改 enum 状态机，参数、中间字符、字符串缓冲改有上界的拥有型容器；
   跨读取的 UTF-8/escape 状态显式保存；差分测试覆盖逐字节与任意分块。
-- [ ] **B3.T2 `tty_term` → `TermCaps`**：能力快照改 typed 结构；`tty_features.rs` 的 46 个 `static mut` 改 `static` 表。
-- [ ] **B3.T3 `tty_key` 树 → 按键 trie/map**：保持最长匹配和超时语义；差分测试覆盖全部内置序列。
-- [ ] **B3.T4 `tty` 内部状态**：输出缓冲、光标/属性缓存、模式标志改 Rust 结构与 bitflags；
+- [x] **B3.T2 `tty_term` → `TermCaps`**（`TermCapValue` 定长表、`TermFlags`、`static TERM_FEATURES`；快照 hash 不变；
+  `tty.term` 裸指针适配器 `term-caps-raw-owner`、登记表 `TERMS` 留 B10）：能力快照改 typed 结构；`tty_features.rs` 的 46 个 `static mut` 改 `static` 表。
+- [x] **B3.T3 `tty_key` 树 → 按键 trie/map**（`KeyTrie`，子节点保插入序以保留调试日志；快照 9035 行不变；
+  空 `user-keys` 序列在 C 为越界读 UB，现忽略——待用户确认后登记 DIFF.md）：保持最长匹配和超时语义；差分测试覆盖全部内置序列。
+- [x] **B3.T4 `tty` 内部状态**（`TtyFlags`、`window_bigger: bool`、`cursor_colour: Colour`、字段可读名；
+  `visible_ranges` 为 mux 共享类型，归 B7/B9）：输出缓冲、光标/属性缓存、模式标志改 Rust 结构与 bitflags；
   与 `client` 的关系在 B10 处理，本切片只转换 tty 自有字段。
 
 文件切片：
 
-- [ ] **B3.F1** `terminal/input.rs`（6.5k 行，按“状态机 / CSI / OSC 与 DCS / 回复与请求”拆段）及 `terminal/input/*_tests.rs`。
-- [ ] **B3.F2** `terminal/input_keys.rs`。
-- [ ] **B3.F3** `terminal/tty.rs`（4.7k 行，按“输出队列 / 属性与颜色 / 绘制命令 / 模式与光标”拆段）。
-- [ ] **B3.F4** `terminal/tty_keys.rs`、`tty_term.rs`、`tty_features.rs`、`tty_acs.rs`、`tty_draw.rs`、`tty_driver.rs`。
-- [ ] **B3.F5** `terminal/terminfo/*` 核查：确认无剩余 C 形态，第二遍记 `n/a`。
+- [x] **B3.F1**（`extern "C" fn` 70→0、`wrapping_` 60→9、7 个差分测试 + 恶意参数测试；`input_request` 结构归 B9/B10）`terminal/input.rs`（6.5k 行，按“状态机 / CSI / OSC 与 DCS / 回复与请求”拆段）及 `terminal/input/*_tests.rs`。
+- [x] **B3.F2** `terminal/input_keys.rs`。（按键/鼠标编码快照 45.9 万/22.1 万行不变；`INPUT_KEYS` 为 `LazyLock` 只读表）
+- [x] **B3.F3**（`tty_ctx` → 可读字段 + `TtyContextFlags` + `TtyCommandArgument`；`extern "C" fn` 106→2、`wrapping_` 179→83，
+  剩余均注释；clamp 差分 >10k 组；out-param 签名 `tty_window_offset` 等归后续）`terminal/tty.rs`（4.7k 行，按“输出队列 / 属性与颜色 / 绘制命令 / 模式与光标”拆段）。
+- [x] **B3.F4** `terminal/tty_keys.rs`、`tty_term.rs`、`tty_features.rs`、`tty_acs.rs`、`tty_draw.rs`、`tty_driver.rs`。
+  （回复解析器 `Unparsed`/`Parsed<T>`，9 组差分；tty_term 三个 C 缓冲改返回 `Vec`；`TERMS` 留 B10）
+- [x] **B3.F5**（tparm `expand` 返回 `Option<Vec<u8>>`；`snprintf` 留 B13）`terminal/terminfo/*` 核查：确认无剩余 C 形态，第二遍记 `n/a`。
 
 出口：terminal 域除依赖 `client` 的签名外，第一遍全部完成；解析器畸形/截断输入不 panic、缓冲有界。
+（2026-09-26 出口：B3 全部勾选；V5 第 1 次 150/151（`osc-11colours` 分组首项 `sleep 0.25` 在负载下读到 `default`，
+单跑 3/3 PASS），第 2 次 V5 全 PASS；证据 `evidence/b3-b5-exit/20260926/`。遗留：`screen_write`/`grid_view` 的
+`// Wraps like C:` 哨兵语义需结构性切片；`tty_window_offset` 等 out-param 与 `input_request` 结构归 B9/B10/B12。）
 验证：V0–V3；上游 `input-*.sh`、`tty-keys`、`client-key-order-focus`、`tty-draw-line`、`am-terminal`、`decrqm-sync`、
 `sync-output-atomic`、`sync-output-cursor`；`tests/e2e/terminfo.sh`；热路径 A/B；批次出口 V5。
 
@@ -554,23 +583,30 @@ B1 于 2026-09-26 出口：V5 `verify --full` PASS（上游 151/151），证据 
 
 类型切片：
 
-- [ ] **B4.T1 选项 schema**：`options_table_entry` 改 `OptionDef`，`options_table.rs`（30 个 `static mut`、大量 `C2Rust_Unnamed`）
+- [x] **B4.T1 选项 schema**（`static OPTIONS_TABLE: [OptionDef]`，`OptionKind`/`OptionScope`/`OptionFlags`；
+  min/max/choices 仍为独立字段）：`options_table_entry` 改 `OptionDef`，`options_table.rs`（30 个 `static mut`、大量 `C2Rust_Unnamed`）
   改为 `static` 表；选项类型、作用域、取值范围用 enum。
-- [ ] **B4.T2 `options_value` → `enum OptionValue`**：M3 + M4；array 值从全局索引移入 value 自身（`BTreeMap<u32, BString>`）。
-- [ ] **B4.T3 `options`/`options_entry` → `OptionStore`**：M1 + M2 + M7；父作用域保持指针语义直到 B9，
-  届时改为作用域枚举加 ID。
-- [ ] **B4.T4 按键绑定**：`key_table`/`key_binding` 改拥有型结构，命令列表字段在 B5.T2 后改为 `CmdList`。
-- [ ] **B4.T5 环境**：`environ` 存储改拥有型有序字节 map，显式区分 Missing/Cleared/Value 与 hidden 标志；
+- [x] **B4.T2 `options_value` → `enum OptionValue`**：M3 + M4；array 值从全局索引移入 value 自身（`BTreeMap<u32, BString>`）。
+  （实为 `BTreeMap<ArrayKey, ..>`，`ArrayKey { Index(u32), Name }`：固定基线的数组也接受命名 key。）
+- [x] **B4.T3 `options`/`options_entry` → `OptionStore`**：M1 + M2 + M7；父作用域保持指针语义直到 B9，
+  届时改为作用域枚举加 ID。（与 T2 合并；旧 C 类型名暂为 `pub type` 别名，适配器 `options-type-aliases`。）
+- [x] **B4.T4 按键绑定**：`key_table`/`key_binding` 改拥有型结构，命令列表字段在 B5.T2 后改为 `CmdList`。
+  （全局表 `BTreeMap<CString, NonNull<KeyTable>>` 持一份计数引用；`list-keys` 四种输出与固定 C 逐字节一致。）
+- [x] **B4.T5 环境**（`Environment` + `EnvironmentValue { Cleared, Value }` + `hidden: bool`；指针包装为适配器）：`environ` 存储改拥有型有序字节 map，显式区分 Missing/Cleared/Value 与 hidden 标志；
   删除 `environment/mod.rs` 的 foreign 声明。
 
 文件切片：
 
-- [ ] **B4.F1** `config/options.rs`（拆两段：存储与 array）及测试。
-- [ ] **B4.F2** `config/options_table.rs`（按表段拆分，纯机械）。
-- [ ] **B4.F3** `config/key_bindings.rs`、`cfg.rs` 及测试；`cfg.rs` 的文件读取改 `std::fs`/`BufRead`，保持错误文本。
-- [ ] **B4.F4** `environment/mod.rs` 及测试。
+- [x] **B4.F1** `config/options.rs`（拆两段：存储与 array）及测试。（`OptionError`/Result 化；C 形态接口与类型别名由
+  "B4.F1 收尾"切片退休）
+- [x] **B4.F2** `config/options_table.rs`（按表段拆分，纯机械）。
+- [x] **B4.F3** `config/key_bindings.rs`、`cfg.rs` 及测试；`cfg.rs` 的文件读取改 `std::fs`/`BufRead`，保持错误文本。
+  （`FileInput` 复刻 glibc getc/ungetc，经差分；与固定 C 对照 14 场景 42 项输出一致；`repeat: bool`）
+- [x] **B4.F4** `environment/mod.rs` 及测试。（删除死代码 `environ_push`）
 
 出口：config 与 environment 域无 union、无 `static mut`、无 `C2Rust_Unnamed`；第一遍完成。
+（2026-09-26 出口：无 union、无 `C2Rust_Unnamed`、第一遍完成，V5 PASS；余 9 个 `static mut` 为进程级全局
+（`cfg.rs` 7、`key_bindings.rs` 2），按 M8 由 B10 移入角色状态，本批不另立状态结构。）
 验证：V0–V2；上游 `options-array options-scope options-values show-options-output conf-syntax environ environ-update
 new-session-environment`；非 UTF-8 环境值与 hidden/cleared 用例；批次出口 V5。
 
@@ -581,27 +617,34 @@ new-session-environment`；非 UTF-8 环境值与 hidden/cleared 用例；批次
 
 类型切片：
 
-- [ ] **B5.T1 `args_value` → `enum ArgValue`，`args` → `Args`**：M3 + M4 + M1 + M7；
+- [x] **B5.T1 `args_value` → `enum ArgValue`，`args` → `Args`**（快照 618 行 hash 不变；`pub type args` 别名待 B5 改名切片退休）：M3 + M4 + M1 + M7；
   flag 集合用 bitset 或有序 map，保持重复 flag、取值顺序与打印格式。
-- [ ] **B5.T2 `cmd`/`cmd_list` → `Command`/`CmdList`**：拥有型；引用计数改为所有权或 `Rc`（仅当共享确实存在且有测试证明）。
-- [ ] **B5.T3 命令执行签名**：`cmd_retval` → `enum CmdFlow { Normal, Wait, Stop }`，错误改 `CmdError`；
+- [x] **B5.T2 `cmd`/`cmd_list` → `Command`/`CmdList`**（`Rc<CmdList>`：绑定与其 `{ }` 参数共享、队列 item 持有期间可被重绑，
+  测试 `rebound_key_commands_run_while_queued`；快照 hash 不变）：拥有型；引用计数改为所有权或 `Rc`（仅当共享确实存在且有测试证明）。
+- [x] **B5.T3 命令执行签名**（`CmdFlow`/`CmdError`/`CmdResult`，`static CMD_TABLE: [&cmd_entry; 92]`，`CmdEntryFlags`；
+  `legacy_exec!` 适配器退休于 B6；上游 151/151）：`cmd_retval` → `enum CmdFlow { Normal, Wait, Stop }`，错误改 `CmdError`；
   `cmd_entry.exec` 改为 safe `fn` 指针类型；93 项注册表改为 `static` 表。
   本切片只改签名形态和注册表，handler 函数体由适配包装保持可编译（登记适配器，退休：B6）。
-- [ ] **B5.T4 解析器语义值**：`YYSTYPE`/`yyalloc` union 改 enum；`cmd_parse_command`/`cmd_parse_argument` 改拥有型 AST；
+- [x] **B5.T4 解析器语义值**（`ParseValue`/`ParseCommand`/`ParseArgument`/`ParseContext`，LALR 表改 `static`；快照 hash 不变；
+  入口的 `static mut pr: cmd_parse_result` 改 `Result` 需 13 个消费方，归 B5.F3）：`YYSTYPE`/`yyalloc` union 改 enum；`cmd_parse_command`/`cmd_parse_argument` 改拥有型 AST；
   全局 parse state 改 `ParseContext` 结构。表驱动算法保留（D3）。
-- [ ] **B5.T5 队列**：`cmdq_item`/`cmdq_list` M1 + M2；item 状态改 enum；等待/续执行/取消显式建模；
+- [x] **B5.T5 队列**（`QueueItem`/`QueueItemKind`/`ItemLifecycle`/`CommandQueue`/`QueueState`（`Rc`），回调返回 `CmdResult`；
+  适配器 `cmdq-raw-handles`；`QueueState.flags` 已由 B5.T6 改 `QueueStateFlags`；上游 151/151）：`cmdq_item`/`cmdq_list` M1 + M2；item 状态改 enum；等待/续执行/取消显式建模；
   对 client/session 的引用保留到 B9/B10。
-- [ ] **B5.T6 目标解析**：`cmd_find_state` 保留对象指针字段到 B9，本切片只转换其标志与本地状态。
+- [x] **B5.T6 目标解析**（`TargetKind`、`FindFlags`（含 `cmd_find_state.flags` 与 `cmd_find_from_*`）、`QueueStateFlags`；
+  `idx` 的 -1 哨兵仍 `c_int`）：`cmd_find_state` 保留对象指针字段到 B9，本切片只转换其标志与本地状态。
 
 文件切片：
 
-- [ ] **B5.F1** `command/arguments.rs` 及测试。
-- [ ] **B5.F2** `command/cmd.rs`。
-- [ ] **B5.F3** `command/cmd_parse.rs`（3.7k 行，按“词法 / 语义动作 / 条件与嵌套 / 输出”拆段）；差分测试覆盖引号、转义、条件、
+- [x] **B5.F1** `command/arguments.rs` 及测试。（`args_parse` → `Result<Box<Args>, ArgsError>`；ctype 经 5 locale 差分）
+- [x] **B5.F2** `command/cmd.rs`。（模板替换/转义/argv 打包改切片实现，差分通过；`args_*` 指针包装留 B6/B12）
+- [x] **B5.F3**（入口返回 `Result<Rc<CmdList>, ParseError>`；ctype/sscanf 经 5 种 locale 差分后改 Rust；`wctomb`/`getpw*` 留 B13）`command/cmd_parse.rs`（3.7k 行，按“词法 / 语义动作 / 条件与嵌套 / 输出”拆段）；差分测试覆盖引号、转义、条件、
   环境赋值、嵌套 source、非 UTF-8 参数。
-- [ ] **B5.F4** `command/cmd_queue.rs`、`cmd_find.rs`。
+- [x] **B5.F4** `command/cmd_queue.rs`、`cmd_find.rs`。（`TargetSpec::parse`，差分 18 万+；`cmd_find_state: Default`；
+  `idx` -1 哨兵 40+ 消费方留 B12）
 
 出口：命令核心第一遍完成；注册表为 safe `static` 表；B5.T3 的适配器仍存在但已登记。
+（2026-09-26 出口：B5 全部勾选，满足；V5 同 B3 出口记录。）
 验证：V0–V2；上游 `list-commands command-alias cmd-template-replace conf-syntax command-order if-shell-nested
 targets targets-panes wait-for-E`；argv bytes；批次出口 V5。
 

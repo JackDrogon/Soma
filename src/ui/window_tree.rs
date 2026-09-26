@@ -4,37 +4,35 @@ use crate::app::server_fn::{
     server_destroy_session, server_kill_pane, server_kill_window, server_redraw_session_group,
     server_renumber_all,
 };
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_get, args_has, args_string};
-pub use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{CmdFlow, CmdResult};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_from_winlink_pane};
+use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_from_winlink_pane};
 use crate::command::cmd_queue::cmdq_append;
 use crate::command::cmd_queue::cmdq_get_callback1;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
-use crate::config::options::options_get_string;
+use crate::config::options::{OptionStore, options_get_string};
 use crate::format::draw::{format_draw, format_trim_left, format_width, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_create, format_defaults, format_expand, format_free, format_single,
-    format_true,
+    format_add, format_create, format_defaults, format_expand, format_free, format_single, format_true,
 };
 use crate::mux::resize::recalculate_sizes;
 pub use crate::mux::session::session;
 use crate::mux::session::{
-    session_destroy, session_find_by_id, session_group, session_group_contains,
-    session_group_synchronize_from, session_set_current,
+    session_destroy, session_find_by_id, session_group, session_group_contains, session_group_synchronize_from,
+    session_set_current,
 };
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{
-    window_count_panes, window_has_pane, window_pane_find_by_id, window_pane_index,
-    window_pane_reset_mode, winlink_count, winlink_find_by_index, winlinks_first, winlinks_next,
+    window_count_panes, window_has_pane, window_pane_find_by_id, window_pane_index, window_pane_reset_mode,
+    winlink_count, winlink_find_by_index, winlinks_first, winlinks_next,
 };
 use crate::mux::{PaneId, SessionId};
 use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::screen::Screen;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_hline,
     screen_write_preview, screen_write_putc, screen_write_puts, screen_write_vline,
@@ -45,8 +43,7 @@ pub use crate::ui::menu::{box_lines, menu_item};
 pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::ui::sort::{sort_criteria, sort_order};
 use crate::ui::sort::{
-    sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session,
-    sort_would_window_tree_swap,
+    sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session, sort_would_window_tree_swap,
 };
 
 pub use crate::ui::mode_tree::mode_tree_data;
@@ -56,10 +53,9 @@ use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
 pub use crate::ui::mode_tree::mode_tree_item;
 use crate::ui::mode_tree::{
     mode_tree_add, mode_tree_align, mode_tree_build, mode_tree_count_tagged, mode_tree_draw,
-    mode_tree_each_tagged, mode_tree_expand, mode_tree_expand_current, mode_tree_free,
-    mode_tree_get_current, mode_tree_key, mode_tree_remove, mode_tree_resize,
-    mode_tree_run_command, mode_tree_set_current, mode_tree_set_prompt, mode_tree_start,
-    mode_tree_view_name, mode_tree_zoom,
+    mode_tree_each_tagged, mode_tree_expand, mode_tree_expand_current, mode_tree_free, mode_tree_get_current,
+    mode_tree_key, mode_tree_remove, mode_tree_resize, mode_tree_run_command, mode_tree_set_current,
+    mode_tree_set_prompt, mode_tree_start, mode_tree_view_name, mode_tree_zoom,
 };
 
 pub use crate::config::key_string::Key;
@@ -116,9 +112,8 @@ pub const PROMPT_ACCEPT: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
-pub const WINDOW_TREE_DEFAULT_COMMAND: [::core::ffi::c_char; 23] = unsafe {
-    ::core::mem::transmute::<[u8; 23], [::core::ffi::c_char; 23]>(*b"switch-client -Zt '%%'\0")
-};
+pub const WINDOW_TREE_DEFAULT_COMMAND: [::core::ffi::c_char; 23] =
+    unsafe { ::core::mem::transmute::<[u8; 23], [::core::ffi::c_char; 23]>(*b"switch-client -Zt '%%'\0") };
 pub const WINDOW_TREE_DEFAULT_FORMAT: [::core::ffi::c_char; 582] = unsafe {
     ::core::mem::transmute::<
         [u8; 582],
@@ -210,13 +205,11 @@ pub static mut window_tree_mode: window_mode = window_mode {
                 *mut window_mode_entry,
                 *mut cmdq_item,
                 *mut cmd_find_state,
-                *mut args,
-            ) -> *mut screen,
+                *mut Args,
+            ) -> *mut Screen,
     ),
     free: Some(window_tree_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(
-        window_tree_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
-    ),
+    resize: Some(window_tree_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
     update: Some(window_tree_update as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
     style_changed: None,
     key: Some(
@@ -306,7 +299,11 @@ unsafe extern "C" fn window_tree_pull_item(
     if (*sp).is_null() {
         return;
     }
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_SESSION.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_SESSION.0
+    {
         *wlp = (**sp).curw;
         *wp = (*(**wlp).window).active;
         return;
@@ -316,7 +313,11 @@ unsafe extern "C" fn window_tree_pull_item(
         *sp = ::core::ptr::null_mut::<session>();
         return;
     }
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_WINDOW.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_WINDOW.0
+    {
         *wp = (*(**wlp).window).active;
         return;
     }
@@ -330,20 +331,24 @@ unsafe extern "C" fn window_tree_pull_item(
         return;
     }
 }
-unsafe extern "C" fn window_tree_add_item(
-    mut data: *mut window_tree_modedata,
-) -> *mut window_tree_itemdata {
+unsafe extern "C" fn window_tree_add_item(mut data: *mut window_tree_modedata) -> *mut window_tree_itemdata {
     let mut item: *mut window_tree_itemdata = ::core::ptr::null_mut::<window_tree_itemdata>();
     (*data).item_list = xreallocarray(
         (*data).item_list as *mut ::core::ffi::c_void,
-        (*data).item_size.wrapping_add(1 as u_int) as size_t,
+        (*data)
+            .item_size
+            .wrapping_add(1 as u_int) as size_t,
         ::core::mem::size_of::<*mut window_tree_itemdata>(),
     ) as *mut *mut window_tree_itemdata;
     let c2rust_fresh3 = (*data).item_size;
-    (*data).item_size = (*data).item_size.wrapping_add(1);
-    let c2rust_lvalue_ptr = &raw mut *(*data).item_list.offset(c2rust_fresh3 as isize);
-    *c2rust_lvalue_ptr = xcalloc(1 as size_t, ::core::mem::size_of::<window_tree_itemdata>())
-        as *mut window_tree_itemdata;
+    (*data).item_size = (*data)
+        .item_size
+        .wrapping_add(1);
+    let c2rust_lvalue_ptr = &raw mut *(*data)
+        .item_list
+        .offset(c2rust_fresh3 as isize);
+    *c2rust_lvalue_ptr =
+        xcalloc(1 as size_t, ::core::mem::size_of::<window_tree_itemdata>()) as *mut window_tree_itemdata;
     item = *c2rust_lvalue_ptr;
     return item;
 }
@@ -367,23 +372,28 @@ unsafe extern "C" fn window_tree_build_pane(
     window_pane_index(wp, &raw mut idx);
     item = window_tree_add_item(data);
     (*item).r#type = window_tree_type::WINDOW_TREE_PANE;
-    (*item).session = (*s).id.get() as ::core::ffi::c_int;
+    (*item).session = (*s)
+        .id
+        .get() as ::core::ffi::c_int;
     (*item).winlink = (*wl).idx;
-    (*item).pane = (*wp).id.get() as ::core::ffi::c_int;
+    (*item).pane = (*wp)
+        .id
+        .get() as ::core::ffi::c_int;
     ft = format_create(
-        (*wp).model.expect("tree mode pane has no core owner"),
+        (*wp)
+            .model
+            .expect("tree mode pane has no core owner"),
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
+        (FORMAT_PANE
+            | (*wp)
+                .id
+                .get()) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
     format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, wp);
     text = format_expand(ft, (*data).format);
-    xasprintf(
-        &raw mut name,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        idx,
-    );
+    xasprintf(&raw mut name, b"%u\0".as_ptr() as *const ::core::ffi::c_char, idx);
     format_free(ft);
     mti = mode_tree_add(
         (*data).data,
@@ -410,7 +420,9 @@ unsafe extern "C" fn window_tree_filter_pane(
         return 1 as ::core::ffi::c_int;
     }
     cp = format_single(
-        (*wp).model.expect("tree mode pane has no core owner"),
+        (*wp)
+            .model
+            .expect("tree mode pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
         filter,
         ::core::ptr::null_mut::<client>(),
@@ -444,11 +456,22 @@ unsafe extern "C" fn window_tree_build_window(
     let mut tag: uint64_t = FORMAT_NONE as uint64_t;
     item = window_tree_add_item(data);
     (*item).r#type = window_tree_type::WINDOW_TREE_WINDOW;
-    (*item).session = (*s).id.get() as ::core::ffi::c_int;
+    (*item).session = (*s)
+        .id
+        .get() as ::core::ffi::c_int;
     (*item).winlink = (*wl).idx;
     (*item).pane = -1 as ::core::ffi::c_int;
-    if !(*wl).window.is_null() && !(*(*wl).window).active.is_null() {
-        tag = (FORMAT_PANE | (*(*(*wl).window).active).id.get()) as uint64_t;
+    if !(*wl)
+        .window
+        .is_null()
+        && !(*(*wl).window)
+            .active
+            .is_null()
+    {
+        tag = (FORMAT_PANE
+            | (*(*(*wl).window).active)
+                .id
+                .get()) as uint64_t;
     }
     ft = format_create(
         (*(*data).wp)
@@ -459,22 +482,18 @@ unsafe extern "C" fn window_tree_build_window(
         tag as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    format_defaults(
-        ft,
-        ::core::ptr::null_mut::<client>(),
-        s,
-        wl,
-        ::core::ptr::null_mut::<window_pane>(),
-    );
+    format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, ::core::ptr::null_mut::<window_pane>());
     text = format_expand(ft, (*data).format);
-    xasprintf(
-        &raw mut name,
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wl).idx,
-    );
+    xasprintf(&raw mut name, b"%u\0".as_ptr() as *const ::core::ffi::c_char, (*wl).idx);
     format_free(ft);
-    if (*data).r#type.0 == window_tree_type::WINDOW_TREE_SESSION.0
-        || (*data).r#type.0 == window_tree_type::WINDOW_TREE_WINDOW.0
+    if (*data)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_SESSION.0
+        || (*data)
+            .r#type
+            .0
+            == window_tree_type::WINDOW_TREE_WINDOW.0
     {
         expanded = 0 as ::core::ffi::c_int;
     } else {
@@ -506,7 +525,9 @@ unsafe extern "C" fn window_tree_build_window(
     }
     if found == 0 as u_int {
         window_tree_free_item(item);
-        (*data).item_size = (*data).item_size.wrapping_sub(1);
+        (*data).item_size = (*data)
+            .item_size
+            .wrapping_sub(1);
         mode_tree_remove((*data).data, mti);
         return 0 as ::core::ffi::c_int;
     }
@@ -532,11 +553,23 @@ unsafe extern "C" fn window_tree_build_session(
     let mut tag: uint64_t = FORMAT_NONE as uint64_t;
     item = window_tree_add_item(data);
     (*item).r#type = window_tree_type::WINDOW_TREE_SESSION;
-    (*item).session = (*s).id.get() as ::core::ffi::c_int;
+    (*item).session = (*s)
+        .id
+        .get() as ::core::ffi::c_int;
     (*item).winlink = -1 as ::core::ffi::c_int;
     (*item).pane = -1 as ::core::ffi::c_int;
-    if !wl.is_null() && !(*wl).window.is_null() && !(*(*wl).window).active.is_null() {
-        tag = (FORMAT_PANE | (*(*(*wl).window).active).id.get()) as uint64_t;
+    if !wl.is_null()
+        && !(*wl)
+            .window
+            .is_null()
+        && !(*(*wl).window)
+            .active
+            .is_null()
+    {
+        tag = (FORMAT_PANE
+            | (*(*(*wl).window).active)
+                .id
+                .get()) as uint64_t;
     }
     ft = format_create(
         (*(*data).wp)
@@ -556,7 +589,11 @@ unsafe extern "C" fn window_tree_build_session(
     );
     text = format_expand(ft, (*data).format);
     format_free(ft);
-    if (*data).r#type.0 == window_tree_type::WINDOW_TREE_SESSION.0 {
+    if (*data)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_SESSION.0
+    {
         expanded = 0 as ::core::ffi::c_int;
     } else {
         expanded = 1 as ::core::ffi::c_int;
@@ -575,15 +612,16 @@ unsafe extern "C" fn window_tree_build_session(
     empty = 0 as u_int;
     i = 0 as u_int;
     while i < n {
-        if window_tree_build_window(s, *l.offset(i as isize), modedata, sort_crit, mti, filter) == 0
-        {
+        if window_tree_build_window(s, *l.offset(i as isize), modedata, sort_crit, mti, filter) == 0 {
             empty = empty.wrapping_add(1);
         }
         i = i.wrapping_add(1);
     }
     if empty == n {
         window_tree_free_item(item);
-        (*data).item_size = (*data).item_size.wrapping_sub(1);
+        (*data).item_size = (*data)
+            .item_size
+            .wrapping_sub(1);
         mode_tree_remove((*data).data, mti);
     }
 }
@@ -601,10 +639,18 @@ unsafe extern "C" fn window_tree_build(
     let mut current: *mut session_group = ::core::ptr::null_mut::<session_group>();
     let mut n: u_int = 0;
     let mut i: u_int = 0;
-    current = session_group_contains((*data).fs.s);
+    current = session_group_contains(
+        (*data)
+            .fs
+            .s,
+    );
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_tree_free_item(*(*data).item_list.offset(i as isize));
+        window_tree_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -622,8 +668,14 @@ unsafe extern "C" fn window_tree_build(
                 sg = session_group_contains(s);
                 !sg.is_null()
             } {
-                if sg == current && s != (*data).fs.s
-                    || sg != current && s != (*sg).sessions.tqh_first
+                if sg == current
+                    && s != (*data)
+                        .fs
+                        .s
+                    || sg != current
+                        && s != (*sg)
+                            .sessions
+                            .tqh_first
                 {
                     break 's_50;
                 }
@@ -634,23 +686,42 @@ unsafe extern "C" fn window_tree_build(
     }
     match (*data).r#type {
         window_tree_type::WINDOW_TREE_SESSION => {
-            *tag = (*data).fs.s.expose_provenance() as uint64_t;
+            *tag = (*data)
+                .fs
+                .s
+                .expose_provenance() as uint64_t;
         }
         window_tree_type::WINDOW_TREE_WINDOW => {
-            *tag = (*data).fs.wl.expose_provenance() as uint64_t;
+            *tag = (*data)
+                .fs
+                .wl
+                .expose_provenance() as uint64_t;
         }
         window_tree_type::WINDOW_TREE_PANE => {
-            if window_count_panes((*(*data).fs.wl).window, 1 as ::core::ffi::c_int) == 1 as u_int {
-                *tag = (*data).fs.wl.expose_provenance() as uint64_t;
+            if window_count_panes(
+                (*(*data)
+                    .fs
+                    .wl)
+                    .window,
+                1 as ::core::ffi::c_int,
+            ) == 1 as u_int
+            {
+                *tag = (*data)
+                    .fs
+                    .wl
+                    .expose_provenance() as uint64_t;
             } else {
-                *tag = (*data).fs.wp.expose_provenance() as uint64_t;
+                *tag = (*data)
+                    .fs
+                    .wp
+                    .expose_provenance() as uint64_t;
             }
         }
         window_tree_type::WINDOW_TREE_NONE | _ => {}
     };
 }
 unsafe extern "C" fn window_tree_draw_label(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut px: u_int,
     mut py: u_int,
     mut sx: u_int,
@@ -679,11 +750,15 @@ unsafe extern "C" fn window_tree_draw_label(
         .wrapping_sub(width)
         .wrapping_add(1 as u_int)
         .wrapping_div(2 as u_int);
-    oy = sy.wrapping_add(1 as u_int).wrapping_div(2 as u_int);
+    oy = sy
+        .wrapping_add(1 as u_int)
+        .wrapping_div(2 as u_int);
     screen_write_cursormove(
         ctx,
-        px.wrapping_add(ox).wrapping_sub(2 as u_int) as ::core::ffi::c_int,
-        py.wrapping_add(oy).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+        px.wrapping_add(ox)
+            .wrapping_sub(2 as u_int) as ::core::ffi::c_int,
+        py.wrapping_add(oy)
+            .wrapping_sub(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
     screen_write_box(
@@ -696,7 +771,8 @@ unsafe extern "C" fn window_tree_draw_label(
     );
     screen_write_cursormove(
         ctx,
-        px.wrapping_add(ox).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+        px.wrapping_add(ox)
+            .wrapping_sub(1 as u_int) as ::core::ffi::c_int,
         py.wrapping_add(oy) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
@@ -707,19 +783,12 @@ unsafe extern "C" fn window_tree_draw_label(
         py.wrapping_add(oy) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    format_draw(
-        ctx,
-        label_gc,
-        width,
-        label,
-        ::core::ptr::null_mut::<style_ranges>(),
-        0 as ::core::ffi::c_int,
-    );
+    format_draw(ctx, label_gc, width, label, ::core::ptr::null_mut::<style_ranges>(), 0 as ::core::ffi::c_int);
     free(new_label as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_tree_border_cell(
     mut gc: *mut Cell,
-    mut oo: *mut options,
+    mut oo: *mut OptionStore,
     mut ft: *mut format_tree,
 ) {
     memcpy(
@@ -727,24 +796,19 @@ unsafe extern "C" fn window_tree_border_cell(
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    style_apply(
-        gc,
-        oo,
-        b"tree-mode-border-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ft,
-    );
+    style_apply(gc, oo, b"tree-mode-border-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
 }
 unsafe extern "C" fn window_tree_draw_session(
     mut data: *mut window_tree_modedata,
     mut s: *mut session,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut cx: u_int = (*(*ctx).s).cx;
-    let mut cy: u_int = (*(*ctx).s).cy;
+    let mut cx: u_int = (*(*ctx).screen).cursor_x;
+    let mut cy: u_int = (*(*ctx).screen).cursor_y;
     let mut r#loop: u_int = 0;
     let mut total: u_int = 0;
     let mut visible: u_int = 0;
@@ -763,7 +827,7 @@ unsafe extern "C" fn window_tree_draw_session(
     let mut label: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
     total = winlink_count(&raw mut (*s).windows);
     if sx.wrapping_div(total) < 24 as u_int {
         visible = sx.wrapping_div(24 as u_int);
@@ -802,18 +866,21 @@ unsafe extern "C" fn window_tree_draw_session(
     end = end.wrapping_add((*data).offset as u_int);
     left = (start != 0 as u_int) as ::core::ffi::c_int;
     right = (end != total) as ::core::ffi::c_int;
-    if left != 0 && right != 0 && sx <= 6 as u_int || (left != 0 || right != 0) && sx <= 3 as u_int
-    {
+    if left != 0 && right != 0 && sx <= 6 as u_int || (left != 0 || right != 0) && sx <= 3 as u_int {
         right = 0 as ::core::ffi::c_int;
         left = right;
     }
     if left != 0 && right != 0 {
-        each = sx.wrapping_sub(6 as u_int).wrapping_div(visible);
+        each = sx
+            .wrapping_sub(6 as u_int)
+            .wrapping_div(visible);
         remaining = sx
             .wrapping_sub(6 as u_int)
             .wrapping_sub(visible.wrapping_mul(each));
     } else if left != 0 || right != 0 {
-        each = sx.wrapping_sub(3 as u_int).wrapping_div(visible);
+        each = sx
+            .wrapping_sub(3 as u_int)
+            .wrapping_div(visible);
         remaining = sx
             .wrapping_sub(3 as u_int)
             .wrapping_sub(visible.wrapping_mul(each));
@@ -837,13 +904,7 @@ unsafe extern "C" fn window_tree_draw_session(
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_vline(
-            ctx,
-            sy,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            &raw mut gc,
-        );
+        screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
         screen_write_cursormove(
             ctx,
             cx as ::core::ffi::c_int,
@@ -855,23 +916,21 @@ unsafe extern "C" fn window_tree_draw_session(
         (*data).left = -1 as ::core::ffi::c_int;
     }
     if right != 0 {
-        (*data).right = cx.wrapping_add(sx).wrapping_sub(3 as u_int) as ::core::ffi::c_int;
+        (*data).right = cx
+            .wrapping_add(sx)
+            .wrapping_sub(3 as u_int) as ::core::ffi::c_int;
         screen_write_cursormove(
             ctx,
-            cx.wrapping_add(sx).wrapping_sub(3 as u_int) as ::core::ffi::c_int,
+            cx.wrapping_add(sx)
+                .wrapping_sub(3 as u_int) as ::core::ffi::c_int,
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_vline(
-            ctx,
-            sy,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            &raw mut gc,
-        );
+        screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
         screen_write_cursormove(
             ctx,
-            cx.wrapping_add(sx).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+            cx.wrapping_add(sx)
+                .wrapping_sub(1 as u_int) as ::core::ffi::c_int,
             cy.wrapping_add(sy.wrapping_div(2 as u_int)) as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
@@ -900,7 +959,10 @@ unsafe extern "C" fn window_tree_draw_session(
                     .expect("tree mode pane has no core owner"),
                 ::core::ptr::null_mut::<client>(),
                 ::core::ptr::null_mut::<cmdq_item>(),
-                (FORMAT_WINDOW | (*w).id.get()) as ::core::ffi::c_int,
+                (FORMAT_WINDOW
+                    | (*w)
+                        .id
+                        .get()) as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
             format_defaults(
@@ -940,10 +1002,8 @@ unsafe extern "C" fn window_tree_draw_session(
                 0 as ::core::ffi::c_int,
             );
             screen_write_preview(ctx, &raw mut (*(*w).active).base, width, sy);
-            format = options_get_string(
-                oo,
-                b"tree-mode-preview-format\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            format =
+                options_get_string(oo, b"tree-mode-preview-format\0".as_ptr() as *const ::core::ffi::c_char);
             if *format as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
                 label = format_expand(ft, format);
                 if *label as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -964,17 +1024,12 @@ unsafe extern "C" fn window_tree_draw_session(
             if r#loop != end.wrapping_sub(1 as u_int) {
                 screen_write_cursormove(
                     ctx,
-                    cx.wrapping_add(offset).wrapping_add(width) as ::core::ffi::c_int,
+                    cx.wrapping_add(offset)
+                        .wrapping_add(width) as ::core::ffi::c_int,
                     cy as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
                 );
-                screen_write_vline(
-                    ctx,
-                    sy,
-                    0 as ::core::ffi::c_int,
-                    0 as ::core::ffi::c_int,
-                    &raw mut gc,
-                );
+                screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
             }
             r#loop = r#loop.wrapping_add(1);
             i = i.wrapping_add(1);
@@ -986,14 +1041,14 @@ unsafe extern "C" fn window_tree_draw_window(
     mut data: *mut window_tree_modedata,
     mut s: *mut session,
     mut wl: *mut winlink,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
     let mut w: *mut window = (*wl).window;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut cx: u_int = (*(*ctx).s).cx;
-    let mut cy: u_int = (*(*ctx).s).cy;
+    let mut cx: u_int = (*(*ctx).screen).cursor_x;
+    let mut cy: u_int = (*(*ctx).screen).cursor_y;
     let mut r#loop: u_int = 0;
     let mut total: u_int = 0;
     let mut visible: u_int = 0;
@@ -1012,7 +1067,7 @@ unsafe extern "C" fn window_tree_draw_window(
     let mut label: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
     total = window_count_panes(w, 1 as ::core::ffi::c_int);
     if (*data).hide_preview_this_pane != 0 && (*(*data).wp).window == w {
         total = total.wrapping_sub(1);
@@ -1029,7 +1084,9 @@ unsafe extern "C" fn window_tree_draw_window(
         visible = total;
     }
     current = 0 as u_int;
-    wp = (*w).panes.tqh_first;
+    wp = (*w)
+        .panes
+        .tqh_first;
     while !wp.is_null() {
         if !((*data).hide_preview_this_pane != 0 && wp == (*data).wp) {
             if wp == (*w).active {
@@ -1037,7 +1094,9 @@ unsafe extern "C" fn window_tree_draw_window(
             }
             current = current.wrapping_add(1);
         }
-        wp = (*wp).entry.tqe_next;
+        wp = (*wp)
+            .entry
+            .tqe_next;
     }
     if current < visible {
         start = 0 as u_int;
@@ -1059,18 +1118,21 @@ unsafe extern "C" fn window_tree_draw_window(
     end = end.wrapping_add((*data).offset as u_int);
     left = (start != 0 as u_int) as ::core::ffi::c_int;
     right = (end != total) as ::core::ffi::c_int;
-    if left != 0 && right != 0 && sx <= 6 as u_int || (left != 0 || right != 0) && sx <= 3 as u_int
-    {
+    if left != 0 && right != 0 && sx <= 6 as u_int || (left != 0 || right != 0) && sx <= 3 as u_int {
         right = 0 as ::core::ffi::c_int;
         left = right;
     }
     if left != 0 && right != 0 {
-        each = sx.wrapping_sub(6 as u_int).wrapping_div(visible);
+        each = sx
+            .wrapping_sub(6 as u_int)
+            .wrapping_div(visible);
         remaining = sx
             .wrapping_sub(6 as u_int)
             .wrapping_sub(visible.wrapping_mul(each));
     } else if left != 0 || right != 0 {
-        each = sx.wrapping_sub(3 as u_int).wrapping_div(visible);
+        each = sx
+            .wrapping_sub(3 as u_int)
+            .wrapping_div(visible);
         remaining = sx
             .wrapping_sub(3 as u_int)
             .wrapping_sub(visible.wrapping_mul(each));
@@ -1094,13 +1156,7 @@ unsafe extern "C" fn window_tree_draw_window(
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_vline(
-            ctx,
-            sy,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            &raw mut gc,
-        );
+        screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
         screen_write_cursormove(
             ctx,
             cx as ::core::ffi::c_int,
@@ -1112,23 +1168,21 @@ unsafe extern "C" fn window_tree_draw_window(
         (*data).left = -1 as ::core::ffi::c_int;
     }
     if right != 0 {
-        (*data).right = cx.wrapping_add(sx).wrapping_sub(3 as u_int) as ::core::ffi::c_int;
+        (*data).right = cx
+            .wrapping_add(sx)
+            .wrapping_sub(3 as u_int) as ::core::ffi::c_int;
         screen_write_cursormove(
             ctx,
-            cx.wrapping_add(sx).wrapping_sub(3 as u_int) as ::core::ffi::c_int,
+            cx.wrapping_add(sx)
+                .wrapping_sub(3 as u_int) as ::core::ffi::c_int,
             cy as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_vline(
-            ctx,
-            sy,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            &raw mut gc,
-        );
+        screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
         screen_write_cursormove(
             ctx,
-            cx.wrapping_add(sx).wrapping_sub(1 as u_int) as ::core::ffi::c_int,
+            cx.wrapping_add(sx)
+                .wrapping_sub(1 as u_int) as ::core::ffi::c_int,
             cy.wrapping_add(sy.wrapping_div(2 as u_int)) as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
@@ -1141,7 +1195,9 @@ unsafe extern "C" fn window_tree_draw_window(
     (*data).each = each;
     r#loop = 0 as u_int;
     i = r#loop;
-    wp = (*w).panes.tqh_first;
+    wp = (*w)
+        .panes
+        .tqh_first;
     while !wp.is_null() {
         if !((*data).hide_preview_this_pane != 0 && wp == (*data).wp) {
             if r#loop == end {
@@ -1157,7 +1213,10 @@ unsafe extern "C" fn window_tree_draw_window(
                         .expect("tree mode pane has no core owner"),
                     ::core::ptr::null_mut::<client>(),
                     ::core::ptr::null_mut::<cmdq_item>(),
-                    (FORMAT_PANE | (*wp).id.get()) as ::core::ffi::c_int,
+                    (FORMAT_PANE
+                        | (*wp)
+                            .id
+                            .get()) as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
                 );
                 format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, wp);
@@ -1191,10 +1250,8 @@ unsafe extern "C" fn window_tree_draw_window(
                     0 as ::core::ffi::c_int,
                 );
                 screen_write_preview(ctx, &raw mut (*wp).base, width, sy);
-                format = options_get_string(
-                    oo,
-                    b"tree-mode-preview-format\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                format =
+                    options_get_string(oo, b"tree-mode-preview-format\0".as_ptr() as *const ::core::ffi::c_char);
                 if *format as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
                     label = format_expand(ft, format);
                     if *label as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -1215,40 +1272,37 @@ unsafe extern "C" fn window_tree_draw_window(
                 if r#loop != end.wrapping_sub(1 as u_int) {
                     screen_write_cursormove(
                         ctx,
-                        cx.wrapping_add(offset).wrapping_add(width) as ::core::ffi::c_int,
+                        cx.wrapping_add(offset)
+                            .wrapping_add(width) as ::core::ffi::c_int,
                         cy as ::core::ffi::c_int,
                         0 as ::core::ffi::c_int,
                     );
-                    screen_write_vline(
-                        ctx,
-                        sy,
-                        0 as ::core::ffi::c_int,
-                        0 as ::core::ffi::c_int,
-                        &raw mut gc,
-                    );
+                    screen_write_vline(ctx, sy, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int, &raw mut gc);
                 }
                 r#loop = r#loop.wrapping_add(1);
                 i = i.wrapping_add(1);
             }
         }
-        wp = (*wp).entry.tqe_next;
+        wp = (*wp)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn window_tree_draw_info(
     mut data: *mut window_tree_modedata,
     mut itemdata: *mut ::core::ffi::c_void,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
     let mut item: *mut window_tree_itemdata = itemdata as *mut window_tree_itemdata;
-    let mut s: *mut screen = (*ctx).s;
+    let mut s: *mut Screen = (*ctx).screen;
     let mut sp: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gc: Cell = Cell::default();
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
+    let mut cx: u_int = (*s).cursor_x;
+    let mut cy: u_int = (*s).cursor_y;
     let mut i: u_int = 0;
     let mut j: u_int = 0;
     let mut k: u_int = 0;
@@ -1262,7 +1316,11 @@ unsafe extern "C" fn window_tree_draw_info(
     if sp.is_null() || wp.is_null() {
         return;
     }
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_PANE.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_PANE.0
+    {
         lines[n as usize] = &raw mut window_tree_pane_info_lines as *mut *const ::core::ffi::c_char;
         let c2rust_fresh0 = n;
         n = n.wrapping_add(1);
@@ -1270,11 +1328,16 @@ unsafe extern "C" fn window_tree_draw_info(
             .wrapping_div(::core::mem::size_of::<*const ::core::ffi::c_char>())
             as u_int;
     }
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_PANE.0
-        || (*item).r#type.0 == window_tree_type::WINDOW_TREE_WINDOW.0
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_PANE.0
+        || (*item)
+            .r#type
+            .0
+            == window_tree_type::WINDOW_TREE_WINDOW.0
     {
-        lines[n as usize] =
-            &raw mut window_tree_window_info_lines as *mut *const ::core::ffi::c_char;
+        lines[n as usize] = &raw mut window_tree_window_info_lines as *mut *const ::core::ffi::c_char;
         let c2rust_fresh1 = n;
         n = n.wrapping_add(1);
         count[c2rust_fresh1 as usize] = ::core::mem::size_of::<[*const ::core::ffi::c_char; 6]>()
@@ -1324,7 +1387,8 @@ unsafe extern "C" fn window_tree_draw_info(
                 &raw mut gc,
             );
             if sx > 14 as u_int {
-                gc.attributes.insert(CellAttributes::CHARSET);
+                gc.attributes
+                    .insert(CellAttributes::CHARSET);
                 screen_write_cursormove(
                     ctx,
                     cx.wrapping_add(14 as u_int) as ::core::ffi::c_int,
@@ -1389,7 +1453,7 @@ unsafe extern "C" fn window_tree_draw_info(
 unsafe extern "C" fn window_tree_draw(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
@@ -1474,15 +1538,13 @@ unsafe extern "C" fn window_tree_search(
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_tree_menu(
-    mut modedata: *mut ::core::ffi::c_void,
-    mut c: *mut client,
-    mut key: Key,
-) {
+unsafe extern "C" fn window_tree_menu(mut modedata: *mut ::core::ffi::c_void, mut c: *mut client, mut key: Key) {
     let mut data: *mut window_tree_modedata = modedata as *mut window_tree_modedata;
     let mut wp: *mut window_pane = (*data).wp;
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    wme = (*wp).modes.tqh_first;
+    wme = (*wp)
+        .modes
+        .tqh_first;
     if wme.is_null() || (*wme).data != modedata {
         return;
     }
@@ -1518,7 +1580,11 @@ unsafe extern "C" fn window_tree_get_key(
         0 as ::core::ffi::c_int,
     );
     window_tree_pull_item(item, &raw mut s, &raw mut wl, &raw mut wp);
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_SESSION.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_SESSION.0
+    {
         format_defaults(
             ft,
             ::core::ptr::null_mut::<client>(),
@@ -1526,22 +1592,16 @@ unsafe extern "C" fn window_tree_get_key(
             ::core::ptr::null_mut::<winlink>(),
             ::core::ptr::null_mut::<window_pane>(),
         );
-    } else if (*item).r#type.0 == window_tree_type::WINDOW_TREE_WINDOW.0 {
-        format_defaults(
-            ft,
-            ::core::ptr::null_mut::<client>(),
-            s,
-            wl,
-            ::core::ptr::null_mut::<window_pane>(),
-        );
+    } else if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_WINDOW.0
+    {
+        format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, ::core::ptr::null_mut::<window_pane>());
     } else {
         format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, wp);
     }
-    format_add(
-        ft,
-        b"line\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{line}"),
-    );
+    format_add(ft, b"line\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{line}"));
     expanded = format_expand(ft, (*data).key_format);
     key = parse_key(::core::ffi::CStr::from_ptr(expanded).to_bytes()).unwrap_or(Key::UNKNOWN);
     free(expanded as *mut ::core::ffi::c_void);
@@ -1563,24 +1623,24 @@ unsafe extern "C" fn window_tree_swap(
     let mut other_window: *mut window = ::core::ptr::null_mut::<window>();
     let mut cur_pane: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut other_pane: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if (*cur).r#type.0 != (*other).r#type.0 {
+    if (*cur)
+        .r#type
+        .0
+        != (*other)
+            .r#type
+            .0
+    {
         return 0 as ::core::ffi::c_int;
     }
-    if (*cur).r#type.0 != window_tree_type::WINDOW_TREE_WINDOW.0 {
+    if (*cur)
+        .r#type
+        .0
+        != window_tree_type::WINDOW_TREE_WINDOW.0
+    {
         return 0 as ::core::ffi::c_int;
     }
-    window_tree_pull_item(
-        cur,
-        &raw mut cur_session,
-        &raw mut cur_winlink,
-        &raw mut cur_pane,
-    );
-    window_tree_pull_item(
-        other,
-        &raw mut other_session,
-        &raw mut other_winlink,
-        &raw mut other_pane,
-    );
+    window_tree_pull_item(cur, &raw mut cur_session, &raw mut cur_winlink, &raw mut cur_pane);
+    window_tree_pull_item(other, &raw mut other_session, &raw mut other_winlink, &raw mut other_pane);
     if cur_session.is_null() || cur_winlink.is_null() {
         return 0 as ::core::ffi::c_int;
     }
@@ -1594,33 +1654,91 @@ unsafe extern "C" fn window_tree_swap(
         return 0 as ::core::ffi::c_int;
     }
     other_window = (*other_winlink).window;
-    if !(*other_winlink).wentry.tqe_next.is_null() {
-        (*(*other_winlink).wentry.tqe_next).wentry.tqe_prev = (*other_winlink).wentry.tqe_prev;
+    if !(*other_winlink)
+        .wentry
+        .tqe_next
+        .is_null()
+    {
+        (*(*other_winlink)
+            .wentry
+            .tqe_next)
+            .wentry
+            .tqe_prev = (*other_winlink)
+            .wentry
+            .tqe_prev;
     } else {
-        (*other_window).winlinks.tqh_last = (*other_winlink).wentry.tqe_prev as *mut *mut winlink;
+        (*other_window)
+            .winlinks
+            .tqh_last = (*other_winlink)
+            .wentry
+            .tqe_prev as *mut *mut winlink;
     }
-    *(*other_winlink).wentry.tqe_prev = (*other_winlink).wentry.tqe_next;
+    *(*other_winlink)
+        .wentry
+        .tqe_prev = (*other_winlink)
+        .wentry
+        .tqe_next;
     cur_window = (*cur_winlink).window;
-    if !(*cur_winlink).wentry.tqe_next.is_null() {
-        (*(*cur_winlink).wentry.tqe_next).wentry.tqe_prev = (*cur_winlink).wentry.tqe_prev;
+    if !(*cur_winlink)
+        .wentry
+        .tqe_next
+        .is_null()
+    {
+        (*(*cur_winlink)
+            .wentry
+            .tqe_next)
+            .wentry
+            .tqe_prev = (*cur_winlink)
+            .wentry
+            .tqe_prev;
     } else {
-        (*cur_window).winlinks.tqh_last = (*cur_winlink).wentry.tqe_prev as *mut *mut winlink;
+        (*cur_window)
+            .winlinks
+            .tqh_last = (*cur_winlink)
+            .wentry
+            .tqe_prev as *mut *mut winlink;
     }
-    *(*cur_winlink).wentry.tqe_prev = (*cur_winlink).wentry.tqe_next;
+    *(*cur_winlink)
+        .wentry
+        .tqe_prev = (*cur_winlink)
+        .wentry
+        .tqe_next;
     (*other_winlink).window = cur_window;
     (*other_winlink).window_key = (*cur_window).key;
-    (*other_winlink).wentry.tqe_next = ::core::ptr::null_mut::<winlink>();
-    (*other_winlink).wentry.tqe_prev = (*cur_window).winlinks.tqh_last as *mut *mut winlink;
-    *(*cur_window).winlinks.tqh_last = other_winlink as *mut winlink;
-    (*cur_window).winlinks.tqh_last =
-        &raw mut (*other_winlink).wentry.tqe_next as *mut *mut winlink;
+    (*other_winlink)
+        .wentry
+        .tqe_next = ::core::ptr::null_mut::<winlink>();
+    (*other_winlink)
+        .wentry
+        .tqe_prev = (*cur_window)
+        .winlinks
+        .tqh_last as *mut *mut winlink;
+    *(*cur_window)
+        .winlinks
+        .tqh_last = other_winlink as *mut winlink;
+    (*cur_window)
+        .winlinks
+        .tqh_last = &raw mut (*other_winlink)
+        .wentry
+        .tqe_next as *mut *mut winlink;
     (*cur_winlink).window = other_window;
     (*cur_winlink).window_key = (*other_window).key;
-    (*cur_winlink).wentry.tqe_next = ::core::ptr::null_mut::<winlink>();
-    (*cur_winlink).wentry.tqe_prev = (*other_window).winlinks.tqh_last as *mut *mut winlink;
-    *(*other_window).winlinks.tqh_last = cur_winlink as *mut winlink;
-    (*other_window).winlinks.tqh_last =
-        &raw mut (*cur_winlink).wentry.tqe_next as *mut *mut winlink;
+    (*cur_winlink)
+        .wentry
+        .tqe_next = ::core::ptr::null_mut::<winlink>();
+    (*cur_winlink)
+        .wentry
+        .tqe_prev = (*other_window)
+        .winlinks
+        .tqh_last as *mut *mut winlink;
+    *(*other_window)
+        .winlinks
+        .tqh_last = cur_winlink as *mut winlink;
+    (*other_window)
+        .winlinks
+        .tqh_last = &raw mut (*cur_winlink)
+        .wentry
+        .tqe_next as *mut *mut winlink;
     if (*cur_session).curw == cur_winlink {
         session_set_current(cur_session, other_winlink);
     } else if (*cur_session).curw == other_winlink {
@@ -1633,8 +1751,14 @@ unsafe extern "C" fn window_tree_swap(
 }
 unsafe extern "C" fn window_tree_sort(mut sort_crit: *mut sort_criteria) {
     (*sort_crit).order_seq = &raw mut window_tree_order_seq as *mut sort_order;
-    if (*sort_crit).order.0 == sort_order::SORT_END.0 {
-        (*sort_crit).order = *(*sort_crit).order_seq.offset(0isize);
+    if (*sort_crit)
+        .order
+        .0
+        == sort_order::SORT_END.0
+    {
+        (*sort_crit).order = *(*sort_crit)
+            .order_seq
+            .offset(0isize);
     }
 }
 static mut window_tree_help_lines: [*const ::core::ffi::c_char; 14] = [
@@ -1678,13 +1802,12 @@ unsafe extern "C" fn window_tree_init(
     mut wme: *mut window_mode_entry,
     _item: *mut cmdq_item,
     mut fs: *mut cmd_find_state,
-    mut args: *mut args,
-) -> *mut screen {
+    mut args: *mut Args,
+) -> *mut Screen {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_tree_modedata = ::core::ptr::null_mut::<window_tree_modedata>();
-    let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
-    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_tree_modedata>())
-        as *mut window_tree_modedata;
+    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
+    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_tree_modedata>()) as *mut window_tree_modedata;
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).wp = wp;
     (*data).references = 1 as ::core::ffi::c_int;
@@ -1737,7 +1860,7 @@ unsafe extern "C" fn window_tree_init(
                 as unsafe extern "C" fn(
                     *mut ::core::ffi::c_void,
                     *mut ::core::ffi::c_void,
-                    *mut screen_write_ctx,
+                    *mut ScreenWriter,
                     u_int,
                     u_int,
                 ) -> (),
@@ -1751,18 +1874,11 @@ unsafe extern "C" fn window_tree_init(
                     ::core::ffi::c_int,
                 ) -> ::core::ffi::c_int,
         ),
-        Some(
-            window_tree_menu
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> (),
-        ),
+        Some(window_tree_menu as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> ()),
         None,
         Some(
             window_tree_get_key
-                as unsafe extern "C" fn(
-                    *mut ::core::ffi::c_void,
-                    *mut ::core::ffi::c_void,
-                    u_int,
-                ) -> Key,
+                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void, u_int) -> Key,
         ),
         Some(
             window_tree_swap
@@ -1785,10 +1901,7 @@ unsafe extern "C" fn window_tree_init(
         &raw mut s,
     );
     mode_tree_zoom((*data).data, args);
-    mode_tree_view_name(
-        (*data).data,
-        b"preview\0".as_ptr() as *const ::core::ffi::c_char,
-    );
+    mode_tree_view_name((*data).data, b"preview\0".as_ptr() as *const ::core::ffi::c_char);
     mode_tree_build((*data).data);
     mode_tree_draw((*data).data);
     (*data).r#type = window_tree_type::WINDOW_TREE_NONE;
@@ -1802,7 +1915,11 @@ unsafe extern "C" fn window_tree_destroy(mut data: *mut window_tree_modedata) {
     }
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_tree_free_item(*(*data).item_list.offset(i as isize));
+        window_tree_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -1820,11 +1937,7 @@ unsafe extern "C" fn window_tree_free(mut wme: *mut window_mode_entry) {
     mode_tree_free((*data).data);
     window_tree_destroy(data);
 }
-unsafe extern "C" fn window_tree_resize(
-    mut wme: *mut window_mode_entry,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn window_tree_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
     let mut data: *mut window_tree_modedata = (*wme).data as *mut window_tree_modedata;
     mode_tree_resize((*data).data, sx, sy);
 }
@@ -1847,11 +1960,7 @@ unsafe extern "C" fn window_tree_get_target(
     match (*item).r#type {
         window_tree_type::WINDOW_TREE_SESSION => {
             if !s.is_null() {
-                xasprintf(
-                    &raw mut target,
-                    b"=%s:\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*s).name,
-                );
+                xasprintf(&raw mut target, b"=%s:\0".as_ptr() as *const ::core::ffi::c_char, (*s).name);
             }
         }
         window_tree_type::WINDOW_TREE_WINDOW => {
@@ -1871,16 +1980,18 @@ unsafe extern "C" fn window_tree_get_target(
                     b"=%s:%u.%%%u\0".as_ptr() as *const ::core::ffi::c_char,
                     (*s).name,
                     (*wl).idx,
-                    (*wp).id.get(),
+                    (*wp)
+                        .id
+                        .get(),
                 );
             }
         }
         window_tree_type::WINDOW_TREE_NONE | _ => {}
     }
     if target.is_null() {
-        cmd_find_clear_state(fs, 0 as ::core::ffi::c_int);
+        cmd_find_clear_state(fs, FindFlags::empty());
     } else {
-        cmd_find_from_winlink_pane(fs, wl, wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_winlink_pane(fs, wl, wp, FindFlags::empty());
     }
     return target;
 }
@@ -1894,7 +2005,7 @@ unsafe extern "C" fn window_tree_command_each(
     let mut item: *mut window_tree_itemdata = itemdata as *mut window_tree_itemdata;
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -1908,11 +2019,11 @@ unsafe extern "C" fn window_tree_command_each(
     }
     free(name as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn window_tree_command_done(
+unsafe fn window_tree_command_done(
     _item: *mut cmdq_item,
     mut modedata: *mut ::core::ffi::c_void,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
+) -> CmdResult {
     let mut data: *mut window_tree_modedata = modedata as *mut window_tree_modedata;
     if (*data).dead == 0 {
         mode_tree_build((*data).data);
@@ -1920,7 +2031,7 @@ unsafe extern "C" fn window_tree_command_done(
         (*(*data).wp).flags |= PANE_REDRAW;
     }
     window_tree_destroy(data);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    return Ok(CmdFlow::Normal);
 }
 unsafe extern "C" fn window_tree_command_callback(
     mut c: *mut client,
@@ -1954,14 +2065,7 @@ unsafe extern "C" fn window_tree_command_callback(
         c,
         cmdq_get_callback1(
             b"window_tree_command_done\0".as_ptr() as *const ::core::ffi::c_char,
-            Some(
-                window_tree_command_done
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                        &mut crate::app::driver::IoContext<'_>,
-                    ) -> cmd_retval,
-            ),
+            window_tree_command_done,
             data as *mut ::core::ffi::c_void,
         ),
     );
@@ -2022,26 +2126,14 @@ unsafe extern "C" fn window_tree_kill_current_callback(
     {
         return prompt_result::PROMPT_CLOSE;
     }
-    window_tree_kill_each(
-        data as *mut ::core::ffi::c_void,
-        mode_tree_get_current(mtd),
-        c,
-        Key::NONE,
-    );
+    window_tree_kill_each(data as *mut ::core::ffi::c_void, mode_tree_get_current(mtd), c, Key::NONE);
     server_renumber_all();
     (*data).references += 1;
     cmdq_append(
         c,
         cmdq_get_callback1(
             b"window_tree_command_done\0".as_ptr() as *const ::core::ffi::c_char,
-            Some(
-                window_tree_command_done
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                        &mut crate::app::driver::IoContext<'_>,
-                    ) -> cmd_retval,
-            ),
+            window_tree_command_done,
             data as *mut ::core::ffi::c_void,
         ),
     );
@@ -2084,14 +2176,7 @@ unsafe extern "C" fn window_tree_kill_tagged_callback(
         c,
         cmdq_get_callback1(
             b"window_tree_command_done\0".as_ptr() as *const ::core::ffi::c_char,
-            Some(
-                window_tree_command_done
-                    as unsafe extern "C" fn(
-                        *mut cmdq_item,
-                        *mut ::core::ffi::c_void,
-                        &mut crate::app::driver::IoContext<'_>,
-                    ) -> cmd_retval,
-            ),
+            window_tree_command_done,
             data as *mut ::core::ffi::c_void,
         ),
     );
@@ -2125,12 +2210,22 @@ unsafe extern "C" fn window_tree_mouse(
         x = 0 as u_int;
     } else {
         x = x.wrapping_div((*data).each);
-        if (*data).start.wrapping_add(x) >= (*data).end {
-            x = (*data).end.wrapping_sub(1 as u_int);
+        if (*data)
+            .start
+            .wrapping_add(x)
+            >= (*data).end
+        {
+            x = (*data)
+                .end
+                .wrapping_sub(1 as u_int);
         }
     }
     window_tree_pull_item(item, &raw mut s, &raw mut wl, &raw mut wp);
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_SESSION.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_SESSION.0
+    {
         if s.is_null() {
             return Key::NONE;
         }
@@ -2138,7 +2233,11 @@ unsafe extern "C" fn window_tree_mouse(
         r#loop = 0 as u_int;
         wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
-            if r#loop == (*data).start.wrapping_add(x) {
+            if r#loop
+                == (*data)
+                    .start
+                    .wrapping_add(x)
+            {
                 break;
             }
             r#loop = r#loop.wrapping_add(1);
@@ -2149,19 +2248,31 @@ unsafe extern "C" fn window_tree_mouse(
         }
         return Key::from_char('\r');
     }
-    if (*item).r#type.0 == window_tree_type::WINDOW_TREE_WINDOW.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_tree_type::WINDOW_TREE_WINDOW.0
+    {
         if wl.is_null() {
             return Key::NONE;
         }
         mode_tree_expand_current((*data).data);
         r#loop = 0 as u_int;
-        wp = (*(*wl).window).panes.tqh_first;
+        wp = (*(*wl).window)
+            .panes
+            .tqh_first;
         while !wp.is_null() {
-            if r#loop == (*data).start.wrapping_add(x) {
+            if r#loop
+                == (*data)
+                    .start
+                    .wrapping_add(x)
+            {
                 break;
             }
             r#loop = r#loop.wrapping_add(1);
-            wp = (*wp).entry.tqe_next;
+            wp = (*wp)
+                .entry
+                .tqe_next;
         }
         if !wp.is_null() {
             mode_tree_set_current((*data).data, wp.expose_provenance() as uint64_t);
@@ -2185,7 +2296,7 @@ unsafe extern "C" fn window_tree_key(
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -2223,10 +2334,31 @@ unsafe extern "C" fn window_tree_key(
             (*data).offset += 1;
         }
         72 => {
-            mode_tree_expand((*data).data, (*fsp).s.expose_provenance() as uint64_t);
-            mode_tree_expand((*data).data, (*fsp).wl.expose_provenance() as uint64_t);
-            if mode_tree_set_current((*data).data, (*wme).wp.expose_provenance() as uint64_t) == 0 {
-                mode_tree_set_current((*data).data, (*fsp).wl.expose_provenance() as uint64_t);
+            mode_tree_expand(
+                (*data).data,
+                (*fsp)
+                    .s
+                    .expose_provenance() as uint64_t,
+            );
+            mode_tree_expand(
+                (*data).data,
+                (*fsp)
+                    .wl
+                    .expose_provenance() as uint64_t,
+            );
+            if mode_tree_set_current(
+                (*data).data,
+                (*wme)
+                    .wp
+                    .expose_provenance() as uint64_t,
+            ) == 0
+            {
+                mode_tree_set_current(
+                    (*data).data,
+                    (*fsp)
+                        .wl
+                        .expose_provenance() as uint64_t,
+                );
             }
         }
         109 => {
@@ -2241,15 +2373,9 @@ unsafe extern "C" fn window_tree_key(
         105 => {
             (*data).preview_is_info = ((*data).preview_is_info == 0) as ::core::ffi::c_int;
             if (*data).preview_is_info != 0 {
-                mode_tree_view_name(
-                    (*data).data,
-                    b"info\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                mode_tree_view_name((*data).data, b"info\0".as_ptr() as *const ::core::ffi::c_char);
             } else {
-                mode_tree_view_name(
-                    (*data).data,
-                    b"preview\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                mode_tree_view_name((*data).data, b"preview\0".as_ptr() as *const ::core::ffi::c_char);
             }
         }
         120 => {
@@ -2274,9 +2400,7 @@ unsafe extern "C" fn window_tree_key(
                     }
                 }
                 window_tree_type::WINDOW_TREE_PANE => {
-                    if !(nwp.is_null()
-                        || window_pane_index(nwp, &raw mut idx) != 0 as ::core::ffi::c_int)
-                    {
+                    if !(nwp.is_null() || window_pane_index(nwp, &raw mut idx) != 0 as ::core::ffi::c_int) {
                         xasprintf(
                             &raw mut prompt,
                             b"Kill pane %u? \0".as_ptr() as *const ::core::ffi::c_char,
@@ -2304,10 +2428,7 @@ unsafe extern "C" fn window_tree_key(
                                 prompt_key_result,
                             ) -> prompt_result,
                     ),
-                    Some(
-                        window_tree_command_free
-                            as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-                    ),
+                    Some(window_tree_command_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
                     data as *mut ::core::ffi::c_void,
                 );
                 free(prompt as *mut ::core::ffi::c_void);
@@ -2316,11 +2437,7 @@ unsafe extern "C" fn window_tree_key(
         88 => {
             tagged = mode_tree_count_tagged((*data).data);
             if tagged != 0 as u_int {
-                xasprintf(
-                    &raw mut prompt,
-                    b"Kill %u tagged? \0".as_ptr() as *const ::core::ffi::c_char,
-                    tagged,
-                );
+                xasprintf(&raw mut prompt, b"Kill %u tagged? \0".as_ptr() as *const ::core::ffi::c_char, tagged);
                 (*data).references += 1;
                 mode_tree_set_prompt(
                     (*data).data,
@@ -2338,10 +2455,7 @@ unsafe extern "C" fn window_tree_key(
                                 prompt_key_result,
                             ) -> prompt_result,
                     ),
-                    Some(
-                        window_tree_command_free
-                            as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-                    ),
+                    Some(window_tree_command_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
                     data as *mut ::core::ffi::c_void,
                 );
                 free(prompt as *mut ::core::ffi::c_void);
@@ -2350,16 +2464,9 @@ unsafe extern "C" fn window_tree_key(
         58 => {
             tagged = mode_tree_count_tagged((*data).data);
             if tagged != 0 as u_int {
-                xasprintf(
-                    &raw mut prompt,
-                    b"(%u tagged) \0".as_ptr() as *const ::core::ffi::c_char,
-                    tagged,
-                );
+                xasprintf(&raw mut prompt, b"(%u tagged) \0".as_ptr() as *const ::core::ffi::c_char, tagged);
             } else {
-                xasprintf(
-                    &raw mut prompt,
-                    b"(current) \0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                xasprintf(&raw mut prompt, b"(current) \0".as_ptr() as *const ::core::ffi::c_char);
             }
             (*data).references += 1;
             mode_tree_set_prompt(
@@ -2378,10 +2485,7 @@ unsafe extern "C" fn window_tree_key(
                             prompt_key_result,
                         ) -> prompt_result,
                 ),
-                Some(
-                    window_tree_command_free
-                        as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-                ),
+                Some(window_tree_command_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
                 data as *mut ::core::ffi::c_void,
             );
             free(prompt as *mut ::core::ffi::c_void);
@@ -2389,12 +2493,7 @@ unsafe extern "C" fn window_tree_key(
         13 => {
             name = window_tree_get_target(item, &raw mut fs);
             if !name.is_null() {
-                mode_tree_run_command(
-                    c,
-                    ::core::ptr::null_mut::<cmd_find_state>(),
-                    (*data).command,
-                    name,
-                );
+                mode_tree_run_command(c, ::core::ptr::null_mut::<cmd_find_state>(), (*data).command, name);
             }
             finished = 1 as ::core::ffi::c_int;
             free(name as *mut ::core::ffi::c_void);

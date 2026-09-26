@@ -4,8 +4,6 @@
 //! The inverse of [`super::vis`]: backslash escapes (`\n`, `\M-x`, `\^x`, octal)
 //! decode to one byte each; `\` + newline and `\$` decode to nothing.
 
-use core::ffi::{CStr, c_char, c_int};
-
 /// Where the decoder is inside one `vis(3)` encoding.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -118,7 +116,11 @@ impl Decoder {
             }
             // A third digit past `\377` wraps within the byte, as the C `char`
             // arithmetic did.
-            State::Octal3 => Step::Char(self.acc.wrapping_shl(3).wrapping_add(c - b'0')),
+            State::Octal3 => Step::Char(
+                self.acc
+                    .wrapping_shl(3)
+                    .wrapping_add(c - b'0'),
+            ),
         }
     }
 
@@ -165,28 +167,6 @@ pub(crate) fn strunvis_bytes(src: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// C adapter for `strunvis(3)`: decodes `src` into `dst` and NUL-terminates it.
-/// Returns the decoded length, or -1 on a malformed escape, in which case `dst`
-/// still holds the characters decoded before it.
-///
-/// # Safety
-/// `src` must be a C string and `dst` must have room for `strlen(src) + 1` bytes.
-pub(crate) unsafe fn strunvis(dst: *mut c_char, src: *const c_char) -> c_int {
-    // SAFETY: the caller guarantees `src` is a C string.
-    let src = unsafe { CStr::from_ptr(src) }.to_bytes();
-    let mut out = Vec::with_capacity(src.len());
-    let result = decode_into(&mut out, src);
-    // SAFETY: decoding never grows the text, so `out` plus a NUL fits in `dst`.
-    unsafe {
-        core::ptr::copy_nonoverlapping(out.as_ptr().cast::<c_char>(), dst, out.len());
-        *dst.add(out.len()) = 0;
-    }
-    match result {
-        Ok(()) => out.len() as c_int,
-        Err(SyntaxError) => -1,
-    }
-}
-
 // The byte decoder replaced the C2Rust translation after a differential run over
 // every string of up to four bytes from the escape alphabet plus 200,000 random
 // strings (606,901 inputs, identical output, length and error). These cases pin
@@ -197,10 +177,7 @@ mod tests {
 
     #[test]
     fn plain_bytes_and_simple_escapes_decode() {
-        assert_eq!(
-            strunvis_bytes(b"a\\n\\t\\s\\E\\\\b").unwrap(),
-            b"a\n\t \x1b\\b"
-        );
+        assert_eq!(strunvis_bytes(b"a\\n\\t\\s\\E\\\\b").unwrap(), b"a\n\t \x1b\\b");
     }
 
     #[test]
@@ -212,10 +189,7 @@ mod tests {
 
     #[test]
     fn meta_and_control_escapes_decode() {
-        assert_eq!(
-            strunvis_bytes(b"\\M-a\\^A\\^?\\M^A").unwrap(),
-            b"\xe1\x01\x7f\x81"
-        );
+        assert_eq!(strunvis_bytes(b"\\M-a\\^A\\^?\\M^A").unwrap(), b"\xe1\x01\x7f\x81");
     }
 
     #[test]
@@ -229,14 +203,5 @@ mod tests {
         assert!(strunvis_bytes(b"\\Mx").is_none());
         assert_eq!(strunvis_bytes(b"ab\\").unwrap(), b"ab");
         assert_eq!(strunvis_bytes(b"ab\\M-").unwrap(), b"ab");
-    }
-
-    #[test]
-    fn c_adapter_writes_the_prefix_and_reports_the_error() {
-        let mut dst = [0x55_u8; 8];
-        let n = unsafe { strunvis(dst.as_mut_ptr().cast(), c"a\\nb".as_ptr()) };
-        assert_eq!((n, &dst[..4]), (3, &b"a\nb\0"[..]));
-        let n = unsafe { strunvis(dst.as_mut_ptr().cast(), c"ab\\q".as_ptr()) };
-        assert_eq!((n, &dst[..3]), (-1, &b"ab\0"[..]));
     }
 }

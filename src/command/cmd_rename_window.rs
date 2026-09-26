@@ -5,7 +5,7 @@ use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::format::format_single_from_target;
 use crate::platform::libc_bindings::free;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::args_string;
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
@@ -16,47 +16,35 @@ pub use crate::mux::window::winlink;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::u_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_rename_window_entry: cmd_entry = cmd_entry {
-    name: b"rename-window\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"renamew\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_rename_window_entry: cmd_entry = cmd_entry {
+    name: c"rename-window",
+    alias: Some(c"renamew"),
     args: args_parse {
-        template: b"t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 1 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"t:",
+        lower: 1,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-t target-window] new-name\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-t target-window] new-name",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_WINDOW,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Window,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_rename_window_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_rename_window_exec),
 };
 unsafe extern "C" fn cmd_rename_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wl: *mut winlink = (*target).wl;
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();

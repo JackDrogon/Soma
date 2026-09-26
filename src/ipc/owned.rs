@@ -7,7 +7,10 @@ use crate::runtime::witness::Descriptor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PeerCredentials {
-    Known { uid: uid_t, gid: gid_t },
+    Known {
+        uid: uid_t,
+        gid: gid_t,
+    },
     Unavailable,
 }
 
@@ -19,7 +22,10 @@ impl PeerCredentials {
         // the two supplied scalar outputs. Failure preserves the old tmux
         // behavior by recording unavailable credentials rather than rejecting.
         if unsafe { getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0 {
-            Self::Known { uid, gid }
+            Self::Known {
+                uid,
+                gid,
+            }
         } else {
             Self::Unavailable
         }
@@ -54,10 +60,7 @@ impl AcceptedConnection {
         (self.stream, self.credentials)
     }
 
-    pub(crate) const fn from_parts(
-        stream: Descriptor<UnixStream>,
-        credentials: PeerCredentials,
-    ) -> Self {
+    pub(crate) const fn from_parts(stream: Descriptor<UnixStream>, credentials: PeerCredentials) -> Self {
         Self {
             stream,
             credentials,
@@ -122,7 +125,9 @@ impl PeerMessage {
         descriptor: Option<Descriptor<OwnedFd>>,
     ) -> Result<Self, PeerMessageAllocationError> {
         Self::try_copy_with(header, payload, descriptor, |bytes, length| {
-            bytes.try_reserve_exact(length).map_err(|_| ())
+            bytes
+                .try_reserve_exact(length)
+                .map_err(|_| ())
         })
     }
 
@@ -164,14 +169,16 @@ impl PeerMessage {
     }
 
     pub(crate) fn descriptor(&self) -> Option<&OwnedFd> {
-        self.descriptor.as_deref()
+        self.descriptor
+            .as_deref()
     }
 
     /// Hand the carried descriptor, witness intact, to a consumer that keeps
     /// it. What stays behind is closed when the message is dropped, so exactly
     /// one owner ever closes it.
     pub(crate) fn take_descriptor(&mut self) -> Option<Descriptor<OwnedFd>> {
-        self.descriptor.take()
+        self.descriptor
+            .take()
     }
 
     pub(crate) fn into_parts(self) -> (PeerMessageHeader, Vec<u8>, Option<Descriptor<OwnedFd>>) {
@@ -203,22 +210,18 @@ mod tests {
         stream
             .set_nonblocking(true)
             .expect("failed to make socket nonblocking");
-        let connection = AcceptedConnection::new(
-            UnixStream::from_std(stream).expect("failed to create Tokio stream"),
-        );
+        let connection =
+            AcceptedConnection::new(UnixStream::from_std(stream).expect("failed to create Tokio stream"));
 
-        assert!(matches!(
-            connection.credentials(),
-            PeerCredentials::Known { .. }
-        ));
+        assert!(matches!(connection.credentials(), PeerCredentials::Known { .. }));
     }
 
     #[test]
     fn resource_ownership_peer_message_groups_header_payload_and_owned_fd() {
         let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
         let descriptor = Some(Descriptor::owned(OwnedFd::from(descriptor)));
-        let message = PeerMessage::try_copy(header(), b"data", descriptor)
-            .expect("owned message allocation failed");
+        let message =
+            PeerMessage::try_copy(header(), b"data", descriptor).expect("owned message allocation failed");
 
         assert_eq!(message.header(), header());
         assert_eq!(message.payload(), b"data");
@@ -236,10 +239,11 @@ mod tests {
             .err()
             .expect("injected allocation failure was ignored");
 
-        assert_eq!(
-            error.kind(),
-            PeerMessageAllocationErrorKind::StorageUnavailable
+        assert_eq!(error.kind(), PeerMessageAllocationErrorKind::StorageUnavailable);
+        assert!(
+            error
+                .into_descriptor()
+                .is_some()
         );
-        assert!(error.into_descriptor().is_some());
     }
 }

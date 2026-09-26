@@ -1,64 +1,49 @@
 pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{
-    server_client_clear_overlay, server_client_overlay_range, server_client_set_overlay,
-    server_client_unref,
+    server_client_clear_overlay, server_client_overlay_range, server_client_set_overlay, server_client_unref,
 };
 use crate::app::server_fn::server_redraw_client;
 use crate::app::tmux::global_w_options;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_get_client};
-pub use crate::config::options::options;
-use crate::config::options::options_get_number;
+use crate::config::options::{OptionStore, options_get_number};
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{visible_ranges, window_pane};
-use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+use crate::terminal::colour::{Colour, ColourPalette};
 use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
 pub use crate::terminal::hyperlinks::Hyperlinks;
-use crate::terminal::hyperlinks::{hyperlinks_copy, hyperlinks_free};
-pub use crate::terminal::input::input_ctx;
-use crate::terminal::input::{
-    input_free, input_init_bytes, input_parse_screen, input_take_replies,
-};
+pub use crate::terminal::input::InputParser;
+use crate::terminal::input::{input_free, input_init_bytes, input_parse_screen, input_take_replies};
 use crate::terminal::input_keys::{input_key_bytes, input_key_get_mouse};
-pub use crate::terminal::screen::screen;
-pub use crate::terminal::screen::screen_sel;
-pub use crate::terminal::screen::screen_titles;
+pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::{screen_free, screen_init, screen_resize, screen_set_default_cursor};
-pub use crate::terminal::screen_write::screen_write_cline;
-pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
-    screen_write_start, screen_write_stop,
 };
 use crate::terminal::style::{Style, style_apply, style_parse};
+use crate::terminal::tty::TtyContextFlags;
 use crate::terminal::tty::tty_resize;
-pub use crate::terminal::tty::{
-    tty, tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx,
-};
+pub use crate::terminal::tty::{tty, tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx};
 use crate::terminal::tty_draw::tty_draw_line;
 use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::menu::box_lines;
 use core::ffi::CStr;
 
-pub use crate::environment::environ;
-
-pub use crate::terminal::screen_write::screen_write_citem;
+pub use crate::environment::Environment;
 
 use crate::platform::xmalloc::{xcalloc, xstrdup};
 pub use crate::process::job::job;
 use crate::process::job::{
-    JobHandle, job_free, job_get_data, job_get_status, job_resize, job_run, job_take_output,
-    job_write,
+    JobHandle, job_free, job_get_data, job_get_status, job_resize, job_run, job_take_output, job_write,
 };
 
 use crate::config::key_string::{Key, KeyModifiers};
-pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
-pub type popup_close_cb =
-    Option<unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> ()>;
+pub type popup_close_cb = Option<unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> ()>;
 /// Allocated by `xcalloc` and released by `popup_free`, so the owned `palette`
 /// is written in place after allocation and dropped in place before the free.
 #[repr(C)]
@@ -71,12 +56,12 @@ pub struct popup_data {
     pub border_style: *mut ::core::ffi::c_char,
     pub border_cell: Cell,
     pub border_lines: box_lines,
-    pub s: screen,
+    pub s: Screen,
     pub defaults: Cell,
     pub palette: ColourPalette,
     pub r: visible_ranges,
     pub job: JobHandle,
-    pub ictx: *mut input_ctx,
+    pub ictx: *mut InputParser,
     pub status: ::core::ffi::c_int,
     pub cb: popup_close_cb,
     pub arg: *mut ::core::ffi::c_void,
@@ -121,11 +106,9 @@ pub const MOUSE_MASK_SHIFT: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
 pub const MOUSE_MASK_META: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
 pub const MOUSE_MASK_CTRL: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const MOUSE_MASK_MODIFIERS: ::core::ffi::c_int =
-    MOUSE_MASK_SHIFT | MOUSE_MASK_META | MOUSE_MASK_CTRL;
+pub const MOUSE_MASK_MODIFIERS: ::core::ffi::c_int = MOUSE_MASK_SHIFT | MOUSE_MASK_META | MOUSE_MASK_CTRL;
 pub const MOUSE_BUTTON_1: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const MOUSE_BUTTON_3: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const TTY_CTX_WINDOW_BIGGER: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
 pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const JOB_KEEPWRITE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -136,13 +119,27 @@ pub const POPUP_CLOSEEXITZERO: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const POPUP_CLOSEANYKEY: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 unsafe extern "C" fn popup_free(mut pd: *mut popup_data) {
     server_client_unref((*pd).c);
-    if !(*pd).job.is_null() {
-        job_free((*pd).job.get());
+    if !(*pd)
+        .job
+        .is_null()
+    {
+        job_free(
+            (*pd)
+                .job
+                .get(),
+        );
     }
-    if !(*pd).ictx.is_null() {
+    if !(*pd)
+        .ictx
+        .is_null()
+    {
         input_free((*pd).ictx);
     }
-    free((*pd).r.ranges as *mut ::core::ffi::c_void);
+    free(
+        (*pd)
+            .r
+            .ranges as *mut ::core::ffi::c_void,
+    );
     screen_free(&raw mut (*pd).s);
     // SAFETY: popup_create wrote the palette before any path reaches here, and
     // `pd` is freed below without being read again.
@@ -155,7 +152,7 @@ unsafe extern "C" fn popup_free(mut pd: *mut popup_data) {
 unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
     let mut c: *mut client = (*pd).c;
     let mut s: *mut session = (*c).session;
-    let mut o: *mut options = ::core::ptr::null_mut::<options>();
+    let mut o: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut sytmp: Style = Style::default();
     if s.is_null() {
@@ -163,7 +160,8 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
     }
     o = (*(*(*s).curw).window).options;
     ft = format_create_defaults(
-        (*c).core_handle.expect("client missing core handle"),
+        (*c).core_handle
+            .expect("client missing core handle"),
         ::core::ptr::null_mut::<cmdq_item>(),
         c,
         s,
@@ -175,26 +173,28 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    style_apply(
-        &raw mut (*pd).defaults,
-        o,
-        b"popup-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ft,
-    );
-    if !(*pd).style.is_null() {
+    style_apply(&raw mut (*pd).defaults, o, b"popup-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
+    if !(*pd)
+        .style
+        .is_null()
+    {
         sytmp = Style::from(grid_default_cell);
-        if style_parse(
-            &mut sytmp,
-            (*pd).defaults,
-            CStr::from_ptr((*pd).style).to_bytes(),
-        )
-        .is_ok()
-        {
-            (*pd).defaults.foreground = sytmp.cell.foreground;
-            (*pd).defaults.background = sytmp.cell.background;
+        if style_parse(&mut sytmp, (*pd).defaults, CStr::from_ptr((*pd).style).to_bytes()).is_ok() {
+            (*pd)
+                .defaults
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .defaults
+                .background = sytmp
+                .cell
+                .background;
         }
     }
-    (*pd).defaults.attributes = CellAttributes::empty();
+    (*pd)
+        .defaults
+        .attributes = CellAttributes::empty();
     memcpy(
         &raw mut (*pd).border_cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
@@ -206,85 +206,135 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
         b"popup-border-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    if !(*pd).border_style.is_null() {
+    if !(*pd)
+        .border_style
+        .is_null()
+    {
         sytmp = Style::from(grid_default_cell);
-        if style_parse(
-            &mut sytmp,
-            (*pd).border_cell,
-            CStr::from_ptr((*pd).border_style).to_bytes(),
-        )
-        .is_ok()
-        {
-            (*pd).border_cell.foreground = sytmp.cell.foreground;
-            (*pd).border_cell.background = sytmp.cell.background;
+        if style_parse(&mut sytmp, (*pd).border_cell, CStr::from_ptr((*pd).border_style).to_bytes()).is_ok() {
+            (*pd)
+                .border_cell
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .border_cell
+                .background = sytmp
+                .cell
+                .background;
         }
     }
-    (*pd).border_cell.attributes = CellAttributes::empty();
+    (*pd)
+        .border_cell
+        .attributes = CellAttributes::empty();
     format_free(ft);
 }
-unsafe extern "C" fn popup_redraw_cb(mut ttyctx: *const tty_ctx) {
-    let mut pd: *mut popup_data = (*ttyctx).arg as *mut popup_data;
+unsafe fn popup_redraw_cb(mut ttyctx: *const tty_ctx) {
+    let mut pd: *mut popup_data = (*ttyctx).callback_data as *mut popup_data;
     (*(*pd).c).flags |= CLIENT_REDRAWOVERLAY as uint64_t;
 }
-unsafe extern "C" fn popup_set_client_cb(
-    mut ttyctx: *mut tty_ctx,
-    mut c: *mut client,
-) -> ::core::ffi::c_int {
-    let mut pd: *mut popup_data = (*ttyctx).arg as *mut popup_data;
+unsafe fn popup_set_client_cb(mut ttyctx: *mut tty_ctx, mut c: *mut client) -> ::core::ffi::c_int {
+    let mut pd: *mut popup_data = (*ttyctx).callback_data as *mut popup_data;
     if c != (*pd).c {
         return 0 as ::core::ffi::c_int;
     }
     if (*(*pd).c).flags & CLIENT_REDRAWOVERLAY as uint64_t != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    (*ttyctx).wox = 0 as u_int;
-    (*ttyctx).woy = 0 as u_int;
-    (*ttyctx).wsx = (*c).tty.sx;
-    (*ttyctx).wsy = (*c).tty.sy;
-    if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-        (*ttyctx).rxoff = (*pd).px as ::core::ffi::c_int;
-        (*ttyctx).xoff = (*ttyctx).rxoff;
-        (*ttyctx).ryoff = (*pd).py as ::core::ffi::c_int;
-        (*ttyctx).yoff = (*ttyctx).ryoff;
+    (*ttyctx).visible_x = 0 as u_int;
+    (*ttyctx).visible_y = 0 as u_int;
+    (*ttyctx).visible_width = (*c)
+        .tty
+        .width;
+    (*ttyctx).visible_height = (*c)
+        .tty
+        .height;
+    if (*pd)
+        .border_lines
+        .0
+        == box_lines::BOX_LINES_NONE.0
+    {
+        (*ttyctx).window_offset_x = (*pd).px as ::core::ffi::c_int;
+        (*ttyctx).offset_x = (*ttyctx).window_offset_x;
+        (*ttyctx).window_offset_y = (*pd).py as ::core::ffi::c_int;
+        (*ttyctx).offset_y = (*ttyctx).window_offset_y;
     } else {
-        (*ttyctx).rxoff = (*pd).px.wrapping_add(1 as u_int) as ::core::ffi::c_int;
-        (*ttyctx).xoff = (*ttyctx).rxoff;
-        (*ttyctx).ryoff = (*pd).py.wrapping_add(1 as u_int) as ::core::ffi::c_int;
-        (*ttyctx).yoff = (*ttyctx).ryoff;
+        (*ttyctx).window_offset_x = (*pd)
+            .px
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int;
+        (*ttyctx).offset_x = (*ttyctx).window_offset_x;
+        (*ttyctx).window_offset_y = (*pd)
+            .py
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int;
+        (*ttyctx).offset_y = (*ttyctx).window_offset_y;
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn popup_init_ctx_cb(mut ctx: *mut screen_write_ctx, mut ttyctx: *mut tty_ctx) {
-    let mut pd: *mut popup_data = (*ctx).arg as *mut popup_data;
+unsafe fn popup_init_ctx_cb(mut ctx: *mut ScreenWriter, mut ttyctx: *mut tty_ctx) {
+    let mut pd: *mut popup_data = (*ctx).callback_data as *mut popup_data;
     memcpy(
         &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
         &raw mut (*pd).defaults as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    (*ttyctx).flags &= !TTY_CTX_WINDOW_BIGGER;
-    (*ttyctx).style_ctx.defaults = &raw mut (*ttyctx).defaults;
-    (*ttyctx).style_ctx.palette = &raw mut (*pd).palette;
-    (*ttyctx).redraw_cb =
-        Some(popup_redraw_cb as unsafe extern "C" fn(*const tty_ctx) -> ()) as tty_ctx_redraw_cb;
-    (*ttyctx).set_client_cb = Some(
-        popup_set_client_cb
-            as unsafe extern "C" fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int,
-    ) as tty_ctx_set_client_cb;
-    (*ttyctx).arg = pd as *mut ::core::ffi::c_void;
+    (*ttyctx)
+        .flags
+        .remove(TtyContextFlags::WINDOW_BIGGER);
+    (*ttyctx)
+        .style
+        .defaults = &raw mut (*ttyctx).defaults;
+    (*ttyctx)
+        .style
+        .palette = &raw mut (*pd).palette;
+    (*ttyctx).redraw = Some(popup_redraw_cb as unsafe fn(*const tty_ctx)) as tty_ctx_redraw_cb;
+    (*ttyctx).set_client =
+        Some(popup_set_client_cb as unsafe fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int)
+            as tty_ctx_set_client_cb;
+    (*ttyctx).callback_data = pd as *mut ::core::ffi::c_void;
 }
 unsafe extern "C" fn popup_mode_cb(
     _c: *mut client,
     mut data: *mut ::core::ffi::c_void,
     mut cx: *mut u_int,
     mut cy: *mut u_int,
-) -> *mut screen {
+) -> *mut Screen {
     let mut pd: *mut popup_data = data as *mut popup_data;
-    if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-        *cx = (*pd).px.wrapping_add((*pd).s.cx);
-        *cy = (*pd).py.wrapping_add((*pd).s.cy);
+    if (*pd)
+        .border_lines
+        .0
+        == box_lines::BOX_LINES_NONE.0
+    {
+        *cx = (*pd)
+            .px
+            .wrapping_add(
+                (*pd)
+                    .s
+                    .cursor_x,
+            );
+        *cy = (*pd)
+            .py
+            .wrapping_add(
+                (*pd)
+                    .s
+                    .cursor_y,
+            );
     } else {
-        *cx = (*pd).px.wrapping_add(1 as u_int).wrapping_add((*pd).s.cx);
-        *cy = (*pd).py.wrapping_add(1 as u_int).wrapping_add((*pd).s.cy);
+        *cx = (*pd)
+            .px
+            .wrapping_add(1 as u_int)
+            .wrapping_add(
+                (*pd)
+                    .s
+                    .cursor_x,
+            );
+        *cy = (*pd)
+            .py
+            .wrapping_add(1 as u_int)
+            .wrapping_add(
+                (*pd)
+                    .s
+                    .cursor_y,
+            );
     }
     return &raw mut (*pd).s;
 }
@@ -303,46 +353,8 @@ unsafe extern "C" fn popup_check_cb(
 unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ffi::c_void) {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut s: screen = screen {
-        title: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        path: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        titles: ::core::ptr::null_mut::<screen_titles>(),
-        ntitles: 0,
-        grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
-        cx: 0,
-        cy: 0,
-        cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        default_cstyle: crate::terminal::screen::screen_cursor_style::SCREEN_CURSOR_DEFAULT,
-        ccolour: 0,
-        default_ccolour: 0,
-        rupper: 0,
-        rlower: 0,
-        mode: 0,
-        default_mode: 0,
-        saved_cx: 0,
-        saved_cy: 0,
-        saved_grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
-        saved_cell: crate::terminal::grid::Cell::ZEROED,
-        saved_flags: 0,
-        tabs: ::core::ptr::null_mut::<bitstr_t>(),
-        sel: ::core::ptr::null_mut::<screen_sel>(),
-        write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
-        progress_bar: crate::terminal::screen::progress_bar {
-            state: crate::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
-            progress: 0,
-        },
-    };
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
+    let mut s: Screen = Screen::default();
+    let mut ctx = ScreenWriter::default();
     let mut i: u_int = 0;
     let mut px: u_int = (*pd).px;
     let mut py: u_int = (*pd).py;
@@ -355,27 +367,26 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
     };
     popup_reapply_styles(pd);
     screen_init(&raw mut s, (*pd).sx, (*pd).sy, 0 as u_int);
-    if !(*pd).s.hyperlinks.is_null() {
-        hyperlinks_free(s.hyperlinks);
-        s.hyperlinks = hyperlinks_copy((*pd).s.hyperlinks);
+    if let Some(links) = &(*pd)
+        .s
+        .hyperlinks
+    {
+        s.hyperlinks = Some(links.clone());
     }
-    screen_write_start(&raw mut ctx, &raw mut s);
+    ctx = ScreenWriter::start(&raw mut s);
     screen_write_clearscreen(&raw mut ctx, Colour::Default);
-    if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
+    if (*pd)
+        .border_lines
+        .0
+        == box_lines::BOX_LINES_NONE.0
+    {
         screen_write_cursormove(
             &raw mut ctx,
             0 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_fast_copy(
-            &raw mut ctx,
-            &raw mut (*pd).s,
-            0 as u_int,
-            0 as u_int,
-            (*pd).sx,
-            (*pd).sy,
-        );
+        screen_write_fast_copy(&raw mut ctx, &raw mut (*pd).s, 0 as u_int, 0 as u_int, (*pd).sx, (*pd).sy);
     } else if (*pd).sx > 2 as u_int && (*pd).sy > 2 as u_int {
         screen_write_box(
             &raw mut ctx,
@@ -396,40 +407,39 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
             &raw mut (*pd).s,
             0 as u_int,
             0 as u_int,
-            (*pd).sx.wrapping_sub(2 as u_int),
-            (*pd).sy.wrapping_sub(2 as u_int),
+            (*pd)
+                .sx
+                .wrapping_sub(2 as u_int),
+            (*pd)
+                .sy
+                .wrapping_sub(2 as u_int),
         );
     }
-    screen_write_stop(&raw mut ctx);
+    ctx.finish();
     memcpy(
         &raw mut defaults as *mut ::core::ffi::c_void,
         &raw mut (*pd).defaults as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
     if defaults.foreground == Colour::Default {
-        defaults.foreground = (*pd).palette.foreground;
+        defaults.foreground = (*pd)
+            .palette
+            .foreground;
     }
     if defaults.background == Colour::Default {
-        defaults.background = (*pd).palette.background;
+        defaults.background = (*pd)
+            .palette
+            .background;
     }
     style_ctx.defaults = &raw mut defaults;
     style_ctx.palette = &raw mut (*pd).palette;
     style_ctx.dim = 0 as u_int;
-    style_ctx.hyperlinks = s.hyperlinks;
+    style_ctx.hyperlinks = s.hyperlinks_ptr();
     (*c).overlay_check = None;
     (*c).overlay_data = NULL;
     i = 0 as u_int;
     while i < (*pd).sy {
-        tty_draw_line(
-            tty,
-            &raw mut s,
-            0 as u_int,
-            i,
-            (*pd).sx,
-            px,
-            py.wrapping_add(i),
-            &raw const style_ctx,
-        );
+        tty_draw_line(tty, &raw mut s, 0 as u_int, i, (*pd).sx, px, py.wrapping_add(i), &raw const style_ctx);
         i = i.wrapping_add(1);
     }
     screen_free(&raw mut s);
@@ -448,11 +458,20 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
 unsafe extern "C" fn popup_free_cb(_c: *mut client, mut data: *mut ::core::ffi::c_void) {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut item: *mut cmdq_item = (*pd).item;
-    if (*pd).cb.is_some() {
-        (*pd).cb.expect("non-null function pointer")((*pd).status, (*pd).arg);
+    if (*pd)
+        .cb
+        .is_some()
+    {
+        (*pd)
+            .cb
+            .expect("non-null function pointer")((*pd).status, (*pd).arg);
     }
     if !item.is_null() {
-        if !cmdq_get_client(item).is_null() && (*cmdq_get_client(item)).session.is_null() {
+        if !cmdq_get_client(item).is_null()
+            && (*cmdq_get_client(item))
+                .session
+                .is_null()
+        {
             (*cmdq_get_client(item)).retval = (*pd).status;
         }
         cmdq_continue(item);
@@ -465,125 +484,235 @@ unsafe extern "C" fn popup_resize_cb(mut c: *mut client, mut data: *mut ::core::
     if pd.is_null() {
         return;
     }
-    if (*pd).psy > (*tty).sy {
-        (*pd).sy = (*tty).sy;
+    if (*pd).psy > (*tty).height {
+        (*pd).sy = (*tty).height;
     } else {
         (*pd).sy = (*pd).psy;
     }
-    if (*pd).psx > (*tty).sx {
-        (*pd).sx = (*tty).sx;
+    if (*pd).psx > (*tty).width {
+        (*pd).sx = (*tty).width;
     } else {
         (*pd).sx = (*pd).psx;
     }
-    if (*pd).ppy.wrapping_add((*pd).sy) > (*tty).sy {
-        (*pd).py = (*tty).sy.wrapping_sub((*pd).sy);
+    if (*pd)
+        .ppy
+        .wrapping_add((*pd).sy)
+        > (*tty).height
+    {
+        (*pd).py = (*tty)
+            .height
+            .wrapping_sub((*pd).sy);
     } else {
         (*pd).py = (*pd).ppy;
     }
-    if (*pd).ppx.wrapping_add((*pd).sx) > (*tty).sx {
-        (*pd).px = (*tty).sx.wrapping_sub((*pd).sx);
+    if (*pd)
+        .ppx
+        .wrapping_add((*pd).sx)
+        > (*tty).width
+    {
+        (*pd).px = (*tty)
+            .width
+            .wrapping_sub((*pd).sx);
     } else {
         (*pd).px = (*pd).ppx;
     }
-    if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-        screen_resize(
-            &raw mut (*pd).s,
-            (*pd).sx,
-            (*pd).sy,
-            0 as ::core::ffi::c_int,
-        );
-        if !(*pd).job.is_null() {
-            job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
+    if (*pd)
+        .border_lines
+        .0
+        == box_lines::BOX_LINES_NONE.0
+    {
+        screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, false);
+        if !(*pd)
+            .job
+            .is_null()
+        {
+            job_resize(
+                (*pd)
+                    .job
+                    .get(),
+                (*pd).sx,
+                (*pd).sy,
+            );
         }
     } else if (*pd).sx > 2 as u_int && (*pd).sy > 2 as u_int {
         screen_resize(
             &raw mut (*pd).s,
-            (*pd).sx.wrapping_sub(2 as u_int),
-            (*pd).sy.wrapping_sub(2 as u_int),
-            0 as ::core::ffi::c_int,
+            (*pd)
+                .sx
+                .wrapping_sub(2 as u_int),
+            (*pd)
+                .sy
+                .wrapping_sub(2 as u_int),
+            false,
         );
-        if !(*pd).job.is_null() {
+        if !(*pd)
+            .job
+            .is_null()
+        {
             job_resize(
-                (*pd).job.get(),
-                (*pd).sx.wrapping_sub(2 as u_int),
-                (*pd).sy.wrapping_sub(2 as u_int),
+                (*pd)
+                    .job
+                    .get(),
+                (*pd)
+                    .sx
+                    .wrapping_sub(2 as u_int),
+                (*pd)
+                    .sy
+                    .wrapping_sub(2 as u_int),
             );
         }
     }
 }
-unsafe extern "C" fn popup_handle_drag(
-    mut c: *mut client,
-    mut pd: *mut popup_data,
-    mut m: *mut MouseEvent,
-) {
+unsafe extern "C" fn popup_handle_drag(mut c: *mut client, mut pd: *mut popup_data, mut m: *mut MouseEvent) {
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     if (*m).button & MOUSE_MASK_DRAG as u_int == 0 {
         (*pd).dragging = C2Rust_Unnamed_39::OFF;
-    } else if (*pd).dragging.0 == C2Rust_Unnamed_39::MOVE.0 {
+    } else if (*pd)
+        .dragging
+        .0
+        == C2Rust_Unnamed_39::MOVE.0
+    {
         if (*m).x < (*pd).dx {
             px = 0 as u_int;
-        } else if (*m).x.wrapping_sub((*pd).dx).wrapping_add((*pd).sx) > (*c).tty.sx {
-            px = (*c).tty.sx.wrapping_sub((*pd).sx);
+        } else if (*m)
+            .x
+            .wrapping_sub((*pd).dx)
+            .wrapping_add((*pd).sx)
+            > (*c)
+                .tty
+                .width
+        {
+            px = (*c)
+                .tty
+                .width
+                .wrapping_sub((*pd).sx);
         } else {
-            px = (*m).x.wrapping_sub((*pd).dx);
+            px = (*m)
+                .x
+                .wrapping_sub((*pd).dx);
         }
         if (*m).y < (*pd).dy {
             py = 0 as u_int;
-        } else if (*m).y.wrapping_sub((*pd).dy).wrapping_add((*pd).sy) > (*c).tty.sy {
-            py = (*c).tty.sy.wrapping_sub((*pd).sy);
+        } else if (*m)
+            .y
+            .wrapping_sub((*pd).dy)
+            .wrapping_add((*pd).sy)
+            > (*c)
+                .tty
+                .height
+        {
+            py = (*c)
+                .tty
+                .height
+                .wrapping_sub((*pd).sy);
         } else {
-            py = (*m).y.wrapping_sub((*pd).dy);
+            py = (*m)
+                .y
+                .wrapping_sub((*pd).dy);
         }
         (*pd).px = px;
         (*pd).py = py;
-        (*pd).dx = (*m).x.wrapping_sub((*pd).px);
-        (*pd).dy = (*m).y.wrapping_sub((*pd).py);
+        (*pd).dx = (*m)
+            .x
+            .wrapping_sub((*pd).px);
+        (*pd).dy = (*m)
+            .y
+            .wrapping_sub((*pd).py);
         (*pd).ppx = px;
         (*pd).ppy = py;
         server_redraw_client(c);
-    } else if (*pd).dragging.0 == C2Rust_Unnamed_39::SIZE.0 {
-        if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-            if (*m).x < (*pd).px.wrapping_add(1 as u_int) {
+    } else if (*pd)
+        .dragging
+        .0
+        == C2Rust_Unnamed_39::SIZE.0
+    {
+        if (*pd)
+            .border_lines
+            .0
+            == box_lines::BOX_LINES_NONE.0
+        {
+            if (*m).x
+                < (*pd)
+                    .px
+                    .wrapping_add(1 as u_int)
+            {
                 return;
             }
-            if (*m).y < (*pd).py.wrapping_add(1 as u_int) {
+            if (*m).y
+                < (*pd)
+                    .py
+                    .wrapping_add(1 as u_int)
+            {
                 return;
             }
         } else {
-            if (*m).x < (*pd).px.wrapping_add(3 as u_int) {
+            if (*m).x
+                < (*pd)
+                    .px
+                    .wrapping_add(3 as u_int)
+            {
                 return;
             }
-            if (*m).y < (*pd).py.wrapping_add(3 as u_int) {
+            if (*m).y
+                < (*pd)
+                    .py
+                    .wrapping_add(3 as u_int)
+            {
                 return;
             }
         }
-        (*pd).sx = (*m).x.wrapping_sub((*pd).px);
-        (*pd).sy = (*m).y.wrapping_sub((*pd).py);
+        (*pd).sx = (*m)
+            .x
+            .wrapping_sub((*pd).px);
+        (*pd).sy = (*m)
+            .y
+            .wrapping_sub((*pd).py);
         (*pd).psx = (*pd).sx;
         (*pd).psy = (*pd).sy;
-        if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-            screen_resize(
-                &raw mut (*pd).s,
-                (*pd).sx,
-                (*pd).sy,
-                0 as ::core::ffi::c_int,
-            );
-            if !(*pd).job.is_null() {
-                job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
+        if (*pd)
+            .border_lines
+            .0
+            == box_lines::BOX_LINES_NONE.0
+        {
+            screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, false);
+            if !(*pd)
+                .job
+                .is_null()
+            {
+                job_resize(
+                    (*pd)
+                        .job
+                        .get(),
+                    (*pd).sx,
+                    (*pd).sy,
+                );
             }
         } else {
             screen_resize(
                 &raw mut (*pd).s,
-                (*pd).sx.wrapping_sub(2 as u_int),
-                (*pd).sy.wrapping_sub(2 as u_int),
-                0 as ::core::ffi::c_int,
+                (*pd)
+                    .sx
+                    .wrapping_sub(2 as u_int),
+                (*pd)
+                    .sy
+                    .wrapping_sub(2 as u_int),
+                false,
             );
-            if !(*pd).job.is_null() {
+            if !(*pd)
+                .job
+                .is_null()
+            {
                 job_resize(
-                    (*pd).job.get(),
-                    (*pd).sx.wrapping_sub(2 as u_int),
-                    (*pd).sy.wrapping_sub(2 as u_int),
+                    (*pd)
+                        .job
+                        .get(),
+                    (*pd)
+                        .sx
+                        .wrapping_sub(2 as u_int),
+                    (*pd)
+                        .sy
+                        .wrapping_sub(2 as u_int),
                 );
             }
         }
@@ -597,55 +726,81 @@ unsafe extern "C" fn popup_key_cb(
 ) -> ::core::ffi::c_int {
     let mut pd: *mut popup_data = data as *mut popup_data;
     let mut m: *mut MouseEvent = &raw mut (*event).m;
-    let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut len: size_t = 0;
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut border: C2Rust_Unnamed_40 = C2Rust_Unnamed_40::NONE;
     's_123: {
-        if (*event).key.is_mouse() {
-            if (*pd).dragging.0 != C2Rust_Unnamed_39::OFF.0 {
+        if (*event)
+            .key
+            .is_mouse()
+        {
+            if (*pd)
+                .dragging
+                .0
+                != C2Rust_Unnamed_39::OFF.0
+            {
                 popup_handle_drag(c, pd, m);
             } else {
                 if (*m).x < (*pd).px
-                    || (*m).x > (*pd).px.wrapping_add((*pd).sx).wrapping_sub(1 as u_int)
+                    || (*m).x
+                        > (*pd)
+                            .px
+                            .wrapping_add((*pd).sx)
+                            .wrapping_sub(1 as u_int)
                     || (*m).y < (*pd).py
-                    || (*m).y > (*pd).py.wrapping_add((*pd).sy).wrapping_sub(1 as u_int)
+                    || (*m).y
+                        > (*pd)
+                            .py
+                            .wrapping_add((*pd).sy)
+                            .wrapping_sub(1 as u_int)
                 {
                     return 0 as ::core::ffi::c_int;
                 }
-                if (*pd).border_lines.0 != box_lines::BOX_LINES_NONE.0 {
+                if (*pd)
+                    .border_lines
+                    .0
+                    != box_lines::BOX_LINES_NONE.0
+                {
                     if (*m).x == (*pd).px {
                         border = C2Rust_Unnamed_40::LEFT;
-                    } else if (*m).x == (*pd).px.wrapping_add((*pd).sx).wrapping_sub(1 as u_int) {
+                    } else if (*m).x
+                        == (*pd)
+                            .px
+                            .wrapping_add((*pd).sx)
+                            .wrapping_sub(1 as u_int)
+                    {
                         border = C2Rust_Unnamed_40::RIGHT;
                     } else if (*m).y == (*pd).py {
                         border = C2Rust_Unnamed_40::TOP;
-                    } else if (*m).y == (*pd).py.wrapping_add((*pd).sy).wrapping_sub(1 as u_int) {
+                    } else if (*m).y
+                        == (*pd)
+                            .py
+                            .wrapping_add((*pd).sy)
+                            .wrapping_sub(1 as u_int)
+                    {
                         border = C2Rust_Unnamed_40::BOTTOM;
                     }
                 }
                 if !((*m).button & MOUSE_MASK_MODIFIERS as u_int == 0 as u_int
                     && (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_3 as u_int
-                    && (border.0 == C2Rust_Unnamed_40::LEFT.0
-                        || border.0 == C2Rust_Unnamed_40::TOP.0))
+                    && (border.0 == C2Rust_Unnamed_40::LEFT.0 || border.0 == C2Rust_Unnamed_40::TOP.0))
                 {
                     if (*m).button & MOUSE_MASK_MODIFIERS as u_int == MOUSE_MASK_META as u_int
                         || border.0 != C2Rust_Unnamed_40::NONE.0
                             && (*m).last_button & MOUSE_MASK_DRAG as u_int == 0
                     {
                         if (*m).button & MOUSE_MASK_DRAG as u_int != 0 {
-                            if (*m).last_button & MOUSE_MASK_BUTTONS as u_int
-                                == MOUSE_BUTTON_1 as u_int
-                            {
+                            if (*m).last_button & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int {
                                 (*pd).dragging = C2Rust_Unnamed_39::MOVE;
-                            } else if (*m).last_button & MOUSE_MASK_BUTTONS as u_int
-                                == MOUSE_BUTTON_3 as u_int
-                            {
+                            } else if (*m).last_button & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_3 as u_int {
                                 (*pd).dragging = C2Rust_Unnamed_39::SIZE;
                             }
-                            (*pd).dx = (*m).last_x.wrapping_sub((*pd).px);
-                            (*pd).dy = (*m).last_y.wrapping_sub((*pd).py);
+                            (*pd).dx = (*m)
+                                .last_x
+                                .wrapping_sub((*pd).px);
+                            (*pd).dy = (*m)
+                                .last_y
+                                .wrapping_sub((*pd).py);
                         }
                     } else {
                         break 's_123;
@@ -659,44 +814,80 @@ unsafe extern "C" fn popup_key_cb(
         }
     }
     if ((*pd).flags & (POPUP_CLOSEEXIT | POPUP_CLOSEEXITZERO) == 0 as ::core::ffi::c_int
-        || (*pd).job.is_null())
-        && ((*event).key == Key::from_char('\u{1b}')
-            || (*event).key == Key::from_char('c') | KeyModifiers::CTRL)
+        || (*pd)
+            .job
+            .is_null())
+        && ((*event).key == Key::from_char('\u{1b}') || (*event).key == Key::from_char('c') | KeyModifiers::CTRL)
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*pd).job.is_null()
+    if (*pd)
+        .job
+        .is_null()
         && (*pd).flags & POPUP_CLOSEANYKEY != 0
-        && !(*event).key.is_mouse()
-        && !(*event).key.is_paste()
+        && !(*event)
+            .key
+            .is_mouse()
+        && !(*event)
+            .key
+            .is_paste()
     {
         return 1 as ::core::ffi::c_int;
     }
-    if !(*pd).job.is_null() {
-        if (*event).key.is_mouse() {
-            if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
-                px = (*m).x.wrapping_sub((*pd).px);
-                py = (*m).y.wrapping_sub((*pd).py);
+    if !(*pd)
+        .job
+        .is_null()
+    {
+        if (*event)
+            .key
+            .is_mouse()
+        {
+            if (*pd)
+                .border_lines
+                .0
+                == box_lines::BOX_LINES_NONE.0
+            {
+                px = (*m)
+                    .x
+                    .wrapping_sub((*pd).px);
+                py = (*m)
+                    .y
+                    .wrapping_sub((*pd).py);
             } else {
-                px = (*m).x.wrapping_sub((*pd).px).wrapping_sub(1 as u_int);
-                py = (*m).y.wrapping_sub((*pd).py).wrapping_sub(1 as u_int);
+                px = (*m)
+                    .x
+                    .wrapping_sub((*pd).px)
+                    .wrapping_sub(1 as u_int);
+                py = (*m)
+                    .y
+                    .wrapping_sub((*pd).py)
+                    .wrapping_sub(1 as u_int);
             }
-            if input_key_get_mouse(&raw mut (*pd).s, m, px, py, &raw mut buf, &raw mut len) == 0 {
+            let Some(bytes) = input_key_get_mouse(&(*pd).s, &*m, px, py) else {
                 return 0 as ::core::ffi::c_int;
-            }
-            let bytes = ::core::slice::from_raw_parts(buf.cast::<u8>(), len);
-            let _ = job_write((*pd).job.get(), bytes);
+            };
+            let _ = job_write(
+                (*pd)
+                    .job
+                    .get(),
+                &bytes,
+            );
             return 0 as ::core::ffi::c_int;
         }
-        let bytes = input_key_bytes(&raw mut (*pd).s, (*event).key);
-        let _ = job_write((*pd).job.get(), &bytes);
+        let bytes = input_key_bytes(&(*pd).s, (*event).key);
+        let _ = job_write(
+            (*pd)
+                .job
+                .get(),
+            &bytes,
+        );
     }
     return 0 as ::core::ffi::c_int;
 }
 unsafe fn popup_job_update_cb(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut pd: *mut popup_data = job_get_data(job) as *mut popup_data;
     let mut c: *mut client = (*pd).c;
-    let mut s: *mut screen = &raw mut (*pd).s;
+    let mut s: *mut Screen = &raw mut (*pd).s;
     let bytes = job_take_output(job);
     if bytes.is_empty() {
         return;
@@ -706,7 +897,7 @@ unsafe fn popup_job_update_cb(mut job: *mut job, _io: &mut crate::app::driver::I
     input_parse_screen(
         (*pd).ictx,
         s,
-        Some(popup_init_ctx_cb as unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()),
+        Some(popup_init_ctx_cb),
         pd as *mut ::core::ffi::c_void,
         bytes.as_ptr(),
         bytes.len(),
@@ -730,11 +921,15 @@ unsafe fn popup_job_update_cb(mut job: *mut job, _io: &mut crate::app::driver::I
 unsafe fn popup_job_complete_cb(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut pd: *mut popup_data = job_get_data(job) as *mut popup_data;
     let mut status: ::core::ffi::c_int = 0;
-    status = job_get_status((*pd).job.get());
+    status = job_get_status(
+        (*pd)
+            .job
+            .get(),
+    );
     if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         (*pd).status = (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int;
-    } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int)
-        as ::core::ffi::c_schar as ::core::ffi::c_int
+    } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
+        as ::core::ffi::c_int
         >> 1 as ::core::ffi::c_int
         > 0 as ::core::ffi::c_int
     {
@@ -751,19 +946,27 @@ unsafe fn popup_job_complete_cb(mut job: *mut job, _io: &mut crate::app::driver:
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn popup_present(mut c: *mut client) -> ::core::ffi::c_int {
-    return ((*c).overlay_draw.is_some_and(|draw| {
-        std::ptr::fn_addr_eq(
-            draw,
-            popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
-        )
-    })) as ::core::ffi::c_int;
+    return ((*c)
+        .overlay_draw
+        .is_some_and(|draw| {
+            std::ptr::fn_addr_eq(
+                draw,
+                popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> (),
+            )
+        })) as ::core::ffi::c_int;
 }
 
-pub(crate) unsafe fn popup_input_ctx(c: *mut client) -> *mut input_ctx {
-    if popup_present(c) == 0 || (*c).overlay_data.is_null() {
+pub(crate) unsafe fn popup_input_ctx(c: *mut client) -> *mut InputParser {
+    if popup_present(c) == 0
+        || (*c)
+            .overlay_data
+            .is_null()
+    {
         return ::core::ptr::null_mut();
     }
-    let popup = (*c).overlay_data.cast::<popup_data>();
+    let popup = (*c)
+        .overlay_data
+        .cast::<popup_data>();
     (*popup).ictx
 }
 #[unsafe(no_mangle)]
@@ -778,7 +981,10 @@ pub unsafe extern "C" fn popup_modify(
     let mut pd: *mut popup_data = (*c).overlay_data as *mut popup_data;
     let mut sytmp: Style = Style::default();
     if !title.is_null() {
-        if !(*pd).title.is_null() {
+        if !(*pd)
+            .title
+            .is_null()
+        {
             free((*pd).title as *mut ::core::ffi::c_void);
         }
         (*pd).title = xstrdup(title);
@@ -787,15 +993,17 @@ pub unsafe extern "C" fn popup_modify(
         free((*pd).border_style as *mut ::core::ffi::c_void);
         (*pd).border_style = xstrdup(border_style);
         sytmp = Style::from((*pd).border_cell);
-        if style_parse(
-            &mut sytmp,
-            (*pd).border_cell,
-            CStr::from_ptr(border_style).to_bytes(),
-        )
-        .is_ok()
-        {
-            (*pd).border_cell.foreground = sytmp.cell.foreground;
-            (*pd).border_cell.background = sytmp.cell.background;
+        if style_parse(&mut sytmp, (*pd).border_cell, CStr::from_ptr(border_style).to_bytes()).is_ok() {
+            (*pd)
+                .border_cell
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .border_cell
+                .background = sytmp
+                .cell
+                .background;
         }
     }
     if !style.is_null() {
@@ -803,32 +1011,62 @@ pub unsafe extern "C" fn popup_modify(
         (*pd).style = xstrdup(style);
         sytmp = Style::from((*pd).defaults);
         if style_parse(&mut sytmp, (*pd).defaults, CStr::from_ptr(style).to_bytes()).is_ok() {
-            (*pd).defaults.foreground = sytmp.cell.foreground;
-            (*pd).defaults.background = sytmp.cell.background;
+            (*pd)
+                .defaults
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .defaults
+                .background = sytmp
+                .cell
+                .background;
         }
     }
     if lines.0 != box_lines::BOX_LINES_DEFAULT.0 {
-        if lines.0 == box_lines::BOX_LINES_NONE.0 && (*pd).border_lines.0 != lines.0 {
-            screen_resize(
-                &raw mut (*pd).s,
+        if lines.0 == box_lines::BOX_LINES_NONE.0
+            && (*pd)
+                .border_lines
+                .0
+                != lines.0
+        {
+            screen_resize(&raw mut (*pd).s, (*pd).sx, (*pd).sy, true);
+            job_resize(
+                (*pd)
+                    .job
+                    .get(),
                 (*pd).sx,
                 (*pd).sy,
-                1 as ::core::ffi::c_int,
             );
-            job_resize((*pd).job.get(), (*pd).sx, (*pd).sy);
-        } else if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0
-            && (*pd).border_lines.0 != lines.0
+        } else if (*pd)
+            .border_lines
+            .0
+            == box_lines::BOX_LINES_NONE.0
+            && (*pd)
+                .border_lines
+                .0
+                != lines.0
         {
             screen_resize(
                 &raw mut (*pd).s,
-                (*pd).sx.wrapping_sub(2 as u_int),
-                (*pd).sy.wrapping_sub(2 as u_int),
-                1 as ::core::ffi::c_int,
+                (*pd)
+                    .sx
+                    .wrapping_sub(2 as u_int),
+                (*pd)
+                    .sy
+                    .wrapping_sub(2 as u_int),
+                true,
             );
             job_resize(
-                (*pd).job.get(),
-                (*pd).sx.wrapping_sub(2 as u_int),
-                (*pd).sy.wrapping_sub(2 as u_int),
+                (*pd)
+                    .job
+                    .get(),
+                (*pd)
+                    .sx
+                    .wrapping_sub(2 as u_int),
+                (*pd)
+                    .sy
+                    .wrapping_sub(2 as u_int),
             );
         }
         (*pd).border_lines = lines;
@@ -850,7 +1088,7 @@ pub unsafe extern "C" fn popup_display(
     mut py: u_int,
     mut sx: u_int,
     mut sy: u_int,
-    mut env: *mut environ,
+    mut env: *mut Environment,
     mut shellcmd: *const ::core::ffi::c_char,
     mut argc: ::core::ffi::c_int,
     mut argv: *mut *mut ::core::ffi::c_char,
@@ -866,7 +1104,7 @@ pub unsafe extern "C" fn popup_display(
     let mut pd: *mut popup_data = ::core::ptr::null_mut::<popup_data>();
     let mut jx: u_int = 0;
     let mut jy: u_int = 0;
-    let mut o: *mut options = ::core::ptr::null_mut::<options>();
+    let mut o: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
     let mut sytmp: Style = Style::default();
     if !s.is_null() {
         o = (*(*(*s).curw).window).options;
@@ -874,10 +1112,8 @@ pub unsafe extern "C" fn popup_display(
         o = (*(*(*(*c).session).curw).window).options;
     }
     if lines.0 == box_lines::BOX_LINES_DEFAULT.0 {
-        lines = box_lines(options_get_number(
-            o,
-            b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as ::core::ffi::c_int);
+        lines = box_lines(options_get_number(o, b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char)
+            as ::core::ffi::c_int);
     }
     if lines.0 == box_lines::BOX_LINES_NONE.0 {
         if sx < 1 as u_int || sy < 1 as u_int {
@@ -892,7 +1128,15 @@ pub unsafe extern "C" fn popup_display(
         jx = sx.wrapping_sub(2 as u_int);
         jy = sy.wrapping_sub(2 as u_int);
     }
-    if (*c).tty.sx < sx || (*c).tty.sy < sy {
+    if (*c)
+        .tty
+        .width
+        < sx
+        || (*c)
+            .tty
+            .height
+            < sy
+    {
         return -1 as ::core::ffi::c_int;
     }
     pd = xcalloc(1 as size_t, ::core::mem::size_of::<popup_data>()) as *mut popup_data;
@@ -926,24 +1170,30 @@ pub unsafe extern "C" fn popup_display(
     );
     if !border_style.is_null() {
         sytmp = Style::from(grid_default_cell);
-        if style_parse(
-            &mut sytmp,
-            (*pd).border_cell,
-            CStr::from_ptr(border_style).to_bytes(),
-        )
-        .is_ok()
-        {
-            (*pd).border_cell.foreground = sytmp.cell.foreground;
-            (*pd).border_cell.background = sytmp.cell.background;
+        if style_parse(&mut sytmp, (*pd).border_cell, CStr::from_ptr(border_style).to_bytes()).is_ok() {
+            (*pd)
+                .border_cell
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .border_cell
+                .background = sytmp
+                .cell
+                .background;
         }
     }
-    (*pd).border_cell.attributes = CellAttributes::empty();
+    (*pd)
+        .border_cell
+        .attributes = CellAttributes::empty();
     screen_init(&raw mut (*pd).s, jx, jy, 0 as u_int);
     screen_set_default_cursor(&raw mut (*pd).s, global_w_options);
     // SAFETY: the field is still the zeroed bytes from xcalloc, which are not
     // a value to drop.
     ::core::ptr::write(&raw mut (*pd).palette, ColourPalette::default());
-    (*pd).palette.update_from_options(global_w_options);
+    (*pd)
+        .palette
+        .update_from_options(global_w_options);
     memcpy(
         &raw mut (*pd).defaults as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
@@ -958,11 +1208,21 @@ pub unsafe extern "C" fn popup_display(
     if !style.is_null() {
         sytmp = Style::from(grid_default_cell);
         if style_parse(&mut sytmp, (*pd).defaults, CStr::from_ptr(style).to_bytes()).is_ok() {
-            (*pd).defaults.foreground = sytmp.cell.foreground;
-            (*pd).defaults.background = sytmp.cell.background;
+            (*pd)
+                .defaults
+                .foreground = sytmp
+                .cell
+                .foreground;
+            (*pd)
+                .defaults
+                .background = sytmp
+                .cell
+                .background;
         }
     }
-    (*pd).defaults.attributes = CellAttributes::empty();
+    (*pd)
+        .defaults
+        .attributes = CellAttributes::empty();
     (*pd).px = px;
     (*pd).py = py;
     (*pd).sx = sx;
@@ -987,12 +1247,16 @@ pub unsafe extern "C" fn popup_display(
         jx as ::core::ffi::c_int,
         jy as ::core::ffi::c_int,
     ));
-    if (*pd).job.is_null() {
+    if (*pd)
+        .job
+        .is_null()
+    {
         popup_free(pd);
         return -1 as ::core::ffi::c_int;
     }
     (*pd).ictx = input_init_bytes(
-        (*c).core_handle.expect("popup client missing core owner"),
+        (*c).core_handle
+            .expect("popup client missing core owner"),
         ::core::ptr::null_mut::<window_pane>(),
         &raw mut (*pd).palette,
         c,
@@ -1017,7 +1281,7 @@ pub unsafe extern "C" fn popup_display(
                     *mut ::core::ffi::c_void,
                     *mut u_int,
                     *mut u_int,
-                ) -> *mut screen,
+                ) -> *mut Screen,
         ),
         Some(popup_draw_cb as unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()),
         Some(

@@ -53,7 +53,9 @@ exec "${SANDBOX_BWRAP[@]}" --setenv "$4" 1 --setenv "$5" /tmp/work \
         .output()
         .expect("failed to launch isolated timer child");
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "isolated timer child failed with {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
@@ -95,10 +97,7 @@ impl TestServer {
             root,
             running: true,
         };
-        server.assert_success(
-            &["new-session", "-d", "-s", "wp8-timer", "sleep 10"],
-            "start isolated server",
-        );
+        server.assert_success(&["new-session", "-d", "-s", "wp8-timer", "sleep 10"], "start isolated server");
         trace("server-started");
         server
     }
@@ -121,7 +120,9 @@ impl TestServer {
     fn assert_success(&self, args: &[&str], action: &str) {
         let output = self.tmux(args);
         assert!(
-            output.status.success(),
+            output
+                .status
+                .success(),
             "failed to {action}: {}\nstdout:\n{}\nstderr:\n{}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
@@ -142,7 +143,8 @@ impl TestServer {
         std::fs::remove_dir_all(&self.root).unwrap_or_else(|error| {
             panic!(
                 "failed to remove owned timer root {}: {error}",
-                self.root.display()
+                self.root
+                    .display()
             )
         });
     }
@@ -152,8 +154,8 @@ fn wait_for_event(path: &Path, event: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if path.exists() {
-            let evidence = std::fs::read(path)
-                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let evidence =
+                std::fs::read(path).unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
             if evidence
                 .split(|byte| *byte == b'\n')
                 .any(|line| line == event.as_bytes())
@@ -163,27 +165,16 @@ fn wait_for_event(path: &Path, event: &str, timeout: Duration) {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    panic!(
-        "timed out waiting for event {event:?} in {}",
-        path.display()
-    );
+    panic!("timed out waiting for event {event:?} in {}", path.display());
 }
 
 fn assert_file_remains_absent(path: &Path, duration: Duration) {
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
-        assert!(
-            !path.exists(),
-            "{} appeared before the observation window closed",
-            path.display()
-        );
+        assert!(!path.exists(), "{} appeared before the observation window closed", path.display());
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(
-        !path.exists(),
-        "{} appeared at the end of the observation window",
-        path.display()
-    );
+    assert!(!path.exists(), "{} appeared at the end of the observation window", path.display());
 }
 
 #[test]
@@ -193,14 +184,13 @@ fn delayed_run_shell_dispatches_once_and_releases_owner() {
     }
     trace("dispatch-test-start");
     let server = TestServer::start("dispatch");
-    let marker = server.root.join("dispatched");
+    let marker = server
+        .root
+        .join("dispatched");
     let dispatch = format!("printf 'dispatched\\n' >> '{}'", marker.display());
     let close_window = format!("printf 'window-closed\\n' >> '{}'", marker.display());
 
-    server.assert_success(
-        &["run-shell", "-b", "-d", "0.25", &dispatch],
-        "schedule delayed run-shell",
-    );
+    server.assert_success(&["run-shell", "-b", "-d", "0.25", &dispatch], "schedule delayed run-shell");
     assert!(!marker.exists(), "run-shell fired before its deadline");
     server.assert_success(
         &["run-shell", "-b", "-d", "0.75", &close_window],
@@ -209,10 +199,7 @@ fn delayed_run_shell_dispatches_once_and_releases_owner() {
     trace("dispatch-and-barrier-scheduled");
 
     wait_for_event(&marker, "window-closed", Duration::from_secs(2));
-    server.assert_success(
-        &["list-sessions"],
-        "query server after run-shell completion",
-    );
+    server.assert_success(&["list-sessions"], "query server after run-shell completion");
     let evidence = std::fs::read(&marker).expect("failed to read final run-shell evidence");
     assert_eq!(
         String::from_utf8(evidence)
@@ -234,13 +221,12 @@ fn server_shutdown_cancels_pending_run_shell() {
     }
     trace("cancellation-test-start");
     let mut server = TestServer::start("cancel");
-    let marker = server.root.join("cancelled");
+    let marker = server
+        .root
+        .join("cancelled");
     let command = format!("printf 'should-not-run\\n' >> '{}'", marker.display());
 
-    server.assert_success(
-        &["run-shell", "-b", "-d", "0.5", &command],
-        "schedule cancellable run-shell",
-    );
+    server.assert_success(&["run-shell", "-b", "-d", "0.5", &command], "schedule cancellable run-shell");
     trace("cancellable-dispatch-scheduled");
     server.stop();
     assert_file_remains_absent(&marker, Duration::from_millis(700));

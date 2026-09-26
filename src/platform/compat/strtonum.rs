@@ -48,7 +48,10 @@ pub(crate) fn strtonum_bytes(src: &[u8], min: i64, max: i64) -> Result<i64, Strt
         Some(b'+') => (false, &rest[1..]),
         _ => (false, rest),
     };
-    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    let digits = rest
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
     if digits == 0 || digits != rest.len() {
         return Err(StrtonumError::Invalid);
     }
@@ -58,13 +61,15 @@ pub(crate) fn strtonum_bytes(src: &[u8], min: i64, max: i64) -> Result<i64, Strt
     let mut value = 0_i64;
     for &c in rest {
         let digit = i64::from(c - b'0');
-        let next = value.checked_mul(10).and_then(|v| {
-            if negative {
-                v.checked_sub(digit)
-            } else {
-                v.checked_add(digit)
-            }
-        });
+        let next = value
+            .checked_mul(10)
+            .and_then(|v| {
+                if negative {
+                    v.checked_sub(digit)
+                } else {
+                    v.checked_add(digit)
+                }
+            });
         value = match next {
             Some(next) => next,
             None if negative => return Err(StrtonumError::TooSmall),
@@ -99,7 +104,11 @@ pub(crate) unsafe fn strtonum(
     let result = strtonum_bytes(src, minval, maxval);
     let errstr = result
         .err()
-        .map_or(core::ptr::null(), |error| error.as_cstr().as_ptr());
+        .map_or(core::ptr::null(), |error| {
+            error
+                .as_cstr()
+                .as_ptr()
+        });
     if !errstrp.is_null() {
         // SAFETY: the caller guarantees a non-null `errstrp` is writable.
         unsafe { *errstrp = errstr };
@@ -128,29 +137,16 @@ mod tests {
     #[test]
     fn rejects_empty_trailing_and_non_c_space() {
         for src in [&b""[..], b"-", b" ", b"12x", b"1 ", b"\xa012", b"0x1"] {
-            assert_eq!(
-                strtonum_bytes(src, i64::MIN, i64::MAX),
-                Err(Invalid),
-                "{src:?}"
-            );
+            assert_eq!(strtonum_bytes(src, i64::MIN, i64::MAX), Err(Invalid), "{src:?}");
         }
         assert_eq!(strtonum_bytes(b"1", 5, 1), Err(Invalid));
     }
 
     #[test]
     fn range_errors_follow_the_side_even_on_overflow() {
-        assert_eq!(
-            strtonum_bytes(b"9223372036854775807", i64::MIN, i64::MAX),
-            Ok(i64::MAX)
-        );
-        assert_eq!(
-            strtonum_bytes(b"-9223372036854775808", i64::MIN, i64::MAX),
-            Ok(i64::MIN)
-        );
-        assert_eq!(
-            strtonum_bytes(b"9223372036854775808", i64::MIN, i64::MAX),
-            Err(TooLarge)
-        );
+        assert_eq!(strtonum_bytes(b"9223372036854775807", i64::MIN, i64::MAX), Ok(i64::MAX));
+        assert_eq!(strtonum_bytes(b"-9223372036854775808", i64::MIN, i64::MAX), Ok(i64::MIN));
+        assert_eq!(strtonum_bytes(b"9223372036854775808", i64::MIN, i64::MAX), Err(TooLarge));
         assert_eq!(strtonum_bytes(b"-9223372036854775809", 0, 1), Err(TooSmall));
         assert_eq!(strtonum_bytes(b"101", 0, 100), Err(TooLarge));
         assert_eq!(strtonum_bytes(b"0", 1, i64::MAX), Err(TooSmall));
@@ -163,10 +159,7 @@ mod tests {
         assert_eq!((value, errstr.is_null()), (12, true));
 
         let value = unsafe { strtonum(c"200".as_ptr(), 0, 100, &raw mut errstr) };
-        assert_eq!(
-            (value, unsafe { CStr::from_ptr(errstr) }),
-            (0, c"too large")
-        );
+        assert_eq!((value, unsafe { CStr::from_ptr(errstr) }), (0, c"too large"));
 
         let value = unsafe { strtonum(c"x".as_ptr(), 0, 100, core::ptr::null_mut()) };
         assert_eq!(value, 0);

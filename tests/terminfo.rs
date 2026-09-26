@@ -15,7 +15,9 @@ fn terminfo_client_snapshots_overrides_and_terminal_output() {
         .output()
         .expect("failed to start isolated terminfo regression");
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "terminfo regression failed with {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),

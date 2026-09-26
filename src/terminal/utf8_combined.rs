@@ -28,7 +28,10 @@ const HANGUL_FILLER: &[u8] = "\u{3164}".as_bytes();
 /// # Safety
 /// `ud` must be valid to read.
 pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> c_int {
-    (*ud).as_bytes().ends_with(ZERO_WIDTH_JOINER).into()
+    (*ud)
+        .as_bytes()
+        .ends_with(ZERO_WIDTH_JOINER)
+        .into()
 }
 
 /// # Safety
@@ -73,8 +76,7 @@ fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
         return false;
     };
     if is_regional_indicator(add_codepoint) && is_regional_indicator(with_codepoint) {
-        return regional_indicator_count(with.as_bytes()) == 1
-            && regional_indicator_count(add.as_bytes()) == 1;
+        return regional_indicator_count(with.as_bytes()) == 1 && regional_indicator_count(add.as_bytes()) == 1;
     }
     let takes_skin_tone = matches!(
         add_codepoint,
@@ -152,9 +154,9 @@ impl From<JamoSubclass> for JamoClass {
             | JamoSubclass::JungseongFiller
             | JamoSubclass::OldJungseong
             | JamoSubclass::ExtendedOldJungseong => Self::Jungseong,
-            JamoSubclass::Jongseong
-            | JamoSubclass::OldJongseong
-            | JamoSubclass::ExtendedOldJongseong => Self::Jongseong,
+            JamoSubclass::Jongseong | JamoSubclass::OldJongseong | JamoSubclass::ExtendedOldJongseong => {
+                Self::Jongseong
+            }
             JamoSubclass::NotJamo => Self::NotJamo,
         }
     }
@@ -200,20 +202,18 @@ fn jamo_state(previous: &Utf8Char, character: &Utf8Char) -> hanguljamo_state {
         JamoClass::Jongseong => JamoClass::Jungseong,
     };
     // `previous` may already hold a combined sequence; its last letter is what counts.
-    match previous.as_bytes().last_chunk::<3>() {
-        Some(&last) if jamo_class(last) == class_before => {
-            hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
-        }
+    match previous
+        .as_bytes()
+        .last_chunk::<3>()
+    {
+        Some(&last) if jamo_class(last) == class_before => hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE,
         _ => hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE,
     }
 }
 
 /// # Safety
 /// `p_ud` and `ud` must be valid to read.
-pub unsafe fn hanguljamo_check_state(
-    p_ud: *const Utf8Char,
-    ud: *const Utf8Char,
-) -> hanguljamo_state {
+pub unsafe fn hanguljamo_check_state(p_ud: *const Utf8Char, ud: *const Utf8Char) -> hanguljamo_state {
     jamo_state(&*p_ud, &*ud)
 }
 
@@ -257,10 +257,7 @@ mod tests {
         assert!(!should_combine(&skin_tone, &character("\u{1f600}")));
         assert!(!should_combine(&character("\u{1f44b}"), &skin_tone));
         // Bytes that do not decode never combine.
-        assert!(!should_combine(
-            &Utf8Char::from_parts(b"\xff", 1),
-            &letter_b
-        ));
+        assert!(!should_combine(&Utf8Char::from_parts(b"\xff", 1), &letter_b));
     }
 
     #[test]
@@ -271,17 +268,10 @@ mod tests {
         let state = |previous: &Utf8Char, next: &Utf8Char| jamo_state(previous, next);
         assert!(state(&Utf8Char::EMPTY, &initial) == hanguljamo_state::HANGULJAMO_STATE_CHOSEONG);
         assert!(state(&initial, &vowel) == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE);
-        assert!(
-            state(&character("\u{1100}\u{1161}"), &last)
-                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
-        );
+        assert!(state(&character("\u{1100}\u{1161}"), &last) == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE);
         assert!(state(&initial, &last) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE);
-        assert!(
-            state(&character("a"), &vowel) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE
-        );
-        assert!(
-            state(&initial, &character("a")) == hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO
-        );
+        assert!(state(&character("a"), &vowel) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE);
+        assert!(state(&initial, &character("a")) == hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO);
         // Extended blocks and fillers classify like their base letters.
         assert!(
             state(&character("\u{a960}"), &character("\u{d7b0}"))

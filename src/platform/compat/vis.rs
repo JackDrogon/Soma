@@ -6,11 +6,10 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{CStr, c_int};
 
 pub use crate::platform::libc_bindings::{
-    VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP,
-    VIS_TAB,
+    VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP, VIS_TAB,
 };
 
 /// Longest encoding of one byte, e.g. `\M^?` or `\000`.
@@ -138,8 +137,15 @@ pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: c_int) {
     out.reserve(src.len());
     // `windows` would miss the last byte; pairing with the shifted tail keeps
     // the "next byte" lookahead branch-free.
-    let nexts = src.iter().skip(1).copied().chain(core::iter::once(0));
-    for (&c, next) in src.iter().zip(nexts) {
+    let nexts = src
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(core::iter::once(0));
+    for (&c, next) in src
+        .iter()
+        .zip(nexts)
+    {
         out.extend_from_slice(encode(c, flag, next).as_slice());
     }
 }
@@ -166,7 +172,10 @@ pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: c_int) -> (Vec<u8>, u
         if out.len() >= end {
             break;
         }
-        let next = src.get(index + 1).copied().unwrap_or(0);
+        let next = src
+            .get(index + 1)
+            .copied()
+            .unwrap_or(0);
         let encoded = encode(c, flag, next);
         last = encoded.len;
         if out.len() + encoded.len > end {
@@ -183,35 +192,18 @@ pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: c_int) -> (Vec<u8>, u
     };
     let mut total = out.len();
     if overflowed {
-        for (offset, &c) in src[index..].iter().enumerate() {
-            let next = src.get(index + offset + 1).copied().unwrap_or(0);
+        for (offset, &c) in src[index..]
+            .iter()
+            .enumerate()
+        {
+            let next = src
+                .get(index + offset + 1)
+                .copied()
+                .unwrap_or(0);
             total += encode(c, flag, next).len;
         }
     }
     (out, total)
-}
-
-/// C adapter for `strnvis(3)`.
-///
-/// # Safety
-/// `src` must be a C string and `dst` must have `siz` writable bytes.
-pub(crate) unsafe fn strnvis(
-    dst: *mut c_char,
-    src: *const c_char,
-    siz: usize,
-    flag: c_int,
-) -> c_int {
-    // SAFETY: the caller guarantees `src` is a C string.
-    let src = unsafe { CStr::from_ptr(src) }.to_bytes();
-    let (written, total) = strnvis_bytes(src, siz, flag);
-    if siz > 0 {
-        // SAFETY: `strnvis_bytes` keeps `written.len() < siz`, leaving room for the NUL.
-        unsafe {
-            core::ptr::copy_nonoverlapping(written.as_ptr().cast::<c_char>(), dst, written.len());
-            *dst.add(written.len()) = 0;
-        }
-    }
-    total as c_int
 }
 
 // The byte encoder replaced the C2Rust translation after a differential run

@@ -1,55 +1,40 @@
 use crate::app::tmux::global_environ;
-use crate::command::arguments::{args, args_get, args_has, args_string};
+use crate::command::arguments::{Args, args_get, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_print_fmt};
-use crate::environment::{self as environment, EnvironmentEntryView, EnvironmentValue, environ};
+use crate::environment::{self as environment, Environment, EnvironmentEntryView, EnvironmentValue};
 use crate::platform::libc_bindings::{free, strlen};
 use crate::platform::xmalloc::xmalloc;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-pub const CMD_FIND_CANFAIL: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_show_environment_entry: cmd_entry = cmd_entry {
-    name: b"show-environment\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"showenv\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_show_environment_entry: cmd_entry = cmd_entry {
+    name: c"show-environment",
+    alias: Some(c"showenv"),
     args: args_parse {
-        template: b"hgst:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"hgst:",
+        lower: 0,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-hgs] [-t target-session] [variable]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-hgs] [-t target-session] [variable]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_SESSION,
-        flags: CMD_FIND_CANFAIL,
+        flag: Some(b't'),
+        r#type: TargetKind::Session,
+        flags: FindFlags::CAN_FAIL,
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_show_environment_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_show_environment_exec),
 };
-unsafe fn cmd_show_environment_escape(
-    mut value: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe fn cmd_show_environment_escape(mut value: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut c: ::core::ffi::c_char = 0;
     let mut out: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ret: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -87,7 +72,7 @@ unsafe fn cmd_show_environment_print(
     mut item: *mut cmdq_item,
     envent: EnvironmentEntryView,
 ) {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut escaped: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (args_has(args, 'h' as u_char) != 0) != envent.is_hidden() {
         return;
@@ -95,25 +80,41 @@ unsafe fn cmd_show_environment_print(
     match (args_has(args, 's' as u_char) != 0, envent.value()) {
         (false, EnvironmentValue::Value(value)) => {
             cmdq_print_fmt(item, |message| {
-                message.c_str(envent.name());
+                message.bytes(
+                    envent
+                        .name()
+                        .to_bytes(),
+                );
                 message.bytes(b"=");
-                message.c_str(value);
+                message.bytes(value.to_bytes());
             });
         }
         (false, EnvironmentValue::Cleared) => {
             cmdq_print_fmt(item, |message| {
                 message.bytes(b"-");
-                message.c_str(envent.name());
+                message.bytes(
+                    envent
+                        .name()
+                        .to_bytes(),
+                );
             });
         }
         (true, EnvironmentValue::Value(value)) => {
-            escaped = cmd_show_environment_escape(value);
+            escaped = cmd_show_environment_escape(value.as_ptr());
             cmdq_print_fmt(item, |message| {
-                message.c_str(envent.name());
+                message.bytes(
+                    envent
+                        .name()
+                        .to_bytes(),
+                );
                 message.bytes(b"=\"");
                 message.c_str(escaped);
                 message.bytes(b"\"; export ");
-                message.c_str(envent.name());
+                message.bytes(
+                    envent
+                        .name()
+                        .to_bytes(),
+                );
                 message.bytes(b";");
             });
             free(escaped as *mut ::core::ffi::c_void);
@@ -121,7 +122,11 @@ unsafe fn cmd_show_environment_print(
         (true, EnvironmentValue::Cleared) => {
             cmdq_print_fmt(item, |message| {
                 message.bytes(b"unset ");
-                message.c_str(envent.name());
+                message.bytes(
+                    envent
+                        .name()
+                        .to_bytes(),
+                );
                 message.bytes(b";");
             });
         }
@@ -132,14 +137,17 @@ unsafe extern "C" fn cmd_show_environment_exec(
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
+    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
     let mut tflag: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut name: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     tflag = args_get(args, 't' as u_char);
     if !tflag.is_null() {
-        if (*target).s.is_null() {
+        if (*target)
+            .s
+            .is_null()
+        {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"no such session: ");
                 message.c_str(tflag);
@@ -150,7 +158,10 @@ unsafe extern "C" fn cmd_show_environment_exec(
     if args_has(args, 'g' as u_char) != 0 {
         env = global_environ;
     } else {
-        if (*target).s.is_null() {
+        if (*target)
+            .s
+            .is_null()
+        {
             tflag = args_get(args, 't' as u_char);
             if !tflag.is_null() {
                 cmdq_error_fmt(item, |message| {
@@ -175,8 +186,8 @@ unsafe extern "C" fn cmd_show_environment_exec(
         cmd_show_environment_print(self_0, item, envent);
         return cmd_retval::CMD_RETURN_NORMAL;
     }
-    environment::visit_entries(env, |envent| unsafe {
+    for envent in environment::entries(env) {
         cmd_show_environment_print(self_0, item, envent);
-    });
+    }
     return cmd_retval::CMD_RETURN_NORMAL;
 }

@@ -46,10 +46,19 @@ impl<'a> GetOpt<'a> {
     /// silences the warnings. An option argument borrows from `args`.
     pub(crate) fn next_opt(&mut self) -> Option<(u8, Option<&'a CStr>)> {
         // Step 1: once the current argument is used up, fetch the next one.
-        if self.place.is_empty() {
-            let arg = self.args.get(self.optind)?.to_bytes();
-            let is_option =
-                arg.first() == Some(&b'-') && (arg.len() > 1 || self.optstring.contains(&b'-'));
+        if self
+            .place
+            .is_empty()
+        {
+            let arg = self
+                .args
+                .get(self.optind)?
+                .to_bytes();
+            let is_option = arg.first() == Some(&b'-')
+                && (arg.len() > 1
+                    || self
+                        .optstring
+                        .contains(&b'-'));
             if !is_option {
                 return None;
             }
@@ -65,7 +74,11 @@ impl<'a> GetOpt<'a> {
         // does as a whole argument.
         let optchar = self.place[0];
         self.place = &self.place[1..];
-        let known = optchar != b':' && (optchar != b'-' || self.place.is_empty());
+        let known = optchar != b':'
+            && (optchar != b'-'
+                || self
+                    .place
+                    .is_empty());
         let Some(spec) = self
             .optstring
             .iter()
@@ -73,10 +86,17 @@ impl<'a> GetOpt<'a> {
             .filter(|_| known)
         else {
             // BSD quirk: a trailing `-` in a cluster ends the scan in place.
-            if optchar == b'-' && self.place.is_empty() {
+            if optchar == b'-'
+                && self
+                    .place
+                    .is_empty()
+            {
                 return None;
             }
-            if self.place.is_empty() {
+            if self
+                .place
+                .is_empty()
+            {
                 self.optind += 1;
             }
             self.warn(c"unknown option -- %c", optchar);
@@ -87,21 +107,37 @@ impl<'a> GetOpt<'a> {
         // next argument (`x:`), or only the rest of this argument (`x::`).
         let takes = &self.optstring[spec + 1..];
         if takes.first() != Some(&b':') {
-            if self.place.is_empty() {
+            if self
+                .place
+                .is_empty()
+            {
                 self.optind += 1;
             }
             return Some((optchar, None));
         }
-        let optarg = if !self.place.is_empty() {
+        let optarg = if !self
+            .place
+            .is_empty()
+        {
             // `place` is a suffix of `args[optind]`, so it is a C string too.
             let arg = self.args[self.optind].to_bytes_with_nul();
-            let tail = &arg[arg.len() - self.place.len() - 1..];
+            let tail = &arg[arg.len()
+                - self
+                    .place
+                    .len()
+                - 1..];
             Some(CStr::from_bytes_with_nul(tail).expect("a C string suffix is a C string"))
         } else if takes.get(1) != Some(&b':') {
             self.optind += 1;
-            let Some(&next) = self.args.get(self.optind) else {
+            let Some(&next) = self
+                .args
+                .get(self.optind)
+            else {
                 self.warn(c"option requires an argument -- %c", optchar);
-                let silent = self.optstring.first() == Some(&b':');
+                let silent = self
+                    .optstring
+                    .first()
+                    == Some(&b':');
                 return Some((if silent { b':' } else { b'?' }, None));
             };
             Some(next)
@@ -116,7 +152,11 @@ impl<'a> GetOpt<'a> {
     /// Prints `progname: message` unless `optstring` starts with `:`.
     #[cold]
     fn warn(&self, message: &CStr, optchar: u8) {
-        if self.optstring.first() != Some(&b':') {
+        if self
+            .optstring
+            .first()
+            != Some(&b':')
+        {
             // SAFETY: `message` has exactly one `%c` conversion, given an `int`.
             unsafe { warnx(message.as_ptr(), c_int::from(optchar)) };
         }
@@ -146,21 +186,13 @@ mod tests {
     fn clusters_and_attached_or_detached_arguments() {
         let args = [c"tmux", c"-ab", c"X", c"-cY", c"-c", c"rest"];
         let (seen, optind) = scan(&args, b":ab:c::");
-        let expected = [
-            (b'a', None),
-            (b'b', Some(&b"X"[..])),
-            (b'c', Some(&b"Y"[..])),
-            (b'c', None),
-        ];
+        let expected = [(b'a', None), (b'b', Some(&b"X"[..])), (b'c', Some(&b"Y"[..])), (b'c', None)];
         assert_eq!((seen.as_slice(), optind), (&expected[..], 5));
     }
 
     #[test]
     fn stops_at_the_first_operand_and_consumes_double_dash() {
-        assert_eq!(
-            scan(&[c"tmux", c"-a", c"new", c"-b"], b"ab"),
-            (vec![(b'a', None)], 2)
-        );
+        assert_eq!(scan(&[c"tmux", c"-a", c"new", c"-b"], b"ab"), (vec![(b'a', None)], 2));
         assert_eq!(scan(&[c"tmux", c"--", c"-a"], b"a"), (vec![], 2));
         assert_eq!(scan(&[c"tmux", c"-"], b"a"), (vec![], 1));
         assert_eq!(scan(&[c"tmux", c"-"], b"a-"), (vec![(b'-', None)], 2));
@@ -168,10 +200,7 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_arguments_report_per_optstring() {
-        assert_eq!(
-            scan(&[c"tmux", c"-xa"], b":a"),
-            (vec![(b'?', None), (b'a', None)], 2)
-        );
+        assert_eq!(scan(&[c"tmux", c"-xa"], b":a"), (vec![(b'?', None), (b'a', None)], 2));
         assert_eq!(scan(&[c"tmux", c"-b"], b":b:"), (vec![(b':', None)], 2));
         assert_eq!(scan(&[c"tmux", c"-a-"], b":a"), (vec![(b'a', None)], 1));
     }
@@ -180,9 +209,25 @@ mod tests {
     fn option_arguments_point_into_argv() {
         let args = [c"tmux", c"-cls", c"-S", c"/tmp/sock"];
         let mut getopt = GetOpt::new(&args, b"c:S:");
-        let (_, attached) = getopt.next_opt().unwrap();
-        assert_eq!(attached.unwrap().as_ptr(), args[1].as_ptr().wrapping_add(2));
-        let (_, detached) = getopt.next_opt().unwrap();
-        assert_eq!(detached.unwrap().as_ptr(), args[3].as_ptr());
+        let (_, attached) = getopt
+            .next_opt()
+            .unwrap();
+        assert_eq!(
+            attached
+                .unwrap()
+                .as_ptr(),
+            args[1]
+                .as_ptr()
+                .wrapping_add(2)
+        );
+        let (_, detached) = getopt
+            .next_opt()
+            .unwrap();
+        assert_eq!(
+            detached
+                .unwrap()
+                .as_ptr(),
+            args[3].as_ptr()
+        );
     }
 }

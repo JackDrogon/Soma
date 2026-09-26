@@ -1,392 +1,385 @@
-use crate::platform::libc_bindings::{strchr, strcspn, strlen};
-use crate::terminal::grid::utf8_char;
-use crate::terminal::tty_keys::MouseEvent;
-use crate::terminal::utf8::{Utf8Char, utf8_state, utf8_to_data, utf8_towc};
+//! The bytes a pane's application reads for a key or a mouse event, in the
+//! encoding its screen modes asked for.
+
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-pub use crate::config::key_string::Key;
-use crate::config::key_string::{KeyModifiers, c0_control, key_to_cstring};
-pub use crate::mux::window::window_pane;
-pub use crate::terminal::screen::screen;
-
-use crate::command::cmd::cmd_mouse_at;
-use crate::mux::window::{window_pane_is_visible, window_pane_write_raw};
-
-use crate::app::log::{log_debug, log_get_level};
+use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
+use crate::command::cmd::cmd_mouse_at;
+use crate::config::key_string::{Key, KeyModifiers, c0_control, key_to_string};
 use crate::config::options::options_get_number;
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
-use crate::platform::xmalloc::{xcalloc, xsnprintf, xstrdup};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct input_key_entry {
-    pub key: Key,
-    pub data: *const ::core::ffi::c_char,
+use crate::mux::window::{window_pane, window_pane_is_visible, window_pane_write};
+use crate::terminal::grid::utf8_char;
+use crate::terminal::screen::{Screen, ScreenMode};
+use crate::terminal::tty_keys::{MOUSE_MASK_BUTTONS, MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
+use crate::terminal::utf8::{Utf8Char, until_nul, utf8_state, utf8_to_data, utf8_towc};
+
+/// The largest parameter the legacy mouse encoding carries in one byte.
+const MOUSE_PARAM_MAX: u32 = 0xff;
+/// The largest parameter the UTF-8 (1005) mouse encoding carries.
+const MOUSE_PARAM_UTF8_MAX: u32 = 0x7ff;
+/// The button bit of a motion report.
+const MOUSE_MASK_DRAG: u32 = 32;
+
+/// The pane's key mode has no encoding for a key (C returned -1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnencodableKey;
+
+/// A key and the sequence a pane reads for it. With `BUILD_MODIFIERS`, `_`
+/// in the sequence stands for the xterm modifier parameter.
+struct DefaultInputKey {
+    key: Key,
+    sequence: &'static [u8],
 }
-pub const MODE_KCURSOR: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const MODE_KKEYPAD: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const MODE_MOUSE_STANDARD: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const MODE_MOUSE_BUTTON: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const MODE_MOUSE_UTF8: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const MODE_MOUSE_SGR: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const MODE_MOUSE_ALL: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const MODE_KEYS_EXTENDED: ::core::ffi::c_int = 32768;
-pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 262144;
-pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
-    MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
-pub const MOTION_MOUSE_MODES: ::core::ffi::c_int = MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
-pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const MOUSE_PARAM_MAX: ::core::ffi::c_int = 0xff as ::core::ffi::c_int;
-pub const MOUSE_PARAM_UTF8_MAX: ::core::ffi::c_int = 0x7ff as ::core::ffi::c_int;
-pub const MOUSE_PARAM_BTN_OFF: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const MOUSE_PARAM_POS_OFF: ::core::ffi::c_int = 0x21 as ::core::ffi::c_int;
-pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
-pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-static mut INPUT_KEY_TREE: BTreeMap<Key, *mut input_key_entry> = BTreeMap::new();
-static mut input_key_defaults: [input_key_entry; 85] = [
-    input_key_entry {
+
+static INPUT_KEY_DEFAULTS: [DefaultInputKey; 85] = [
+    DefaultInputKey {
         key: Key::PASTE_START,
-        data: b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[200~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::PASTE_START.with_modifiers(KeyModifiers::IMPLIED_META),
-        data: b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[200~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::PASTE_END,
-        data: b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[201~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::PASTE_END.with_modifiers(KeyModifiers::IMPLIED_META),
-        data: b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[201~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F1,
-        data: b"\x1BOP\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOP",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F2,
-        data: b"\x1BOQ\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOQ",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F3,
-        data: b"\x1BOR\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOR",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F4,
-        data: b"\x1BOS\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOS",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F5,
-        data: b"\x1B[15~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[15~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F6,
-        data: b"\x1B[17~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[17~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F7,
-        data: b"\x1B[18~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[18~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F8,
-        data: b"\x1B[19~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[19~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F9,
-        data: b"\x1B[20~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[20~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F10,
-        data: b"\x1B[21~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[21~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F11,
-        data: b"\x1B[23~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[23~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F12,
-        data: b"\x1B[24~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[24~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::IC,
-        data: b"\x1B[2~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[2~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::DC,
-        data: b"\x1B[3~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[3~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::HOME,
-        data: b"\x1B[1~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::END,
-        data: b"\x1B[4~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[4~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::NPAGE,
-        data: b"\x1B[6~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[6~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::PPAGE,
-        data: b"\x1B[5~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[5~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::BTAB,
-        data: b"\x1B[Z\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[Z",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::UP.with_modifiers(KeyModifiers::CURSOR),
-        data: b"\x1BOA\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOA",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR),
-        data: b"\x1BOB\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOB",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR),
-        data: b"\x1BOC\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOC",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR),
-        data: b"\x1BOD\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOD",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::UP,
-        data: b"\x1B[A\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[A",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::DOWN,
-        data: b"\x1B[B\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[B",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::RIGHT,
-        data: b"\x1B[C\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[C",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::LEFT,
-        data: b"\x1B[D\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[D",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SLASH.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOo\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOo",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_STAR.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOj\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOj",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_MINUS.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOm\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOm",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SEVEN.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOw\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOw",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_EIGHT.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOx\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOx",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_NINE.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOy\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOy",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_PLUS.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOk\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOk",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_FOUR.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOt\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOt",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_FIVE.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOu\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOu",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SIX.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOv\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOv",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ONE.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOq\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOq",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_TWO.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOr\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOr",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_THREE.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOs\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOs",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ENTER.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOM\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOM",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ZERO.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOp\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOp",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_PERIOD.with_modifiers(KeyModifiers::KEYPAD),
-        data: b"\x1BOn\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1BOn",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SLASH,
-        data: b"/\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"/",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_STAR,
-        data: b"*\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"*",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_MINUS,
-        data: b"-\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"-",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SEVEN,
-        data: b"7\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"7",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_EIGHT,
-        data: b"8\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"8",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_NINE,
-        data: b"9\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"9",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_PLUS,
-        data: b"+\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"+",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_FOUR,
-        data: b"4\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"4",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_FIVE,
-        data: b"5\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"5",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_SIX,
-        data: b"6\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"6",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ONE,
-        data: b"1\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"1",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_TWO,
-        data: b"2\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"2",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_THREE,
-        data: b"3\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"3",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ENTER,
-        data: b"\n\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\n",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_ZERO,
-        data: b"0\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"0",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::KP_PERIOD,
-        data: b".\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b".",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F1.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_P\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_P",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F2.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_Q\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_Q",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F3.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_R\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_R",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F4.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_S\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_S",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F5.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[15;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[15;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F6.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[17;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[17;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F7.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[18;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[18;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F8.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[19;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[19;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F9.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[20;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[20;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F10.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[21;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[21;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F11.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[23;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[23;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::F12.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[24;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[24;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::UP.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_A\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_A",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::DOWN.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_B\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_B",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::RIGHT.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_C\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_C",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::LEFT.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_D\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_D",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::HOME.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_H\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_H",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::END.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[1;_F\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[1;_F",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::PPAGE.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[5;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[5;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::NPAGE.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[6;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[6;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::IC.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[2;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[2;_~",
     },
-    input_key_entry {
+    DefaultInputKey {
         key: Key::DC.with_modifiers(KeyModifiers::BUILD_MODIFIERS),
-        data: b"\x1B[3;_~\0".as_ptr() as *const ::core::ffi::c_char,
+        sequence: b"\x1B[3;_~",
     },
 ];
-static mut input_key_modifiers: [KeyModifiers; 9] = [
+
+/// The modifiers for each xterm modifier parameter (one more than the
+/// modifier bits it encodes); 0 and 1 carry none.
+static INPUT_KEY_MODIFIERS: [KeyModifiers; 9] = [
     KeyModifiers::empty(),
     KeyModifiers::empty(),
     KeyModifiers::SHIFT,
@@ -404,578 +397,760 @@ static mut input_key_modifiers: [KeyModifiers; 9] = [
         .union(KeyModifiers::IMPLIED_META)
         .union(KeyModifiers::CTRL),
 ];
-unsafe extern "C" fn input_key_get(mut key: Key) -> *mut input_key_entry {
-    return (*(&raw mut INPUT_KEY_TREE))
-        .get(&key)
-        .copied()
-        .unwrap_or(::core::ptr::null_mut::<input_key_entry>());
-}
-unsafe extern "C" fn input_key_split2(mut c: u_int, mut dst: *mut u_char) -> size_t {
-    if c > 0x7f as u_int {
-        *dst.offset(0isize) = (c >> 6 as ::core::ffi::c_int | 0xc0 as u_int) as u_char;
-        *dst.offset(1isize) = (c & 0x3f as u_int | 0x80 as u_int) as u_char;
-        return 2 as size_t;
-    }
-    *dst.offset(0isize) = c as u_char;
-    return 1 as size_t;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_key_build() {
-    let mut ike: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut new: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut i: u_int = 0;
-    let mut j: u_int = 0;
-    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut key = Key::default();
-    i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[input_key_entry; 85]>()
-            .wrapping_div(::core::mem::size_of::<input_key_entry>())
-    {
-        ike = (&raw mut input_key_defaults as *mut input_key_entry).offset(i as isize);
-        if !(*ike).key.has(KeyModifiers::BUILD_MODIFIERS) {
-            let _ = (*(&raw mut INPUT_KEY_TREE)).insert((*ike).key, ike);
-        } else {
-            j = 2 as u_int;
-            while (j as usize)
-                < ::core::mem::size_of::<[KeyModifiers; 9]>()
-                    .wrapping_div(::core::mem::size_of::<KeyModifiers>())
-            {
-                key = (*ike).key.without_modifiers(KeyModifiers::BUILD_MODIFIERS);
-                data = xstrdup((*ike).data);
-                *data
-                    .offset(
-                        strcspn(data, b"_\0".as_ptr() as *const ::core::ffi::c_char)
-                            as isize,
-                    ) = ('0' as u_int).wrapping_add(j) as ::core::ffi::c_char;
-                new = xcalloc(1 as size_t, ::core::mem::size_of::<input_key_entry>())
-                    as *mut input_key_entry;
-                (*new).key = key | input_key_modifiers[j as usize];
-                (*new).data = data;
-                let _ = (*(&raw mut INPUT_KEY_TREE)).insert((*new).key, new);
-                j = j.wrapping_add(1);
-            }
-        }
-        i = i.wrapping_add(1);
-    }
-    for &ike in (*(&raw mut INPUT_KEY_TREE)).values() {
-        log_debug(
-            b"%s: 0x%llx (%s) is %s\0".as_ptr() as *const ::core::ffi::c_char,
-            b"input_key_build\0".as_ptr() as *const ::core::ffi::c_char,
-            u64::from((*ike).key),
-            key_to_cstring((*ike).key, true).as_ptr(),
-            (*ike).data,
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_key_pane(
-    mut wp: *mut window_pane,
-    mut key: Key,
-    mut m: *mut MouseEvent,
-) -> ::core::ffi::c_int {
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        log_debug(
-            b"writing key 0x%llx (%s) to %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-            u64::from(key),
-            key_to_cstring(key, true).as_ptr(),
-            (*wp).id.get(),
-        );
-    }
-    if key.is_mouse() {
-        if !m.is_null()
-            && (*m).pane_id != -1 as ::core::ffi::c_int
-            && (*m).pane_id as u_int == (*wp).id.get()
+
+/// Every key with a fixed sequence: the defaults, with each
+/// `BUILD_MODIFIERS` entry expanded to a key per xterm modifier parameter.
+static INPUT_KEYS: LazyLock<BTreeMap<Key, Cow<'static, [u8]>>> = LazyLock::new(|| {
+    let mut keys = BTreeMap::new();
+    for default in &INPUT_KEY_DEFAULTS {
+        // The first entry for a key wins, as C's RB_INSERT kept it.
+        if !default
+            .key
+            .has(KeyModifiers::BUILD_MODIFIERS)
         {
-            input_key_mouse(wp, m);
+            keys.entry(default.key)
+                .or_insert(Cow::Borrowed(default.sequence));
+            continue;
         }
-        return 0 as ::core::ffi::c_int;
+        let key = default
+            .key
+            .without_modifiers(KeyModifiers::BUILD_MODIFIERS);
+        for (parameter, modifiers) in INPUT_KEY_MODIFIERS
+            .iter()
+            .enumerate()
+            .skip(2)
+        {
+            let mut sequence = default
+                .sequence
+                .to_vec();
+            if let Some(slot) = sequence
+                .iter_mut()
+                .find(|byte| **byte == b'_')
+            {
+                *slot = b'0' + parameter as u8;
+            }
+            keys.entry(key | *modifiers)
+                .or_insert(Cow::Owned(sequence));
+        }
     }
-    input_key_to((*wp).screen, &mut InputKeyOutput::Pane(wp), key)
+    keys
+});
+
+/// Builds the table of fixed key sequences and logs it; the server calls this
+/// once as it starts.
+pub fn input_key_build() {
+    for (key, sequence) in INPUT_KEYS.iter() {
+        crate::log_debug!(
+            "input_key_build: 0x{:x} ({}) is {}",
+            u64::from(*key),
+            LogBytes(&key_to_string(*key, true)),
+            LogBytes(sequence),
+        );
+    }
 }
+
+/// Where encoded key bytes go.
 enum InputKeyOutput<'a> {
     Pane(*mut window_pane),
     Bytes(&'a mut Vec<u8>),
 }
 
-unsafe fn input_key_write(
-    mut from: *const ::core::ffi::c_char,
-    output: &mut InputKeyOutput<'_>,
-    mut data: *const ::core::ffi::c_char,
-    mut size: size_t,
-) {
-    log_debug(
-        b"%s: %.*s\0".as_ptr() as *const ::core::ffi::c_char,
-        from,
-        size as ::core::ffi::c_int,
-        data,
-    );
-    match output {
-        InputKeyOutput::Pane(wp) => {
-            window_pane_write_raw(*wp, data as *const ::core::ffi::c_void, size);
-        }
-        InputKeyOutput::Bytes(bytes) => {
-            bytes.extend_from_slice(::core::slice::from_raw_parts(data.cast::<u8>(), size));
+impl InputKeyOutput<'_> {
+    /// Writes `bytes`, logged as written by `writer`.
+    unsafe fn write(&mut self, writer: &str, bytes: &[u8]) {
+        crate::log_debug!("{writer}: {}", LogBytes(until_nul(bytes)));
+        match self {
+            Self::Pane(pane) => window_pane_write(*pane, bytes),
+            Self::Bytes(output) => output.extend_from_slice(bytes),
         }
     }
 }
-unsafe fn input_key_extended(output: &mut InputKeyOutput<'_>, mut key: Key) -> ::core::ffi::c_int {
-    const SHIFT_META: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::META);
-    const SHIFT_CTRL: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::CTRL);
-    const META_CTRL: KeyModifiers = KeyModifiers::META.union(KeyModifiers::CTRL);
-    const SHIFT_META_CTRL: KeyModifiers = SHIFT_META.union(KeyModifiers::CTRL);
-    let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
-    let mut modifier: ::core::ffi::c_char = 0;
-    let mut ud: Utf8Char = Utf8Char::EMPTY;
-    let mut wc: wchar_t = 0;
-    match key.modifiers() {
-        KeyModifiers::SHIFT => {
-            modifier = '2' as ::core::ffi::c_char;
-        }
-        KeyModifiers::META => {
-            modifier = '3' as ::core::ffi::c_char;
-        }
-        SHIFT_META => {
-            modifier = '4' as ::core::ffi::c_char;
-        }
-        KeyModifiers::CTRL => {
-            modifier = '5' as ::core::ffi::c_char;
-        }
-        SHIFT_CTRL => {
-            modifier = '6' as ::core::ffi::c_char;
-        }
-        META_CTRL => {
-            modifier = '7' as ::core::ffi::c_char;
-        }
-        SHIFT_META_CTRL => {
-            modifier = '8' as ::core::ffi::c_char;
-        }
-        _ => return -1 as ::core::ffi::c_int,
-    }
-    if key.is_unicode() {
-        utf8_to_data(u64::from(key.base()) as utf8_char, &raw mut ud);
-        if utf8_towc(&raw mut ud, &raw mut wc).0 == utf8_state::UTF8_DONE.0 {
-            key = Key::from(wc as u64);
-        } else {
-            return -1 as ::core::ffi::c_int;
-        }
-    } else {
-        key = key.base();
-    }
-    if options_get_number(
-        global_options,
-        b"extended-keys-format\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 1 as ::core::ffi::c_longlong
-    {
-        xsnprintf(
-            &raw mut tmp as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
-            b"\x1B[27;%c;%llu~\0".as_ptr() as *const ::core::ffi::c_char,
-            modifier as ::core::ffi::c_int,
-            u64::from(key),
-        );
-    } else {
-        xsnprintf(
-            &raw mut tmp as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
-            b"\x1B[%llu;%cu\0".as_ptr() as *const ::core::ffi::c_char,
-            u64::from(key),
-            modifier as ::core::ffi::c_int,
-        );
-    }
-    input_key_write(
-        b"input_key_extended\0".as_ptr() as *const ::core::ffi::c_char,
-        output,
-        &raw mut tmp as *mut ::core::ffi::c_char,
-        strlen(&raw mut tmp as *mut ::core::ffi::c_char),
-    );
-    return 0 as ::core::ffi::c_int;
-}
-unsafe fn input_key_vt10x(output: &mut InputKeyOutput<'_>, mut key: Key) -> ::core::ffi::c_int {
-    let mut ud: Utf8Char = Utf8Char::EMPTY;
-    let mut onlykey: u64 = 0;
-    let mut p: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    static mut standard_map: [*const ::core::ffi::c_char; 2] = [
-        b"1!9(0)=+;:'\",<.>/-8? 2\0".as_ptr() as *const ::core::ffi::c_char,
-        b"119900=+;;'',,..\x1F\x1F\x7F\x7F\0\0\0".as_ptr() as *const ::core::ffi::c_char,
-    ];
-    log_debug(
-        b"%s: key in %llx\0".as_ptr() as *const ::core::ffi::c_char,
-        b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
+
+/// Writes `key` to `pane` in the encoding its application asked for. A mouse
+/// key is written only with the `mouse` event that happened over this pane.
+///
+/// # Safety
+/// `pane` must be a live pane with a screen.
+pub unsafe fn input_key_pane(
+    pane: *mut window_pane,
+    key: Key,
+    mouse: Option<&MouseEvent>,
+) -> Result<(), UnencodableKey> {
+    crate::log_debug!(
+        "writing key 0x{:x} ({}) to %{}",
         u64::from(key),
+        LogBytes(&key_to_string(key, true)),
+        (*pane)
+            .id
+            .get(),
     );
-    if key.has(KeyModifiers::META) {
-        input_key_write(
-            b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-            output,
-            b"\x1B\0".as_ptr() as *const ::core::ffi::c_char,
-            1 as size_t,
-        );
-    }
-    if key.is_unicode() {
-        utf8_to_data(u64::from(key) as utf8_char, &raw mut ud);
-        input_key_write(
-            b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-            output,
-            ud.as_ptr() as *const ::core::ffi::c_char,
-            ud.len() as size_t,
-        );
-        return 0 as ::core::ffi::c_int;
-    }
-    onlykey = u64::from(key.base());
-    if onlykey == '\r' as u64 || onlykey == '\n' as u64 || onlykey == '\t' as u64 {
-        key = key.without_modifiers(KeyModifiers::CTRL);
-    }
-    if key.has(KeyModifiers::CTRL) {
-        p = strchr(standard_map[0usize], onlykey as ::core::ffi::c_int)
-            as *const ::core::ffi::c_char;
-        if !p.is_null() {
-            key = Key::from(
-                *standard_map[1usize].offset(p.offset_from(standard_map[0usize]) as isize) as u64,
-            );
-        } else if onlykey >= '3' as u64 && onlykey <= '7' as u64 {
-            key = Key::from(onlykey.wrapping_sub('\u{18}' as u64));
-        } else if onlykey >= '@' as u64 && onlykey <= '~' as u64 {
-            key = Key::from(onlykey & 0x1f);
-        } else {
-            return -1 as ::core::ffi::c_int;
-        }
-    }
-    log_debug(
-        b"%s: key out %llx\0".as_ptr() as *const ::core::ffi::c_char,
-        b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-        u64::from(key),
-    );
-    ud = Utf8Char::from_byte((u64::from(key) & 0x7f) as u_char);
-    input_key_write(
-        b"input_key_vt10x\0".as_ptr() as *const ::core::ffi::c_char,
-        output,
-        ud.as_ptr() as *const ::core::ffi::c_char,
-        1 as size_t,
-    );
-    return 0 as ::core::ffi::c_int;
-}
-unsafe fn input_key_mode1(output: &mut InputKeyOutput<'_>, mut key: Key) -> ::core::ffi::c_int {
-    let mut onlykey: u64 = 0;
-    log_debug(
-        b"%s: key in %llx\0".as_ptr() as *const ::core::ffi::c_char,
-        b"input_key_mode1\0".as_ptr() as *const ::core::ffi::c_char,
-        u64::from(key),
-    );
-    if key.has(KeyModifiers::META) && !key.has(KeyModifiers::CTRL) {
-        return input_key_vt10x(output, key);
-    }
-    onlykey = u64::from(key.base());
-    if key.has(KeyModifiers::CTRL)
-        && (onlykey == ' ' as u64
-            || onlykey == '/' as u64
-            || onlykey == '@' as u64
-            || onlykey == '^' as u64
-            || onlykey >= '2' as u64 && onlykey <= '8' as u64
-            || onlykey >= '@' as u64 && onlykey <= '~' as u64)
-    {
-        return input_key_vt10x(output, key);
-    }
-    return -1 as ::core::ffi::c_int;
-}
-unsafe fn input_key_to(
-    mut s: *mut screen,
-    output: &mut InputKeyOutput<'_>,
-    mut key: Key,
-) -> ::core::ffi::c_int {
-    let mut ike: *mut input_key_entry = ::core::ptr::null_mut::<input_key_entry>();
-    let mut newkey = Key::default();
-    let mut ud: Utf8Char = Utf8Char::EMPTY;
     if key.is_mouse() {
-        return 0 as ::core::ffi::c_int;
+        if let Some(mouse) = mouse
+            && mouse.pane_id != -1
+            && mouse.pane_id as u32
+                == (*pane)
+                    .id
+                    .get()
+        {
+            input_key_mouse(pane, mouse);
+        }
+        return Ok(());
     }
+    let mode = (*(*pane).screen).mode;
+    input_key_to(mode, &mut InputKeyOutput::Pane(pane), key)
+}
+
+/// The bytes `key` sends in the modes of `screen`; nothing for a key the
+/// modes have no encoding for.
+#[must_use]
+pub fn input_key_bytes(screen: &Screen, key: Key) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // SAFETY: byte output touches no pane.
+    let _ = unsafe { input_key_to(screen.mode, &mut InputKeyOutput::Bytes(&mut bytes), key) };
+    bytes
+}
+
+/// The character of a Unicode key, which packs it in its low 32 bits.
+fn key_character(key: Key) -> Utf8Char {
+    let mut character = Utf8Char::EMPTY;
+    // SAFETY: `character` is a live local the call only writes.
+    unsafe { utf8_to_data(u64::from(key) as utf8_char, &mut character) };
+    character
+}
+
+/// Encodes `key` for an application in screen modes `mode`.
+unsafe fn input_key_to(
+    mode: ScreenMode,
+    output: &mut InputKeyOutput<'_>,
+    key: Key,
+) -> Result<(), UnencodableKey> {
+    let mut key = key;
+    // Mouse keys are written by input_key_mouse.
+    if key.is_mouse() {
+        return Ok(());
+    }
+
+    // Step 1: keys sent as they are.
     if key.has(KeyModifiers::LITERAL) {
-        ud = Utf8Char::from_byte(u64::from(key) as u_char);
-        input_key_write(
-            b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            output,
-            ud.as_ptr() as *const ::core::ffi::c_char,
-            1 as size_t,
-        );
-        return 0 as ::core::ffi::c_int;
+        output.write("input_key", &[u64::from(key) as u8]);
+        return Ok(());
     }
     if key.base() == Key::BSPACE {
-        newkey = Key::from(options_get_number(
-            global_options,
-            b"backspace\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as u64);
-        log_debug(
-            b"%s: key 0x%llx is backspace -> 0x%llx\0".as_ptr() as *const ::core::ffi::c_char,
-            b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
+        let replacement = Key::from(options_get_number(global_options, c"backspace".as_ptr()) as u64);
+        crate::log_debug!(
+            "input_key: key 0x{:x} is backspace -> 0x{:x}",
             u64::from(key),
-            u64::from(newkey),
+            u64::from(replacement),
         );
-        if key.modifiers().is_empty() {
-            ud = Utf8Char::from_byte(255 as u_char);
-            if newkey.modifiers().is_empty() {
-                ud = Utf8Char::from_byte(u64::from(newkey) as u_char);
-            } else if newkey.modifiers() == KeyModifiers::CTRL {
-                let character = u64::from(newkey.base());
-                if character == '?' as u64 {
-                    ud = Utf8Char::from_byte(0x7f as u_char);
-                } else if character >= '@' as u64 && character <= '_' as u64 {
-                    ud = Utf8Char::from_byte(character.wrapping_sub(0x40) as u_char);
-                } else if character >= 'a' as u64 && character <= 'z' as u64 {
-                    ud = Utf8Char::from_byte(character.wrapping_sub(0x60) as u_char);
-                }
+        if key
+            .modifiers()
+            .is_empty()
+        {
+            if let Some(byte) = backspace_byte(replacement) {
+                output.write("input_key", &[byte]);
             }
-            if ud.first_byte() as ::core::ffi::c_int != 255 as ::core::ffi::c_int {
-                input_key_write(
-                    b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                    output,
-                    ud.as_ptr() as *const ::core::ffi::c_char,
-                    1 as size_t,
-                );
-            }
-            return 0 as ::core::ffi::c_int;
+            return Ok(());
         }
-        key = newkey | key.modifiers() | key.flags();
+        key = replacement | key.modifiers() | key.flags();
     }
+    // Back tab is Shift-Tab to an application in extended key mode 2.
     if key.base() == Key::BTAB {
-        if (*s).mode & MODE_KEYS_EXTENDED_2 != 0 {
-            key = key.with_base(Key::from_char('\t')) | KeyModifiers::SHIFT;
+        key = if mode.contains(ScreenMode::EXTENDED_KEYS_2) {
+            key.with_base(Key::from_char('\t')) | KeyModifiers::SHIFT
         } else {
-            key = key.without_modifiers(key.modifiers());
-        }
+            key.without_modifiers(key.modifiers())
+        };
     }
     if key.base() == key {
         if key == c0_control::C0_HT.key()
             || key == c0_control::C0_CR.key()
             || key == c0_control::C0_ESC.key()
-            || key >= Key::from(0x20) && key <= Key::from(0x7f)
+            || (Key::from(0x20)..=Key::from(0x7f)).contains(&key)
         {
-            ud = Utf8Char::from_byte(u64::from(key) as u_char);
-            input_key_write(
-                b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                output,
-                ud.as_ptr() as *const ::core::ffi::c_char,
-                1 as size_t,
-            );
-            return 0 as ::core::ffi::c_int;
+            output.write("input_key", &[u64::from(key) as u8]);
+            return Ok(());
         }
         if key.is_unicode() {
-            utf8_to_data(u64::from(key) as utf8_char, &raw mut ud);
-            input_key_write(
-                b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                output,
-                ud.as_ptr() as *const ::core::ffi::c_char,
-                ud.len() as size_t,
-            );
-            return 0 as ::core::ffi::c_int;
+            output.write("input_key", key_character(key).as_bytes());
+            return Ok(());
         }
     }
-    if !(*s).mode & MODE_KKEYPAD != 0 {
+
+    // Step 2: the fixed sequences. Keypad and cursor keys have application
+    // sequences only in those modes.
+    if !mode.contains(ScreenMode::KEYPAD) {
         key = key.without_modifiers(KeyModifiers::KEYPAD);
     }
-    if !(*s).mode & MODE_KCURSOR != 0 {
+    if !mode.contains(ScreenMode::CURSOR_KEYS) {
         key = key.without_modifiers(KeyModifiers::CURSOR);
     }
-    if ike.is_null() {
-        ike = input_key_get(key);
-    }
-    if ike.is_null() && key.has(KeyModifiers::META) && !key.has(KeyModifiers::IMPLIED_META) {
-        ike = input_key_get(key.without_modifiers(KeyModifiers::META));
-    }
-    if ike.is_null() && key.has(KeyModifiers::CURSOR) {
-        ike = input_key_get(key.without_modifiers(KeyModifiers::CURSOR));
-    }
-    if ike.is_null() && key.has(KeyModifiers::KEYPAD) {
-        ike = input_key_get(key.without_modifiers(KeyModifiers::KEYPAD));
-    }
-    if !ike.is_null() {
-        log_debug(
-            b"%s: found key 0x%llx: \"%s\"\0".as_ptr() as *const ::core::ffi::c_char,
-            b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            u64::from(key),
-            (*ike).data,
-        );
-        if key.is_paste() && !(*s).mode & MODE_BRACKETPASTE != 0 {
-            return 0 as ::core::ffi::c_int;
+    if let Some(sequence) = input_key_sequence(key) {
+        crate::log_debug!("input_key: found key 0x{:x}: \"{}\"", u64::from(key), LogBytes(sequence),);
+        if key.is_paste() && !mode.contains(ScreenMode::BRACKET_PASTE) {
+            return Ok(());
         }
         if key.has(KeyModifiers::META) && !key.has(KeyModifiers::IMPLIED_META) {
-            input_key_write(
-                b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-                output,
-                b"\x1B\0".as_ptr() as *const ::core::ffi::c_char,
-                1 as size_t,
-            );
+            output.write("input_key", b"\x1b");
         }
-        input_key_write(
-            b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            output,
-            (*ike).data,
-            strlen((*ike).data),
-        );
-        return 0 as ::core::ffi::c_int;
+        output.write("input_key", sequence);
+        return Ok(());
     }
     if key.is_user() || key.is_special() || key.is_mouse() {
-        log_debug(
-            b"%s: ignoring key 0x%llx\0".as_ptr() as *const ::core::ffi::c_char,
-            b"input_key\0".as_ptr() as *const ::core::ffi::c_char,
-            u64::from(key),
-        );
-        return 0 as ::core::ffi::c_int;
+        crate::log_debug!("input_key: ignoring key 0x{:x}", u64::from(key));
+        return Ok(());
     }
-    match (*s).mode & EXTENDED_KEY_MODES {
-        MODE_KEYS_EXTENDED_2 => return input_key_extended(output, key),
-        MODE_KEYS_EXTENDED => {
-            if input_key_mode1(output, key) == -1 as ::core::ffi::c_int {
-                return input_key_extended(output, key);
-            }
-            return 0 as ::core::ffi::c_int;
-        }
-        _ => return input_key_vt10x(output, key),
-    };
+
+    // Step 3: everything else in the key mode the application chose.
+    match mode & ScreenMode::EXTENDED_KEY_MODES {
+        ScreenMode::EXTENDED_KEYS_2 => input_key_extended(output, key),
+        ScreenMode::EXTENDED_KEYS => input_key_mode1(output, key).or_else(|_| input_key_extended(output, key)),
+        _ => input_key_vt10x(output, key),
+    }
 }
 
-pub unsafe fn input_key_bytes(s: *mut screen, key: Key) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    input_key_to(s, &mut InputKeyOutput::Bytes(&mut bytes), key);
-    bytes
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn input_key_get_mouse(
-    mut s: *mut screen,
-    mut m: *mut MouseEvent,
-    mut x: u_int,
-    mut y: u_int,
-    mut rbuf: *mut *const ::core::ffi::c_char,
-    mut rlen: *mut size_t,
-) -> ::core::ffi::c_int {
-    static mut buf: [::core::ffi::c_char; 40] = [0; 40];
-    let mut len: size_t = 0;
-    *rbuf = ::core::ptr::null::<::core::ffi::c_char>();
-    *rlen = 0 as size_t;
-    if (*m).button & MOUSE_MASK_DRAG as u_int != 0
-        && (*s).mode & MOTION_MOUSE_MODES == 0 as ::core::ffi::c_int
+/// The byte an unmodified backspace sends for the `backspace` option's key:
+/// the key's own byte, or a Ctrl key's control code.
+fn backspace_byte(replacement: Key) -> Option<u8> {
+    let byte = if replacement
+        .modifiers()
+        .is_empty()
     {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*s).mode & ALL_MOUSE_MODES == 0 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*m).sgr_type != ' ' as u_int {
-        if (*m).sgr_button & MOUSE_MASK_DRAG as u_int != 0
-            && (*m).sgr_button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-            && !(*s).mode & MODE_MOUSE_ALL != 0
-        {
-            return 0 as ::core::ffi::c_int;
+        u64::from(replacement) as u8
+    } else if replacement.modifiers() == KeyModifiers::CTRL {
+        match u8::try_from(u64::from(replacement.base())) {
+            Ok(b'?') => 0x7f,
+            Ok(character @ b'@'..=b'_') => character - 0x40,
+            Ok(character @ b'a'..=b'z') => character - 0x60,
+            _ => return None,
         }
-    } else if (*m).button & MOUSE_MASK_DRAG as u_int != 0
-        && (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-        && (*m).last_button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-        && !(*s).mode & MODE_MOUSE_ALL != 0
-    {
-        return 0 as ::core::ffi::c_int;
-    }
-    if (*m).sgr_type != ' ' as u_int && (*s).mode & MODE_MOUSE_SGR != 0 {
-        len = xsnprintf(
-            &raw mut buf as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 40]>(),
-            b"\x1B[<%u;%u;%u%c\0".as_ptr() as *const ::core::ffi::c_char,
-            (*m).sgr_button,
-            x.wrapping_add(1 as u_int),
-            y.wrapping_add(1 as u_int),
-            (*m).sgr_type,
-        ) as size_t;
-    } else if (*s).mode & MODE_MOUSE_UTF8 != 0 {
-        if (*m).button > (MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_BTN_OFF) as u_int
-            || x > (MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_POS_OFF) as u_int
-            || y > (MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_POS_OFF) as u_int
-        {
-            return 0 as ::core::ffi::c_int;
-        }
-        len = xsnprintf(
-            &raw mut buf as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 40]>(),
-            b"\x1B[M\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as size_t;
-        len = len.wrapping_add(input_key_split2(
-            (*m).button.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int),
-            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
-        ));
-        len = len.wrapping_add(input_key_split2(
-            x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
-            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
-        ));
-        len = len.wrapping_add(input_key_split2(
-            y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int),
-            (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize) as *mut u_char,
-        ));
     } else {
-        if (*m).button.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
-            return 0 as ::core::ffi::c_int;
-        }
-        len = xsnprintf(
-            &raw mut buf as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 40]>(),
-            b"\x1B[M\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as size_t;
-        let c2rust_fresh0 = len;
-        len = len.wrapping_add(1);
-        buf[c2rust_fresh0] =
-            (*m).button.wrapping_add(MOUSE_PARAM_BTN_OFF as u_int) as ::core::ffi::c_char;
-        if x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
-            let c2rust_fresh1 = len;
-            len = len.wrapping_add(1);
-            buf[c2rust_fresh1] = MOUSE_PARAM_MAX as ::core::ffi::c_char;
-        } else {
-            let c2rust_fresh2 = len;
-            len = len.wrapping_add(1);
-            buf[c2rust_fresh2] =
-                x.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) as ::core::ffi::c_char;
-        }
-        if y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) > MOUSE_PARAM_MAX as u_int {
-            let c2rust_fresh3 = len;
-            len = len.wrapping_add(1);
-            buf[c2rust_fresh3] = MOUSE_PARAM_MAX as ::core::ffi::c_char;
-        } else {
-            let c2rust_fresh4 = len;
-            len = len.wrapping_add(1);
-            buf[c2rust_fresh4] =
-                y.wrapping_add(MOUSE_PARAM_POS_OFF as u_int) as ::core::ffi::c_char;
-        }
-    }
-    *rbuf = &raw mut buf as *mut ::core::ffi::c_char;
-    *rlen = len;
-    return 1 as ::core::ffi::c_int;
+        return None;
+    };
+    // C marked "nothing to send" with 255, so a key whose byte is 255 sends
+    // nothing either.
+    (byte != 0xff).then_some(byte)
 }
-unsafe extern "C" fn input_key_mouse(mut wp: *mut window_pane, mut m: *mut MouseEvent) {
-    let mut s: *mut screen = (*wp).screen;
-    let mut x: u_int = 0;
-    let mut y: u_int = 0;
-    let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut len: size_t = 0;
-    if (*m).ignore || (*s).mode & ALL_MOUSE_MODES == 0 as ::core::ffi::c_int {
-        return;
+
+/// The fixed sequence for `key`, or failing that for `key` without a typed
+/// Meta (sent as an ESC prefix instead), without the cursor flag or without
+/// the keypad flag.
+fn input_key_sequence(key: Key) -> Option<&'static [u8]> {
+    let keys: &'static BTreeMap<Key, Cow<'static, [u8]>> = &INPUT_KEYS;
+    let mut sequence = keys.get(&key);
+    if sequence.is_none() && key.has(KeyModifiers::META) && !key.has(KeyModifiers::IMPLIED_META) {
+        sequence = keys.get(&key.without_modifiers(KeyModifiers::META));
     }
-    if cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
-        != 0 as ::core::ffi::c_int
+    if sequence.is_none() && key.has(KeyModifiers::CURSOR) {
+        sequence = keys.get(&key.without_modifiers(KeyModifiers::CURSOR));
+    }
+    if sequence.is_none() && key.has(KeyModifiers::KEYPAD) {
+        sequence = keys.get(&key.without_modifiers(KeyModifiers::KEYPAD));
+    }
+    sequence.map(|sequence| &**sequence)
+}
+
+/// Extended key mode 2: `CSI 27;m;k~` or `CSI k;mu` by `extended-keys-format`.
+unsafe fn input_key_extended(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+    const SHIFT_META: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::META);
+    const SHIFT_CTRL: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::CTRL);
+    const META_CTRL: KeyModifiers = KeyModifiers::META.union(KeyModifiers::CTRL);
+    const SHIFT_META_CTRL: KeyModifiers = SHIFT_META.union(KeyModifiers::CTRL);
+    let modifier = match key.modifiers() {
+        KeyModifiers::SHIFT => '2',
+        KeyModifiers::META => '3',
+        SHIFT_META => '4',
+        KeyModifiers::CTRL => '5',
+        SHIFT_CTRL => '6',
+        META_CTRL => '7',
+        SHIFT_META_CTRL => '8',
+        _ => return Err(UnencodableKey),
+    };
+    let number = if key.is_unicode() {
+        let mut code_point = 0;
+        if utf8_towc(&key_character(key), &mut code_point) != utf8_state::UTF8_DONE {
+            return Err(UnencodableKey);
+        }
+        // A negative wchar_t widens as C's conversion to key_code did.
+        code_point as u64
+    } else {
+        u64::from(key.base())
+    };
+    let sequence = if options_get_number(global_options, c"extended-keys-format".as_ptr()) == 1 {
+        format!("\x1b[27;{modifier};{number}~")
+    } else {
+        format!("\x1b[{number};{modifier}u")
+    };
+    output.write("input_key_extended", sequence.as_bytes());
+    Ok(())
+}
+
+/// Standard (VT10x) mode: Meta as an ESC prefix and Ctrl as a control code.
+unsafe fn input_key_vt10x(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+    let mut key = key;
+    crate::log_debug!("input_key_vt10x: key in {:x}", u64::from(key));
+    if key.has(KeyModifiers::META) {
+        output.write("input_key_vt10x", b"\x1b");
+    }
+    // Standard mode cannot report modifiers of a Unicode key; they are lost.
+    if key.is_unicode() {
+        output.write("input_key_vt10x", key_character(key).as_bytes());
+        return Ok(());
+    }
+    let only_key = u64::from(key.base());
+    // Tab, CR and LF would otherwise become other control codes.
+    if [b'\r', b'\n', b'\t']
+        .map(u64::from)
+        .contains(&only_key)
+    {
+        key = key.without_modifiers(KeyModifiers::CTRL);
+    }
+    if key.has(KeyModifiers::CTRL) {
+        key = Key::from(u64::from(control_code(only_key)?));
+    }
+    crate::log_debug!("input_key_vt10x: key out {:x}", u64::from(key));
+    output.write("input_key_vt10x", &[(u64::from(key) & 0x7f) as u8]);
+    Ok(())
+}
+
+/// The byte Ctrl with `only_key` sends in standard mode: a few keys map to
+/// printable ASCII, the rest to C0 control codes.
+fn control_code(only_key: u64) -> Result<u8, UnencodableKey> {
+    // C searched these with `strchr`, which compares only the low byte and
+    // also finds the terminating NUL; both tables keep that NUL.
+    const KEYS: &[u8; 23] = b"1!9(0)=+;:'\",<.>/-8? 2\0";
+    const CODES: &[u8; 23] = b"119900=+;;'',,..\x1f\x1f\x7f\x7f\0\0\0";
+    if let Some(index) = KEYS
+        .iter()
+        .position(|byte| *byte == only_key as u8)
+    {
+        return Ok(CODES[index]);
+    }
+    match u8::try_from(only_key) {
+        Ok(character @ b'3'..=b'7') => Ok(character - 0x18),
+        Ok(character @ b'@'..=b'~') => Ok(character & 0x1f),
+        _ => Err(UnencodableKey),
+    }
+}
+
+/// Extended key mode 1: the keys standard mode encodes unambiguously go as
+/// in standard mode, the rest as extended keys.
+unsafe fn input_key_mode1(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+    crate::log_debug!("input_key_mode1: key in {:x}", u64::from(key));
+    if key.has(KeyModifiers::META) && !key.has(KeyModifiers::CTRL) {
+        return input_key_vt10x(output, key);
+    }
+    let standard_control =
+        matches!(u8::try_from(u64::from(key.base())), Ok(b' ' | b'/' | b'2'..=b'8' | b'@'..=b'~'));
+    if key.has(KeyModifiers::CTRL) && standard_control {
+        return input_key_vt10x(output, key);
+    }
+    Err(UnencodableKey)
+}
+
+#[inline]
+fn is_mouse_drag(button: u32) -> bool {
+    button & MOUSE_MASK_DRAG != 0
+}
+
+#[inline]
+fn is_mouse_release(button: u32) -> bool {
+    button & MOUSE_MASK_BUTTONS == 3
+}
+
+/// The sequence reporting `mouse` at pane position (`x`, `y`) in the mouse
+/// modes of `screen`; `None` when the application does not want the event or
+/// its encoding cannot carry it.
+#[must_use]
+pub fn input_key_get_mouse(screen: &Screen, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
+    let mode = screen.mode;
+    // Step 1: the events the application asked for. Motion needs button or
+    // all mode; a release outside all mode is dropped. SGR tells a release
+    // by its final byte, the other encodings only by the last button being
+    // a release too.
+    if is_mouse_drag(mouse.button) && !mode.intersects(ScreenMode::MOTION_MOUSE_MODES) {
+        return None;
+    }
+    if !mode.intersects(ScreenMode::ALL_MOUSE_MODES) {
+        return None;
+    }
+    let from_sgr = mouse.sgr_type != u32::from(b' ');
+    let release = if from_sgr {
+        is_mouse_drag(mouse.sgr_button) && is_mouse_release(mouse.sgr_button)
+    } else {
+        is_mouse_drag(mouse.button) && is_mouse_release(mouse.button) && is_mouse_release(mouse.last_button)
+    };
+    if release && !mode.contains(ScreenMode::MOUSE_ALL) {
+        return None;
+    }
+
+    // Step 2: SGR (1006) only when the terminal sent SGR too, as a legacy
+    // release does not say which button it was; then UTF-8 (1005) if asked
+    // for, else the legacy encoding.
+    if from_sgr && mode.contains(ScreenMode::MOUSE_SGR) {
+        // Wraps like C: a position left of or above a popup arrives wrapped.
+        let (column, row) = (x.wrapping_add(1), y.wrapping_add(1));
+        let mut sequence = format!("\x1b[<{};{column};{row}", mouse.sgr_button).into_bytes();
+        // C's `%c`: the event's type byte as it is.
+        sequence.push(mouse.sgr_type as u8);
+        return Some(sequence);
+    }
+    let mut sequence = b"\x1b[M".to_vec();
+    if mode.contains(ScreenMode::MOUSE_UTF8) {
+        if mouse.button > MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_BTN_OFF
+            || x > MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_POS_OFF
+            || y > MOUSE_PARAM_UTF8_MAX - MOUSE_PARAM_POS_OFF
+        {
+            return None;
+        }
+        for parameter in [mouse.button + MOUSE_PARAM_BTN_OFF, x + MOUSE_PARAM_POS_OFF, y + MOUSE_PARAM_POS_OFF] {
+            push_utf8_mouse_parameter(&mut sequence, parameter);
+        }
+        return Some(sequence);
+    }
+    // Wraps like C: an SGR button number or a popup position can be near
+    // u32::MAX, and the wrapped value is what the range check sees.
+    let button = mouse
+        .button
+        .wrapping_add(MOUSE_PARAM_BTN_OFF);
+    if button > MOUSE_PARAM_MAX {
+        return None;
+    }
+    // A position the encoding cannot carry is clamped to its last one.
+    let position = |value: u32| {
+        value
+            .wrapping_add(MOUSE_PARAM_POS_OFF)
+            .min(MOUSE_PARAM_MAX) as u8
+    };
+    sequence.extend([button as u8, position(x), position(y)]);
+    Some(sequence)
+}
+
+/// Appends a UTF-8 (1005) mouse parameter: two bytes above 0x7f.
+fn push_utf8_mouse_parameter(sequence: &mut Vec<u8>, parameter: u32) {
+    if parameter > 0x7f {
+        sequence.extend([(parameter >> 6 | 0xc0) as u8, (parameter & 0x3f | 0x80) as u8]);
+    } else {
+        sequence.push(parameter as u8);
+    }
+}
+
+/// Writes `mouse` to `pane` if it is over the visible pane and the
+/// application wants it.
+unsafe fn input_key_mouse(pane: *mut window_pane, mouse: &MouseEvent) {
+    let screen = (*pane).screen;
+    if mouse.ignore
+        || !(*screen)
+            .mode
+            .intersects(ScreenMode::ALL_MOUSE_MODES)
     {
         return;
     }
-    if window_pane_is_visible(wp) == 0 {
+    let (mut x, mut y) = (0, 0);
+    // `cmd_mouse_at` only reads the event.
+    let event = core::ptr::from_ref(mouse).cast_mut();
+    if cmd_mouse_at(pane, event, &raw mut x, &raw mut y, 0) != 0 {
         return;
     }
-    if input_key_get_mouse(s, m, x, y, &raw mut buf, &raw mut len) == 0 {
+    if window_pane_is_visible(pane) == 0 {
         return;
     }
-    log_debug(
-        b"writing mouse %.*s to %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-        len as ::core::ffi::c_int,
-        buf,
-        (*wp).id.get(),
+    let Some(sequence) = input_key_get_mouse(&*screen, mouse, x, y) else {
+        return;
+    };
+    crate::log_debug!(
+        "writing mouse {} to %{}",
+        LogBytes(until_nul(&sequence)),
+        (*pane)
+            .id
+            .get(),
     );
-    let mut output = InputKeyOutput::Pane(wp);
-    input_key_write(
-        b"input_key_mouse\0".as_ptr() as *const ::core::ffi::c_char,
-        &mut output,
-        buf,
-        len,
-    );
+    InputKeyOutput::Pane(pane).write("input_key_mouse", &sequence);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_templates_expand_to_a_key_per_parameter() {
+        // 63 fixed keys and 22 templates of 7 parameters each, none colliding.
+        assert_eq!(INPUT_KEYS.len(), 63 + 22 * 7);
+        let shifted_f1 = Key::F1 | KeyModifiers::SHIFT;
+        assert_eq!(input_key_sequence(shifted_f1), Some(b"\x1B[1;2P".as_slice()));
+        let every_modifier = Key::DC | INPUT_KEY_MODIFIERS[8];
+        assert_eq!(input_key_sequence(every_modifier), Some(b"\x1B[3;8~".as_slice()));
+    }
+
+    #[test]
+    fn control_codes_follow_the_c_lookup() {
+        assert_eq!(control_code(u64::from(b'2')), Ok(0));
+        assert_eq!(control_code(u64::from(b'?')), Ok(0x7f));
+        assert_eq!(control_code(u64::from(b'5')), Ok(0x1d));
+        assert_eq!(control_code(u64::from(b'a')), Ok(0x01));
+        // `strchr` found the terminating NUL, and compared only the low byte.
+        assert_eq!(control_code(0), Ok(0));
+        assert_eq!(control_code(0x100 | u64::from(b'9')), Ok(b'9'));
+        assert_eq!(control_code(0x7f), Err(UnencodableKey));
+        assert_eq!(control_code(0x100 | u64::from(b'a')), Err(UnencodableKey));
+    }
+
+    #[test]
+    fn hostile_mouse_values_wrap_like_c() {
+        let screen = Screen {
+            mode: ScreenMode::MOUSE_ALL | ScreenMode::MOUSE_SGR,
+            ..Screen::default()
+        };
+        // A huge SGR button wraps past the legacy range check (its drag bit
+        // needs a motion mode).
+        let legacy = MouseEvent {
+            button: u32::MAX - 31,
+            sgr_type: u32::from(b' '),
+            ..MouseEvent::default()
+        };
+        assert_eq!(input_key_get_mouse(&screen, &legacy, u32::MAX, 300), Some(b"\x1b[M\x00\x20\xff".to_vec()));
+        let sgr = MouseEvent {
+            sgr_button: u32::MAX,
+            sgr_type: u32::from(b'M'),
+            ..MouseEvent::default()
+        };
+        assert_eq!(input_key_get_mouse(&screen, &sgr, u32::MAX, 4), Some(b"\x1b[<4294967295;0;5M".to_vec()));
+    }
+
+    mod encoding_snapshot {
+        //! The bytes every screen mode sends for a wide set of keys and mouse
+        //! events. The transcript hashes were recorded from the C-shaped
+        //! encoders before B3.F2 rewrote them.
+
+        use std::fmt::Write as _;
+
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::{
+            options_create, options_default, options_free, options_search, options_set_number,
+        };
+        use crate::terminal::utf8::utf8_from_data;
+
+        use super::super::*;
+
+        const EXPECTED_KEY_HASH: u64 = 15_406_548_727_891_774_682;
+        const EXPECTED_MOUSE_HASH: u64 = 1_645_717_945_627_706_903;
+
+        /// Set to a directory to keep the transcripts for inspection.
+        const TRANSCRIPT_ENV: &str = "SOMA_INPUT_KEYS_SNAPSHOT_DIR";
+
+        fn fnv1a(bytes: &[u8]) -> u64 {
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+        }
+
+        fn hex(bytes: &[u8]) -> String {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        }
+
+        fn keep(name: &str, transcript: &str) {
+            if let Some(directory) = std::env::var_os(TRANSCRIPT_ENV) {
+                let path = std::path::Path::new(&directory).join(name);
+                std::fs::write(path, transcript).expect("failed to write the transcript");
+            }
+        }
+
+        fn unicode_key(bytes: &[u8]) -> Key {
+            let mut packed = 0;
+            unsafe { utf8_from_data(&Utf8Char::from_parts(bytes, 1), &raw mut packed) };
+            Key::from(u64::from(packed))
+        }
+
+        /// Every mode combination the key encoders look at.
+        fn key_modes() -> Vec<ScreenMode> {
+            let bits = [
+                ScreenMode::KEYPAD,
+                ScreenMode::CURSOR_KEYS,
+                ScreenMode::BRACKET_PASTE,
+                ScreenMode::EXTENDED_KEYS,
+                ScreenMode::EXTENDED_KEYS_2,
+            ];
+            (0..1u32 << bits.len())
+                .map(|set| {
+                    bits.iter()
+                        .enumerate()
+                        .filter(|(index, _)| set & 1 << index != 0)
+                        .fold(ScreenMode::empty(), |mode, (_, bit)| mode | *bit)
+                })
+                .collect()
+        }
+
+        fn keys() -> Vec<Key> {
+            let mut bases: Vec<Key> = (0..=0x17f)
+                .map(Key::from)
+                .collect();
+            bases.extend((0..=0x34).map(|offset| Key::from(u64::from(Key::NONE) + offset)));
+            bases.extend((0..3).map(|offset| Key::from(u64::from(Key::USER) + offset)));
+            bases.extend([Key::MOUSEMOVE_PANE, Key::from(0x7_0000_0000)]);
+            bases.extend(
+                [b"\xc3\xa9".as_slice(), b"\xe2\x82\xac", b"\xf0\x9f\x98\x80"]
+                    .into_iter()
+                    .map(unicode_key),
+            );
+            bases.extend([Key::from(0x80), Key::from(0xffff), Key::from(0x0100_0100)]);
+            let modifier_sets = [
+                KeyModifiers::empty(),
+                KeyModifiers::SHIFT,
+                KeyModifiers::META,
+                KeyModifiers::CTRL,
+                KeyModifiers::META | KeyModifiers::IMPLIED_META,
+                KeyModifiers::SHIFT | KeyModifiers::META,
+                KeyModifiers::SHIFT | KeyModifiers::CTRL,
+                KeyModifiers::META | KeyModifiers::CTRL,
+                KeyModifiers::SHIFT | KeyModifiers::META | KeyModifiers::CTRL,
+                KeyModifiers::KEYPAD,
+                KeyModifiers::CURSOR,
+                KeyModifiers::KEYPAD | KeyModifiers::META,
+                KeyModifiers::CURSOR | KeyModifiers::META,
+                KeyModifiers::LITERAL,
+                KeyModifiers::LITERAL | KeyModifiers::CTRL,
+                KeyModifiers::SENT | KeyModifiers::CTRL,
+            ];
+            bases
+                .iter()
+                .flat_map(|base| {
+                    modifier_sets
+                        .iter()
+                        .map(move |modifiers| *base | *modifiers)
+                })
+                .collect()
+        }
+
+        /// The `backspace` option values the transcript covers.
+        const BACKSPACE_VALUES: [u64; 7] = [
+            0x7f,
+            0xff,
+            0x2_0000_0007,
+            0x3f | 0x2000_0000_0000,
+            0x48 | 0x2000_0000_0000,
+            0x61 | 0x2000_0000_0000,
+            0x41 | 0x1000_0000_0000,
+        ];
+
+        unsafe fn encode(mode: ScreenMode, key: Key) -> String {
+            let mut bytes = Vec::new();
+            let result = unsafe { input_key_to(mode, &mut InputKeyOutput::Bytes(&mut bytes), key) };
+            let result = if result.is_ok() { "ok" } else { "err" };
+            format!("{result} {}", hex(&bytes))
+        }
+
+        #[test]
+        fn key_transcript_matches_the_c_shaped_encoder() {
+            let _guard = global_options_guard();
+            let mut transcript = String::new();
+            unsafe {
+                assert!(global_options.is_null(), "another test left server options behind");
+                global_options = options_create(core::ptr::null_mut());
+                for name in [c"backspace", c"extended-keys-format"] {
+                    assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
+                }
+                input_key_build();
+                let keys = keys();
+                for format in [0, 1] {
+                    options_set_number(global_options, c"extended-keys-format".as_ptr(), format);
+                    for mode in key_modes() {
+                        for key in &keys {
+                            let _ = writeln!(
+                                transcript,
+                                "{format} {:x} {:x}: {}",
+                                mode.bits(),
+                                u64::from(*key),
+                                encode(mode, *key)
+                            );
+                        }
+                    }
+                }
+                for backspace in BACKSPACE_VALUES {
+                    options_set_number(global_options, c"backspace".as_ptr(), backspace as i64);
+                    for mode in [ScreenMode::empty(), ScreenMode::EXTENDED_KEYS_2] {
+                        for modifiers in [KeyModifiers::empty(), KeyModifiers::META, KeyModifiers::CTRL] {
+                            let key = Key::BSPACE | modifiers;
+                            let _ = writeln!(
+                                transcript,
+                                "bspace {backspace:x} {:x} {:x}: {}",
+                                mode.bits(),
+                                u64::from(key),
+                                encode(mode, key)
+                            );
+                        }
+                    }
+                }
+                options_free(global_options);
+                global_options = core::ptr::null_mut();
+            }
+            keep("keys.txt", &transcript);
+            assert_eq!(fnv1a(transcript.as_bytes()), EXPECTED_KEY_HASH, "key transcript changed");
+        }
+
+        #[test]
+        fn mouse_transcript_matches_the_c_shaped_encoder() {
+            let mode_bits = [
+                ScreenMode::MOUSE_STANDARD,
+                ScreenMode::MOUSE_BUTTON,
+                ScreenMode::MOUSE_ALL,
+                ScreenMode::MOUSE_UTF8,
+                ScreenMode::MOUSE_SGR,
+            ];
+            let buttons =
+                [0, 1, 2, 3, 32, 35, 64, 65, 66, 67, 195, 223, 224, 225, 0x7df, 0x7e0, u32::MAX - 31, u32::MAX];
+            let sgr_buttons = [0, 3, 32, 35, 64, u32::MAX];
+            let positions = [
+                (0, 0),
+                (1, 94),
+                (222, 223),
+                (223, 222),
+                (224, 0x7de),
+                (0x7df, 0x7e0),
+                (0x7e0, 5),
+                (u32::MAX, u32::MAX),
+            ];
+            let mut transcript = String::new();
+            for set in 0..1u32 << mode_bits.len() {
+                let mode = mode_bits
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| set & 1 << index != 0)
+                    .fold(ScreenMode::empty(), |mode, (_, bit)| mode | *bit);
+                let screen = Screen {
+                    mode,
+                    ..Screen::default()
+                };
+                for button in buttons {
+                    for last_button in [0, 3] {
+                        for sgr_type in [u32::from(b' '), u32::from(b'M'), u32::from(b'm'), 0] {
+                            for sgr_button in sgr_buttons {
+                                for (x, y) in positions {
+                                    let event = MouseEvent {
+                                        button,
+                                        last_button,
+                                        sgr_type,
+                                        sgr_button,
+                                        ..MouseEvent::default()
+                                    };
+                                    let bytes = input_key_get_mouse(&screen, &event, x, y)
+                                        .map_or_else(|| "-".into(), |bytes| hex(&bytes));
+                                    let _ = writeln!(
+                                        transcript,
+                                        "{:x} {button:x} {last_button} {sgr_type:x} {sgr_button:x} {x:x} {y:x}: {bytes}",
+                                        mode.bits()
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            keep("mouse.txt", &transcript);
+            assert_eq!(fnv1a(transcript.as_bytes()), EXPECTED_MOUSE_HASH, "mouse transcript changed");
+        }
+    }
 }

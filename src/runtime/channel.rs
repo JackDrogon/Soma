@@ -103,7 +103,9 @@ pub(crate) struct Sender<T: Queued> {
 impl<T: Queued> Clone for Sender<T> {
     fn clone(&self) -> Self {
         Self {
-            inner: self.inner.clone(),
+            inner: self
+                .inner
+                .clone(),
             #[cfg(any(test, soma_internal_resource_probe))]
             ledger: Arc::clone(&self.ledger),
         }
@@ -125,7 +127,11 @@ impl<T: Queued> Sender<T> {
         // Tokio admits it makes a full channel report more queued messages
         // than it has room for, and dropping the payload to hide that overflow
         // would make the waiting message disappear.
-        let permit = match self.inner.reserve().await {
+        let permit = match self
+            .inner
+            .reserve()
+            .await
+        {
             Ok(permit) => permit,
             Err(_) => return Err(SendError(message)),
         };
@@ -136,7 +142,9 @@ impl<T: Queued> Sender<T> {
     /// Claim a slot without waiting, for an owner that only wants to move a
     /// chunk when the channel can already take it.
     pub(crate) fn try_reserve(&self) -> Result<Permit<'_, T>, TrySendError<()>> {
-        let inner = self.inner.try_reserve()?;
+        let inner = self
+            .inner
+            .try_reserve()?;
         Ok(Permit {
             inner,
             #[cfg(any(test, soma_internal_resource_probe))]
@@ -150,7 +158,10 @@ impl<T: Queued> Sender<T> {
     pub(crate) async fn reserve_owned(self) -> Result<OwnedPermit<T>, SendError<()>> {
         #[cfg(any(test, soma_internal_resource_probe))]
         let ledger = Arc::clone(&self.ledger);
-        let inner = self.inner.reserve_owned().await?;
+        let inner = self
+            .inner
+            .reserve_owned()
+            .await?;
         Ok(OwnedPermit {
             inner,
             #[cfg(any(test, soma_internal_resource_probe))]
@@ -159,7 +170,8 @@ impl<T: Queued> Sender<T> {
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.inner.is_closed()
+        self.inner
+            .is_closed()
     }
 
     fn carry(&self, message: T) -> Carried<T> {
@@ -173,7 +185,8 @@ impl<T: Queued> Sender<T> {
     /// The ledger's own numbers, for the tests that have to see a slot move.
     #[cfg(test)]
     pub(crate) fn accounting(&self) -> ChannelAccounting {
-        self.ledger.accounting()
+        self.ledger
+            .accounting()
     }
 }
 
@@ -185,33 +198,38 @@ pub(crate) struct Receiver<T: Queued> {
 
 impl<T: Queued> Receiver<T> {
     pub(crate) async fn recv(&mut self) -> Option<T> {
-        self.inner.recv().await.map(Carried::take)
+        self.inner
+            .recv()
+            .await
+            .map(Carried::take)
     }
 
     pub(crate) fn try_recv(&mut self) -> Result<T, TryRecvError> {
-        self.inner.try_recv().map(Carried::take)
+        self.inner
+            .try_recv()
+            .map(Carried::take)
     }
 
-    pub(crate) fn poll_recv(
-        &mut self,
-        context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<T>> {
+    pub(crate) fn poll_recv(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>> {
         self.inner
             .poll_recv(context)
             .map(|got| got.map(Carried::take))
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.inner.is_closed()
+        self.inner
+            .is_closed()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+        self.inner
+            .is_empty()
     }
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.inner.len()
+        self.inner
+            .len()
     }
 }
 
@@ -228,12 +246,20 @@ impl<T: Queued> Permit<'_, T> {
         // The message takes over the slot the reservation was holding; the
         // reservation itself is released when it drops at the end of the call.
         #[cfg(any(test, soma_internal_resource_probe))]
-        let slot = Slot::occupy(Arc::clone(&self.reservation.ledger), &message);
-        self.inner.send(Carried {
-            #[cfg(any(test, soma_internal_resource_probe))]
-            slot,
-            message,
-        });
+        let slot = Slot::occupy(
+            Arc::clone(
+                &self
+                    .reservation
+                    .ledger,
+            ),
+            &message,
+        );
+        self.inner
+            .send(Carried {
+                #[cfg(any(test, soma_internal_resource_probe))]
+                slot,
+                message,
+            });
     }
 }
 
@@ -251,12 +277,21 @@ impl<T: Queued> OwnedPermit<T> {
         // The message takes over the slot the reservation was holding; the
         // reservation itself is released when it drops at the end of the call.
         #[cfg(any(test, soma_internal_resource_probe))]
-        let slot = Slot::occupy(Arc::clone(&self.reservation.ledger), &message);
-        let _sender = self.inner.send(Carried {
-            #[cfg(any(test, soma_internal_resource_probe))]
-            slot,
-            message,
-        });
+        let slot = Slot::occupy(
+            Arc::clone(
+                &self
+                    .reservation
+                    .ledger,
+            ),
+            &message,
+        );
+        let _sender = self
+            .inner
+            .send(Carried {
+                #[cfg(any(test, soma_internal_resource_probe))]
+                slot,
+                message,
+            });
     }
 }
 
@@ -315,10 +350,18 @@ impl Ledger {
     fn accounting(&self) -> ChannelAccounting {
         ChannelAccounting {
             capacity: self.capacity,
-            queued: self.queued.load(Ordering::SeqCst),
-            reserved: self.reserved.load(Ordering::SeqCst),
-            bytes: self.bytes.load(Ordering::SeqCst),
-            storage: self.storage.load(Ordering::SeqCst),
+            queued: self
+                .queued
+                .load(Ordering::SeqCst),
+            reserved: self
+                .reserved
+                .load(Ordering::SeqCst),
+            bytes: self
+                .bytes
+                .load(Ordering::SeqCst),
+            storage: self
+                .storage
+                .load(Ordering::SeqCst),
         }
     }
 
@@ -329,7 +372,8 @@ impl Ledger {
         let held = self.accounting();
         let available = census.checked_difference(
             held.capacity,
-            held.queued.saturating_add(held.reserved),
+            held.queued
+                .saturating_add(held.reserved),
             "owner channel slots exceed the channel capacity",
         );
         census.add_message_slots(held.capacity, available, held.queued);
@@ -351,9 +395,15 @@ struct Slot {
 impl Slot {
     fn occupy<T: Queued>(ledger: Arc<Ledger>, message: &T) -> Self {
         let (bytes, storage) = message.queued_payload();
-        ledger.queued.fetch_add(1, Ordering::SeqCst);
-        ledger.bytes.fetch_add(bytes, Ordering::SeqCst);
-        ledger.storage.fetch_add(storage, Ordering::SeqCst);
+        ledger
+            .queued
+            .fetch_add(1, Ordering::SeqCst);
+        ledger
+            .bytes
+            .fetch_add(bytes, Ordering::SeqCst);
+        ledger
+            .storage
+            .fetch_add(storage, Ordering::SeqCst);
         Self {
             ledger,
             bytes,
@@ -367,8 +417,12 @@ impl Drop for Slot {
     fn drop(&mut self) {
         // Every subtraction undoes an addition this same slot made, so none of
         // them can go below zero.
-        self.ledger.queued.fetch_sub(1, Ordering::SeqCst);
-        self.ledger.bytes.fetch_sub(self.bytes, Ordering::SeqCst);
+        self.ledger
+            .queued
+            .fetch_sub(1, Ordering::SeqCst);
+        self.ledger
+            .bytes
+            .fetch_sub(self.bytes, Ordering::SeqCst);
         self.ledger
             .storage
             .fetch_sub(self.storage, Ordering::SeqCst);
@@ -384,15 +438,21 @@ struct Reservation {
 #[cfg(any(test, soma_internal_resource_probe))]
 impl Reservation {
     fn hold(ledger: Arc<Ledger>) -> Self {
-        ledger.reserved.fetch_add(1, Ordering::SeqCst);
-        Self { ledger }
+        ledger
+            .reserved
+            .fetch_add(1, Ordering::SeqCst);
+        Self {
+            ledger,
+        }
     }
 }
 
 #[cfg(any(test, soma_internal_resource_probe))]
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.ledger.reserved.fetch_sub(1, Ordering::SeqCst);
+        self.ledger
+            .reserved
+            .fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -420,7 +480,10 @@ fn live_ledgers() -> Vec<Arc<Ledger>> {
     CHANNELS.with(|channels| {
         let mut channels = channels.borrow_mut();
         channels.retain(|entry| entry.strong_count() != 0);
-        channels.iter().filter_map(Weak::upgrade).collect()
+        channels
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
     })
 }
 
@@ -429,24 +492,26 @@ fn live_ledgers() -> Vec<Arc<Ledger>> {
 /// without a census of their own.
 #[cfg(test)]
 pub(crate) fn totals() -> ChannelAccounting {
-    live_ledgers().into_iter().fold(
-        ChannelAccounting {
-            capacity: 0,
-            queued: 0,
-            reserved: 0,
-            bytes: 0,
-            storage: 0,
-        },
-        |mut total, ledger| {
-            let held = ledger.accounting();
-            total.capacity += held.capacity;
-            total.queued += held.queued;
-            total.reserved += held.reserved;
-            total.bytes += held.bytes;
-            total.storage += held.storage;
-            total
-        },
-    )
+    live_ledgers()
+        .into_iter()
+        .fold(
+            ChannelAccounting {
+                capacity: 0,
+                queued: 0,
+                reserved: 0,
+                bytes: 0,
+                storage: 0,
+            },
+            |mut total, ledger| {
+                let held = ledger.accounting();
+                total.capacity += held.capacity;
+                total.queued += held.queued;
+                total.reserved += held.reserved;
+                total.bytes += held.bytes;
+                total.storage += held.storage;
+                total
+            },
+        )
 }
 
 /// What an ordinary build owes the census: nothing. No test can run in that
@@ -538,11 +603,7 @@ mod tests {
         };
 
         assert_eq!(refused.len(), 9, "the refused message was not given back");
-        assert_eq!(
-            sender.accounting(),
-            full,
-            "a refused send must leave the channel exactly as it found it"
-        );
+        assert_eq!(sender.accounting(), full, "a refused send must leave the channel exactly as it found it");
     }
 
     #[test]
@@ -609,7 +670,10 @@ mod tests {
                 }
             );
 
-            let received = receiver.recv().await.expect("the sent message vanished");
+            let received = receiver
+                .recv()
+                .await
+                .expect("the sent message vanished");
             assert_eq!(received.len(), 5);
             assert_eq!(
                 sender.accounting(),
@@ -637,7 +701,8 @@ mod tests {
             });
 
             assert!(
-                task.await.is_err(),
+                task.await
+                    .is_err(),
                 "the reserving task was expected to die holding its permit"
             );
             assert_eq!(sender.accounting(), empty());
@@ -689,11 +754,7 @@ mod tests {
         assert_eq!(orphaned.bytes - baseline.bytes, 11);
 
         drop(receiver);
-        assert_eq!(
-            totals(),
-            baseline,
-            "a channel nobody holds must leave the census entirely"
-        );
+        assert_eq!(totals(), baseline, "a channel nobody holds must leave the census entirely");
     }
 
     /// A TTY chunk's bytes are the owner's to report, through the write progress
@@ -712,7 +773,10 @@ mod tests {
 
         let (sender, _receiver) = bounded::<TtyOutputChunk>(CAPACITY);
         sender
-            .try_send(TtyOutputChunk { sequence, bytes })
+            .try_send(TtyOutputChunk {
+                sequence,
+                bytes,
+            })
             .expect("the channel refused a chunk");
 
         let held = sender.accounting();
@@ -730,13 +794,19 @@ mod tests {
 
     impl Drop for Waiting {
         fn drop(&mut self) {
-            self.live.store(false, Ordering::SeqCst);
+            self.live
+                .store(false, Ordering::SeqCst);
         }
     }
 
     impl Queued for Waiting {
         fn queued_payload(&self) -> (usize, usize) {
-            (self.bytes.len(), self.bytes.capacity())
+            (
+                self.bytes
+                    .len(),
+                self.bytes
+                    .capacity(),
+            )
         }
     }
 
@@ -798,10 +868,7 @@ mod tests {
                     "a pending send must not consume a queued or reserved slot before a permit"
                 );
             }
-            assert!(
-                !live.load(Ordering::SeqCst),
-                "cancelling the wait must drop the caller's message"
-            );
+            assert!(!live.load(Ordering::SeqCst), "cancelling the wait must drop the caller's message");
             assert_eq!(
                 sender.accounting(),
                 full,
@@ -829,15 +896,17 @@ mod tests {
             let released = receiver
                 .try_recv()
                 .expect("a full channel had nothing to release");
-            assert_eq!(released.bytes.len(), 3);
+            assert_eq!(
+                released
+                    .bytes
+                    .len(),
+                3
+            );
 
             pending
                 .await
                 .expect("the waiting send was refused after a slot freed");
-            assert!(
-                live.load(Ordering::SeqCst),
-                "admitting the send dropped the payload instead of queuing it"
-            );
+            assert!(live.load(Ordering::SeqCst), "admitting the send dropped the payload instead of queuing it");
             assert_eq!(
                 sender.accounting(),
                 ChannelAccounting {
@@ -859,10 +928,19 @@ mod tests {
             let (sender, receiver) = bounded::<Vec<u8>>(CAPACITY);
             drop(receiver);
 
-            let Err(refused) = sender.send(chunk(9, 64)).await else {
+            let Err(refused) = sender
+                .send(chunk(9, 64))
+                .await
+            else {
                 panic!("a closed channel accepted a message");
             };
-            assert_eq!(refused.0.len(), 9, "the refused message was not given back");
+            assert_eq!(
+                refused
+                    .0
+                    .len(),
+                9,
+                "the refused message was not given back"
+            );
             assert_eq!(sender.accounting(), empty());
         }));
     }

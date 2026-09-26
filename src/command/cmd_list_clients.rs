@@ -1,29 +1,24 @@
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_print_c_str,
-};
+use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_print_c_str};
 pub use crate::format::format_tree;
-use crate::format::{
-    format_add, format_create, format_defaults, format_expand, format_free, format_true,
-};
+use crate::format::{format_add, format_create, format_defaults, format_expand, format_free, format_true};
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
 use crate::ui::sort::{sort_criteria, sort_get_clients, sort_order, sort_order_from_string};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const LIST_CLIENTS_TEMPLATE: [::core::ffi::c_char; 225] = unsafe {
     ::core::mem::transmute::<
@@ -33,44 +28,31 @@ pub const LIST_CLIENTS_TEMPLATE: [::core::ffi::c_char; 225] = unsafe {
         *b"#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?#{!=:#{client_uid},#{uid}},[user #{?client_user,#{client_user},#{client_uid},}] ,}#{?client_flags,(,}#{client_flags}#{?client_flags,),}\0",
     )
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_list_clients_entry: cmd_entry = cmd_entry {
-    name: b"list-clients\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"lsc\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_list_clients_entry: cmd_entry = cmd_entry {
+    name: c"list-clients",
+    alias: Some(c"lsc"),
     args: args_parse {
-        template: b"F:f:O:rt:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"F:f:O:rt:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-F format] [-f filter] [-O order][-t target-session]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-F format] [-f filter] [-O order][-t target-session]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_SESSION,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Session,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_READONLY | CMD_AFTERHOOK,
-    exec: Some(
-        cmd_list_clients_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::READ_ONLY.union(CmdEntryFlags::AFTER_HOOK),
+    exec: legacy_exec!(cmd_list_clients_exec),
 };
 unsafe extern "C" fn cmd_list_clients_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut l: *mut *mut client = ::core::ptr::null_mut::<*mut client>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
@@ -98,7 +80,12 @@ unsafe extern "C" fn cmd_list_clients_exec(
     }
     filter = args_get(args, 'f' as u_char);
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
-    if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0 {
+    if sort_crit
+        .order
+        .0
+        == sort_order::SORT_END.0
+        && args_has(args, 'O' as u_char) != 0
+    {
         cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -106,7 +93,9 @@ unsafe extern "C" fn cmd_list_clients_exec(
     l = sort_get_clients(&raw mut n, &raw mut sort_crit);
     i = 0 as u_int;
     while i < n {
-        if !((**l.offset(i as isize)).session.is_null()
+        if !((**l.offset(i as isize))
+            .session
+            .is_null()
             || !s.is_null() && s != (**l.offset(i as isize)).session)
         {
             ft = format_create(

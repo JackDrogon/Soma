@@ -1,9 +1,7 @@
 pub use crate::app::paste::paste_buffer;
-use crate::app::paste::{
-    paste_buffer_data, paste_free, paste_get_name, paste_get_top, paste_rename, paste_set,
-};
+use crate::app::paste::{paste_buffer_data, paste_free, paste_get_name, paste_get_top, paste_rename, paste_set};
 pub use crate::app::server_client::client;
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_get, args_has, args_string};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
@@ -15,84 +13,48 @@ use crate::terminal::tty::tty_set_selection;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
+use crate::command::cmd::{CMD_BUFFER_USAGE, CmdEntryFlags, legacy_exec};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_CLIENT_TFLAG: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CANFAIL: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const CMD_BUFFER_USAGE: [::core::ffi::c_char; 17] = unsafe {
-    ::core::mem::transmute::<[u8; 17], [::core::ffi::c_char; 17]>(*b"[-b buffer-name]\0")
-};
-#[unsafe(no_mangle)]
-pub static mut cmd_set_buffer_entry: cmd_entry = cmd_entry {
-    name: b"set-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"setb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_set_buffer_entry: cmd_entry = cmd_entry {
+    name: c"set-buffer",
+    alias: Some(c"setb"),
     args: args_parse {
-        template: b"ab:t:n:w\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"ab:t:n:w",
+        lower: 0,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-aw] [-b buffer-name] [-n new-buffer-name] [-t target-client] [data]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_TFLAG | CMD_CLIENT_CANFAIL,
-    exec: Some(
-        cmd_set_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-aw] [-b buffer-name] [-n new-buffer-name] [-t target-client] [data]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK
+        .union(CmdEntryFlags::CLIENT_T_FLAG)
+        .union(CmdEntryFlags::CLIENT_CAN_FAIL),
+    exec: legacy_exec!(cmd_set_buffer_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_delete_buffer_entry: cmd_entry = cmd_entry {
-    name: b"delete-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"deleteb\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_delete_buffer_entry: cmd_entry = cmd_entry {
+    name: c"delete-buffer",
+    alias: Some(c"deleteb"),
     args: args_parse {
-        template: b"b:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"b:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: CMD_BUFFER_USAGE.as_ptr(),
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_set_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: CMD_BUFFER_USAGE,
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_set_buffer_exec),
 };
 unsafe extern "C" fn cmd_set_buffer_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut bufname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -158,16 +120,10 @@ unsafe extern "C" fn cmd_set_buffer_exec(
             if args_has(args, 'a' as u_char) != 0 && !pb.is_null() {
                 olddata = paste_buffer_data(pb, &raw mut bufsize);
                 bufdata = xmalloc(bufsize) as *mut ::core::ffi::c_char;
-                memcpy(
-                    bufdata as *mut ::core::ffi::c_void,
-                    olddata as *const ::core::ffi::c_void,
-                    bufsize,
-                );
+                memcpy(bufdata as *mut ::core::ffi::c_void, olddata as *const ::core::ffi::c_void, bufsize);
             }
-            bufdata = xrealloc(
-                bufdata as *mut ::core::ffi::c_void,
-                bufsize.wrapping_add(newsize),
-            ) as *mut ::core::ffi::c_char;
+            bufdata = xrealloc(bufdata as *mut ::core::ffi::c_void, bufsize.wrapping_add(newsize))
+                as *mut ::core::ffi::c_char;
             memcpy(
                 bufdata.offset(bufsize as isize) as *mut ::core::ffi::c_void,
                 args_string(args, 0 as u_int) as *const ::core::ffi::c_void,

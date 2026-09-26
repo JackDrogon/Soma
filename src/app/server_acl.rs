@@ -49,11 +49,10 @@ fn server_acl_lock_entry(entry: &Mutex<server_acl_entry>) -> MutexGuard<'_, serv
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn server_acl_entry_find(
-    id: id_t,
-    flags: ::core::ffi::c_int,
-) -> Option<Arc<Mutex<server_acl_entry>>> {
-    server_acl_map().get(&server_acl_key(id, flags)).cloned()
+fn server_acl_entry_find(id: id_t, flags: ::core::ffi::c_int) -> Option<Arc<Mutex<server_acl_entry>>> {
+    server_acl_map()
+        .get(&server_acl_key(id, flags))
+        .cloned()
 }
 unsafe fn server_acl_check(c: *mut client) -> Option<Arc<Mutex<server_acl_entry>>> {
     let uid = proc_get_peer_uid((*c).peer);
@@ -74,8 +73,7 @@ unsafe fn server_acl_update() {
     while !c.is_null() {
         match server_acl_check(c) {
             None => {
-                (*c).exit_message =
-                    xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
+                (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
                 (*c).flags |= CLIENT_EXIT as uint64_t;
             }
             Some(entry) => {
@@ -86,7 +84,9 @@ unsafe fn server_acl_update() {
                 }
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 #[unsafe(no_mangle)]
@@ -97,10 +97,7 @@ pub unsafe extern "C" fn server_acl_init() {
     server_acl_allow(getuid(), 0 as ::core::ffi::c_int);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_find(
-    mut id: id_t,
-    mut flags: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn server_acl_find(mut id: id_t, mut flags: ::core::ffi::c_int) -> ::core::ffi::c_int {
     return server_acl_entry_find(id, flags).is_some() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -109,7 +106,10 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
     let mut gr: *mut group = ::core::ptr::null_mut::<group>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut r#type: ::core::ffi::c_char = 0;
-    let entries: Vec<Arc<Mutex<server_acl_entry>>> = server_acl_map().values().cloned().collect();
+    let entries: Vec<Arc<Mutex<server_acl_entry>>> = server_acl_map()
+        .values()
+        .cloned()
+        .collect();
     for entry in entries {
         let r#loop = server_acl_lock_entry(&entry);
         's_14: {
@@ -153,12 +153,14 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_allow(mut id: id_t, mut flags: ::core::ffi::c_int) {
     let key = server_acl_key(id, flags);
-    let _ = server_acl_map().entry(key).or_insert_with(|| {
-        Arc::new(Mutex::new(server_acl_entry {
-            id,
-            flags: flags & SERVER_ACL_IS_GROUP,
-        }))
-    });
+    let _ = server_acl_map()
+        .entry(key)
+        .or_insert_with(|| {
+            Arc::new(Mutex::new(server_acl_entry {
+                id,
+                flags: flags & SERVER_ACL_IS_GROUP,
+            }))
+        });
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_deny(mut id: id_t, mut flags: ::core::ffi::c_int) {

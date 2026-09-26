@@ -1,9 +1,7 @@
-use crate::app::paste::{
-    paste_buffer, paste_buffer_data, paste_free, paste_get_name, paste_get_top,
-};
+use crate::app::paste::{paste_buffer, paste_buffer_data, paste_free, paste_get_name, paste_get_top};
 use crate::platform::libc_bindings::{free, memchr, strlen};
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 pub use crate::command::cmd::{cmd, cmd_retval};
@@ -12,47 +10,34 @@ pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 pub use crate::mux::window::window_pane;
 use crate::mux::window::{window_pane_exited, window_pane_write, window_pane_write_raw};
+use crate::terminal::screen::ScreenMode;
 use crate::terminal::utf8::utf8_stravisx;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 pub use crate::platform::libc_bindings::{VIS_NOSLASH, VIS_SAFE, size_t, u_char};
-pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const PANE_INPUTOFF: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_paste_buffer_entry: cmd_entry = cmd_entry {
-    name: b"paste-buffer\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"pasteb\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_paste_buffer_entry: cmd_entry = cmd_entry {
+    name: c"paste-buffer",
+    alias: Some(c"pasteb"),
     args: args_parse {
-        template: b"db:prSs:t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"db:prSs:t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-dprS] [-s separator] [-b buffer-name] [-t target-pane]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-dprS] [-s separator] [-b buffer-name] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_paste_buffer_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_paste_buffer_exec),
 };
 unsafe extern "C" fn cmd_paste_buffer_paste(
     mut wp: *mut window_pane,
@@ -70,7 +55,7 @@ unsafe extern "C" fn cmd_paste_buffer_exec(
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut wp: *mut window_pane = (*target).wp;
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
@@ -113,7 +98,11 @@ unsafe extern "C" fn cmd_paste_buffer_exec(
             }
         }
         seplen = strlen(sepstr);
-        if bracket != 0 && (*(*wp).screen).mode & MODE_BRACKETPASTE != 0 {
+        if bracket != 0
+            && (*(*wp).screen)
+                .mode
+                .contains(ScreenMode::BRACKET_PASTE)
+        {
             window_pane_write(wp, b"\x1B[200~");
         }
         bufdata = paste_buffer_data(pb, &raw mut bufsize);
@@ -144,7 +133,11 @@ unsafe extern "C" fn cmd_paste_buffer_exec(
                 cmd_paste_buffer_paste(wp, bufdata, len);
             }
         }
-        if bracket != 0 && (*(*wp).screen).mode & MODE_BRACKETPASTE != 0 {
+        if bracket != 0
+            && (*(*wp).screen)
+                .mode
+                .contains(ScreenMode::BRACKET_PASTE)
+        {
             window_pane_write(wp, b"\x1B[201~");
         }
     }

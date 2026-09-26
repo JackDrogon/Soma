@@ -25,9 +25,7 @@ pub(crate) enum SearchErrorAction {
 pub(crate) const fn classify_execvp_search_error(errno: c_int) -> SearchErrorAction {
     match errno {
         EXEC_EACCES => SearchErrorAction::ContinueAfterAccessDenied,
-        ENOENT | EXEC_ESTALE | EXEC_ENOTDIR | EXEC_ENODEV | EXEC_ETIMEDOUT => {
-            SearchErrorAction::Continue
-        }
+        ENOENT | EXEC_ESTALE | EXEC_ENOTDIR | EXEC_ENODEV | EXEC_ETIMEDOUT => SearchErrorAction::Continue,
         _ => SearchErrorAction::Return,
     }
 }
@@ -39,13 +37,19 @@ pub(crate) struct PreparedPath {
 
 impl PreparedPath {
     unsafe fn prepare(program: &CStr, envp: ChildEnvp) -> Result<Self, PreparationError> {
-        if program.to_bytes().is_empty() {
+        if program
+            .to_bytes()
+            .is_empty()
+        {
             return Ok(Self {
                 candidates: Vec::new(),
                 immediate_error: Some(ENOENT),
             });
         }
-        if program.to_bytes().contains(&b'/') {
+        if program
+            .to_bytes()
+            .contains(&b'/')
+        {
             let mut candidates = Vec::new();
             try_reserve(&mut candidates, 1)?;
             candidates.push(try_copy_cstr(program)?);
@@ -54,7 +58,11 @@ impl PreparedPath {
                 immediate_error: None,
             });
         }
-        if program.to_bytes().len() > GNU_NAME_MAX {
+        if program
+            .to_bytes()
+            .len()
+            > GNU_NAME_MAX
+        {
             return Ok(Self {
                 candidates: Vec::new(),
                 immediate_error: Some(ENAMETOOLONG),
@@ -64,7 +72,10 @@ impl PreparedPath {
         let path = selected_path(envp)
             .map(CStr::to_bytes)
             .unwrap_or(DEFAULT_PATH);
-        let path_length = path.len().min(GNU_PATH_MAX - 1) + 1;
+        let path_length = path
+            .len()
+            .min(GNU_PATH_MAX - 1)
+            + 1;
         let candidate_count = path
             .split(|byte| *byte == b':')
             .filter(|directory| directory.len() < path_length)
@@ -115,17 +126,33 @@ impl<'a> PreparedExec<'a> {
         }
 
         let mut candidates = Vec::new();
-        try_reserve(&mut candidates, prepared_path.candidates.len())?;
+        try_reserve(
+            &mut candidates,
+            prepared_path
+                .candidates
+                .len(),
+        )?;
         for pathname in &prepared_path.candidates {
             let tail_count = raw_pointer_count(argv.pointers(), 1)?;
-            let pointer_count = tail_count.checked_add(3).ok_or(PreparationError)?;
+            let pointer_count = tail_count
+                .checked_add(3)
+                .ok_or(PreparationError)?;
             let mut shell_argv = Vec::new();
             try_reserve(&mut shell_argv, pointer_count)?;
             shell_argv.push(shell.as_ptr());
             shell_argv.push(pathname.as_ptr());
             let mut index = 1;
-            while !(*argv.pointers().add(index)).is_null() {
-                shell_argv.push((*argv.pointers().add(index)).cast_const());
+            while !(*argv
+                .pointers()
+                .add(index))
+            .is_null()
+            {
+                shell_argv.push(
+                    (*argv
+                        .pointers()
+                        .add(index))
+                    .cast_const(),
+                );
                 index += 1;
             }
             shell_argv.push(core::ptr::null());
@@ -148,7 +175,11 @@ impl<'a> PreparedExec<'a> {
         argv: ChildArgv<'_>,
         envp: ChildEnvp<'_>,
     ) -> Result<PreparedPath, PreparationError> {
-        if argv.prep_failed() || argv.pointers().is_null() {
+        if argv.prep_failed()
+            || argv
+                .pointers()
+                .is_null()
+        {
             return Err(PreparationError);
         }
         let program = *argv.pointers();
@@ -183,14 +214,22 @@ impl<'a> PreparedExec<'a> {
         for candidate in &self.candidates {
             let error = execve(
                 candidate.pathname,
-                self.argv.pointers().cast(),
-                self.envp.pointers().cast(),
+                self.argv
+                    .pointers()
+                    .cast(),
+                self.envp
+                    .pointers()
+                    .cast(),
             );
             if error == EXEC_ENOEXEC {
                 return execve(
                     self.shell,
-                    candidate.shell_argv.as_ptr(),
-                    self.envp.pointers().cast(),
+                    candidate
+                        .shell_argv
+                        .as_ptr(),
+                    self.envp
+                        .pointers()
+                        .cast(),
                 );
             }
             match classify_execvp_search_error(error) {
@@ -227,7 +266,10 @@ impl ChildExec {
     }
 
     pub(crate) unsafe fn exec_in_child(self) -> bool {
-        let Some(prepared) = self.prepared.as_ref() else {
+        let Some(prepared) = self
+            .prepared
+            .as_ref()
+        else {
             return false;
         };
         prepared.exec_in_child();
@@ -242,9 +284,15 @@ unsafe fn selected_path<'a>(envp: ChildEnvp<'a>) -> Option<&'a CStr> {
     let mut pointer = envp.pointers();
     while !(*pointer).is_null() {
         let entry = CStr::from_ptr(*pointer);
-        if let Some(value) = entry.to_bytes().strip_prefix(b"PATH=") {
+        if let Some(value) = entry
+            .to_bytes()
+            .strip_prefix(b"PATH=")
+        {
             return Some(CStr::from_bytes_with_nul_unchecked(
-                &entry.to_bytes_with_nul()[entry.to_bytes().len() - value.len()..],
+                &entry.to_bytes_with_nul()[entry
+                    .to_bytes()
+                    .len()
+                    - value.len()..],
             ));
         }
         pointer = pointer.add(1);
@@ -252,10 +300,7 @@ unsafe fn selected_path<'a>(envp: ChildEnvp<'a>) -> Option<&'a CStr> {
     None
 }
 
-unsafe fn raw_pointer_count(
-    pointers: *const *mut c_char,
-    skip: usize,
-) -> Result<usize, PreparationError> {
+unsafe fn raw_pointer_count(pointers: *const *mut c_char, skip: usize) -> Result<usize, PreparationError> {
     if pointers.is_null() {
         return Err(PreparationError);
     }
@@ -268,7 +313,12 @@ unsafe fn raw_pointer_count(
 
 fn try_copy_cstr(value: &CStr) -> Result<CString, PreparationError> {
     let mut bytes = Vec::new();
-    try_reserve(&mut bytes, value.to_bytes_with_nul().len())?;
+    try_reserve(
+        &mut bytes,
+        value
+            .to_bytes_with_nul()
+            .len(),
+    )?;
     bytes.extend_from_slice(value.to_bytes_with_nul());
     CString::from_vec_with_nul(bytes).map_err(|_| PreparationError)
 }
@@ -321,23 +371,26 @@ mod tests {
     fn all_skipped_path_candidates_preserve_incoming_errno() {
         unsafe {
             let program = CString::new("overlong-only-path").unwrap();
-            let mut raw_argv = [program.as_ptr().cast_mut()];
+            let mut raw_argv = [program
+                .as_ptr()
+                .cast_mut()];
             let argv = PreparedArgv::prepare(1, raw_argv.as_mut_ptr()).unwrap();
 
             let mut path_entry = b"PATH=".to_vec();
             path_entry.extend(std::iter::repeat_n(b'x', 4096));
             let path_entry = CString::new(path_entry).unwrap();
-            let mut raw_envp = [path_entry.as_ptr().cast_mut(), core::ptr::null_mut()];
+            let mut raw_envp = [
+                path_entry
+                    .as_ptr()
+                    .cast_mut(),
+                core::ptr::null_mut(),
+            ];
             let envp = ChildEnvp::borrowed(raw_envp.as_mut_ptr());
 
             let path = PreparedExec::prepare_path(argv.child_view(), envp).unwrap();
-            let prepared = PreparedExec::prepare(
-                argv.child_view(),
-                envp,
-                &path,
-                CStr::from_ptr(_PATH_BSHELL.as_ptr()),
-            )
-            .unwrap();
+            let prepared =
+                PreparedExec::prepare(argv.child_view(), envp, &path, CStr::from_ptr(_PATH_BSHELL.as_ptr()))
+                    .unwrap();
             *__errno_location() = EIO;
 
             assert_eq!(prepared.exec_in_child(), EIO);

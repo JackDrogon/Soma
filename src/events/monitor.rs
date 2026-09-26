@@ -2,18 +2,12 @@ use crate::app::server_client::client;
 use crate::app::{core::CoreHandle, driver::IoContext};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
-use crate::format::{
-    format_create_no_jobs, format_defaults, format_expand, format_free, format_true,
-};
+use crate::format::{format_create_no_jobs, format_defaults, format_expand, format_free, format_true};
 use crate::mux::model::MonitorKey;
 pub use crate::mux::session::session;
-use crate::mux::session::{
-    session_add_ref, session_find_by_id, session_remove_ref, sessions_first,
-};
+use crate::mux::session::{session_add_ref, session_find_by_id, session_remove_ref, sessions_first};
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{
-    window_find_by_id, window_pane_find_by_id, winlinks_first, winlinks_next,
-};
+use crate::mux::window::{window_find_by_id, window_pane_find_by_id, winlinks_first, winlinks_next};
 use crate::mux::{PaneId, WindowId};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 
@@ -80,7 +74,11 @@ pub struct monitor_set {
 /// while their own teardown is still unwinding, so every operation here is a
 /// no-op once the set is gone.
 unsafe fn monitor_resolve(core: CoreHandle, key: MonitorKey) -> Option<*mut monitor_set> {
-    core.with_registry(|registry| registry.monitor_mut(key).map(|ms| &raw mut *ms))
+    core.with_registry(|registry| {
+        registry
+            .monitor_mut(key)
+            .map(|ms| &raw mut *ms)
+    })
 }
 
 /// One subscription: what to expand, where to expand it, and what it last
@@ -125,7 +123,10 @@ pub const MONITOR_NOTIFY_TRUE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 unsafe fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    if !(*ms).client.is_null() {
+    if !(*ms)
+        .client
+        .is_null()
+    {
         return (*(*ms).client).session;
     }
     s = (*ms).session;
@@ -175,10 +176,17 @@ impl MonitorTargets {
     /// The pointer borrows from the registry, which owns the target until the
     /// subscription is dropped or a sweep drops it.
     unsafe fn observe(&mut self, key: MonitorTargetKey) -> *mut MonitorTarget {
-        let slot = match self.entries.binary_search_by_key(&key, |target| target.key) {
+        let slot = match self
+            .entries
+            .binary_search_by_key(&key, |target| target.key)
+        {
             Ok(slot) => slot,
             Err(slot) => {
-                if self.entries.try_reserve(1).is_err() {
+                if self
+                    .entries
+                    .try_reserve(1)
+                    .is_err()
+                {
                     events_out_of_memory(::core::mem::size_of::<Box<MonitorTarget>>());
                 }
                 let target = Box::try_new(MonitorTarget {
@@ -187,7 +195,8 @@ impl MonitorTargets {
                     generation: 0,
                 })
                 .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorTarget>()));
-                self.entries.insert(slot, target);
+                self.entries
+                    .insert(slot, target);
                 slot
             }
         };
@@ -221,11 +230,17 @@ impl MonitorItems {
 
     fn slot(&self, name: &CStr) -> Result<usize, usize> {
         self.entries
-            .binary_search_by(|item| item.name.as_bytes().cmp(name.to_bytes()))
+            .binary_search_by(|item| {
+                item.name
+                    .as_bytes()
+                    .cmp(name.to_bytes())
+            })
     }
 
     fn find(&mut self, name: &CStr) -> Option<*mut MonitorItem> {
-        let slot = self.slot(name).ok()?;
+        let slot = self
+            .slot(name)
+            .ok()?;
         Some(&raw mut *self.entries[slot])
     }
 
@@ -235,7 +250,9 @@ impl MonitorItems {
     /// while a check runs, which is what upstream bought by precomputing the
     /// successor in its safe btree walk.
     fn nth(&mut self, index: usize) -> Option<*mut MonitorItem> {
-        self.entries.get_mut(index).map(|item| &raw mut **item)
+        self.entries
+            .get_mut(index)
+            .map(|item| &raw mut **item)
     }
 
     /// Takes ownership of `item`. A name that is already subscribed loses its
@@ -245,10 +262,15 @@ impl MonitorItems {
         match self.slot(&item.name) {
             Ok(slot) => self.entries[slot] = item,
             Err(slot) => {
-                if self.entries.try_reserve(1).is_err() {
+                if self
+                    .entries
+                    .try_reserve(1)
+                    .is_err()
+                {
                     events_out_of_memory(::core::mem::size_of::<Box<MonitorItem>>());
                 }
-                self.entries.insert(slot, item);
+                self.entries
+                    .insert(slot, item);
             }
         }
     }
@@ -256,12 +278,16 @@ impl MonitorItems {
     /// Releases the subscription held under `name`, if there is one.
     fn forget(&mut self, name: &CStr) {
         if let Ok(slot) = self.slot(name) {
-            drop(self.entries.remove(slot));
+            drop(
+                self.entries
+                    .remove(slot),
+            );
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries
+            .is_empty()
     }
 
     /// Hands every subscription to the caller and leaves the registry empty,
@@ -274,7 +300,10 @@ impl MonitorItems {
 /// Runs `body` on every subscription of `ms`, in name order.
 unsafe fn monitor_for_each_item(ms: *mut monitor_set, mut body: impl FnMut(*mut MonitorItem)) {
     let mut index = 0;
-    while let Some(me) = (*ms).items.nth(index) {
+    while let Some(me) = (*ms)
+        .items
+        .nth(index)
+    {
         body(me);
         index += 1;
     }
@@ -312,19 +341,27 @@ unsafe fn monitor_report(
     log_debug(
         b"%s: %s changed to %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"monitor_report\0".as_ptr() as *const ::core::ffi::c_char,
-        (*me).name.as_ptr(),
+        (*me)
+            .name
+            .as_ptr(),
         value,
     );
-    (*me).fire_count = (*me).fire_count.wrapping_add(1);
+    (*me).fire_count = (*me)
+        .fire_count
+        .wrapping_add(1);
     (*me).fire_time = current_time;
-    change.name = (*me).name.as_ptr();
+    change.name = (*me)
+        .name
+        .as_ptr();
     change.value = value;
     change.last = last;
     change.c = (*ms).client;
     change.s = s;
     change.wl = wl;
     change.wp = wp;
-    (*ms).cb.expect("non-null function pointer")(&raw mut change, (*ms).data);
+    (*ms)
+        .cb
+        .expect("non-null function pointer")(&raw mut change, (*ms).data);
 }
 /// Records one expansion against the value `last` holds and reports a change.
 ///
@@ -347,7 +384,9 @@ unsafe fn monitor_check_value(
     // The value being replaced is what the report quotes as "last", so it is
     // held until the callback has read it and released when this returns.
     let previous = (*last).replace(value);
-    let current = (*last).as_ref().expect("the expansion was just stored");
+    let current = (*last)
+        .as_ref()
+        .expect("the expansion was just stored");
 
     // A first value is only reported when the subscription asked to hear one.
     if previous.is_none() && (*me).flags & MONITOR_NOTIFY_INITIAL == 0 {
@@ -367,14 +406,15 @@ unsafe fn monitor_check_value(
         );
     }
 }
-unsafe fn monitor_check_session(
-    mut ms: *mut monitor_set,
-    mut me: *mut MonitorItem,
-    mut ft: *mut format_tree,
-) {
+unsafe fn monitor_check_session(mut ms: *mut monitor_set, mut me: *mut MonitorItem, mut ft: *mut format_tree) {
     let mut s: *mut session = monitor_get_session(ms);
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    value = format_expand(ft, (*me).format.as_ptr());
+    value = format_expand(
+        ft,
+        (*me)
+            .format
+            .as_ptr(),
+    );
     monitor_check_value(
         ms,
         me,
@@ -399,19 +439,32 @@ unsafe fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut MonitorItem)
         return;
     }
     w = (*wp).window as *mut window;
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*wl).session == s {
             ft = monitor_create_formats(c, s, wl, wp);
-            value = format_expand(ft, (*me).format.as_ptr());
+            value = format_expand(
+                ft,
+                (*me)
+                    .format
+                    .as_ptr(),
+            );
             format_free(ft);
-            mp = (*me).panes.observe(MonitorTargetKey {
-                id: (*wp).id.get(),
-                idx: (*wl).idx as u_int,
-            });
+            mp = (*me)
+                .panes
+                .observe(MonitorTargetKey {
+                    id: (*wp)
+                        .id
+                        .get(),
+                    idx: (*wl).idx as u_int,
+                });
             monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
 }
 unsafe fn monitor_check_all_panes_one(
@@ -424,11 +477,20 @@ unsafe fn monitor_check_all_panes_one(
     let mut s: *mut session = monitor_get_session(ms);
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mp: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
-    value = format_expand(ft, (*me).format.as_ptr());
-    mp = (*me).panes.observe(MonitorTargetKey {
-        id: (*wp).id.get(),
-        idx: (*wl).idx as u_int,
-    });
+    value = format_expand(
+        ft,
+        (*me)
+            .format
+            .as_ptr(),
+    );
+    mp = (*me)
+        .panes
+        .observe(MonitorTargetKey {
+            id: (*wp)
+                .id
+                .get(),
+            idx: (*wl).idx as u_int,
+        });
     (*mp).generation = (*ms).generation;
     monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
 }
@@ -444,16 +506,27 @@ unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorIte
     if w.is_null() {
         return;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*wl).session == s {
             ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
-            value = format_expand(ft, (*me).format.as_ptr());
+            value = format_expand(
+                ft,
+                (*me)
+                    .format
+                    .as_ptr(),
+            );
             format_free(ft);
-            mw = (*me).windows.observe(MonitorTargetKey {
-                id: (*w).id.get(),
-                idx: (*wl).idx as u_int,
-            });
+            mw = (*me)
+                .windows
+                .observe(MonitorTargetKey {
+                    id: (*w)
+                        .id
+                        .get(),
+                    idx: (*wl).idx as u_int,
+                });
             monitor_check_value(
                 ms,
                 me,
@@ -464,7 +537,9 @@ unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorIte
                 &raw mut (*mw).last,
             );
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
 }
 unsafe fn monitor_check_all_windows_one(
@@ -477,32 +552,29 @@ unsafe fn monitor_check_all_windows_one(
     let mut w: *mut window = (*wl).window;
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut mw: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
-    value = format_expand(ft, (*me).format.as_ptr());
-    mw = (*me).windows.observe(MonitorTargetKey {
-        id: (*w).id.get(),
-        idx: (*wl).idx as u_int,
-    });
-    (*mw).generation = (*ms).generation;
-    monitor_check_value(
-        ms,
-        me,
-        s,
-        wl,
-        ::core::ptr::null_mut::<window_pane>(),
-        value,
-        &raw mut (*mw).last,
+    value = format_expand(
+        ft,
+        (*me)
+            .format
+            .as_ptr(),
     );
+    mw = (*me)
+        .windows
+        .observe(MonitorTargetKey {
+            id: (*w)
+                .id
+                .get(),
+            idx: (*wl).idx as u_int,
+        });
+    (*mw).generation = (*ms).generation;
+    monitor_check_value(ms, me, s, wl, ::core::ptr::null_mut::<window_pane>(), value, &raw mut (*mw).last);
 }
 unsafe fn monitor_check_sessions(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    ft = monitor_create_formats(
-        c,
-        s,
-        ::core::ptr::null_mut::<winlink>(),
-        ::core::ptr::null_mut::<window_pane>(),
-    );
+    ft =
+        monitor_create_formats(c, s, ::core::ptr::null_mut::<winlink>(), ::core::ptr::null_mut::<window_pane>());
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_SESSION {
             monitor_check_session(ms, me, ft);
@@ -531,7 +603,9 @@ unsafe fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
 /// Wrapping past zero skips it, because zero is what a target that no scan has
 /// reached yet carries.
 unsafe fn monitor_next_generation(ms: *mut monitor_set) -> u_int {
-    (*ms).generation = (*ms).generation.wrapping_add(1);
+    (*ms).generation = (*ms)
+        .generation
+        .wrapping_add(1);
     if (*ms).generation == 0 as u_int {
         (*ms).generation = 1 as u_int;
     }
@@ -546,7 +620,9 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
     let generation = monitor_next_generation(ms);
     wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
-        wp = (*(*wl).window).panes.tqh_first;
+        wp = (*(*wl).window)
+            .panes
+            .tqh_first;
         while !wp.is_null() {
             ft = monitor_create_formats(c, s, wl, wp);
             monitor_for_each_item(ms, |me| unsafe {
@@ -555,13 +631,17 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
                 }
             });
             format_free(ft);
-            wp = (*wp).entry.tqe_next;
+            wp = (*wp)
+                .entry
+                .tqe_next;
         }
         wl = winlinks_next(wl);
     }
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
-            (*me).panes.sweep(generation);
+            (*me)
+                .panes
+                .sweep(generation);
         }
     });
 }
@@ -584,7 +664,9 @@ unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
     }
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
-            (*me).windows.sweep(generation);
+            (*me)
+                .windows
+                .sweep(generation);
         }
     });
 }
@@ -599,7 +681,13 @@ unsafe fn monitor_arm(core: CoreHandle, key: MonitorKey, ms: *mut monitor_set) {
         (*ms).deadline_order,
         Instant::now() + Duration::from_secs(1),
     )
-    .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+    .unwrap_or_else(|_| {
+        fatalx(
+            b"out of memory\0"
+                .as_ptr()
+                .cast(),
+        )
+    });
 }
 
 unsafe fn monitor_timer(core: CoreHandle, key: MonitorKey, mut ms: *mut monitor_set) {
@@ -648,7 +736,13 @@ unsafe fn monitor_create(
 ) -> MonitorKey {
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| fatalx(b"monitor deadline order exhausted\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"monitor deadline order exhausted\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     let owner = Box::try_new(monitor_set {
         client,
         session,
@@ -662,7 +756,13 @@ unsafe fn monitor_create(
     core.with_registry(|registry| {
         registry
             .try_insert_monitor(owner)
-            .unwrap_or_else(|_| fatalx(b"monitor registry full\0".as_ptr().cast()))
+            .unwrap_or_else(|_| {
+                fatalx(
+                    b"monitor registry full\0"
+                        .as_ptr()
+                        .cast(),
+                )
+            })
     })
 }
 pub(crate) unsafe fn monitor_create_client(
@@ -682,10 +782,7 @@ pub(crate) unsafe fn monitor_create_session(
     mut data: *mut ::core::ffi::c_void,
 ) -> MonitorKey {
     if !s.is_null() {
-        session_add_ref(
-            s,
-            b"monitor_create_session\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_add_ref(s, b"monitor_create_session\0".as_ptr() as *const ::core::ffi::c_char);
     }
     monitor_create(core, ::core::ptr::null_mut(), s, cb, data)
 }
@@ -701,12 +798,16 @@ pub(crate) unsafe fn monitor_destroy(core: CoreHandle, key: MonitorKey) {
     let ms: *mut monitor_set = owner.as_mut();
     // The subscriptions go before the set that held them; dropping each
     // releases the targets it observed and the values it remembered.
-    drop((*ms).items.take_all());
-    if !(*ms).session.is_null() {
-        session_remove_ref(
-            (*ms).session,
-            b"monitor_destroy\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+    drop(
+        (*ms)
+            .items
+            .take_all(),
+    );
+    if !(*ms)
+        .session
+        .is_null()
+    {
+        session_remove_ref((*ms).session, b"monitor_destroy\0".as_ptr() as *const ::core::ffi::c_char);
     }
     drop(owner);
 }
@@ -747,17 +848,14 @@ pub unsafe extern "C" fn monitor_parse(
                 let c2rust_fresh1 = split;
                 split = split.offset(1);
                 *c2rust_fresh1 = '\0' as ::core::ffi::c_char;
-                if strcmp(what, b"%*\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
-                {
+                if strcmp(what, b"%*\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
                     *r#type = monitor_type::MONITOR_ALL_PANES;
                 } else if sscanf(what, b"%%%d\0".as_ptr() as *const ::core::ffi::c_char, id)
                     == 1 as ::core::ffi::c_int
                     && *id >= 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_PANE;
-                } else if strcmp(what, b"@*\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
+                } else if strcmp(what, b"@*\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
                 {
                     *r#type = monitor_type::MONITOR_ALL_WINDOWS;
                 } else if sscanf(what, b"@%d\0".as_ptr() as *const ::core::ffi::c_char, id)
@@ -805,23 +903,23 @@ pub(crate) unsafe fn monitor_add(
         fire_time: 0,
     })
     .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorItem>()));
-    (*ms).items.replace(me);
+    (*ms)
+        .items
+        .replace(me);
     monitor_arm(core, key, ms);
 }
-pub(crate) unsafe fn monitor_remove(
-    core: CoreHandle,
-    key: MonitorKey,
-    mut name: *const ::core::ffi::c_char,
-) {
+pub(crate) unsafe fn monitor_remove(core: CoreHandle, key: MonitorKey, mut name: *const ::core::ffi::c_char) {
     let Some(ms) = monitor_resolve(core, key) else {
         return;
     };
-    (*ms).items.forget(CStr::from_ptr(name));
-    if (*ms).items.is_empty() {
-        core.disarm(
-            DeadlineOwner::Monitor(key),
-            DeadlineKind::MonitorSubscriptions,
-        );
+    (*ms)
+        .items
+        .forget(CStr::from_ptr(name));
+    if (*ms)
+        .items
+        .is_empty()
+    {
+        core.disarm(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions);
     }
 }
 pub(crate) unsafe fn monitor_get_fire_count(
@@ -852,7 +950,9 @@ unsafe fn monitor_find_item(
     name: *const ::core::ffi::c_char,
 ) -> Option<*mut MonitorItem> {
     let ms = monitor_resolve(core, key)?;
-    (*ms).items.find(CStr::from_ptr(name))
+    (*ms)
+        .items
+        .find(CStr::from_ptr(name))
 }
 #[cfg(test)]
 mod tests {
@@ -895,14 +995,22 @@ mod tests {
             let mut names = Vec::new();
             let mut index = 0;
             while let Some(me) = items.nth(index) {
-                names.push(unsafe { (*me).name.as_bytes().to_vec() });
+                names.push(unsafe {
+                    (*me)
+                        .name
+                        .as_bytes()
+                        .to_vec()
+                });
                 index += 1;
             }
             names
         }
 
         fn key(id: u_int, idx: u_int) -> MonitorTargetKey {
-            MonitorTargetKey { id, idx }
+            MonitorTargetKey {
+                id,
+                idx,
+            }
         }
 
         #[derive(Debug, PartialEq, Eq)]
@@ -915,10 +1023,20 @@ mod tests {
         unsafe fn record_report(change: *mut monitor_change, data: *mut core::ffi::c_void) {
             let reports = &mut *data.cast::<Vec<Report>>();
             reports.push(Report {
-                name: CStr::from_ptr((*change).name).to_bytes().to_vec(),
-                value: CStr::from_ptr((*change).value).to_bytes().to_vec(),
-                last: (!(*change).last.is_null())
-                    .then(|| CStr::from_ptr((*change).last).to_bytes().to_vec()),
+                name: CStr::from_ptr((*change).name)
+                    .to_bytes()
+                    .to_vec(),
+                value: CStr::from_ptr((*change).value)
+                    .to_bytes()
+                    .to_vec(),
+                last: (!(*change)
+                    .last
+                    .is_null())
+                .then(|| {
+                    CStr::from_ptr((*change).last)
+                        .to_bytes()
+                        .to_vec()
+                }),
             });
         }
 
@@ -960,7 +1078,8 @@ mod tests {
             }
 
             fn handle(&self) -> crate::app::core::CoreHandle {
-                self.core.handle()
+                self.core
+                    .handle()
             }
 
             /// The set the fixture's key names, which the cases reach into to read the
@@ -971,7 +1090,9 @@ mod tests {
             }
 
             fn add(&mut self, name: &CStr, flags: core::ffi::c_int) -> *mut MonitorItem {
-                let _entered = self.runtime.enter();
+                let _entered = self
+                    .runtime
+                    .enter();
                 unsafe {
                     monitor_add(
                         self.handle(),
@@ -1026,12 +1147,7 @@ mod tests {
 
             assert_eq!(
                 walked_names(&mut items),
-                [
-                    b"@A".to_vec(),
-                    b"@a".to_vec(),
-                    b"@ab".to_vec(),
-                    b"@b".to_vec(),
-                ],
+                [b"@A".to_vec(), b"@a".to_vec(), b"@ab".to_vec(), b"@b".to_vec(),],
                 "the walk order is `strcmp`'s, not a case-folded or insertion order",
             );
         }
@@ -1052,12 +1168,10 @@ mod tests {
                 [b"@one".to_vec()],
                 "a replaced name must not leave a second subscription behind",
             );
-            let me = items.find(c"@one").expect("the replacement is registered");
-            assert_eq!(
-                unsafe { (*me).fire_count },
-                0,
-                "the replacement starts its own firing history",
-            );
+            let me = items
+                .find(c"@one")
+                .expect("the replacement is registered");
+            assert_eq!(unsafe { (*me).fire_count }, 0, "the replacement starts its own firing history",);
         }
 
         #[test]
@@ -1068,14 +1182,15 @@ mod tests {
             }
 
             items.forget(c"@one");
-            assert!(items.find(c"@one").is_none());
+            assert!(
+                items
+                    .find(c"@one")
+                    .is_none()
+            );
             assert_eq!(walked_names(&mut items), [b"@two".to_vec()]);
 
             items.forget(c"@two");
-            assert!(
-                items.is_empty(),
-                "an empty registry is what disarms the set's timer",
-            );
+            assert!(items.is_empty(), "an empty registry is what disarms the set's timer",);
         }
 
         #[test]
@@ -1104,7 +1219,14 @@ mod tests {
                 targets
                     .entries
                     .iter()
-                    .map(|target| (target.key.id, target.key.idx))
+                    .map(|target| (
+                        target
+                            .key
+                            .id,
+                        target
+                            .key
+                            .idx
+                    ))
                     .collect::<Vec<_>>(),
                 [(1, 2), (1, 3), (2, 1)],
             );
@@ -1118,12 +1240,21 @@ mod tests {
 
             let again = unsafe { targets.observe(key(1, 0)) };
 
+            assert_eq!(again, first, "a target keeps the address its value lives at");
             assert_eq!(
-                again, first,
-                "a target keeps the address its value lives at"
+                unsafe {
+                    (*again)
+                        .last
+                        .as_deref()
+                },
+                Some(c"on")
             );
-            assert_eq!(unsafe { (*again).last.as_deref() }, Some(c"on"));
-            assert_eq!(targets.entries.len(), 1);
+            assert_eq!(
+                targets
+                    .entries
+                    .len(),
+                1
+            );
         }
 
         #[test]
@@ -1143,7 +1274,9 @@ mod tests {
                 targets
                     .entries
                     .iter()
-                    .map(|target| target.key.id)
+                    .map(|target| target
+                        .key
+                        .id)
                     .collect::<Vec<_>>(),
                 [1, 3],
                 "only the targets the current scan refreshed survive it",
@@ -1162,7 +1295,9 @@ mod tests {
             }
 
             assert_eq!(
-                fixture.reports.as_slice(),
+                fixture
+                    .reports
+                    .as_slice(),
                 [Report {
                     name: b"quiet".to_vec(),
                     value: b"after".to_vec(),
@@ -1170,10 +1305,7 @@ mod tests {
                 }],
                 "the callback must read both current and previous bytes before either is released",
             );
-            assert_eq!(
-                unsafe { monitor_get_fire_count(fixture.handle(), fixture.key, c"quiet".as_ptr()) },
-                1,
-            );
+            assert_eq!(unsafe { monitor_get_fire_count(fixture.handle(), fixture.key, c"quiet".as_ptr()) }, 1,);
         }
 
         #[test]
@@ -1190,7 +1322,9 @@ mod tests {
             }
 
             assert_eq!(
-                fixture.reports.as_slice(),
+                fixture
+                    .reports
+                    .as_slice(),
                 [
                     Report {
                         name: b"truth".to_vec(),
@@ -1209,7 +1343,9 @@ mod tests {
             let initial = fixture.add(c"initial", MONITOR_NOTIFY_INITIAL);
             unsafe { fixture.check(initial, c"first") };
             assert_eq!(
-                fixture.reports.last(),
+                fixture
+                    .reports
+                    .last(),
                 Some(&Report {
                     name: b"initial".to_vec(),
                     value: b"first".to_vec(),
@@ -1225,15 +1361,26 @@ mod tests {
             let original = fixture.add(c"replace", MONITOR_NOTIFY_INITIAL);
             unsafe {
                 fixture.check(original, c"old");
-                let target = (*original).panes.observe(key(9, 2));
+                let target = (*original)
+                    .panes
+                    .observe(key(9, 2));
                 (*target).last = Some(c"target-old".to_owned());
             }
 
             let replacement = fixture.add(c"replace", 0);
 
             assert_eq!(unsafe { (*replacement).fire_count }, 0);
-            assert!(unsafe { (*replacement).last.is_none() });
-            assert!(unsafe { (*replacement).panes.entries.is_empty() });
+            assert!(unsafe {
+                (*replacement)
+                    .last
+                    .is_none()
+            });
+            assert!(unsafe {
+                (*replacement)
+                    .panes
+                    .entries
+                    .is_empty()
+            });
             assert_eq!(
                 walked_names(unsafe { &mut *(&raw mut (*fixture.set()).items) }),
                 [b"replace".to_vec()],
@@ -1241,11 +1388,13 @@ mod tests {
             );
 
             unsafe { monitor_remove(fixture.handle(), fixture.key, c"replace".as_ptr()) };
-            assert!(unsafe { (*fixture.set()).items.is_empty() });
+            assert!(unsafe {
+                (*fixture.set())
+                    .items
+                    .is_empty()
+            });
             assert_eq!(
-                unsafe {
-                    monitor_get_fire_count(fixture.handle(), fixture.key, c"replace".as_ptr())
-                },
+                unsafe { monitor_get_fire_count(fixture.handle(), fixture.key, c"replace".as_ptr()) },
                 0,
                 "a removed subscription is no longer queryable",
             );
@@ -1261,7 +1410,9 @@ mod tests {
                 let generation = monitor_next_generation(fixture.set());
                 assert_eq!(generation, 1, "zero is reserved for an unseen target");
 
-                let current = (*item).panes.observe(key(1, 0));
+                let current = (*item)
+                    .panes
+                    .observe(key(1, 0));
                 (*current).generation = generation;
                 monitor_check_value(
                     fixture.set(),
@@ -1272,22 +1423,47 @@ mod tests {
                     xstrdup(c"remembered".as_ptr()),
                     &raw mut (*current).last,
                 );
-                let stale = (*item).panes.observe(key(2, 0));
+                let stale = (*item)
+                    .panes
+                    .observe(key(2, 0));
                 (*stale).generation = u_int::MAX;
 
-                (*item).panes.sweep(generation);
-                assert_eq!((*item).panes.entries.len(), 1);
+                (*item)
+                    .panes
+                    .sweep(generation);
                 assert_eq!(
-                    (&(*item).panes.entries)[0].last.as_deref(),
+                    (*item)
+                        .panes
+                        .entries
+                        .len(),
+                    1
+                );
+                assert_eq!(
+                    (&(*item)
+                        .panes
+                        .entries)[0]
+                        .last
+                        .as_deref(),
                     Some(c"remembered"),
                 );
 
                 let next = monitor_next_generation(fixture.set());
-                (*item).panes.sweep(next);
-                assert!((*item).panes.entries.is_empty());
-                let observed_again = (*item).panes.observe(key(1, 0));
+                (*item)
+                    .panes
+                    .sweep(next);
                 assert!(
-                    (*observed_again).last.is_none(),
+                    (*item)
+                        .panes
+                        .entries
+                        .is_empty()
+                );
+                let observed_again = (*item)
+                    .panes
+                    .observe(key(1, 0));
+                assert!(
+                    (*observed_again)
+                        .last
+                        .is_none(),
                     "a target reappearing after sweep must not inherit the dropped value",
                 );
             }
@@ -1296,10 +1472,9 @@ mod tests {
         /// The deadline a set arms while it has subscriptions.
         fn subscriptions_armed(fixture: &MonitorFixture) -> bool {
             unsafe {
-                fixture.handle().is_armed(
-                    DeadlineOwner::Monitor(fixture.key),
-                    DeadlineKind::MonitorSubscriptions,
-                )
+                fixture
+                    .handle()
+                    .is_armed(DeadlineOwner::Monitor(fixture.key), DeadlineKind::MonitorSubscriptions)
             }
         }
 
@@ -1312,10 +1487,7 @@ mod tests {
             assert!(subscriptions_armed(&fixture));
 
             unsafe { monitor_remove(fixture.handle(), fixture.key, c"armed".as_ptr()) };
-            assert!(
-                !subscriptions_armed(&fixture),
-                "the last subscription leaving is what disarms the timer",
-            );
+            assert!(!subscriptions_armed(&fixture), "the last subscription leaving is what disarms the timer",);
         }
 
         #[test]
@@ -1357,14 +1529,8 @@ mod tests {
                 monitor_remove(fixture.handle(), fixture.key, c"stale".as_ptr());
                 monitor_destroy(fixture.handle(), fixture.key);
 
-                assert_eq!(
-                    monitor_get_fire_count(fixture.handle(), fixture.key, c"stale".as_ptr()),
-                    0,
-                );
-                assert_eq!(
-                    monitor_get_fire_time(fixture.handle(), fixture.key, c"stale".as_ptr()),
-                    0,
-                );
+                assert_eq!(monitor_get_fire_count(fixture.handle(), fixture.key, c"stale".as_ptr()), 0,);
+                assert_eq!(monitor_get_fire_time(fixture.handle(), fixture.key, c"stale".as_ptr()), 0,);
             }
             assert!(
                 unsafe { monitor_resolve(fixture.handle(), fixture.key) }.is_none(),
@@ -1387,8 +1553,7 @@ mod tests {
             use crate::app::core::CoreState;
             use crate::app::log::{log_add_level, log_open};
             use crate::platform::alloc_failure_harness::{
-                arm_interposer, assert_timestamped_fatal, child_log, compile_interposer,
-                new_run_root, run_child,
+                arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
             };
 
             use super::super::super::*;
@@ -1470,7 +1635,9 @@ mod tests {
                     let log = child_log(&run_root, LOG_PREFIX);
 
                     assert_eq!(
-                        output.status.code(),
+                        output
+                            .status
+                            .code(),
                         Some(0),
                         "{} control child failed: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                         site.case(),
@@ -1484,7 +1651,9 @@ mod tests {
                         site.case(),
                     );
                     assert!(
-                        run_root.join(PROCEEDED).is_file(),
+                        run_root
+                            .join(PROCEEDED)
+                            .is_file(),
                         "{} control did not finish the production path",
                         site.case(),
                     );
@@ -1500,7 +1669,9 @@ mod tests {
                 let log = child_log(&run_root, LOG_PREFIX);
 
                 assert_eq!(
-                    output.status.code(),
+                    output
+                        .status
+                        .code(),
                     Some(1),
                     "{} refusal did not exit 1: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                     site.case(),
@@ -1522,7 +1693,9 @@ mod tests {
                     ),
                 );
                 assert!(
-                    !run_root.join(PROCEEDED).exists(),
+                    !run_root
+                        .join(PROCEEDED)
+                        .exists(),
                     "{} continued after its refused reservation",
                     site.case(),
                 );
@@ -1531,17 +1704,10 @@ mod tests {
             }
 
             fn spawn(run_root: &Path, site: Site, preload: Option<&Path>) -> Output {
-                run_child(
-                    run_root,
-                    CHILD_ENV,
-                    site.child_test(),
-                    site.fail_size(),
-                    preload,
-                )
+                run_child(run_root, CHILD_ENV, site.child_test(), site.fail_size(), preload)
             }
 
-            unsafe fn idle_monitor_cb(_change: *mut monitor_change, _data: *mut core::ffi::c_void) {
-            }
+            unsafe fn idle_monitor_cb(_change: *mut monitor_change, _data: *mut core::ffi::c_void) {}
 
             fn run_item_site() {
                 if std::env::var_os(CHILD_ENV).is_none() {
@@ -1572,8 +1738,7 @@ mod tests {
                         c"value".as_ptr(),
                         0,
                     );
-                    std::fs::write(PROCEEDED, b"1")
-                        .expect("failed to record item allocation progress");
+                    std::fs::write(PROCEEDED, b"1").expect("failed to record item allocation progress");
                     monitor_destroy(core.handle(), key);
                 }
             }
@@ -1588,9 +1753,13 @@ mod tests {
                 }
                 let mut targets = MonitorTargets::new();
                 arm_interposer();
-                let _ = unsafe { targets.observe(MonitorTargetKey { id: 37, idx: 11 }) };
-                std::fs::write(PROCEEDED, b"1")
-                    .expect("failed to record target allocation progress");
+                let _ = unsafe {
+                    targets.observe(MonitorTargetKey {
+                        id: 37,
+                        idx: 11,
+                    })
+                };
+                std::fs::write(PROCEEDED, b"1").expect("failed to record target allocation progress");
             }
 
             #[test]

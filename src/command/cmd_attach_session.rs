@@ -7,7 +7,7 @@ use crate::app::server_client::{
 };
 pub use crate::command::cmd_find::cmd_find_state;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd_queue::cmdq_get_client;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -20,14 +20,13 @@ use crate::process::proc::proc_send;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
-use crate::command::cmd_find::{
-    cmd_find_from_winlink, cmd_find_from_winlink_pane, cmd_find_target,
-};
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_current, cmdq_get_flags};
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd_find::{cmd_find_from_winlink, cmd_find_from_winlink_pane, cmd_find_target};
+use crate::command::cmd_queue::{QueueStateFlags, cmdq_error_fmt, cmdq_get_current, cmdq_get_flags};
 use crate::config::cfg::{cfg_finished, cfg_show_causes};
 use crate::environment::environ_update;
 use crate::mux::session::{session_set_current, sessions_empty};
@@ -35,45 +34,24 @@ use crate::mux::window::window_set_active_pane;
 use crate::platform::libc_bindings::{free, getuid, strcspn};
 pub use crate::platform::libc_bindings::{size_t, u_char, uid_t, uint64_t};
 use crate::process::proc::proc_get_peer_uid;
-pub const CMD_FIND_PREFER_UNATTACHED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_ATTACHED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
 pub const CLIENT_IGNORESIZE: ::core::ffi::c_int = 0x20000 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_attach_session_entry: cmd_entry = cmd_entry {
-    name: b"attach-session\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"attach\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_attach_session_entry: cmd_entry = cmd_entry {
+    name: c"attach-session",
+    alias: Some(c"attach"),
     args: args_parse {
-        template: b"c:dEf:rt:x\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"c:dEf:rt:x",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-dErx] [-c working-directory] [-f flags] [-t target-session]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_STARTSERVER | CMD_READONLY,
-    exec: Some(
-        cmd_attach_session_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-dErx] [-c working-directory] [-f flags] [-t target-session]",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::START_SERVER.union(CmdEntryFlags::READ_ONLY),
+    exec: legacy_exec!(cmd_attach_session_exec),
 };
 pub(crate) unsafe fn cmd_attach_session(
     core: CoreHandle,
@@ -88,7 +66,7 @@ pub(crate) unsafe fn cmd_attach_session(
 ) -> cmd_retval {
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let mut target: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -96,8 +74,8 @@ pub(crate) unsafe fn cmd_attach_session(
         wp: ::core::ptr::null_mut::<window_pane>(),
         idx: 0,
     };
-    let mut r#type: cmd_find_type = cmd_find_type::CMD_FIND_PANE;
-    let mut flags: ::core::ffi::c_int = 0;
+    let mut r#type: TargetKind = TargetKind::Pane;
+    let mut flags: FindFlags = FindFlags::empty();
     let mut c: *mut client = cmdq_get_client(item);
     let mut c_loop: *mut client = ::core::ptr::null_mut::<client>();
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
@@ -125,11 +103,11 @@ pub(crate) unsafe fn cmd_attach_session(
             as ::core::ffi::c_int
             != '\0' as ::core::ffi::c_int
     {
-        r#type = cmd_find_type::CMD_FIND_PANE;
-        flags = 0 as ::core::ffi::c_int;
+        r#type = TargetKind::Pane;
+        flags = FindFlags::empty();
     } else {
-        r#type = cmd_find_type::CMD_FIND_SESSION;
-        flags = CMD_FIND_PREFER_UNATTACHED;
+        r#type = TargetKind::Session;
+        flags = FindFlags::PREFER_UNATTACHED;
     }
     if cmd_find_target(&raw mut target, item, tflag, r#type, flags) != 0 as ::core::ffi::c_int {
         return cmd_retval::CMD_RETURN_ERROR;
@@ -143,9 +121,9 @@ pub(crate) unsafe fn cmd_attach_session(
         }
         session_set_current(s, wl);
         if !wp.is_null() {
-            cmd_find_from_winlink_pane(current, wl, wp, 0 as ::core::ffi::c_int);
+            cmd_find_from_winlink_pane(current, wl, wp, FindFlags::empty());
         } else {
-            cmd_find_from_winlink(current, wl, 0 as ::core::ffi::c_int);
+            cmd_find_from_winlink(current, wl, FindFlags::empty());
         }
     }
     if !cflag.is_null() {
@@ -167,7 +145,10 @@ pub(crate) unsafe fn cmd_attach_session(
         (*c).flags |= (CLIENT_READONLY | CLIENT_IGNORESIZE) as uint64_t;
     }
     (*c).last_session = (*c).session;
-    if !(*c).session.is_null() {
+    if !(*c)
+        .session
+        .is_null()
+    {
         if dflag != 0 || xflag != 0 {
             if xflag != 0 {
                 msgtype_0 = msgtype::MSG_DETACHKILL;
@@ -179,14 +160,16 @@ pub(crate) unsafe fn cmd_attach_session(
                 if !((*c_loop).session != s || c == c_loop) {
                     server_client_detach(c_loop, msgtype_0);
                 }
-                c_loop = (*c_loop).entry.tqe_next;
+                c_loop = (*c_loop)
+                    .entry
+                    .tqe_next;
             }
         }
         if Eflag == 0 {
             environ_update((*s).options, (*c).environ, (*s).environ);
         }
         server_client_set_session(c, s);
-        if !cmdq_get_flags(item) & CMDQ_STATE_REPEAT != 0 {
+        if !cmdq_get_flags(item).contains(QueueStateFlags::REPEAT) {
             server_client_set_key_table(c, ::core::ptr::null::<::core::ffi::c_char>());
         }
     } else {
@@ -209,7 +192,9 @@ pub(crate) unsafe fn cmd_attach_session(
                 if !((*c_loop).session != s || c == c_loop) {
                     server_client_detach(c_loop, msgtype_0);
                 }
-                c_loop = (*c_loop).entry.tqe_next;
+                c_loop = (*c_loop)
+                    .entry
+                    .tqe_next;
             }
         }
         if Eflag == 0 {
@@ -226,10 +211,7 @@ pub(crate) unsafe fn cmd_attach_session(
                 0 as size_t,
             );
         }
-        events_fire_client(
-            b"client-attached\0".as_ptr() as *const ::core::ffi::c_char,
-            c,
-        );
+        events_fire_client(b"client-attached\0".as_ptr() as *const ::core::ffi::c_char, c);
         (*c).flags |= CLIENT_ATTACHED as uint64_t;
     }
     if cfg_finished != 0 {
@@ -242,7 +224,7 @@ unsafe extern "C" fn cmd_attach_session_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     return cmd_attach_session(
         io.core_handle(),
         item,

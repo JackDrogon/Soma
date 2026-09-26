@@ -31,24 +31,16 @@ pub(crate) fn new_run_root(case: &str) -> PathBuf {
 pub(crate) fn compile_interposer(run_root: &Path) -> PathBuf {
     let preload = run_root.join("alloc-failure.so");
     let compile = Command::new("/usr/bin/timeout")
-        .args([
-            "--kill-after=1s",
-            "10s",
-            "cc",
-            "-shared",
-            "-fPIC",
-            "-Werror",
-        ])
-        .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/control_allocation_failure.c"),
-        )
+        .args(["--kill-after=1s", "10s", "cc", "-shared", "-fPIC", "-Werror"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/control_allocation_failure.c"))
         .arg("-o")
         .arg(&preload)
         .output()
         .expect("failed to launch cc for the allocation interposer");
     assert!(
-        compile.status.success(),
+        compile
+            .status
+            .success(),
         "failed to compile the allocation interposer:\n{}",
         String::from_utf8_lossy(&compile.stderr),
     );
@@ -79,7 +71,9 @@ pub(crate) fn run_child(
     if let Some(preload) = preload {
         child.env("LD_PRELOAD", preload);
     }
-    child.output().expect("failed to launch allocation child")
+    child
+        .output()
+        .expect("failed to launch allocation child")
 }
 
 /// The child's log, or an empty string when the run produced none. `fatal`
@@ -87,7 +81,11 @@ pub(crate) fn run_child(
 pub(crate) fn child_log(run_root: &Path, log_prefix: &str) -> String {
     std::fs::read_dir(run_root)
         .expect("failed to inspect allocation-failure directory")
-        .map(|entry| entry.expect("failed to inspect allocation artifact").path())
+        .map(|entry| {
+            entry
+                .expect("failed to inspect allocation artifact")
+                .path()
+        })
         .find(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -111,11 +109,17 @@ pub(crate) fn assert_timestamped_fatal(log: &str, expected: &str) {
         .split_once('.')
         .unwrap_or_else(|| panic!("fatal timestamp is not seconds.microseconds: {line:?}"));
     assert!(
-        !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()),
+        !seconds.is_empty()
+            && seconds
+                .bytes()
+                .all(|byte| byte.is_ascii_digit()),
         "fatal timestamp has no seconds: {line:?}",
     );
     assert!(
-        microseconds.len() == 6 && microseconds.bytes().all(|byte| byte.is_ascii_digit()),
+        microseconds.len() == 6
+            && microseconds
+                .bytes()
+                .all(|byte| byte.is_ascii_digit()),
         "fatal timestamp has no six-digit microseconds: {line:?}",
     );
     assert_eq!(text, expected, "unexpected fatal text");
@@ -125,5 +129,13 @@ pub(crate) fn assert_timestamped_fatal(log: &str, expected: &str) {
 /// that could match the refused size. The size itself is already in the
 /// environment from the parent.
 pub(crate) fn arm_interposer() {
-    unsafe { setenv(ARMED_ENV.as_ptr().cast(), c"1".as_ptr(), 1) };
+    unsafe {
+        setenv(
+            ARMED_ENV
+                .as_ptr()
+                .cast(),
+            c"1".as_ptr(),
+            1,
+        )
+    };
 }

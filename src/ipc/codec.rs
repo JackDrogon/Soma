@@ -124,7 +124,11 @@ impl EncodedPeerFrame {
     }
 
     pub(crate) fn advance(&mut self, written: usize) -> Result<(), FrameProgressError> {
-        if written > self.remaining_bytes().len() {
+        if written
+            > self
+                .remaining_bytes()
+                .len()
+        {
             return Err(FrameProgressError);
         }
         if written != 0 {
@@ -136,12 +140,20 @@ impl EncodedPeerFrame {
         }
         self.written += written;
         self.witness
-            .reshape(self.remaining_bytes().len(), self.bytes.capacity());
+            .reshape(
+                self.remaining_bytes()
+                    .len(),
+                self.bytes
+                    .capacity(),
+            );
         Ok(())
     }
 
     pub(crate) fn is_complete(&self) -> bool {
-        self.written == self.bytes.len()
+        self.written
+            == self
+                .bytes
+                .len()
     }
 
     pub(crate) fn into_parts(self) -> (Vec<u8>, usize, Option<Descriptor<OwnedFd>>) {
@@ -160,10 +172,7 @@ impl ReceivedDescriptors {
     /// the existing wire behavior. The surplus descriptors are dropped as
     /// carriers, so each one is counted from the moment the role acquired it
     /// until this close, instead of disappearing untracked.
-    pub(crate) fn new(
-        descriptors: impl IntoIterator<Item = Descriptor<OwnedFd>>,
-        truncated: bool,
-    ) -> Self {
+    pub(crate) fn new(descriptors: impl IntoIterator<Item = Descriptor<OwnedFd>>, truncated: bool) -> Self {
         let mut descriptors = descriptors.into_iter();
         let descriptor = descriptors.next();
         drop(descriptors);
@@ -178,11 +187,13 @@ impl ReceivedDescriptors {
     }
 
     pub(crate) fn has_descriptor(&self) -> bool {
-        self.descriptor.is_some()
+        self.descriptor
+            .is_some()
     }
 
     fn take(&mut self) -> Option<Descriptor<OwnedFd>> {
-        self.descriptor.take()
+        self.descriptor
+            .take()
     }
 }
 
@@ -209,8 +220,7 @@ pub(crate) struct PeerMessageCodec {
 
 impl Default for PeerMessageCodec {
     fn default() -> Self {
-        Self::with_max_frame_len(MAX_IMSGSIZE as u32)
-            .expect("MAX_IMSGSIZE must be a valid imsg frame length")
+        Self::with_max_frame_len(MAX_IMSGSIZE as u32).expect("MAX_IMSGSIZE must be a valid imsg frame length")
     }
 }
 
@@ -229,7 +239,9 @@ impl PeerMessageCodec {
 
     pub(crate) fn encode(&self, message: PeerMessage) -> Result<EncodedPeerFrame, EncodeError> {
         self.encode_with(message, |bytes, required| {
-            bytes.try_reserve_exact(required).map_err(|_| ())
+            bytes
+                .try_reserve_exact(required)
+                .map_err(|_| ())
         })
     }
 
@@ -284,7 +296,9 @@ impl PeerMessageCodec {
         descriptors: &mut ReceivedDescriptors,
     ) -> Result<DecodeProgress, DecodeError> {
         self.decode_with(source, descriptors, |bytes, required| {
-            bytes.try_reserve_exact(required).map_err(|_| ())
+            bytes
+                .try_reserve_exact(required)
+                .map_err(|_| ())
         })
     }
 
@@ -297,16 +311,31 @@ impl PeerMessageCodec {
         let mut consumed = 0;
 
         loop {
-            if let Some(body) = self.body.as_mut() {
-                let remaining = body.expected_len - body.bytes.len();
+            if let Some(body) = self
+                .body
+                .as_mut()
+            {
+                let remaining = body.expected_len
+                    - body
+                        .bytes
+                        .len();
                 let copied = remaining.min(source.len() - consumed);
                 body.bytes
                     .extend_from_slice(&source[consumed..consumed + copied]);
                 body.witness
-                    .reshape(body.bytes.len(), body.bytes.capacity());
+                    .reshape(
+                        body.bytes
+                            .len(),
+                        body.bytes
+                            .capacity(),
+                    );
                 consumed += copied;
 
-                if body.bytes.len() != body.expected_len {
+                if body
+                    .bytes
+                    .len()
+                    != body.expected_len
+                {
                     return Ok(DecodeProgress {
                         consumed,
                         message: None,
@@ -315,15 +344,14 @@ impl PeerMessageCodec {
 
                 // The assembled bytes leave with the message, so the body's own
                 // witness is released here rather than following them.
-                let body = self.body.take().expect("complete body must be present");
+                let body = self
+                    .body
+                    .take()
+                    .expect("complete body must be present");
                 self.header_len = 0;
                 return Ok(DecodeProgress {
                     consumed,
-                    message: Some(PeerMessage::from_parts(
-                        body.header,
-                        body.bytes,
-                        body.descriptor,
-                    )),
+                    message: Some(PeerMessage::from_parts(body.header, body.bytes, body.descriptor)),
                 });
             }
 
@@ -424,8 +452,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        CodecConfigurationError, DecodeErrorKind, EncodeErrorKind, IMSG_FD_MARK, MAX_IMSGSIZE,
-        PeerMessageCodec, ReceivedDescriptors, WIRE_HEADER_LEN,
+        CodecConfigurationError, DecodeErrorKind, EncodeErrorKind, IMSG_FD_MARK, MAX_IMSGSIZE, PeerMessageCodec,
+        ReceivedDescriptors, WIRE_HEADER_LEN,
     };
     use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
     use crate::runtime::witness::{Descriptor, live_counts};
@@ -440,8 +468,7 @@ mod tests {
     }
 
     fn message(payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
-        PeerMessage::try_copy(header(0xfeed_beef), payload, descriptor)
-            .expect("test message allocation failed")
+        PeerMessage::try_copy(header(0xfeed_beef), payload, descriptor).expect("test message allocation failed")
     }
 
     /// A descriptor acquired the way a received one is, together with its peer so
@@ -474,7 +501,8 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("failed to bound descriptor close observation");
         assert_eq!(
-            peer.read(&mut byte).expect("descriptor peer read failed"),
+            peer.read(&mut byte)
+                .expect("descriptor peer read failed"),
             0
         );
     }
@@ -497,13 +525,12 @@ mod tests {
             .decode(bytes, descriptors)
             .expect("frame decode failed");
         assert_eq!(progress.consumed(), bytes.len());
-        progress.into_message().expect("frame remained partial")
+        progress
+            .into_message()
+            .expect("frame remained partial")
     }
 
-    fn try_enqueue(
-        slot: &mut Option<PeerMessage>,
-        message: PeerMessage,
-    ) -> Result<(), PeerMessage> {
+    fn try_enqueue(slot: &mut Option<PeerMessage>, message: PeerMessage) -> Result<(), PeerMessage> {
         if slot.is_some() {
             return Err(message);
         }
@@ -513,10 +540,7 @@ mod tests {
 
     #[test]
     fn codec_golden_frame_uses_existing_host_order_and_explicit_fields() {
-        assert!(
-            cfg!(target_endian = "little"),
-            "the fixed baseline is little-endian"
-        );
+        assert!(cfg!(target_endian = "little"), "the fixed baseline is little-endian");
         let codec = PeerMessageCodec::default();
         let frame = codec
             .encode(message(b"data", None))
@@ -532,7 +556,11 @@ mod tests {
                 b'd', b'a', b't', b'a',
             ]
         );
-        assert!(frame.descriptor_for_next_write().is_none());
+        assert!(
+            frame
+                .descriptor_for_next_write()
+                .is_none()
+        );
     }
 
     #[test]
@@ -552,16 +580,32 @@ mod tests {
                 .as_raw_fd(),
             raw_fd
         );
-        frame.advance(0).expect("zero progress was rejected");
+        frame
+            .advance(0)
+            .expect("zero progress was rejected");
         assert_descriptor_open(&mut peer);
-        frame.advance(1).expect("valid progress was rejected");
-        assert!(frame.descriptor_for_next_write().is_none());
+        frame
+            .advance(1)
+            .expect("valid progress was rejected");
+        assert!(
+            frame
+                .descriptor_for_next_write()
+                .is_none()
+        );
         assert_descriptor_closed(&mut peer);
         frame
-            .advance(frame.remaining_bytes().len())
+            .advance(
+                frame
+                    .remaining_bytes()
+                    .len(),
+            )
             .expect("remaining frame was rejected");
         assert!(frame.is_complete());
-        assert!(frame.advance(1).is_err());
+        assert!(
+            frame
+                .advance(1)
+                .is_err()
+        );
     }
 
     #[test]
@@ -580,8 +624,16 @@ mod tests {
                 process_id: u32::MAX,
             }
         );
-        assert!(decoded.payload().is_empty());
-        assert!(decoded.descriptor().is_none());
+        assert!(
+            decoded
+                .payload()
+                .is_empty()
+        );
+        assert!(
+            decoded
+                .descriptor()
+                .is_none()
+        );
     }
 
     #[test]
@@ -607,10 +659,30 @@ mod tests {
                 let mut second_descriptors = ReceivedDescriptors::new([], false);
                 decode_one(&mut codec, &encoded[split..], &mut second_descriptors)
             };
-            assert_eq!(decoded.header().message_type, header(0).message_type);
-            assert_eq!(decoded.header().encoded_len as usize, encoded.len());
-            assert_eq!(decoded.header().peer_id, header(0).peer_id);
-            assert_eq!(decoded.header().process_id, header(0).process_id);
+            assert_eq!(
+                decoded
+                    .header()
+                    .message_type,
+                header(0).message_type
+            );
+            assert_eq!(
+                decoded
+                    .header()
+                    .encoded_len as usize,
+                encoded.len()
+            );
+            assert_eq!(
+                decoded
+                    .header()
+                    .peer_id,
+                header(0).peer_id
+            );
+            assert_eq!(
+                decoded
+                    .header()
+                    .process_id,
+                header(0).process_id
+            );
             assert_eq!(decoded.payload(), b"split-frame");
         }
 
@@ -622,7 +694,13 @@ mod tests {
             .decode(&with_tail, &mut descriptors)
             .expect("frame with tail failed");
         assert_eq!(progress.consumed(), encoded.len());
-        assert_eq!(progress.into_message().unwrap().payload(), b"split-frame");
+        assert_eq!(
+            progress
+                .into_message()
+                .unwrap()
+                .payload(),
+            b"split-frame"
+        );
         assert_eq!(&with_tail[encoded.len()..], b"caller-retains-this");
     }
 
@@ -644,7 +722,9 @@ mod tests {
         let mut descriptors = ReceivedDescriptors::new([descriptor.unwrap()], false);
         let mut codec = PeerMessageCodec::default();
 
-        let first_progress = codec.decode(&chunk, &mut descriptors).unwrap();
+        let first_progress = codec
+            .decode(&chunk, &mut descriptors)
+            .unwrap();
         assert_eq!(first_progress.consumed(), first.len());
         assert!(
             first_progress
@@ -657,7 +737,13 @@ mod tests {
 
         let second_message = decode_one(&mut codec, &chunk[first.len()..], &mut descriptors);
         assert_eq!(second_message.payload(), b"second");
-        assert_eq!(second_message.descriptor().unwrap().as_raw_fd(), raw_fd);
+        assert_eq!(
+            second_message
+                .descriptor()
+                .unwrap()
+                .as_raw_fd(),
+            raw_fd
+        );
         assert!(!descriptors.has_descriptor());
     }
 
@@ -668,7 +754,11 @@ mod tests {
         let mut missing_codec = PeerMessageCodec::default();
         let mut missing = ReceivedDescriptors::new([], false);
         let decoded = decode_one(&mut missing_codec, &marked, &mut missing);
-        assert!(decoded.descriptor().is_none());
+        assert!(
+            decoded
+                .descriptor()
+                .is_none()
+        );
 
         let (kept, _kept_peer) = owned_descriptor();
         let kept_raw = kept.as_raw_fd();
@@ -676,14 +766,26 @@ mod tests {
         let mut extras = ReceivedDescriptors::new([kept, extra], false);
         assert_descriptor_closed(&mut extra_peer);
         let decoded = decode_one(&mut PeerMessageCodec::default(), &marked, &mut extras);
-        assert_eq!(decoded.descriptor().unwrap().as_raw_fd(), kept_raw);
+        assert_eq!(
+            decoded
+                .descriptor()
+                .unwrap()
+                .as_raw_fd(),
+            kept_raw
+        );
 
         let (truncated_fd, _truncated_peer) = owned_descriptor();
         let truncated_raw = truncated_fd.as_raw_fd();
         let mut truncated = ReceivedDescriptors::new([truncated_fd], true);
         assert!(truncated.was_truncated());
         let decoded = decode_one(&mut PeerMessageCodec::default(), &marked, &mut truncated);
-        assert_eq!(decoded.descriptor().unwrap().as_raw_fd(), truncated_raw);
+        assert_eq!(
+            decoded
+                .descriptor()
+                .unwrap()
+                .as_raw_fd(),
+            truncated_raw
+        );
     }
 
     #[test]
@@ -691,12 +793,12 @@ mod tests {
         let unmarked = wire_header(7, WIRE_HEADER_LEN as u32, 8, 9);
         let (unbound, mut unbound_peer) = owned_descriptor();
         let mut descriptors = ReceivedDescriptors::new([unbound], false);
-        let decoded = decode_one(
-            &mut PeerMessageCodec::default(),
-            &unmarked,
-            &mut descriptors,
+        let decoded = decode_one(&mut PeerMessageCodec::default(), &unmarked, &mut descriptors);
+        assert!(
+            decoded
+                .descriptor()
+                .is_none()
         );
-        assert!(decoded.descriptor().is_none());
         assert_descriptor_open(&mut unbound_peer);
         drop(descriptors);
         assert_descriptor_closed(&mut unbound_peer);
@@ -705,8 +807,14 @@ mod tests {
         let (partial, mut partial_peer) = owned_descriptor();
         let mut descriptors = ReceivedDescriptors::new([partial], false);
         let mut codec = PeerMessageCodec::default();
-        let progress = codec.decode(&marked, &mut descriptors).unwrap();
-        assert!(progress.into_message().is_none());
+        let progress = codec
+            .decode(&marked, &mut descriptors)
+            .unwrap();
+        assert!(
+            progress
+                .into_message()
+                .is_none()
+        );
         assert!(!descriptors.has_descriptor());
         assert_descriptor_open(&mut partial_peer);
         drop(codec);
@@ -719,15 +827,25 @@ mod tests {
         let (early, mut early_peer) = owned_descriptor();
         let mut first_descriptors = ReceivedDescriptors::new([early], false);
         let mut codec = PeerMessageCodec::default();
-        let first = codec.decode(&marked[..8], &mut first_descriptors).unwrap();
+        let first = codec
+            .decode(&marked[..8], &mut first_descriptors)
+            .unwrap();
         assert_eq!(first.consumed(), 8);
-        assert!(first.into_message().is_none());
+        assert!(
+            first
+                .into_message()
+                .is_none()
+        );
         drop(first_descriptors);
         assert_descriptor_closed(&mut early_peer);
 
         let mut second_descriptors = ReceivedDescriptors::new([], false);
         let decoded = decode_one(&mut codec, &marked[8..], &mut second_descriptors);
-        assert!(decoded.descriptor().is_none());
+        assert!(
+            decoded
+                .descriptor()
+                .is_none()
+        );
     }
 
     #[test]
@@ -753,14 +871,14 @@ mod tests {
             MAX_IMSGSIZE as usize
         );
         let oversized = codec
-            .encode(message(
-                &[0; MAX_IMSGSIZE as usize - WIRE_HEADER_LEN + 1],
-                None,
-            ))
+            .encode(message(&[0; MAX_IMSGSIZE as usize - WIRE_HEADER_LEN + 1], None))
             .unwrap_err();
         assert_eq!(oversized.kind(), EncodeErrorKind::FrameTooLarge);
         assert_eq!(
-            oversized.into_message().payload().len(),
+            oversized
+                .into_message()
+                .payload()
+                .len(),
             MAX_IMSGSIZE as usize - WIRE_HEADER_LEN + 1
         );
 
@@ -768,7 +886,9 @@ mod tests {
             let bytes = wire_header(1, wire_len, 8, 2);
             let mut codec = PeerMessageCodec::default();
             let mut descriptors = ReceivedDescriptors::new([], false);
-            let error = codec.decode(&bytes, &mut descriptors).unwrap_err();
+            let error = codec
+                .decode(&bytes, &mut descriptors)
+                .unwrap_err();
             assert_eq!(error.kind(), DecodeErrorKind::MalformedLength);
             assert_eq!(error.consumed(), WIRE_HEADER_LEN);
         }
@@ -802,7 +922,13 @@ mod tests {
         assert_eq!(error.kind(), EncodeErrorKind::StorageUnavailable);
         let returned = error.into_message();
         assert_eq!(returned.payload(), b"body");
-        assert_eq!(returned.descriptor().unwrap().as_raw_fd(), raw_fd);
+        assert_eq!(
+            returned
+                .descriptor()
+                .unwrap()
+                .as_raw_fd(),
+            raw_fd
+        );
         drop(returned);
         assert_descriptor_closed(&mut peer);
     }
@@ -826,9 +952,24 @@ mod tests {
         let decoded = decode_one(&mut PeerMessageCodec::default(), &marked, &mut descriptors);
         let mut occupied = Some(message(b"occupied", None));
         let returned = try_enqueue(&mut occupied, decoded).unwrap_err();
-        assert_eq!(returned.header().message_type, 1);
-        assert!(returned.payload().is_empty());
-        assert_eq!(returned.descriptor().unwrap().as_raw_fd(), raw_fd);
+        assert_eq!(
+            returned
+                .header()
+                .message_type,
+            1
+        );
+        assert!(
+            returned
+                .payload()
+                .is_empty()
+        );
+        assert_eq!(
+            returned
+                .descriptor()
+                .unwrap()
+                .as_raw_fd(),
+            raw_fd
+        );
         assert_descriptor_open(&mut peer);
         drop(returned);
         assert_descriptor_closed(&mut peer);
@@ -848,15 +989,15 @@ mod tests {
             .expect("frame encode failed");
         assert_eq!(counted_descriptors(baseline), 1, "encoding recounted it");
 
-        frame.advance(0).expect("zero progress was rejected");
-        assert_eq!(
-            counted_descriptors(baseline),
-            1,
-            "a write that made no progress still owns the descriptor"
-        );
+        frame
+            .advance(0)
+            .expect("zero progress was rejected");
+        assert_eq!(counted_descriptors(baseline), 1, "a write that made no progress still owns the descriptor");
         assert_descriptor_open(&mut peer);
 
-        frame.advance(1).expect("valid progress was rejected");
+        frame
+            .advance(1)
+            .expect("valid progress was rejected");
         assert_eq!(counted_descriptors(baseline), 0);
         assert_descriptor_closed(&mut peer);
     }
@@ -903,10 +1044,7 @@ mod tests {
     /// behind them.
     fn counted_payload(baseline: (usize, usize)) -> (usize, usize) {
         let now = live_counts();
-        (
-            now.payload_bytes - baseline.0,
-            now.payload_storage - baseline.1,
-        )
+        (now.payload_bytes - baseline.0, now.payload_storage - baseline.1)
     }
 
     fn payload_baseline() -> (usize, usize) {
@@ -926,14 +1064,18 @@ mod tests {
         let frame_len = WIRE_HEADER_LEN + 8;
         assert_eq!(counted_payload(baseline), (frame_len, frame_len));
 
-        frame.advance(6).expect("valid progress was rejected");
+        frame
+            .advance(6)
+            .expect("valid progress was rejected");
         assert_eq!(
             counted_payload(baseline),
             (frame_len - 6, frame_len),
             "a partial write must shorten the payload, not the frame allocation"
         );
 
-        frame.advance(frame_len - 6).expect("tail was rejected");
+        frame
+            .advance(frame_len - 6)
+            .expect("tail was rejected");
         assert!(frame.is_complete());
         assert_eq!(counted_payload(baseline), (0, frame_len));
 
@@ -957,7 +1099,11 @@ mod tests {
             .decode(&frame[..split], &mut descriptors)
             .expect("partial decode failed");
         assert_eq!(progress.consumed(), split);
-        assert!(progress.into_message().is_none());
+        assert!(
+            progress
+                .into_message()
+                .is_none()
+        );
         assert_eq!(
             counted_payload(baseline),
             (4, 10),

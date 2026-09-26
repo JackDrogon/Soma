@@ -12,10 +12,7 @@ fn new_run_root() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before the Unix epoch")
         .as_nanos();
-    output_root.join(format!(
-        "pipe-pane-eof-cargo-{}-{nonce}",
-        std::process::id()
-    ))
+    output_root.join(format!("pipe-pane-eof-cargo-{}-{nonce}", std::process::id()))
 }
 
 #[test]
@@ -36,7 +33,9 @@ fn drained_pipe_observes_eof_after_pane_exit() {
         .expect("failed to launch pipe-pane EOF runner");
 
     assert!(
-        output.status.success(),
+        output
+            .status
+            .success(),
         "pipe-pane EOF runner failed with {}\nrun root: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         run_root.display(),

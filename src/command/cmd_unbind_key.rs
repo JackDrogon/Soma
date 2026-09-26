@@ -1,58 +1,40 @@
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::cmd_entry_flag;
 
 use crate::command::arguments::{args_get, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 use crate::command::cmd_queue::cmdq_error_fmt;
-use crate::config::key_bindings::{
-    key_bindings_get_table, key_bindings_remove, key_bindings_remove_table,
-};
+use crate::config::key_bindings::{key_bindings_get_table, key_bindings_remove, key_bindings_remove_table};
 pub use crate::config::key_string::Key;
 use crate::config::key_string::parse_key;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_unbind_key_entry: cmd_entry = cmd_entry {
-    name: b"unbind-key\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"unbind\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_unbind_key_entry: cmd_entry = cmd_entry {
+    name: c"unbind-key",
+    alias: Some(c"unbind"),
     args: args_parse {
-        template: b"anqT:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 1 as ::core::ffi::c_int,
+        template: c"anqT:",
+        lower: 0,
+        upper: 1,
         cb: None,
     },
-    usage: b"[-anq] [-T key-table] key\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    target: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_unbind_key_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    usage: c"[-anq] [-T key-table] key",
+    source: cmd_entry_flag::NONE,
+    target: cmd_entry_flag::NONE,
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_unbind_key_exec),
 };
 unsafe extern "C" fn cmd_unbind_key_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut key = Key::default();
     let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut keystr: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
@@ -72,7 +54,7 @@ unsafe extern "C" fn cmd_unbind_key_exec(
                 tablename = b"prefix\0".as_ptr() as *const ::core::ffi::c_char;
             }
         }
-        if key_bindings_get_table(tablename, 0 as ::core::ffi::c_int).is_null() {
+        if key_bindings_get_table(tablename, false).is_null() {
             if quiet == 0 {
                 cmdq_error_fmt(item, |message| {
                     message.bytes(b"table ");
@@ -103,7 +85,7 @@ unsafe extern "C" fn cmd_unbind_key_exec(
     }
     if args_has(args, 'T' as u_char) != 0 {
         tablename = args_get(args, 'T' as u_char);
-        if key_bindings_get_table(tablename, 0 as ::core::ffi::c_int).is_null() {
+        if key_bindings_get_table(tablename, false).is_null() {
             if quiet == 0 {
                 cmdq_error_fmt(item, |message| {
                     message.bytes(b"table ");

@@ -85,15 +85,33 @@ pub(crate) struct LiveCounts {
 #[cfg(any(test, soma_internal_resource_probe))]
 pub(crate) fn live_counts() -> LiveCounts {
     LEDGER.with(|ledger| LiveCounts {
-        tasks: ledger.tasks.get(),
-        join_debt: ledger.join_debt.get(),
-        roots: ledger.roots.get(),
-        leases: ledger.leases.get(),
-        descriptors: ledger.descriptors.get(),
-        registrations: ledger.registrations.get(),
-        payload_bytes: ledger.payload_bytes.get(),
-        payload_storage: ledger.payload_storage.get(),
-        imbalances: ledger.imbalances.get(),
+        tasks: ledger
+            .tasks
+            .get(),
+        join_debt: ledger
+            .join_debt
+            .get(),
+        roots: ledger
+            .roots
+            .get(),
+        leases: ledger
+            .leases
+            .get(),
+        descriptors: ledger
+            .descriptors
+            .get(),
+        registrations: ledger
+            .registrations
+            .get(),
+        payload_bytes: ledger
+            .payload_bytes
+            .get(),
+        payload_storage: ledger
+            .payload_storage
+            .get(),
+        imbalances: ledger
+            .imbalances
+            .get(),
     })
 }
 
@@ -111,7 +129,9 @@ impl Lifetime {
     #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn begin(tracked: Tracked) -> Self {
         LEDGER.with(|ledger| ledger.hold(ledger.counter(tracked), 1));
-        Self { tracked }
+        Self {
+            tracked,
+        }
     }
 
     /// Ordinary builds have no ledger to enter, so a witness is zero-sized and
@@ -170,7 +190,10 @@ impl Payload {
             ledger.hold(&ledger.payload_bytes, bytes);
             ledger.hold(&ledger.payload_storage, storage);
         });
-        Self { bytes, storage }
+        Self {
+            bytes,
+            storage,
+        }
     }
 
     #[cfg(not(any(test, soma_internal_resource_probe)))]
@@ -298,7 +321,8 @@ impl<T> Deref for Descriptor<T> {
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Descriptor<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.value.fmt(formatter)
+        self.value
+            .fmt(formatter)
     }
 }
 
@@ -379,14 +403,20 @@ impl Ledger {
     }
 
     fn hold(&self, counter: &Cell<usize>, amount: usize) {
-        match counter.get().checked_add(amount) {
+        match counter
+            .get()
+            .checked_add(amount)
+        {
             Some(held) => counter.set(held),
             None => self.record_imbalance(),
         }
     }
 
     fn release(&self, counter: &Cell<usize>, amount: usize) {
-        match counter.get().checked_sub(amount) {
+        match counter
+            .get()
+            .checked_sub(amount)
+        {
             Some(remaining) => counter.set(remaining),
             None => {
                 counter.set(0);
@@ -401,7 +431,12 @@ impl Ledger {
     }
 
     fn record_imbalance(&self) {
-        self.imbalances.set(self.imbalances.get().saturating_add(1));
+        self.imbalances
+            .set(
+                self.imbalances
+                    .get()
+                    .saturating_add(1),
+            );
     }
 }
 
@@ -522,7 +557,11 @@ mod tests {
             assert_eq!(delta(baseline).0, 1);
 
             blocked.abort();
-            while tasks.join_next().await.is_some() {}
+            while tasks
+                .join_next()
+                .await
+                .is_some()
+            {}
             assert_eq!(delta(baseline).0, 0);
         }));
     }

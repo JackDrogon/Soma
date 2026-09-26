@@ -1,31 +1,29 @@
 pub use crate::app::server_client::client;
 use crate::app::tmux::{global_environ, global_options, global_s_options, global_w_options};
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_from_pane, cmd_find_valid_state};
-use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::command::cmd_find::{FindFlags, cmd_find_copy_state, cmd_find_from_pane, cmd_find_valid_state};
+use crate::environment::{self as environment, Environment, EnvironmentValue};
 use crate::events::hooks::{
     hooks_add_event, hooks_is_event, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time,
     hooks_monitor_to_string,
 };
 use crate::platform::bytes::ByteWriter;
-pub use crate::terminal::screen_write::screen_write_ctx;
+pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
-    screen_write_start, screen_write_stop, screen_write_text,
+    screen_write_text,
 };
 use crate::terminal::tty_keys::MouseEvent;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
-use crate::command::cmd::{cmd_list_free, cmd_list_print};
+use crate::command::cmd::cmd_list_print;
 use crate::command::cmd_parse::cmd_parse_from_string;
-pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_result, cmd_parse_status};
+pub use crate::command::cmd_parse::cmd_parse_input;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_create_from_state, format_expand, format_free, format_pretty_time,
-    format_true,
+    format_add, format_create_from_state, format_expand, format_free, format_pretty_time, format_true,
 };
 use crate::mux::PaneId;
 pub use crate::mux::session::session;
@@ -33,49 +31,43 @@ pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_find_by_id, window_pane_index, window_pane_reset_mode};
-use crate::terminal::colour::{AnsiColour, Colour, ThemeColour};
+use crate::terminal::colour::{Colour, ThemeColour};
 use crate::terminal::grid::{Cell, grid_default_cell};
-pub use crate::terminal::screen::screen;
+pub use crate::terminal::screen::Screen;
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu_item};
 use crate::ui::mode_tree::{
-    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw,
-    mode_tree_draw_as_parent, mode_tree_each_tagged, mode_tree_free, mode_tree_get_current,
-    mode_tree_get_current_name, mode_tree_key, mode_tree_no_tag, mode_tree_remove,
-    mode_tree_resize, mode_tree_set_prompt, mode_tree_start, mode_tree_up, mode_tree_zoom,
+    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw, mode_tree_draw_as_parent,
+    mode_tree_each_tagged, mode_tree_free, mode_tree_get_current, mode_tree_get_current_name, mode_tree_key,
+    mode_tree_no_tag, mode_tree_remove, mode_tree_resize, mode_tree_set_prompt, mode_tree_start, mode_tree_up,
+    mode_tree_zoom,
 };
 pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::ui::sort::sort_criteria;
 use crate::ui::status::status_message_set;
 
-pub use crate::config::key_bindings::{key_binding, key_table};
+pub use crate::config::key_bindings::{KeyBinding, KeyTable};
 use crate::config::key_bindings::{
-    key_bindings_add, key_bindings_first, key_bindings_first_table, key_bindings_get,
-    key_bindings_get_default, key_bindings_get_table, key_bindings_next, key_bindings_next_table,
-    key_bindings_remove, key_bindings_reset,
+    key_bindings_add, key_bindings_first, key_bindings_first_table, key_bindings_get, key_bindings_get_default,
+    key_bindings_get_table, key_bindings_next, key_bindings_next_table, key_bindings_remove, key_bindings_reset,
 };
-pub use crate::config::options::options_entry;
 
+pub use crate::config::options::options_table_entry;
 use crate::config::options::{
-    options_array_first, options_array_get, options_array_get_index, options_array_item_key,
-    options_array_next, options_array_set, options_copied_string, options_create, options_default,
-    options_default_to_string, options_first, options_free, options_from_string, options_get,
-    options_get_fire_count, options_get_fire_time, options_get_monitor_data, options_get_number,
-    options_get_only, options_get_parent, options_match, options_name, options_next, options_owner,
-    options_push_changes, options_remove_or_default, options_set_number, options_set_string,
-    options_to_string,
+    OptionArrayItem, OptionEntry, OptionError, OptionStore, options_array_first, options_array_get,
+    options_array_get_index, options_array_item_key, options_array_next, options_array_set, options_array_unset,
+    options_copied_string, options_create, options_default, options_default_to_string, options_first,
+    options_free, options_get, options_get_fire_count, options_get_fire_time, options_get_monitor_data,
+    options_get_number, options_get_only, options_get_parent, options_match_name, options_name, options_next,
+    options_owner, options_push_changes, options_remove_or_default, options_set_from_string, options_set_number,
+    options_set_string_value, options_to_string,
 };
-pub use crate::config::options::{options_array_item, options_table_entry, options_table_type};
-use crate::config::options_table::options_table;
-use std::ffi::CString;
-
-pub use crate::terminal::screen_write::screen_write_citem;
+use crate::config::options_table::{OPTIONS_TABLE, OptionDef, OptionFlags, OptionKind, OptionScope};
+use std::ffi::{CStr, CString};
 
 pub use crate::ui::mode_tree::mode_tree_data;
 
-use crate::platform::xmalloc::{
-    xasprintf, xcalloc, xmalloc, xreallocarray, xsnprintf, xstrdup, xstrndup,
-};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xsnprintf, xstrdup, xstrndup};
 pub use crate::ui::mode_tree::mode_tree_item;
 
 pub use crate::config::key_string::Key;
@@ -83,9 +75,7 @@ use crate::config::key_string::{key_to_cstring, parse_key};
 use crate::platform::libc_bindings::{
     free, memcpy, strchr, strcmp, strcspn, strlcat, strlen, strncmp, tolower, toupper,
 };
-pub use crate::platform::libc_bindings::{
-    pid_t, size_t, ssize_t, time_t, u_char, u_int, uint64_t, uintptr_t,
-};
+pub use crate::platform::libc_bindings::{pid_t, size_t, ssize_t, time_t, u_char, u_int, uint64_t, uintptr_t};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -121,9 +111,9 @@ pub struct window_customize_itemdata {
     pub scope: window_customize_scope,
     pub table: *mut ::core::ffi::c_char,
     pub key: Key,
-    pub oo: *mut options,
-    pub environ: *mut environ,
-    pub environ_flags: ::core::ffi::c_int,
+    pub oo: *mut OptionStore,
+    pub environ: *mut Environment,
+    pub environ_hidden: bool,
     pub name: *mut ::core::ffi::c_char,
     pub array_key: *mut ::core::ffi::c_char,
 }
@@ -182,15 +172,9 @@ pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_SINGLE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_NOFORMAT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const PROMPT_ACCEPT: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const KEY_BINDING_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const OPTIONS_TABLE_SERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const OPTIONS_TABLE_SESSION: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const OPTIONS_TABLE_WINDOW: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const OPTIONS_TABLE_PANE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const OPTIONS_TABLE_IS_ARRAY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const OPTIONS_TABLE_IS_HOOK: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const OPTIONS_TABLE_IS_STYLE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const OPTIONS_TABLE_IS_COLOUR: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const WINDOW_CUSTOMIZE_DEFAULT_FORMAT: [::core::ffi::c_char; 227] = unsafe {
     ::core::mem::transmute::<
         [u8; 227],
@@ -272,13 +256,11 @@ pub static mut window_customize_mode: window_mode = window_mode {
                 *mut window_mode_entry,
                 *mut cmdq_item,
                 *mut cmd_find_state,
-                *mut args,
-            ) -> *mut screen,
+                *mut Args,
+            ) -> *mut Screen,
     ),
     free: Some(window_customize_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(
-        window_customize_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> (),
-    ),
+    resize: Some(window_customize_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
     update: Some(window_customize_update as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
     style_changed: None,
     key: Some(
@@ -298,9 +280,9 @@ pub static mut window_customize_mode: window_mode = window_mode {
     get_screen: None,
 };
 unsafe extern "C" fn window_customize_get_tag(
-    mut o: *mut options_entry,
-    mut a: *mut options_array_item,
-    mut oe: *const options_table_entry,
+    mut o: *mut OptionEntry,
+    mut a: *mut OptionArrayItem,
+    mut oe: *const OptionDef,
 ) -> uint64_t {
     let mut offset: uint64_t = 0;
     if !a.is_null() {
@@ -309,10 +291,9 @@ unsafe extern "C" fn window_customize_get_tag(
     if oe.is_null() {
         return o.expose_provenance() as uint64_t;
     }
-    offset = ((oe as *mut ::core::ffi::c_char).offset_from(
-        &raw const options_table as *const options_table_entry as *mut ::core::ffi::c_char,
-    ) as usize)
-        .wrapping_div(::core::mem::size_of::<options_table_entry>()) as uint64_t;
+    offset = ((oe as *mut ::core::ffi::c_char).offset_from(OPTIONS_TABLE.as_ptr() as *mut ::core::ffi::c_char)
+        as usize)
+        .wrapping_div(::core::mem::size_of::<OptionDef>()) as uint64_t;
     return ((2 as ::core::ffi::c_ulonglong) << 62 as ::core::ffi::c_int
         | (offset << 32 as ::core::ffi::c_int) as ::core::ffi::c_ulonglong
         | 1 as ::core::ffi::c_ulonglong) as uint64_t;
@@ -320,11 +301,10 @@ unsafe extern "C" fn window_customize_get_tag(
 unsafe extern "C" fn window_customize_get_tree(
     mut scope: window_customize_scope,
     mut fs: *mut cmd_find_state,
-) -> *mut options {
+) -> *mut OptionStore {
     match scope {
-        window_customize_scope::WINDOW_CUSTOMIZE_NONE
-        | window_customize_scope::WINDOW_CUSTOMIZE_KEY => {
-            return ::core::ptr::null_mut::<options>();
+        window_customize_scope::WINDOW_CUSTOMIZE_NONE | window_customize_scope::WINDOW_CUSTOMIZE_KEY => {
+            return ::core::ptr::null_mut::<OptionStore>();
         }
         window_customize_scope::WINDOW_CUSTOMIZE_SERVER => return global_options,
         window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_SESSION => {
@@ -336,16 +316,16 @@ unsafe extern "C" fn window_customize_get_tree(
         window_customize_scope::WINDOW_CUSTOMIZE_PANE => return (*(*fs).wp).options,
         window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT
         | window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT => {
-            return ::core::ptr::null_mut::<options>();
+            return ::core::ptr::null_mut::<OptionStore>();
         }
         _ => {}
     }
-    return ::core::ptr::null_mut::<options>();
+    return ::core::ptr::null_mut::<OptionStore>();
 }
 unsafe extern "C" fn window_customize_get_environment(
     mut scope: window_customize_scope,
     mut fs: *mut cmd_find_state,
-) -> *mut environ {
+) -> *mut Environment {
     match scope {
         window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT => {
             return global_environ;
@@ -353,7 +333,7 @@ unsafe extern "C" fn window_customize_get_environment(
         window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT => {
             return (*(*fs).s).environ;
         }
-        _ => return ::core::ptr::null_mut::<environ>(),
+        _ => return ::core::ptr::null_mut::<Environment>(),
     };
 }
 unsafe extern "C" fn window_customize_check_item(
@@ -362,7 +342,7 @@ unsafe extern "C" fn window_customize_check_item(
     mut fsp: *mut cmd_find_state,
 ) -> ::core::ffi::c_int {
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -376,25 +356,26 @@ unsafe extern "C" fn window_customize_check_item(
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
         cmd_find_copy_state(fsp, &raw mut (*data).fs);
     } else {
-        cmd_find_from_pane(fsp, (*data).wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(fsp, (*data).wp, FindFlags::empty());
     }
-    if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0 {
-        return std::ptr::addr_eq(
-            (*item).environ,
-            window_customize_get_environment((*item).scope, fsp),
-        ) as ::core::ffi::c_int;
+    if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0
+    {
+        return std::ptr::addr_eq((*item).environ, window_customize_get_environment((*item).scope, fsp))
+            as ::core::ffi::c_int;
     }
-    return std::ptr::addr_eq((*item).oo, window_customize_get_tree((*item).scope, fsp))
-        as ::core::ffi::c_int;
+    return std::ptr::addr_eq((*item).oo, window_customize_get_tree((*item).scope, fsp)) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_customize_get_key(
     mut item: *mut window_customize_itemdata,
-    mut ktp: *mut *mut key_table,
-    mut bdp: *mut *mut key_binding,
+    mut ktp: *mut *mut KeyTable,
+    mut bdp: *mut *mut KeyBinding,
 ) -> ::core::ffi::c_int {
-    let mut kt: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    kt = key_bindings_get_table((*item).table, 0 as ::core::ffi::c_int);
+    let mut kt: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
+    kt = key_bindings_get_table((*item).table, false);
     if kt.is_null() {
         return 0 as ::core::ffi::c_int;
     }
@@ -419,26 +400,14 @@ unsafe extern "C" fn window_customize_scope_text(
     match scope {
         window_customize_scope::WINDOW_CUSTOMIZE_PANE => {
             window_pane_index((*fs).wp, &raw mut idx);
-            xasprintf(
-                &raw mut s,
-                b"pane %u\0".as_ptr() as *const ::core::ffi::c_char,
-                idx,
-            );
+            xasprintf(&raw mut s, b"pane %u\0".as_ptr() as *const ::core::ffi::c_char, idx);
         }
         window_customize_scope::WINDOW_CUSTOMIZE_SESSION
         | window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT => {
-            xasprintf(
-                &raw mut s,
-                b"session %s\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*fs).s).name,
-            );
+            xasprintf(&raw mut s, b"session %s\0".as_ptr() as *const ::core::ffi::c_char, (*(*fs).s).name);
         }
         window_customize_scope::WINDOW_CUSTOMIZE_WINDOW => {
-            xasprintf(
-                &raw mut s,
-                b"window %u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*fs).wl).idx,
-            );
+            xasprintf(&raw mut s, b"window %u\0".as_ptr() as *const ::core::ffi::c_char, (*(*fs).wl).idx);
         }
         _ => {
             s = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
@@ -447,14 +416,13 @@ unsafe extern "C" fn window_customize_scope_text(
     return s;
 }
 unsafe extern "C" fn window_customize_write_hook_fire(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut cx: u_int,
     mut sx: u_int,
     mut sy: u_int,
-    mut o: *mut options_entry,
+    mut o: *mut OptionEntry,
 ) -> ::core::ffi::c_int {
-    let mut fire_time_string: *mut ::core::ffi::c_char =
-        ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut fire_time_string: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fire_count: u_int = 0;
     let mut fire_time: time_t = 0;
     if !options_get_monitor_data(o).is_null() {
@@ -466,19 +434,11 @@ unsafe extern "C" fn window_customize_write_hook_fire(
     }
     if fire_time != 0 as time_t {
         fire_time_string = format_pretty_time(fire_time, 0 as ::core::ffi::c_int);
-        if screen_write_text(
-            ctx,
-            cx,
-            sx,
-            sy,
-            0 as ::core::ffi::c_int,
-            &raw const grid_default_cell,
-            |out| {
-                write!(out, "This hook has been fired {fire_count} times, last ");
-                out.c_str(fire_time_string);
-                out.bytes(b".");
-            },
-        ) == 0
+        if screen_write_text(ctx, cx, sx, sy, 0 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+            write!(out, "This hook has been fired {fire_count} times, last ");
+            out.c_str(fire_time_string);
+            out.bytes(b".");
+        }) == 0
         {
             free(fire_time_string as *mut ::core::ffi::c_void);
             return 0 as ::core::ffi::c_int;
@@ -486,33 +446,30 @@ unsafe extern "C" fn window_customize_write_hook_fire(
         free(fire_time_string as *mut ::core::ffi::c_void);
         return 1 as ::core::ffi::c_int;
     }
-    return screen_write_text(
-        ctx,
-        cx,
-        sx,
-        sy,
-        0 as ::core::ffi::c_int,
-        &raw const grid_default_cell,
-        |out| write!(out, "This hook has been fired {fire_count} times."),
-    );
+    return screen_write_text(ctx, cx, sx, sy, 0 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+        write!(out, "This hook has been fired {fire_count} times.")
+    });
 }
 unsafe extern "C" fn window_customize_add_item(
     mut data: *mut window_customize_modedata,
 ) -> *mut window_customize_itemdata {
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     (*data).item_list = xreallocarray(
         (*data).item_list as *mut ::core::ffi::c_void,
-        (*data).item_size.wrapping_add(1 as u_int) as size_t,
+        (*data)
+            .item_size
+            .wrapping_add(1 as u_int) as size_t,
         ::core::mem::size_of::<*mut window_customize_itemdata>(),
     ) as *mut *mut window_customize_itemdata;
     let c2rust_fresh0 = (*data).item_size;
-    (*data).item_size = (*data).item_size.wrapping_add(1);
-    let c2rust_lvalue_ptr = &raw mut *(*data).item_list.offset(c2rust_fresh0 as isize);
-    *c2rust_lvalue_ptr = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    (*data).item_size = (*data)
+        .item_size
+        .wrapping_add(1);
+    let c2rust_lvalue_ptr = &raw mut *(*data)
+        .item_list
+        .offset(c2rust_fresh0 as isize);
+    *c2rust_lvalue_ptr = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     item = *c2rust_lvalue_ptr;
     return item;
 }
@@ -525,7 +482,7 @@ unsafe extern "C" fn window_customize_add_item(
 /// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
 /// requirements the caller has to meet.
 unsafe fn window_customize_write_value(
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut cx: u_int,
     mut sx: u_int,
     mut sy: u_int,
@@ -533,28 +490,29 @@ unsafe fn window_customize_write_value(
     mut label: *const ::core::ffi::c_char,
     build: impl FnOnce(&mut ByteWriter),
 ) -> ::core::ffi::c_int {
-    let mut s: *mut screen = (*ctx).s;
+    let mut s: *mut Screen = (*ctx).screen;
     let mut gc: Cell = Cell::default();
-    let mut cy: u_int = (*s).cy;
+    let mut cy: u_int = (*s).cursor_y;
     if sy == 0 as u_int {
         return 0 as ::core::ffi::c_int;
     }
-    if screen_write_text(
-        ctx,
-        cx,
-        sx,
-        sy,
-        1 as ::core::ffi::c_int,
-        &raw const grid_default_cell,
-        |out| out.c_str(label),
-    ) == 0
+    if screen_write_text(ctx, cx, sx, sy, 1 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+        out.c_str(label)
+    }) == 0
     {
         return 0 as ::core::ffi::c_int;
     }
-    if (*s).cy.wrapping_sub(cy) >= sy {
+    if (*s)
+        .cursor_y
+        .wrapping_sub(cy)
+        >= sy
+    {
         return 0 as ::core::ffi::c_int;
     }
-    sy = sy.wrapping_sub((*s).cy.wrapping_sub(cy));
+    sy = sy.wrapping_sub(
+        (*s).cursor_y
+            .wrapping_sub(cy),
+    );
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
@@ -589,12 +547,9 @@ unsafe extern "C" fn window_customize_free_item(mut item: *mut window_customize_
 unsafe extern "C" fn window_customize_copy_item(
     mut item: *mut window_customize_itemdata,
 ) -> *mut window_customize_itemdata {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = (*item).data;
     (*new_item).r#type = (*item).r#type;
     (*new_item).option_type = (*item).option_type;
@@ -602,14 +557,23 @@ unsafe extern "C" fn window_customize_copy_item(
     (*new_item).key = (*item).key;
     (*new_item).oo = (*item).oo;
     (*new_item).environ = (*item).environ;
-    (*new_item).environ_flags = (*item).environ_flags;
-    if !(*item).table.is_null() {
+    (*new_item).environ_hidden = (*item).environ_hidden;
+    if !(*item)
+        .table
+        .is_null()
+    {
         (*new_item).table = xstrdup((*item).table);
     }
-    if !(*item).name.is_null() {
+    if !(*item)
+        .name
+        .is_null()
+    {
         (*new_item).name = xstrdup((*item).name);
     }
-    if !(*item).array_key.is_null() {
+    if !(*item)
+        .array_key
+        .is_null()
+    {
         (*new_item).array_key = xstrdup((*item).array_key);
     }
     return new_item;
@@ -619,17 +583,8 @@ unsafe extern "C" fn window_customize_finish_edit(mut ed: *mut window_customize_
     free(ed as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customize_modedata) {
-    let mut ctx: screen_write_ctx = screen_write_ctx {
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        s: ::core::ptr::null_mut::<screen>(),
-        flags: 0,
-        init_ctx_cb: None,
-        arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        item: ::core::ptr::null_mut::<screen_write_citem>(),
-        scrolled: 0,
-        bg: Colour::Basic(AnsiColour::Black),
-    };
-    let mut s: *mut screen = (*(*data).wp).screen;
+    let mut ctx: ScreenWriter = ScreenWriter::default();
+    let mut s: *mut Screen = (*(*data).wp).screen;
     let mut gc: Cell = Cell::default();
     let mut text: [::core::ffi::c_char; 128] = [0; 128];
     let mut sx: u_int = 0;
@@ -641,11 +596,14 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
     let mut text_x: u_int = 0;
     let mut textlen: size_t = 0;
     let mut pid: pid_t = 0;
-    if (*data).editor.is_null() {
+    if (*data)
+        .editor
+        .is_null()
+    {
         return;
     }
-    sx = (*(*s).grid).sx;
-    sy = (*(*s).grid).sy;
+    sx = (*(*s).grid).width;
+    sy = (*(*s).grid).height;
     if sx == 0 as u_int || sy == 0 as u_int {
         return;
     }
@@ -670,8 +628,12 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
     if sx < box_w || sy < box_h {
         return;
     }
-    x = sx.wrapping_sub(box_w).wrapping_div(2 as u_int);
-    y = sy.wrapping_sub(box_h).wrapping_div(2 as u_int);
+    x = sx
+        .wrapping_sub(box_w)
+        .wrapping_div(2 as u_int);
+    y = sy
+        .wrapping_sub(box_h)
+        .wrapping_div(2 as u_int);
     text_x = (x as size_t).wrapping_add(
         (box_w as size_t)
             .wrapping_sub(textlen)
@@ -682,7 +644,7 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
         &raw const grid_default_cell as *const ::core::ffi::c_void,
         ::core::mem::size_of::<Cell>(),
     );
-    screen_write_start(&raw mut ctx, s);
+    ctx = ScreenWriter::start(s);
     screen_write_cursormove(
         &raw mut ctx,
         x as ::core::ffi::c_int,
@@ -710,32 +672,34 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
         y.wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_nputs(
-        &raw mut ctx,
-        box_w.wrapping_sub(2 as u_int) as ssize_t,
-        &raw mut gc,
-        |out| out.c_str(&raw const text as *const ::core::ffi::c_char),
-    );
-    screen_write_stop(&raw mut ctx);
+    screen_write_nputs(&raw mut ctx, box_w.wrapping_sub(2 as u_int) as ssize_t, &raw mut gc, |out| {
+        out.c_str(&raw const text as *const ::core::ffi::c_char)
+    });
+    ctx.finish();
 }
-unsafe extern "C" fn window_customize_set_option_value(
+/// Stores the edited text `s` as the item's option value and reports whether it
+/// was stored; the editor has nowhere to show why not.
+unsafe fn window_customize_set_option_value(
     mut item: *mut window_customize_itemdata,
     mut s: *const ::core::ffi::c_char,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut oo: *mut options = (*item).oo;
+) -> bool {
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
+    let mut oo: *mut OptionStore = (*item).oo;
     let mut name: *const ::core::ffi::c_char = (*item).name;
     let mut array_key: *const ::core::ffi::c_char = (*item).array_key;
     let mut idx: u_int = 0;
     let mut keybuf: [::core::ffi::c_char; 32] = [0; 32];
     o = options_get(oo, name);
     if o.is_null() {
-        return -1 as ::core::ffi::c_int;
+        return false;
     }
     oe = options_table_entry(o);
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
+    let result = if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::ARRAY)
+    {
         if array_key.is_null() {
             idx = 0 as u_int;
             while idx < INT_MAX as u_int {
@@ -752,31 +716,34 @@ unsafe extern "C" fn window_customize_set_option_value(
             );
             array_key = &raw mut keybuf as *mut ::core::ffi::c_char;
         }
-        if options_array_set(o, array_key, s, 0 as ::core::ffi::c_int, cause)
-            != 0 as ::core::ffi::c_int
-        {
-            return -1 as ::core::ffi::c_int;
-        }
-    } else if options_from_string(oo, oe, name, s, 0 as ::core::ffi::c_int, cause)
-        != 0 as ::core::ffi::c_int
-    {
-        return -1 as ::core::ffi::c_int;
+        options_array_set(o, CStr::from_ptr(array_key), CStr::from_ptr(s), false)
+    } else {
+        options_set_from_string(oo, oe, name, Some(CStr::from_ptr(s)), false)
+    };
+    if result.is_err() {
+        return false;
     }
-    if (*item).option_type.0 == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
+    if (*item)
+        .option_type
+        .0
+        == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
         && *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int
     {
         hooks_add_event(name);
     }
     options_push_changes((*item).name);
-    return 0 as ::core::ffi::c_int;
+    return true;
 }
 unsafe extern "C" fn window_customize_option_editable(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) -> ::core::ffi::c_int {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    if (*item).r#type.0 != window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
+    if (*item)
+        .r#type
+        .0
+        != window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0
         || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return 0 as ::core::ffi::c_int;
@@ -789,9 +756,7 @@ unsafe extern "C" fn window_customize_option_editable(
     if oe.is_null() {
         return 1 as ::core::ffi::c_int;
     }
-    if (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_FLAG.0
-        || (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0
-    {
+    if (*oe).kind == OptionKind::Flag || (*oe).kind == OptionKind::Choice {
         return 0 as ::core::ffi::c_int;
     }
     return 1 as ::core::ffi::c_int;
@@ -801,36 +766,35 @@ unsafe extern "C" fn window_customize_set_command_value(
     mut s: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
-    if window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd) == 0 {
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
+    if window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0 {
         return -1 as ::core::ffi::c_int;
     }
-    pr = cmd_parse_from_string(s, ::core::ptr::null_mut::<cmd_parse_input>());
-    match (*pr).status {
-        cmd_parse_status::CMD_PARSE_ERROR => {
-            *cause = (*pr).error;
+    match cmd_parse_from_string(s, ::core::ptr::null_mut::<cmd_parse_input>()) {
+        Err(error) => {
+            *cause = xstrdup(
+                error
+                    .message()
+                    .as_ptr(),
+            );
             return -1 as ::core::ffi::c_int;
         }
-        cmd_parse_status::CMD_PARSE_SUCCESS | _ => {}
+        Ok(list) => (*bd).set_command_list(std::rc::Rc::into_raw(list).cast_mut()),
     }
-    cmd_list_free((*bd).cmdlist);
-    (*bd).cmdlist = (*pr).cmdlist;
     return 0 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_customize_set_note_value(
     mut item: *mut window_customize_itemdata,
     mut s: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    if window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd) == 0 {
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
+    if window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0 {
         return -1 as ::core::ffi::c_int;
     }
-    free((*bd).note as *mut ::core::ffi::c_void);
     if *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        (*bd).note = ::core::ptr::null::<::core::ffi::c_char>();
+        (*bd).set_note(None);
     } else {
-        (*bd).note = xstrdup(s);
+        (*bd).set_note(Some(::core::ffi::CStr::from_ptr(s)));
     }
     return 0 as ::core::ffi::c_int;
 }
@@ -838,22 +802,22 @@ unsafe extern "C" fn window_customize_set_environment_value(
     mut item: *mut window_customize_itemdata,
     mut s: *const ::core::ffi::c_char,
 ) {
-    // The live entry, when it still exists, owns the flags; the item only carries the
-    // snapshot taken when the tree was built.
-    let flags = environment::find_entry((*item).environ, (*item).name)
-        .map(|entry| entry.flags())
-        .unwrap_or((*item).environ_flags);
-    environment::set_value((*item).environ, (*item).name, s, flags);
+    // The live entry, when it still exists, owns the hidden flag; the item only carries
+    // the snapshot taken when the tree was built.
+    let hidden = environment::find_entry((*item).environ, (*item).name)
+        .map(|entry| entry.is_hidden())
+        .unwrap_or((*item).environ_hidden);
+    environment::set_value((*item).environ, (*item).name, s, hidden);
 }
 unsafe extern "C" fn window_customize_option_is_changed(
-    mut o: *mut options_entry,
+    mut o: *mut OptionEntry,
     mut array_key: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut oe: *const options_table_entry = options_table_entry(o);
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut defaults: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut default_item: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
+    let mut oe: *const OptionDef = options_table_entry(o);
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut defaults: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut item: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
+    let mut default_item: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
     let mut changed: ::core::ffi::c_int = 0;
     if oe.is_null() || !options_get_monitor_data(o).is_null() {
         return 1 as ::core::ffi::c_int;
@@ -863,8 +827,11 @@ unsafe extern "C" fn window_customize_option_is_changed(
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
-        oo = options_create(::core::ptr::null_mut::<options>());
+    if (*oe)
+        .flags
+        .contains(OptionFlags::ARRAY)
+    {
+        oo = options_create(::core::ptr::null_mut::<OptionStore>());
         defaults = options_default(oo, oe);
         if !array_key.is_null() {
             item = options_array_get(o, array_key);
@@ -881,40 +848,31 @@ unsafe extern "C" fn window_customize_option_is_changed(
         options_free(oo);
         return changed;
     }
-    let value = options_to_string(
-        o,
-        ::core::ptr::null::<::core::ffi::c_char>(),
-        0 as ::core::ffi::c_int,
-    );
+    let value = options_to_string(o, ::core::ptr::null::<::core::ffi::c_char>(), 0 as ::core::ffi::c_int);
     let default_value = options_default_to_string(oe);
     changed = (value != default_value) as ::core::ffi::c_int;
     return changed;
 }
 unsafe extern "C" fn window_customize_key_is_changed(
-    mut kt: *mut key_table,
-    mut bd: *mut key_binding,
+    mut kt: *mut KeyTable,
+    mut bd: *mut KeyBinding,
 ) -> ::core::ffi::c_int {
-    let mut default_bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut default_bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut default_cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut changed: ::core::ffi::c_int = 0;
-    default_bd = key_bindings_get_default(kt, (*bd).key);
+    default_bd = key_bindings_get_default(kt, (*bd).key());
     if default_bd.is_null() {
         return 1 as ::core::ffi::c_int;
     }
-    if (*bd).flags != (*default_bd).flags {
+    if (*bd).repeat() != (*default_bd).repeat() {
         return 1 as ::core::ffi::c_int;
     }
-    if (*bd).note.is_null() as ::core::ffi::c_int
-        != (*default_bd).note.is_null() as ::core::ffi::c_int
-    {
+    if (*bd).note() != (*default_bd).note() {
         return 1 as ::core::ffi::c_int;
     }
-    if !(*bd).note.is_null() && strcmp((*bd).note, (*default_bd).note) != 0 as ::core::ffi::c_int {
-        return 1 as ::core::ffi::c_int;
-    }
-    cmd = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
-    default_cmd = cmd_list_print((*default_bd).cmdlist, 0 as ::core::ffi::c_int);
+    cmd = cmd_list_print((*bd).command_list(), 0 as ::core::ffi::c_int);
+    default_cmd = cmd_list_print((*default_bd).command_list(), 0 as ::core::ffi::c_int);
     changed = (strcmp(cmd, default_cmd) != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
     free(cmd as *mut ::core::ffi::c_void);
     free(default_cmd as *mut ::core::ffi::c_void);
@@ -924,14 +882,13 @@ unsafe extern "C" fn window_customize_build_array(
     mut data: *mut window_customize_modedata,
     mut top: *mut mode_tree_item,
     mut scope: window_customize_scope,
-    mut o: *mut options_entry,
+    mut o: *mut OptionEntry,
     mut ft: *mut format_tree,
 ) -> u_int {
-    let mut oe: *const options_table_entry = options_table_entry(o);
-    let mut oo: *mut options = options_owner(o);
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    let mut ai: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
+    let mut oe: *const OptionDef = options_table_entry(o);
+    let mut oo: *mut OptionStore = options_owner(o);
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut ai: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tag: uint64_t = 0;
@@ -949,20 +906,20 @@ unsafe extern "C" fn window_customize_build_array(
                 options_name(o),
                 array_key,
             );
-            format_add(
-                ft,
-                b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.c_str(name),
-            );
+            format_add(ft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.c_str(name)
+            });
             let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-            format_add(
-                ft,
-                b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(value.as_bytes()),
-            );
+            format_add(ft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(value.as_bytes())
+            });
             item = window_customize_add_item(data);
             (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
-            if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
+            if !oe.is_null()
+                && (*oe)
+                    .flags
+                    .contains(OptionFlags::HOOK)
+            {
                 (*item).option_type = window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS;
             }
             (*item).scope = scope;
@@ -992,17 +949,16 @@ unsafe extern "C" fn window_customize_build_option(
     mut data: *mut window_customize_modedata,
     mut top: *mut mode_tree_item,
     mut scope: window_customize_scope,
-    mut o: *mut options_entry,
+    mut o: *mut OptionEntry,
     mut ft: *mut format_tree,
     mut filter: *const ::core::ffi::c_char,
     mut fs: *mut cmd_find_state,
     mut r#type: window_customize_option_type,
 ) -> u_int {
-    let mut oe: *const options_table_entry = options_table_entry(o);
-    let mut oo: *mut options = options_owner(o);
+    let mut oe: *const OptionDef = options_table_entry(o);
+    let mut oo: *mut OptionStore = options_owner(o);
     let mut name: *const ::core::ffi::c_char = options_name(o);
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1013,7 +969,11 @@ unsafe extern "C" fn window_customize_build_option(
     let mut is_user_hook: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut is_any_hook: ::core::ffi::c_int = 0;
     let mut tag: uint64_t = 0;
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0 {
+    if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::HOOK)
+    {
         is_hook = 1 as ::core::ffi::c_int;
     }
     if !options_get_monitor_data(o).is_null() {
@@ -1036,7 +996,11 @@ unsafe extern "C" fn window_customize_build_option(
         }
         _ => {}
     }
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
+    if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::ARRAY)
+    {
         array = 1 as ::core::ffi::c_int;
     }
     if scope.0 == window_customize_scope::WINDOW_CUSTOMIZE_SERVER.0
@@ -1053,85 +1017,52 @@ unsafe extern "C" fn window_customize_build_option(
     {
         return 0 as u_int;
     }
-    format_add(
-        ft,
-        b"option_name\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(name),
-    );
-    format_add(
-        ft,
-        b"option_is_global\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{global}"),
-    );
-    format_add(
-        ft,
-        b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{array}"),
-    );
-    format_add(
-        ft,
-        b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{is_hook}"),
-    );
-    format_add(
-        ft,
-        b"option_is_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{is_monitor}"),
-    );
+    format_add(ft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
+    format_add(ft, b"option_is_global\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{global}")
+    });
+    format_add(ft, b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{array}")
+    });
+    format_add(ft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{is_hook}")
+    });
+    format_add(ft, b"option_is_monitor\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{is_monitor}")
+    });
     text = window_customize_scope_text(scope, fs);
-    format_add(
-        ft,
-        b"option_scope\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(text),
-    );
+    format_add(ft, b"option_scope\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(text));
     free(text as *mut ::core::ffi::c_void);
-    if !oe.is_null() && !(*oe).unit.is_null() {
-        format_add(
-            ft,
-            b"option_unit\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.c_str((*oe).unit),
-        );
+    if !oe.is_null()
+        && let Some(unit) = (*oe).unit
+    {
+        format_add(ft, b"option_unit\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.c_str(unit.as_ptr())
+        });
     } else {
-        format_add(
-            ft,
-            b"option_unit\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b""),
-        );
+        format_add(ft, b"option_unit\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b""));
     }
     if is_monitor != 0 {
         value = hooks_monitor_to_string(o);
         if !value.is_null() {
-            format_add(
-                ft,
-                b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.c_str(value),
-            );
+            format_add(ft, b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.c_str(value)
+            });
             free(value as *mut ::core::ffi::c_void);
         } else {
-            format_add(
-                ft,
-                b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.bytes(b""),
-            );
+            format_add(ft, b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.bytes(b"")
+            });
         }
     } else {
-        format_add(
-            ft,
-            b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(b""),
-        );
+        format_add(ft, b"option_monitor\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b""));
     }
     if array == 0 {
-        let option_value = options_to_string(
-            o,
-            ::core::ptr::null::<::core::ffi::c_char>(),
-            0 as ::core::ffi::c_int,
-        );
-        format_add(
-            ft,
-            b"option_value\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.bytes(option_value.as_bytes()),
-        );
+        let option_value =
+            options_to_string(o, ::core::ptr::null::<::core::ffi::c_char>(), 0 as ::core::ffi::c_int);
+        format_add(ft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(option_value.as_bytes())
+        });
     }
     if !filter.is_null() {
         expanded = format_expand(ft, filter);
@@ -1152,7 +1083,7 @@ unsafe extern "C" fn window_customize_build_option(
     } else {
         text = format_expand(ft, (*data).format);
     }
-    tag = window_customize_get_tag(o, ::core::ptr::null_mut::<options_array_item>(), oe);
+    tag = window_customize_get_tag(o, ::core::ptr::null_mut::<OptionArrayItem>(), oe);
     top = mode_tree_add(
         (*data).data,
         top,
@@ -1169,11 +1100,11 @@ unsafe extern "C" fn window_customize_build_option(
     return (1 as u_int).wrapping_add(window_customize_build_array(data, top, scope, o, ft));
 }
 unsafe extern "C" fn window_customize_find_user_options(
-    mut oo: *mut options,
+    mut oo: *mut OptionStore,
     mut list: *mut *mut *const ::core::ffi::c_char,
     mut size: *mut u_int,
 ) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut i: u_int = 0;
     o = options_first(oo);
@@ -1210,21 +1141,20 @@ unsafe extern "C" fn window_customize_build_options(
     mut title: *const ::core::ffi::c_char,
     mut tag: uint64_t,
     mut scope0: window_customize_scope,
-    mut oo0: *mut options,
+    mut oo0: *mut OptionStore,
     mut scope1: window_customize_scope,
-    mut oo1: *mut options,
+    mut oo1: *mut OptionStore,
     mut scope2: window_customize_scope,
-    mut oo2: *mut options,
+    mut oo2: *mut OptionStore,
     mut ft: *mut format_tree,
     mut filter: *const ::core::ffi::c_char,
     mut fs: *mut cmd_find_state,
     mut r#type: window_customize_option_type,
 ) {
     let mut top: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut r#loop: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut list: *mut *const ::core::ffi::c_char =
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut r#loop: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut list: *mut *const ::core::ffi::c_char = ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut size: u_int = 0 as u_int;
     let mut i: u_int = 0;
@@ -1249,7 +1179,7 @@ unsafe extern "C" fn window_customize_build_options(
     }
     i = 0 as u_int;
     while i < size {
-        o = ::core::ptr::null_mut::<options_entry>();
+        o = ::core::ptr::null_mut::<OptionEntry>();
         if !oo2.is_null() {
             o = options_get(oo2, *list.offset(i as isize));
         }
@@ -1266,9 +1196,7 @@ unsafe extern "C" fn window_customize_build_options(
         } else {
             scope = scope0;
         }
-        count = count.wrapping_add(window_customize_build_option(
-            data, top, scope, o, ft, filter, fs, r#type,
-        ));
+        count = count.wrapping_add(window_customize_build_option(data, top, scope, o, ft, filter, fs, r#type));
         i = i.wrapping_add(1);
     }
     free(list as *mut ::core::ffi::c_void);
@@ -1292,9 +1220,8 @@ unsafe extern "C" fn window_customize_build_options(
             } else {
                 scope = scope0;
             }
-            count = count.wrapping_add(window_customize_build_option(
-                data, top, scope, o, ft, filter, fs, r#type,
-            ));
+            count =
+                count.wrapping_add(window_customize_build_option(data, top, scope, o, ft, filter, fs, r#type));
             r#loop = options_next(r#loop);
         }
     }
@@ -1310,7 +1237,7 @@ unsafe extern "C" fn window_customize_key_tag(
 }
 unsafe extern "C" fn window_customize_build_keys(
     mut data: *mut window_customize_modedata,
-    mut kt: *mut key_table,
+    mut kt: *mut KeyTable,
     mut ft: *mut format_tree,
     mut filter: *const ::core::ffi::c_char,
     mut fs: *mut cmd_find_state,
@@ -1318,9 +1245,8 @@ unsafe extern "C" fn window_customize_build_keys(
     let mut top: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
     let mut child: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
     let mut mti: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1330,7 +1256,9 @@ unsafe extern "C" fn window_customize_build_keys(
     xasprintf(
         &raw mut title,
         b"Key Table - %s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*kt).name,
+        (*kt)
+            .name()
+            .as_ptr(),
     );
     top = mode_tree_add(
         (*data).data,
@@ -1351,37 +1279,21 @@ unsafe extern "C" fn window_customize_build_keys(
         ::core::ptr::null_mut::<client>(),
         fs,
     );
-    format_add(
-        ft,
-        b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
-    format_add(
-        ft,
-        b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"1"),
-    );
-    format_add(
-        ft,
-        b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
+    format_add(ft, b"is_option\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
+    format_add(ft, b"is_key\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"1"));
+    format_add(ft, b"is_environment\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
     bd = key_bindings_first(kt);
     while !bd.is_null() {
         if (*data).hide_default != 0 && window_customize_key_is_changed(kt, bd) == 0 {
             bd = key_bindings_next(kt, bd);
         } else {
-            format_add(
-                ft,
-                b"key\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.c_str(key_to_cstring((*bd).key, false).as_ptr()),
-            );
-            if !(*bd).note.is_null() {
-                format_add(
-                    ft,
-                    b"key_note\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| message.c_str((*bd).note),
-                );
+            format_add(ft, b"key\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                message.c_str(key_to_cstring((*bd).key(), false).as_ptr())
+            });
+            if let Some(note) = (*bd).note() {
+                format_add(ft, b"key_note\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+                    message.bytes(note.to_bytes())
+                });
             }
             if !filter.is_null() {
                 expanded = format_expand(ft, filter);
@@ -1396,8 +1308,12 @@ unsafe extern "C" fn window_customize_build_keys(
             item = window_customize_add_item(data);
             (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY;
             (*item).scope = window_customize_scope::WINDOW_CUSTOMIZE_KEY;
-            (*item).table = xstrdup((*kt).name);
-            (*item).key = (*bd).key;
+            (*item).table = xstrdup(
+                (*kt)
+                    .name()
+                    .as_ptr(),
+            );
+            (*item).key = (*bd).key();
             (*item).name = xstrdup(key_to_cstring((*item).key, false).as_ptr());
             expanded = format_expand(ft, (*data).format);
             child = mode_tree_add(
@@ -1410,7 +1326,7 @@ unsafe extern "C" fn window_customize_build_keys(
                 0 as ::core::ffi::c_int,
             ) as *mut mode_tree_item;
             free(expanded as *mut ::core::ffi::c_void);
-            tmp = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
+            tmp = cmd_list_print((*bd).command_list(), 0 as ::core::ffi::c_int);
             xasprintf(
                 &raw mut text,
                 b"#[fg=themelightgrey]#[ignore]%s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1429,11 +1345,11 @@ unsafe extern "C" fn window_customize_build_keys(
             mode_tree_draw_as_parent(mti);
             mode_tree_no_tag(mti);
             free(text as *mut ::core::ffi::c_void);
-            if !(*bd).note.is_null() {
+            if let Some(note) = (*bd).note() {
                 xasprintf(
                     &raw mut text,
                     b"#[fg=themelightgrey]#[ignore]%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*bd).note,
+                    note.as_ptr(),
                 );
             } else {
                 text = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1450,7 +1366,7 @@ unsafe extern "C" fn window_customize_build_keys(
             mode_tree_draw_as_parent(mti);
             mode_tree_no_tag(mti);
             free(text as *mut ::core::ffi::c_void);
-            if (*bd).flags & KEY_BINDING_REPEAT != 0 {
+            if (*bd).repeat() {
                 flag = b"on\0".as_ptr() as *const ::core::ffi::c_char;
             } else {
                 flag = b"off\0".as_ptr() as *const ::core::ffi::c_char;
@@ -1486,14 +1402,13 @@ unsafe extern "C" fn window_customize_build_environment(
     mut title: *const ::core::ffi::c_char,
     mut tag: uint64_t,
     mut scope: window_customize_scope,
-    mut env: *mut environ,
+    mut env: *mut Environment,
     mut ft: *mut format_tree,
     mut filter: *const ::core::ffi::c_char,
     mut fs: *mut cmd_find_state,
 ) {
     let mut top: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1513,66 +1428,37 @@ unsafe extern "C" fn window_customize_build_environment(
         0 as ::core::ffi::c_int,
     ) as *mut mode_tree_item;
     mode_tree_no_tag(top);
-    global = (scope.0 == window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT.0)
-        as ::core::ffi::c_int;
-    format_add(
-        ft,
-        b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
-    format_add(
-        ft,
-        b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
-    format_add(
-        ft,
-        b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"1"),
-    );
-    format_add(
-        ft,
-        b"environment_is_global\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| write!(message, "{global}"),
-    );
+    global = (scope.0 == window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT.0) as ::core::ffi::c_int;
+    format_add(ft, b"is_option\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
+    format_add(ft, b"is_key\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
+    format_add(ft, b"is_environment\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"1"));
+    format_add(ft, b"environment_is_global\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        write!(message, "{global}")
+    });
     text = window_customize_scope_text(scope, fs);
-    format_add(
-        ft,
-        b"environment_scope\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.c_str(text),
-    );
+    format_add(ft, b"environment_scope\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(text));
     free(text as *mut ::core::ffi::c_void);
-    for envent in environment::snapshot(env) {
-        format_add(
-            ft,
-            b"environment_name\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.c_str(envent.name()),
-        );
-        format_add(
-            ft,
-            b"environment_hidden\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| write!(message, "{}", envent.is_hidden() as ::core::ffi::c_int),
-        );
-        format_add(
-            ft,
-            b"environment_removed\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| {
-                write!(
-                    message,
-                    "{}",
-                    matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int
-                )
-            },
-        );
+    for envent in environment::entries(env) {
+        format_add(ft, b"environment_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.bytes(
+                envent
+                    .name()
+                    .to_bytes(),
+            )
+        });
+        format_add(ft, b"environment_hidden\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", envent.is_hidden() as ::core::ffi::c_int)
+        });
+        format_add(ft, b"environment_removed\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            write!(message, "{}", matches!(envent.value(), EnvironmentValue::Cleared) as ::core::ffi::c_int)
+        });
         value = match envent.value() {
             EnvironmentValue::Cleared => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
-            EnvironmentValue::Value(value) => xstrdup(value),
+            EnvironmentValue::Value(value) => xstrdup(value.as_ptr()),
         };
-        format_add(
-            ft,
-            b"environment_value\0".as_ptr() as *const ::core::ffi::c_char,
-            |message| message.c_str(value),
-        );
+        format_add(ft, b"environment_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+            message.c_str(value)
+        });
         if !filter.is_null() {
             expanded = format_expand(ft, filter);
             if format_true(expanded) == 0 {
@@ -1587,22 +1473,35 @@ unsafe extern "C" fn window_customize_build_environment(
         (*item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT;
         (*item).scope = scope;
         (*item).environ = env;
-        (*item).environ_flags = envent.flags();
-        (*item).name = xstrdup(envent.name());
+        (*item).environ_hidden = envent.is_hidden();
+        (*item).name = xstrdup(
+            envent
+                .name()
+                .as_ptr(),
+        );
         if matches!(envent.value(), EnvironmentValue::Cleared) {
             xasprintf(
                 &raw mut name,
                 b"-%s\0".as_ptr() as *const ::core::ffi::c_char,
-                envent.name(),
+                envent
+                    .name()
+                    .as_ptr(),
             );
             text = ::core::ptr::null_mut::<::core::ffi::c_char>();
         } else {
-            name = xstrdup(envent.name());
+            name = xstrdup(
+                envent
+                    .name()
+                    .as_ptr(),
+            );
             text = format_expand(ft, (*data).format);
         }
         item_tag = ((2 as ::core::ffi::c_ulonglong) << 62 as ::core::ffi::c_int
-            | envent.name().expose_provenance() as uintptr_t as uint64_t
-                as ::core::ffi::c_ulonglong) as uint64_t;
+            | envent
+                .name()
+                .as_ptr()
+                .expose_provenance() as uintptr_t as uint64_t as ::core::ffi::c_ulonglong)
+            as uint64_t;
         mode_tree_add(
             (*data).data,
             top,
@@ -1625,7 +1524,7 @@ unsafe extern "C" fn window_customize_build(
 ) {
     let mut data: *mut window_customize_modedata = modedata as *mut window_customize_modedata;
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -1635,10 +1534,14 @@ unsafe extern "C" fn window_customize_build(
     };
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut i: u_int = 0;
-    let mut kt: *mut key_table = ::core::ptr::null_mut::<key_table>();
+    let mut kt: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_customize_free_item(*(*data).item_list.offset(i as isize));
+        window_customize_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -1647,7 +1550,7 @@ unsafe extern "C" fn window_customize_build(
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
         cmd_find_copy_state(&raw mut fs, &raw mut (*data).fs);
     } else {
-        cmd_find_from_pane(&raw mut fs, (*data).wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(&raw mut fs, (*data).wp, FindFlags::empty());
     }
     ft = format_create_from_state(
         (*(*data).wp)
@@ -1657,21 +1560,9 @@ unsafe extern "C" fn window_customize_build(
         ::core::ptr::null_mut::<client>(),
         &raw mut fs,
     );
-    format_add(
-        ft,
-        b"is_option\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"1"),
-    );
-    format_add(
-        ft,
-        b"is_key\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
-    format_add(
-        ft,
-        b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
+    format_add(ft, b"is_option\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"1"));
+    format_add(ft, b"is_key\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
+    format_add(ft, b"is_environment\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
     window_customize_build_options(
         data,
         b"Server Options\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1681,9 +1572,9 @@ unsafe extern "C" fn window_customize_build(
         window_customize_scope::WINDOW_CUSTOMIZE_SERVER,
         global_options,
         window_customize_scope::WINDOW_CUSTOMIZE_NONE,
-        ::core::ptr::null_mut::<options>(),
+        ::core::ptr::null_mut::<OptionStore>(),
         window_customize_scope::WINDOW_CUSTOMIZE_NONE,
-        ::core::ptr::null_mut::<options>(),
+        ::core::ptr::null_mut::<OptionStore>(),
         ft,
         filter,
         &raw mut fs,
@@ -1700,7 +1591,7 @@ unsafe extern "C" fn window_customize_build(
         window_customize_scope::WINDOW_CUSTOMIZE_SESSION,
         (*fs.s).options,
         window_customize_scope::WINDOW_CUSTOMIZE_NONE,
-        ::core::ptr::null_mut::<options>(),
+        ::core::ptr::null_mut::<OptionStore>(),
         ft,
         filter,
         &raw mut fs,
@@ -1735,7 +1626,7 @@ unsafe extern "C" fn window_customize_build(
         window_customize_scope::WINDOW_CUSTOMIZE_SESSION,
         (*fs.s).options,
         window_customize_scope::WINDOW_CUSTOMIZE_NONE,
-        ::core::ptr::null_mut::<options>(),
+        ::core::ptr::null_mut::<OptionStore>(),
         ft,
         filter,
         &raw mut fs,
@@ -1792,11 +1683,7 @@ unsafe extern "C" fn window_customize_build(
         ::core::ptr::null_mut::<client>(),
         &raw mut fs,
     );
-    format_add(
-        ft,
-        b"is_environment\0".as_ptr() as *const ::core::ffi::c_char,
-        |message| message.bytes(b"0"),
-    );
+    format_add(ft, b"is_environment\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"0"));
     kt = key_bindings_first_table();
     while !kt.is_null() {
         if !key_bindings_first(kt).is_null() {
@@ -1809,16 +1696,16 @@ unsafe extern "C" fn window_customize_build(
 unsafe extern "C" fn window_customize_draw_key(
     _data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    let mut kt: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    let mut default_bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut s: *mut Screen = (*ctx).screen;
+    let mut cx: u_int = (*s).cursor_x;
+    let mut cy: u_int = (*s).cursor_y;
+    let mut kt: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
+    let mut default_bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut note: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut period: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1826,7 +1713,9 @@ unsafe extern "C" fn window_customize_draw_key(
     if item.is_null() || window_customize_get_key(item, &raw mut kt, &raw mut bd) == 0 {
         return;
     }
-    note = (*bd).note;
+    note = (*bd)
+        .note()
+        .map_or(::core::ptr::null(), |note| note.as_ptr());
     if note.is_null() {
         note = b"There is no note for this key.\0".as_ptr() as *const ::core::ffi::c_char;
     }
@@ -1836,40 +1725,44 @@ unsafe extern "C" fn window_customize_draw_key(
     {
         period = b".\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if screen_write_text(
-        ctx,
-        cx,
-        sx,
-        sy,
-        0 as ::core::ffi::c_int,
-        &raw const grid_default_cell,
-        |out| {
-            out.c_str(note);
-            out.c_str(period);
-        },
-    ) == 0
+    if screen_write_text(ctx, cx, sx, sy, 0 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+        out.c_str(note);
+        out.c_str(period);
+    }) == 0
     {
         return;
     }
     screen_write_cursormove(
         ctx,
         cx as ::core::ffi::c_int,
-        (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+        (*s).cursor_y
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    if (*s).cy >= cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
+    if (*s).cursor_y
+        >= cy
+            .wrapping_add(sy)
+            .wrapping_sub(1 as u_int)
+    {
         return;
     }
     if screen_write_text(
         ctx,
         cx,
         sx,
-        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+        sy.wrapping_sub(
+            (*s).cursor_y
+                .wrapping_sub(cy),
+        ),
         0 as ::core::ffi::c_int,
         &raw const grid_default_cell,
         |out| {
             out.bytes(b"This key is in the ");
-            out.c_str((*kt).name);
+            out.bytes(
+                (*kt)
+                    .name()
+                    .to_bytes(),
+            );
             out.bytes(b" table.");
         },
     ) == 0
@@ -1880,11 +1773,14 @@ unsafe extern "C" fn window_customize_draw_key(
         ctx,
         cx,
         sx,
-        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+        sy.wrapping_sub(
+            (*s).cursor_y
+                .wrapping_sub(cy),
+        ),
         0 as ::core::ffi::c_int,
         b"Repeat: \0".as_ptr() as *const ::core::ffi::c_char,
         |out| {
-            out.bytes(if (*bd).flags & KEY_BINDING_REPEAT != 0 {
+            out.bytes(if (*bd).repeat() {
                 b"on".as_slice()
             } else {
                 b"off".as_slice()
@@ -1897,18 +1793,26 @@ unsafe extern "C" fn window_customize_draw_key(
     screen_write_cursormove(
         ctx,
         cx as ::core::ffi::c_int,
-        (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+        (*s).cursor_y
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    if (*s).cy >= cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
+    if (*s).cursor_y
+        >= cy
+            .wrapping_add(sy)
+            .wrapping_sub(1 as u_int)
+    {
         return;
     }
-    cmd = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
+    cmd = cmd_list_print((*bd).command_list(), 0 as ::core::ffi::c_int);
     if window_customize_write_value(
         ctx,
         cx,
         sx,
-        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+        sy.wrapping_sub(
+            (*s).cursor_y
+                .wrapping_sub(cy),
+        ),
         0 as ::core::ffi::c_int,
         b"Command: \0".as_ptr() as *const ::core::ffi::c_char,
         |out| out.c_str(cmd),
@@ -1917,15 +1821,18 @@ unsafe extern "C" fn window_customize_draw_key(
         free(cmd as *mut ::core::ffi::c_void);
         return;
     }
-    default_bd = key_bindings_get_default(kt, (*bd).key);
+    default_bd = key_bindings_get_default(kt, (*bd).key());
     if !default_bd.is_null() {
-        default_cmd = cmd_list_print((*default_bd).cmdlist, 0 as ::core::ffi::c_int);
+        default_cmd = cmd_list_print((*default_bd).command_list(), 0 as ::core::ffi::c_int);
         if strcmp(cmd, default_cmd) != 0 as ::core::ffi::c_int
             && window_customize_write_value(
                 ctx,
                 cx,
                 sx,
-                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                sy.wrapping_sub(
+                    (*s).cursor_y
+                        .wrapping_sub(cy),
+                ),
                 0 as ::core::ffi::c_int,
                 b"The default is: \0".as_ptr() as *const ::core::ffi::c_char,
                 |out| out.c_str(default_cmd),
@@ -1942,21 +1849,19 @@ unsafe extern "C" fn window_customize_draw_key(
 unsafe extern "C" fn window_customize_draw_option(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut parent: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut go: *mut options = ::core::ptr::null_mut::<options>();
-    let mut wo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
+    let mut s: *mut Screen = (*ctx).screen;
+    let mut cx: u_int = (*s).cursor_x;
+    let mut cy: u_int = (*s).cursor_y;
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut parent: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut go: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut wo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
     let mut gc: Cell = Cell::default();
-    let mut choice: *mut *const ::core::ffi::c_char =
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
     let mut text: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -1976,7 +1881,7 @@ unsafe extern "C" fn window_customize_draw_option(
         *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
     );
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -1999,14 +1904,19 @@ unsafe extern "C" fn window_customize_draw_option(
         return;
     }
     oe = options_table_entry(o);
-    is_hook = (!oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_HOOK != 0) as ::core::ffi::c_int;
+    is_hook = (!oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::HOOK)) as ::core::ffi::c_int;
     is_monitor = !options_get_monitor_data(o).is_null() as ::core::ffi::c_int;
-    is_user_hook = (*name as ::core::ffi::c_int == '@' as ::core::ffi::c_int
-        && hooks_is_event(name) != 0) as ::core::ffi::c_int;
+    is_user_hook = (*name as ::core::ffi::c_int == '@' as ::core::ffi::c_int && hooks_is_event(name) != 0)
+        as ::core::ffi::c_int;
     is_any_hook = (is_hook != 0 || is_monitor != 0 || is_user_hook != 0) as ::core::ffi::c_int;
-    if !oe.is_null() && !(*oe).unit.is_null() {
+    if !oe.is_null()
+        && let Some(option_unit) = (*oe).unit
+    {
         space = b" \0".as_ptr() as *const ::core::ffi::c_char;
-        unit = (*oe).unit;
+        unit = option_unit.as_ptr();
     }
     ft = format_create_from_state(
         (*(*data).wp)
@@ -2016,44 +1926,44 @@ unsafe extern "C" fn window_customize_draw_option(
         ::core::ptr::null_mut::<client>(),
         &raw mut fs,
     );
-    if oe.is_null() || (*oe).text.is_null() {
+    if oe.is_null() {
         if is_monitor != 0 {
-            text =
-                b"This hook runs when a monitor changes.\0".as_ptr() as *const ::core::ffi::c_char;
+            text = b"This hook runs when a monitor changes.\0".as_ptr() as *const ::core::ffi::c_char;
         } else if is_user_hook != 0 {
-            text =
-                b"This hook doesn't have a description.\0".as_ptr() as *const ::core::ffi::c_char;
+            text = b"This hook doesn't have a description.\0".as_ptr() as *const ::core::ffi::c_char;
         } else {
-            text =
-                b"This option doesn't have a description.\0".as_ptr() as *const ::core::ffi::c_char;
+            text = b"This option doesn't have a description.\0".as_ptr() as *const ::core::ffi::c_char;
         }
     } else {
-        text = (*oe).text;
+        text = (*oe)
+            .text
+            .as_ptr();
     }
     '_out: {
-        if screen_write_text(
-            ctx,
-            cx,
-            sx,
-            sy,
-            0 as ::core::ffi::c_int,
-            &raw const grid_default_cell,
-            |out| out.c_str(text),
-        ) != 0
+        if screen_write_text(ctx, cx, sx, sy, 0 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+            out.c_str(text)
+        }) != 0
         {
             screen_write_cursormove(
                 ctx,
                 cx as ::core::ffi::c_int,
-                (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+                (*s).cursor_y
+                    .wrapping_add(1 as u_int) as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            if (*s).cy < cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
+            if (*s).cursor_y
+                < cy.wrapping_add(sy)
+                    .wrapping_sub(1 as u_int)
+            {
                 if is_monitor != 0 {
                     if screen_write_text(
                         ctx,
                         cx,
                         sx,
-                        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                        sy.wrapping_sub(
+                            (*s).cursor_y
+                                .wrapping_sub(cy),
+                        ),
                         0 as ::core::ffi::c_int,
                         &raw const grid_default_cell,
                         |out| out.bytes(b"This is a monitor hook."),
@@ -2064,13 +1974,20 @@ unsafe extern "C" fn window_customize_draw_option(
                 } else {
                     if oe.is_null() {
                         text = b"user\0".as_ptr() as *const ::core::ffi::c_char;
-                    } else if (*oe).scope & (OPTIONS_TABLE_WINDOW | OPTIONS_TABLE_PANE)
-                        == OPTIONS_TABLE_WINDOW | OPTIONS_TABLE_PANE
+                    } else if (*oe)
+                        .scope
+                        .contains(OptionScope::WINDOW.union(OptionScope::PANE))
                     {
                         text = b"window and pane\0".as_ptr() as *const ::core::ffi::c_char;
-                    } else if (*oe).scope & OPTIONS_TABLE_WINDOW != 0 {
+                    } else if (*oe)
+                        .scope
+                        .contains(OptionScope::WINDOW)
+                    {
                         text = b"window\0".as_ptr() as *const ::core::ffi::c_char;
-                    } else if (*oe).scope & OPTIONS_TABLE_SESSION != 0 {
+                    } else if (*oe)
+                        .scope
+                        .contains(OptionScope::SESSION)
+                    {
                         text = b"session\0".as_ptr() as *const ::core::ffi::c_char;
                     } else {
                         text = b"server\0".as_ptr() as *const ::core::ffi::c_char;
@@ -2080,7 +1997,10 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| out.bytes(b"This is a user hook."),
@@ -2093,7 +2013,10 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| {
@@ -2109,7 +2032,10 @@ unsafe extern "C" fn window_customize_draw_option(
                         ctx,
                         cx,
                         sx,
-                        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                        sy.wrapping_sub(
+                            (*s).cursor_y
+                                .wrapping_sub(cy),
+                        ),
                         0 as ::core::ffi::c_int,
                         &raw const grid_default_cell,
                         |out| {
@@ -2128,7 +2054,10 @@ unsafe extern "C" fn window_customize_draw_option(
                         ctx,
                         cx,
                         sx,
-                        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                        sy.wrapping_sub(
+                            (*s).cursor_y
+                                .wrapping_sub(cy),
+                        ),
                         0 as ::core::ffi::c_int,
                         b"Monitor: \0".as_ptr() as *const ::core::ffi::c_char,
                         |out| out.c_str(monitor),
@@ -2140,14 +2069,21 @@ unsafe extern "C" fn window_customize_draw_option(
                         free(monitor as *mut ::core::ffi::c_void);
                     }
                 }
-                if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
+                if !oe.is_null()
+                    && (*oe)
+                        .flags
+                        .contains(OptionFlags::ARRAY)
+                {
                     if is_hook != 0 {
                         if array_key.is_null() {
                             if screen_write_text(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 0 as ::core::ffi::c_int,
                                 &raw const grid_default_cell,
                                 |out| out.bytes(b"This is an array hook."),
@@ -2158,7 +2094,10 @@ unsafe extern "C" fn window_customize_draw_option(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 o,
                             ) == 0
                             {
@@ -2172,7 +2111,10 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| {
@@ -2188,7 +2130,10 @@ unsafe extern "C" fn window_customize_draw_option(
                         ctx,
                         cx,
                         sx,
-                        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                        sy.wrapping_sub(
+                            (*s).cursor_y
+                                .wrapping_sub(cy),
+                        ),
                         0 as ::core::ffi::c_int,
                         &raw const grid_default_cell,
                         |out| out.bytes(b"This is an array option."),
@@ -2203,10 +2148,14 @@ unsafe extern "C" fn window_customize_draw_option(
                 screen_write_cursormove(
                     ctx,
                     cx as ::core::ffi::c_int,
-                    (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+                    (*s).cursor_y
+                        .wrapping_add(1 as u_int) as ::core::ffi::c_int,
                     0 as ::core::ffi::c_int,
                 );
-                if (*s).cy < cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
+                if (*s).cursor_y
+                    < cy.wrapping_add(sy)
+                        .wrapping_sub(1 as u_int)
+                {
                     value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
                     if !oe.is_null() && array_key.is_null() {
                         let default = options_default_to_string(oe);
@@ -2219,12 +2168,13 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             b"Hook command: \0".as_ptr() as *const ::core::ffi::c_char,
-                            |out| {
-                                window_customize_value_with_unit(out, value.as_ptr(), space, unit)
-                            },
+                            |out| window_customize_value_with_unit(out, value.as_ptr(), space, unit),
                         ) == 0
                         {
                             break '_out;
@@ -2232,7 +2182,10 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             o,
                         ) == 0
                         {
@@ -2242,7 +2195,10 @@ unsafe extern "C" fn window_customize_draw_option(
                         ctx,
                         cx,
                         sx,
-                        sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                        sy.wrapping_sub(
+                            (*s).cursor_y
+                                .wrapping_sub(cy),
+                        ),
                         0 as ::core::ffi::c_int,
                         b"Option value: \0".as_ptr() as *const ::core::ffi::c_char,
                         |out| window_customize_value_with_unit(out, value.as_ptr(), space, unit),
@@ -2250,15 +2206,17 @@ unsafe extern "C" fn window_customize_draw_option(
                     {
                         break '_out;
                     }
-                    if oe.is_null() || (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0
-                    {
+                    if oe.is_null() || (*oe).kind == OptionKind::String {
                         expanded = format_expand(ft, value.as_ptr());
                         if strcmp(expanded, value.as_ptr()) != 0 as ::core::ffi::c_int {
                             if window_customize_write_value(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 0 as ::core::ffi::c_int,
                                 b"This expands to: \0".as_ptr() as *const ::core::ffi::c_char,
                                 |out| out.c_str(expanded),
@@ -2270,13 +2228,11 @@ unsafe extern "C" fn window_customize_draw_option(
                         }
                         free(expanded as *mut ::core::ffi::c_void);
                     }
-                    if !oe.is_null() && (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0
-                    {
-                        choice = (*oe).choices;
-                        while !(*choice).is_null() {
+                    if !oe.is_null() && (*oe).kind == OptionKind::Choice {
+                        for choice in (*oe).choices {
                             strlcat(
                                 &raw mut choices as *mut ::core::ffi::c_char,
-                                *choice,
+                                choice.as_ptr(),
                                 ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
                             );
                             strlcat(
@@ -2284,15 +2240,18 @@ unsafe extern "C" fn window_customize_draw_option(
                                 b", \0".as_ptr() as *const ::core::ffi::c_char,
                                 ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
                             );
-                            choice = choice.offset(1);
                         }
-                        choices[strlen(&raw mut choices as *mut ::core::ffi::c_char)
-                            .wrapping_sub(2 as size_t)] = '\0' as ::core::ffi::c_char;
+                        choices
+                            [strlen(&raw mut choices as *mut ::core::ffi::c_char).wrapping_sub(2 as size_t)] =
+                            '\0' as ::core::ffi::c_char;
                         if window_customize_write_value(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             b"Available values are: \0".as_ptr() as *const ::core::ffi::c_char,
                             |out| out.c_str(&raw const choices as *const ::core::ffi::c_char),
@@ -2301,13 +2260,15 @@ unsafe extern "C" fn window_customize_draw_option(
                             break '_out;
                         }
                     }
-                    if !oe.is_null() && (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_COLOUR.0
-                    {
+                    if !oe.is_null() && (*oe).kind == OptionKind::Colour {
                         if screen_write_text(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             1 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| out.bytes(b"This is a colour option: "),
@@ -2320,15 +2281,17 @@ unsafe extern "C" fn window_customize_draw_option(
                                 &raw const grid_default_cell as *const ::core::ffi::c_void,
                                 ::core::mem::size_of::<Cell>(),
                             );
-                            gc.foreground = Colour::try_from(
-                                options_get_number((*item).oo, name) as ::core::ffi::c_int
-                            )
-                            .expect("colour options hold encoded colours");
+                            gc.foreground =
+                                Colour::try_from(options_get_number((*item).oo, name) as ::core::ffi::c_int)
+                                    .expect("colour options hold encoded colours");
                             if screen_write_text(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 0 as ::core::ffi::c_int,
                                 &raw mut gc,
                                 |out| out.bytes(b"EXAMPLE"),
@@ -2338,12 +2301,19 @@ unsafe extern "C" fn window_customize_draw_option(
                             }
                         }
                     }
-                    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_COLOUR != 0 {
+                    if !oe.is_null()
+                        && (*oe)
+                            .flags
+                            .contains(OptionFlags::COLOUR)
+                    {
                         if screen_write_text(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             1 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| out.bytes(b"This is a colour option: "),
@@ -2356,7 +2326,10 @@ unsafe extern "C" fn window_customize_draw_option(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 0 as ::core::ffi::c_int,
                                 &raw mut gc,
                                 |out| out.bytes(b"EXAMPLE"),
@@ -2366,12 +2339,19 @@ unsafe extern "C" fn window_customize_draw_option(
                             }
                         }
                     }
-                    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_STYLE != 0 {
+                    if !oe.is_null()
+                        && (*oe)
+                            .flags
+                            .contains(OptionFlags::STYLE)
+                    {
                         if screen_write_text(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             1 as ::core::ffi::c_int,
                             &raw const grid_default_cell,
                             |out| out.bytes(b"This is a style option: "),
@@ -2384,7 +2364,10 @@ unsafe extern "C" fn window_customize_draw_option(
                                 ctx,
                                 cx,
                                 sx,
-                                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                sy.wrapping_sub(
+                                    (*s).cursor_y
+                                        .wrapping_sub(cy),
+                                ),
                                 0 as ::core::ffi::c_int,
                                 &raw mut gc,
                                 |out| out.bytes(b"EXAMPLE"),
@@ -2399,17 +2382,13 @@ unsafe extern "C" fn window_customize_draw_option(
                             ctx,
                             cx,
                             sx,
-                            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                            sy.wrapping_sub(
+                                (*s).cursor_y
+                                    .wrapping_sub(cy),
+                            ),
                             0 as ::core::ffi::c_int,
                             b"The default is: \0".as_ptr() as *const ::core::ffi::c_char,
-                            |out| {
-                                window_customize_value_with_unit(
-                                    out,
-                                    default_value.as_ptr(),
-                                    space,
-                                    unit,
-                                )
-                            },
+                            |out| window_customize_value_with_unit(out, default_value.as_ptr(), space, unit),
                         ) == 0
                         {
                             break '_out;
@@ -2418,13 +2397,22 @@ unsafe extern "C" fn window_customize_draw_option(
                     screen_write_cursormove(
                         ctx,
                         cx as ::core::ffi::c_int,
-                        (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+                        (*s).cursor_y
+                            .wrapping_add(1 as u_int) as ::core::ffi::c_int,
                         0 as ::core::ffi::c_int,
                     );
-                    if (*s).cy <= cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
-                        if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
-                            wo = ::core::ptr::null_mut::<options>();
-                            go = ::core::ptr::null_mut::<options>();
+                    if (*s).cursor_y
+                        <= cy
+                            .wrapping_add(sy)
+                            .wrapping_sub(1 as u_int)
+                    {
+                        if !oe.is_null()
+                            && (*oe)
+                                .flags
+                                .contains(OptionFlags::ARRAY)
+                        {
+                            wo = ::core::ptr::null_mut::<OptionStore>();
+                            go = ::core::ptr::null_mut::<OptionStore>();
                         } else {
                             match (*item).scope {
                                 window_customize_scope::WINDOW_CUSTOMIZE_PANE => {
@@ -2433,12 +2421,12 @@ unsafe extern "C" fn window_customize_draw_option(
                                 }
                                 window_customize_scope::WINDOW_CUSTOMIZE_WINDOW
                                 | window_customize_scope::WINDOW_CUSTOMIZE_SESSION => {
-                                    wo = ::core::ptr::null_mut::<options>();
+                                    wo = ::core::ptr::null_mut::<OptionStore>();
                                     go = options_get_parent((*item).oo);
                                 }
                                 _ => {
-                                    wo = ::core::ptr::null_mut::<options>();
-                                    go = ::core::ptr::null_mut::<options>();
+                                    wo = ::core::ptr::null_mut::<OptionStore>();
+                                    go = ::core::ptr::null_mut::<OptionStore>();
                                 }
                             }
                         }
@@ -2453,24 +2441,21 @@ unsafe extern "C" fn window_customize_draw_option(
                                 xsnprintf(
                                     &raw mut label as *mut ::core::ffi::c_char,
                                     ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
-                                    b"Window value (from window %u): \0".as_ptr()
-                                        as *const ::core::ffi::c_char,
+                                    b"Window value (from window %u): \0".as_ptr() as *const ::core::ffi::c_char,
                                     (*fs.wl).idx,
                                 );
                                 if window_customize_write_value(
                                     ctx,
-                                    (*s).cx,
+                                    (*s).cursor_x,
                                     sx,
-                                    sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                    sy.wrapping_sub(
+                                        (*s).cursor_y
+                                            .wrapping_sub(cy),
+                                    ),
                                     0 as ::core::ffi::c_int,
                                     &raw const label as *const ::core::ffi::c_char,
                                     |out| {
-                                        window_customize_value_with_unit(
-                                            out,
-                                            window_value.as_ptr(),
-                                            space,
-                                            unit,
-                                        )
+                                        window_customize_value_with_unit(out, window_value.as_ptr(), space, unit)
                                     },
                                 ) == 0
                                 {
@@ -2488,18 +2473,16 @@ unsafe extern "C" fn window_customize_draw_option(
                                 );
                                 if window_customize_write_value(
                                     ctx,
-                                    (*s).cx,
+                                    (*s).cursor_x,
                                     sx,
-                                    sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                                    sy.wrapping_sub(
+                                        (*s).cursor_y
+                                            .wrapping_sub(cy),
+                                    ),
                                     0 as ::core::ffi::c_int,
                                     b"Global value: \0".as_ptr() as *const ::core::ffi::c_char,
                                     |out| {
-                                        window_customize_value_with_unit(
-                                            out,
-                                            global_value.as_ptr(),
-                                            space,
-                                            unit,
-                                        )
+                                        window_customize_value_with_unit(out, global_value.as_ptr(), space, unit)
                                     },
                                 ) == 0
                                 {
@@ -2517,15 +2500,15 @@ unsafe extern "C" fn window_customize_draw_option(
 unsafe extern "C" fn window_customize_draw_environment(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
-    let mut s: *mut screen = (*ctx).s;
-    let mut cx: u_int = (*s).cx;
-    let mut cy: u_int = (*s).cy;
+    let mut s: *mut Screen = (*ctx).screen;
+    let mut cx: u_int = (*s).cursor_x;
+    let mut cy: u_int = (*s).cursor_y;
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -2540,24 +2523,20 @@ unsafe extern "C" fn window_customize_draw_environment(
     let Some(envent) = environment::find_entry((*item).environ, (*item).name) else {
         return;
     };
-    if (*item).scope.0 == window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT.0 {
+    if (*item)
+        .scope
+        .0
+        == window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT.0
+    {
         text = b"global\0".as_ptr() as *const ::core::ffi::c_char;
     } else {
         text = b"session\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if screen_write_text(
-        ctx,
-        cx,
-        sx,
-        sy,
-        0 as ::core::ffi::c_int,
-        &raw const grid_default_cell,
-        |out| {
-            out.bytes(b"This is a ");
-            out.c_str(text);
-            out.bytes(b" environment variable.");
-        },
-    ) == 0
+    if screen_write_text(ctx, cx, sx, sy, 0 as ::core::ffi::c_int, &raw const grid_default_cell, |out| {
+        out.bytes(b"This is a ");
+        out.c_str(text);
+        out.bytes(b" environment variable.");
+    }) == 0
     {
         return;
     }
@@ -2566,7 +2545,10 @@ unsafe extern "C" fn window_customize_draw_environment(
             ctx,
             cx,
             sx,
-            sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+            sy.wrapping_sub(
+                (*s).cursor_y
+                    .wrapping_sub(cy),
+            ),
             0 as ::core::ffi::c_int,
             &raw const grid_default_cell,
             |out| out.bytes(b"This variable is hidden."),
@@ -2578,10 +2560,15 @@ unsafe extern "C" fn window_customize_draw_environment(
     screen_write_cursormove(
         ctx,
         cx as ::core::ffi::c_int,
-        (*s).cy.wrapping_add(1 as u_int) as ::core::ffi::c_int,
+        (*s).cursor_y
+            .wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    if (*s).cy >= cy.wrapping_add(sy).wrapping_sub(1 as u_int) {
+    if (*s).cursor_y
+        >= cy
+            .wrapping_add(sy)
+            .wrapping_sub(1 as u_int)
+    {
         return;
     }
     match envent.value() {
@@ -2590,7 +2577,10 @@ unsafe extern "C" fn window_customize_draw_environment(
                 ctx,
                 cx,
                 sx,
-                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                sy.wrapping_sub(
+                    (*s).cursor_y
+                        .wrapping_sub(cy),
+                ),
                 0 as ::core::ffi::c_int,
                 &raw const grid_default_cell,
                 |out| out.bytes(b"Variable is removed."),
@@ -2604,17 +2594,24 @@ unsafe extern "C" fn window_customize_draw_environment(
                 ctx,
                 cx,
                 sx,
-                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                sy.wrapping_sub(
+                    (*s).cursor_y
+                        .wrapping_sub(cy),
+                ),
                 0 as ::core::ffi::c_int,
                 b"Variable value: \0".as_ptr() as *const ::core::ffi::c_char,
-                |out| out.c_str(value),
+                |out| out.bytes(value.to_bytes()),
             ) == 0
             {
                 return;
             }
         }
     }
-    if (*item).scope.0 != window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT.0 {
+    if (*item)
+        .scope
+        .0
+        != window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT.0
+    {
         return;
     }
     let Some(parent) = environment::find_entry(global_environ, (*item).name) else {
@@ -2626,7 +2623,10 @@ unsafe extern "C" fn window_customize_draw_environment(
                 ctx,
                 cx,
                 sx,
-                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                sy.wrapping_sub(
+                    (*s).cursor_y
+                        .wrapping_sub(cy),
+                ),
                 0 as ::core::ffi::c_int,
                 &raw const grid_default_cell,
                 |out| out.bytes(b"Global variable is removed."),
@@ -2640,10 +2640,13 @@ unsafe extern "C" fn window_customize_draw_environment(
                 ctx,
                 cx,
                 sx,
-                sy.wrapping_sub((*s).cy.wrapping_sub(cy)),
+                sy.wrapping_sub(
+                    (*s).cursor_y
+                        .wrapping_sub(cy),
+                ),
                 0 as ::core::ffi::c_int,
                 b"Global value: \0".as_ptr() as *const ::core::ffi::c_char,
-                |out| out.c_str(value),
+                |out| out.bytes(value.to_bytes()),
             ) == 0
             {
                 return;
@@ -2654,7 +2657,7 @@ unsafe extern "C" fn window_customize_draw_environment(
 unsafe extern "C" fn window_customize_draw(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
-    mut ctx: *mut screen_write_ctx,
+    mut ctx: *mut ScreenWriter,
     mut sx: u_int,
     mut sy: u_int,
 ) {
@@ -2663,9 +2666,17 @@ unsafe extern "C" fn window_customize_draw(
     if item.is_null() {
         return;
     }
-    if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0
+    {
         window_customize_draw_key(data, item, ctx, sx, sy);
-    } else if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0 {
+    } else if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0
+    {
         window_customize_draw_environment(data, item, ctx, sx, sy);
     } else {
         window_customize_draw_option(data, item, ctx, sx, sy);
@@ -2679,7 +2690,9 @@ unsafe extern "C" fn window_customize_menu(
     let mut data: *mut window_customize_modedata = modedata as *mut window_customize_modedata;
     let mut wp: *mut window_pane = (*data).wp;
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    wme = (*wp).modes.tqh_first;
+    wme = (*wp)
+        .modes
+        .tqh_first;
     if wme.is_null() || (*wme).data != modedata {
         return;
     }
@@ -2692,10 +2705,7 @@ unsafe extern "C" fn window_customize_menu(
         ::core::ptr::null_mut::<MouseEvent>(),
     );
 }
-unsafe extern "C" fn window_customize_height(
-    _modedata: *mut ::core::ffi::c_void,
-    _height: u_int,
-) -> u_int {
+unsafe extern "C" fn window_customize_height(_modedata: *mut ::core::ffi::c_void, _height: u_int) -> u_int {
     return 12 as u_int;
 }
 static mut window_customize_help_lines: [*const ::core::ffi::c_char; 13] = [
@@ -2737,16 +2747,13 @@ unsafe extern "C" fn window_customize_init(
     mut wme: *mut window_mode_entry,
     _item: *mut cmdq_item,
     mut fs: *mut cmd_find_state,
-    mut args: *mut args,
-) -> *mut screen {
+    mut args: *mut Args,
+) -> *mut Screen {
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_customize_modedata =
-        ::core::ptr::null_mut::<window_customize_modedata>();
-    let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
-    data = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_modedata>(),
-    ) as *mut window_customize_modedata;
+    let mut data: *mut window_customize_modedata = ::core::ptr::null_mut::<window_customize_modedata>();
+    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
+    data = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_modedata>())
+        as *mut window_customize_modedata;
     (*wme).data = data as *mut ::core::ffi::c_void;
     (*data).wp = wp;
     (*data).references = 1 as ::core::ffi::c_int;
@@ -2780,20 +2787,14 @@ unsafe extern "C" fn window_customize_init(
                 as unsafe extern "C" fn(
                     *mut ::core::ffi::c_void,
                     *mut ::core::ffi::c_void,
-                    *mut screen_write_ctx,
+                    *mut ScreenWriter,
                     u_int,
                     u_int,
                 ) -> (),
         ),
         None,
-        Some(
-            window_customize_menu
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> (),
-        ),
-        Some(
-            window_customize_height
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, u_int) -> u_int,
-        ),
+        Some(window_customize_menu as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> ()),
+        Some(window_customize_height as unsafe extern "C" fn(*mut ::core::ffi::c_void, u_int) -> u_int),
         None,
         None,
         None,
@@ -2821,7 +2822,11 @@ unsafe extern "C" fn window_customize_destroy(mut data: *mut window_customize_mo
     }
     i = 0 as u_int;
     while i < (*data).item_size {
-        window_customize_free_item(*(*data).item_list.offset(i as isize));
+        window_customize_free_item(
+            *(*data)
+                .item_list
+                .offset(i as isize),
+        );
         i = i.wrapping_add(1);
     }
     free((*data).item_list as *mut ::core::ffi::c_void);
@@ -2834,18 +2839,17 @@ unsafe extern "C" fn window_customize_free(mut wme: *mut window_mode_entry) {
         return;
     }
     (*data).dead = 1 as ::core::ffi::c_int;
-    if !(*data).editor.is_null() {
+    if !(*data)
+        .editor
+        .is_null()
+    {
         spawn_cancel_editor((*data).editor);
         window_customize_finish_edit((*data).edit);
     }
     mode_tree_free((*data).data);
     window_customize_destroy(data);
 }
-unsafe extern "C" fn window_customize_resize(
-    mut wme: *mut window_mode_entry,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+unsafe extern "C" fn window_customize_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
     let mut data: *mut window_customize_modedata = (*wme).data as *mut window_customize_modedata;
     mode_tree_resize((*data).data, sx, sy);
 }
@@ -2870,19 +2874,17 @@ unsafe extern "C" fn window_customize_set_option_callback(
 ) -> prompt_result {
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut oo: *mut options = (*item).oo;
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
+    let mut oo: *mut OptionStore = (*item).oo;
     let mut name: *const ::core::ffi::c_char = (*item).name;
     let mut array_key: *const ::core::ffi::c_char = (*item).array_key;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut idx: u_int = 0;
     let mut keybuf: [::core::ffi::c_char; 32] = [0; 32];
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
@@ -2891,56 +2893,68 @@ unsafe extern "C" fn window_customize_set_option_callback(
         return prompt_result::PROMPT_CLOSE;
     }
     oe = options_table_entry(o);
-    '_fail: {
-        if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
-            if array_key.is_null() {
-                idx = 0 as u_int;
-                while idx < INT_MAX as u_int {
-                    if options_array_get_index(o, idx).is_null() {
-                        break;
-                    }
-                    idx = idx.wrapping_add(1);
+    let result = if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::ARRAY)
+    {
+        if array_key.is_null() {
+            idx = 0 as u_int;
+            while idx < INT_MAX as u_int {
+                if options_array_get_index(o, idx).is_null() {
+                    break;
                 }
-                xsnprintf(
-                    &raw mut keybuf as *mut ::core::ffi::c_char,
-                    ::core::mem::size_of::<[::core::ffi::c_char; 32]>(),
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    idx,
-                );
-                array_key = &raw mut keybuf as *mut ::core::ffi::c_char;
+                idx = idx.wrapping_add(1);
             }
-            if options_array_set(o, array_key, s, 0 as ::core::ffi::c_int, &raw mut cause)
-                != 0 as ::core::ffi::c_int
-            {
-                break '_fail;
-            }
-        } else if options_from_string(oo, oe, name, s, 0 as ::core::ffi::c_int, &raw mut cause)
-            != 0 as ::core::ffi::c_int
-        {
-            break '_fail;
+            xsnprintf(
+                &raw mut keybuf as *mut ::core::ffi::c_char,
+                ::core::mem::size_of::<[::core::ffi::c_char; 32]>(),
+                b"%u\0".as_ptr() as *const ::core::ffi::c_char,
+                idx,
+            );
+            array_key = &raw mut keybuf as *mut ::core::ffi::c_char;
         }
-        if (*item).option_type.0 == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
-            && *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int
-        {
-            hooks_add_event(name);
-        }
-        options_push_changes((*item).name);
-        mode_tree_build((*data).data);
-        mode_tree_draw((*data).data);
-        (*(*data).wp).flags |= PANE_REDRAW;
+        options_array_set(o, CStr::from_ptr(array_key), CStr::from_ptr(s), false)
+    } else {
+        options_set_from_string(oo, oe, name, Some(CStr::from_ptr(s)), false)
+    };
+    if let Err(error) = result {
+        let text = window_customize_error_text(&error);
+        status_message_set(
+            c,
+            -1 as ::core::ffi::c_int,
+            1 as ::core::ffi::c_int,
+            0 as ::core::ffi::c_int,
+            0 as ::core::ffi::c_int,
+            |message| message.bytes(&text),
+        );
         return prompt_result::PROMPT_CLOSE;
     }
-    *cause = toupper(*cause as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
-    status_message_set(
-        c,
-        -1 as ::core::ffi::c_int,
-        1 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-        |message| message.c_str(cause),
-    );
-    free(cause as *mut ::core::ffi::c_void);
+    if (*item)
+        .option_type
+        .0
+        == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
+        && *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int
+    {
+        hooks_add_event(name);
+    }
+    options_push_changes((*item).name);
+    mode_tree_build((*data).data);
+    mode_tree_draw((*data).data);
+    (*(*data).wp).flags |= PANE_REDRAW;
     return prompt_result::PROMPT_CLOSE;
+}
+/// Why an edit was refused, as the status line shows it: first letter capitalised.
+fn window_customize_error_text(error: &OptionError) -> Vec<u8> {
+    let mut text = error
+        .message()
+        .to_bytes()
+        .to_vec();
+    // tmux insists on a UTF-8 locale, where C toupper() changes only ASCII bytes.
+    if let Some(first) = text.first_mut() {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 unsafe extern "C" fn window_customize_set_environment_callback(
     _c: *mut client,
@@ -2953,8 +2967,7 @@ unsafe extern "C" fn window_customize_set_environment_callback(
     if s.is_null() || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
@@ -2970,12 +2983,11 @@ unsafe extern "C" fn window_customize_set_environment(
     mut item: *mut window_customize_itemdata,
     mut global: ::core::ffi::c_int,
 ) {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
     let mut scope: window_customize_scope = window_customize_scope::WINDOW_CUSTOMIZE_NONE;
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -3005,23 +3017,15 @@ unsafe extern "C" fn window_customize_set_environment(
     } else if scope.0 == window_customize_scope::WINDOW_CUSTOMIZE_GLOBAL_ENVIRONMENT.0 {
         space = b", global\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    xasprintf(
-        &raw mut prompt,
-        b"(%s%s%s) \0".as_ptr() as *const ::core::ffi::c_char,
-        (*item).name,
-        space,
-        text,
-    );
+    xasprintf(&raw mut prompt, b"(%s%s%s) \0".as_ptr() as *const ::core::ffi::c_char, (*item).name, space, text);
     free(text as *mut ::core::ffi::c_void);
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = data as *mut window_customize_modedata;
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT;
     (*new_item).scope = scope;
     (*new_item).environ = env;
-    (*new_item).environ_flags = envent.flags();
+    (*new_item).environ_hidden = envent.is_hidden();
     (*new_item).name = xstrdup((*item).name);
     (*data).references += 1;
     mode_tree_set_prompt(
@@ -3030,7 +3034,7 @@ unsafe extern "C" fn window_customize_set_environment(
         prompt,
         match envent.value() {
             EnvironmentValue::Cleared => b"\0".as_ptr() as *const ::core::ffi::c_char,
-            EnvironmentValue::Value(value) => value,
+            EnvironmentValue::Value(value) => value.as_ptr(),
         },
         prompt_type::PROMPT_TYPE_COMMAND,
         PROMPT_NOFORMAT,
@@ -3043,10 +3047,7 @@ unsafe extern "C" fn window_customize_set_environment(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            window_customize_free_item_callback
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         new_item as *mut ::core::ffi::c_void,
     );
     free(prompt as *mut ::core::ffi::c_void);
@@ -3060,23 +3061,18 @@ unsafe extern "C" fn window_customize_add_option_callback(
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut array_key: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut what: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ambiguous: ::core::ffi::c_int = 0;
     let mut namelen: size_t = 0;
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
     namelen = strcspn(s, b" \t\0".as_ptr() as *const ::core::ffi::c_char) as size_t;
-    if namelen == 0 as size_t
-        || *s.offset(namelen as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
+    if namelen == 0 as size_t || *s.offset(namelen as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
     {
         status_message_set(
             c,
@@ -3106,60 +3102,65 @@ unsafe extern "C" fn window_customize_add_option_callback(
         return prompt_result::PROMPT_CLOSE;
     }
     copy = xstrndup(s, namelen);
-    name = options_match(copy, &raw mut array_key, &raw mut ambiguous);
+    let matched = options_match_name(CStr::from_ptr(copy));
     free(copy as *mut ::core::ffi::c_void);
-    if name.is_null()
-        || *name as ::core::ffi::c_int != '@' as ::core::ffi::c_int
-        || !array_key.is_null()
+    // Only a user option without an array key can be added here.
+    let name = match matched {
+        Ok((name, None))
+            if name
+                .to_bytes()
+                .first()
+                == Some(&b'@') =>
+        {
+            name
+        }
+        _ => {
+            what = if (*item)
+                .option_type
+                .0
+                == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
+            {
+                b"hook\0".as_ptr() as *const ::core::ffi::c_char
+            } else {
+                b"option\0".as_ptr() as *const ::core::ffi::c_char
+            };
+            status_message_set(
+                c,
+                -1 as ::core::ffi::c_int,
+                1 as ::core::ffi::c_int,
+                0 as ::core::ffi::c_int,
+                0 as ::core::ffi::c_int,
+                |message| {
+                    message.bytes(b"User ");
+                    message.c_str(what);
+                    message.bytes(b" name must start with @");
+                },
+            );
+            return prompt_result::PROMPT_CLOSE;
+        }
+    };
+    options_set_string_value((*item).oo, &name, false, CStr::from_ptr(value).to_bytes());
+    if (*item)
+        .option_type
+        .0
+        == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0
     {
-        what = if (*item).option_type.0 == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0 {
-            b"hook\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"option\0".as_ptr() as *const ::core::ffi::c_char
-        };
-        status_message_set(
-            c,
-            -1 as ::core::ffi::c_int,
-            1 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            0 as ::core::ffi::c_int,
-            |message| {
-                message.bytes(b"User ");
-                message.c_str(what);
-                message.bytes(b" name must start with @");
-            },
-        );
-        free(name as *mut ::core::ffi::c_void);
-        free(array_key as *mut ::core::ffi::c_void);
-        return prompt_result::PROMPT_CLOSE;
+        hooks_add_event(name.as_ptr());
     }
-    options_set_string(
-        (*item).oo,
-        name,
-        0 as ::core::ffi::c_int,
-        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-        value,
-    );
-    if (*item).option_type.0 == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0 {
-        hooks_add_event(name);
-    }
-    options_push_changes(name);
+    options_push_changes(name.as_ptr());
     mode_tree_build((*data).data);
     mode_tree_draw((*data).data);
     (*(*data).wp).flags |= PANE_REDRAW;
-    free(name as *mut ::core::ffi::c_void);
-    free(array_key as *mut ::core::ffi::c_void);
     return prompt_result::PROMPT_CLOSE;
 }
 unsafe extern "C" fn window_customize_add_option(
     mut c: *mut client,
     mut data: *mut window_customize_modedata,
     mut scope: window_customize_scope,
-    mut oo: *mut options,
+    mut oo: *mut OptionStore,
     mut r#type: window_customize_option_type,
 ) {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut what: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     what = if r#type.0 == window_customize_option_type::WINDOW_CUSTOMIZE_HOOKS.0 {
@@ -3167,15 +3168,9 @@ unsafe extern "C" fn window_customize_add_option(
     } else {
         b"option\0".as_ptr() as *const ::core::ffi::c_char
     };
-    xasprintf(
-        &raw mut prompt,
-        b"New user %s: \0".as_ptr() as *const ::core::ffi::c_char,
-        what,
-    );
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    xasprintf(&raw mut prompt, b"New user %s: \0".as_ptr() as *const ::core::ffi::c_char, what);
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = data as *mut window_customize_modedata;
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
     (*new_item).option_type = r#type;
@@ -3198,10 +3193,7 @@ unsafe extern "C" fn window_customize_add_option(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            window_customize_free_item_callback
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         new_item as *mut ::core::ffi::c_void,
     );
     free(prompt as *mut ::core::ffi::c_void);
@@ -3219,17 +3211,14 @@ unsafe extern "C" fn window_customize_add_environment_callback(
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
     if *s as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
         if *s.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-            || !(strchr(
-                s.offset(1 as ::core::ffi::c_int as isize),
-                '=' as ::core::ffi::c_int,
-            ) as *const ::core::ffi::c_char)
+            || !(strchr(s.offset(1 as ::core::ffi::c_int as isize), '=' as ::core::ffi::c_int)
+                as *const ::core::ffi::c_char)
                 .is_null()
         {
             status_message_set(
@@ -3262,12 +3251,7 @@ unsafe extern "C" fn window_customize_add_environment_callback(
         name = xstrdup(s);
         *name.offset(strcspn(name, b"=\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
             '\0' as ::core::ffi::c_char;
-        environment::set_value(
-            (*item).environ,
-            name,
-            value.offset(1 as ::core::ffi::c_int as isize),
-            0 as ::core::ffi::c_int,
-        );
+        environment::set_value((*item).environ, name, value.offset(1 as ::core::ffi::c_int as isize), false);
         free(name as *mut ::core::ffi::c_void);
     }
     mode_tree_build((*data).data);
@@ -3279,14 +3263,11 @@ unsafe extern "C" fn window_customize_add_environment(
     mut c: *mut client,
     mut data: *mut window_customize_modedata,
     mut scope: window_customize_scope,
-    mut env: *mut environ,
+    mut env: *mut Environment,
 ) {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = data as *mut window_customize_modedata;
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT;
     (*new_item).scope = scope;
@@ -3308,10 +3289,7 @@ unsafe extern "C" fn window_customize_add_environment(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            window_customize_free_item_callback
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         new_item as *mut ::core::ffi::c_void,
     );
 }
@@ -3324,16 +3302,16 @@ unsafe extern "C" fn window_customize_edit_close_cb(
     let mut item: *mut window_customize_itemdata = (*ed).item;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    let mut data: *mut window_customize_modedata =
-        ::core::ptr::null_mut::<window_customize_modedata>();
+    let mut data: *mut window_customize_modedata = ::core::ptr::null_mut::<window_customize_modedata>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     wp = window_pane_find_by_id(PaneId::new((*ed).wp_id));
     if !wp.is_null() {
-        wme = (*wp).modes.tqh_first;
+        wme = (*wp)
+            .modes
+            .tqh_first;
         if !wme.is_null()
-            && (*wme).mode
-                == &raw const window_customize_mode as *const crate::mux::window::window_mode
+            && (*wme).mode == &raw const window_customize_mode as *const crate::mux::window::window_mode
         {
             data = (*wme).data as *mut window_customize_modedata;
             if std::ptr::addr_eq((*data).editor, (*ed).editor) {
@@ -3347,34 +3325,24 @@ unsafe extern "C" fn window_customize_edit_close_cb(
         window_customize_finish_edit(ed);
         return;
     }
-    if *buf.offset(len.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int
-        == '\n' as ::core::ffi::c_int
-    {
+    if *buf.offset(len.wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int == '\n' as ::core::ffi::c_int {
         len = len.wrapping_sub(1);
     }
     value = xmalloc(len.wrapping_add(1 as size_t)) as *mut ::core::ffi::c_char;
-    memcpy(
-        value as *mut ::core::ffi::c_void,
-        buf as *const ::core::ffi::c_void,
-        len,
-    );
+    memcpy(value as *mut ::core::ffi::c_void, buf as *const ::core::ffi::c_void, len);
     *value.offset(len as isize) = '\0' as ::core::ffi::c_char;
     free(buf as *mut ::core::ffi::c_void);
     '_out: {
         match (*ed).edit_type {
             window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION => {
                 if window_customize_option_editable(data, item) != 0
-                    && window_customize_set_option_value(item, value, &raw mut cause)
-                        != 0 as ::core::ffi::c_int
+                    && !window_customize_set_option_value(item, value)
                 {
-                    free(cause as *mut ::core::ffi::c_void);
                     break '_out;
                 }
             }
             window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_KEY_COMMAND => {
-                if window_customize_set_command_value(item, value, &raw mut cause)
-                    != 0 as ::core::ffi::c_int
-                {
+                if window_customize_set_command_value(item, value, &raw mut cause) != 0 as ::core::ffi::c_int {
                     free(cause as *mut ::core::ffi::c_void);
                     break '_out;
                 }
@@ -3385,12 +3353,7 @@ unsafe extern "C" fn window_customize_edit_close_cb(
                 }
             }
             window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_ENVIRONMENT => {
-                if window_customize_check_item(
-                    data,
-                    item,
-                    ::core::ptr::null_mut::<cmd_find_state>(),
-                ) == 0
-                {
+                if window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0 {
                     break '_out;
                 } else {
                     window_customize_set_environment_value(item, value);
@@ -3410,20 +3373,26 @@ unsafe extern "C" fn window_customize_start_edit(
     mut item: *mut window_customize_itemdata,
     mut c: *mut client,
 ) {
-    let mut ed: *mut window_customize_editdata =
-        ::core::ptr::null_mut::<window_customize_editdata>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut ed: *mut window_customize_editdata = ::core::ptr::null_mut::<window_customize_editdata>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let value: CString;
     let mut len: size_t = 0;
-    let mut edit_type: window_customize_edit_type =
-        window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION;
-    if !(*data).editor.is_null() || item.is_null() {
+    let mut edit_type: window_customize_edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION;
+    if !(*data)
+        .editor
+        .is_null()
+        || item.is_null()
+    {
         return;
     }
-    if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0 {
+    if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0
+    {
         if window_customize_option_editable(data, item) == 0 {
             return;
         }
@@ -3435,33 +3404,35 @@ unsafe extern "C" fn window_customize_start_edit(
         edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_OPTION;
         // The branches below join the same owned value, so their C producers are
         // copied and released where they are read.
-    } else if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0 {
+    } else if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0
+    {
         name = mode_tree_get_current_name((*data).data);
-        if window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd)
-            == 0
-        {
+        if window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0 {
             return;
         }
-        if strcmp(name, b"Command\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-        {
-            let printed = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
+        if strcmp(name, b"Command\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+            let printed = cmd_list_print((*bd).command_list(), 0 as ::core::ffi::c_int);
             value = options_copied_string(printed);
             free(printed as *mut ::core::ffi::c_void);
             edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_KEY_COMMAND;
-        } else if strcmp(name, b"Note\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-        {
-            if (*bd).note.is_null() {
-                value = options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
+        } else if strcmp(name, b"Note\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+            if let Some(note) = (*bd).note() {
+                value = options_copied_string(note.as_ptr());
             } else {
-                value = options_copied_string((*bd).note);
+                value = options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
             }
             edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_KEY_NOTE;
         } else {
             return;
         }
-    } else if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0 {
+    } else if (*item)
+        .r#type
+        .0
+        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0
+    {
         if window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0 {
             return;
         }
@@ -3471,20 +3442,22 @@ unsafe extern "C" fn window_customize_start_edit(
         let EnvironmentValue::Value(environ_value) = envent.value() else {
             return;
         };
-        value = options_copied_string(environ_value);
+        value = options_copied_string(environ_value.as_ptr());
         edit_type = window_customize_edit_type::WINDOW_CUSTOMIZE_EDIT_ENVIRONMENT;
     } else {
         return;
     }
-    ed = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_editdata>(),
-    ) as *mut window_customize_editdata;
-    (*ed).wp_id = (*(*data).wp).id.get();
+    ed = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_editdata>())
+        as *mut window_customize_editdata;
+    (*ed).wp_id = (*(*data).wp)
+        .id
+        .get();
     (*ed).edit_type = edit_type;
     (*ed).item = window_customize_copy_item(item);
     buf = value.as_ptr();
-    len = value.as_bytes().len() as size_t;
+    len = value
+        .as_bytes()
+        .len() as size_t;
     if len == 0 as size_t {
         buf = b"\n\0".as_ptr() as *const ::core::ffi::c_char;
         len = 1 as size_t;
@@ -3495,15 +3468,14 @@ unsafe extern "C" fn window_customize_start_edit(
         len,
         Some(
             window_customize_edit_close_cb
-                as unsafe extern "C" fn(
-                    *mut ::core::ffi::c_char,
-                    size_t,
-                    *mut ::core::ffi::c_void,
-                ) -> (),
+                as unsafe extern "C" fn(*mut ::core::ffi::c_char, size_t, *mut ::core::ffi::c_void) -> (),
         ),
         ed as *mut ::core::ffi::c_void,
     );
-    if (*ed).editor.is_null() {
+    if (*ed)
+        .editor
+        .is_null()
+    {
         window_customize_finish_edit(ed);
     } else {
         (*data).editor = (*ed).editor;
@@ -3517,11 +3489,10 @@ unsafe extern "C" fn window_customize_set_option(
     mut global: ::core::ffi::c_int,
     mut pane: ::core::ffi::c_int,
 ) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut flag: ::core::ffi::c_int = 0;
     let mut scope: window_customize_scope = window_customize_scope::WINDOW_CUSTOMIZE_NONE;
     let mut choice: u_int = 0;
@@ -3531,7 +3502,7 @@ unsafe extern "C" fn window_customize_set_option(
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut text: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -3547,10 +3518,18 @@ unsafe extern "C" fn window_customize_set_option(
         return;
     }
     oe = options_table_entry(o);
-    if !oe.is_null() && !(*oe).scope & OPTIONS_TABLE_PANE != 0 {
+    if !oe.is_null()
+        && !(*oe)
+            .scope
+            .contains(OptionScope::PANE)
+    {
         pane = 0 as ::core::ffi::c_int;
     }
-    if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
+    if !oe.is_null()
+        && (*oe)
+            .flags
+            .contains(OptionFlags::ARRAY)
+    {
         scope = (*item).scope;
         oo = (*item).oo;
     } else {
@@ -3607,25 +3586,25 @@ unsafe extern "C" fn window_customize_set_option(
                 _ => {}
             }
         }
-        if scope.0 == (*item).scope.0 {
+        if scope.0
+            == (*item)
+                .scope
+                .0
+        {
             oo = (*item).oo;
         } else {
             oo = window_customize_get_tree(scope, &raw mut fs);
         }
     }
-    if !oe.is_null() && (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_FLAG.0 {
+    if !oe.is_null() && (*oe).kind == OptionKind::Flag {
         flag = options_get_number(oo, name) as ::core::ffi::c_int;
-        options_set_number(
-            oo,
-            name,
-            (flag == 0) as ::core::ffi::c_int as ::core::ffi::c_longlong,
-        );
-    } else if !oe.is_null() && (*oe).r#type.0 == options_table_type::OPTIONS_TABLE_CHOICE.0 {
+        options_set_number(oo, name, (flag == 0) as ::core::ffi::c_int as ::core::ffi::c_longlong);
+    } else if !oe.is_null() && (*oe).kind == OptionKind::Choice {
         choice = options_get_number(oo, name) as u_int;
-        if (*(*oe)
-            .choices
-            .offset(choice.wrapping_add(1 as u_int) as isize))
-        .is_null()
+        let choices = (*oe).choices;
+        if choices
+            .get(choice.wrapping_add(1 as u_int) as usize)
+            .is_none()
         {
             choice = 0 as u_int;
         } else {
@@ -3639,7 +3618,11 @@ unsafe extern "C" fn window_customize_set_option(
         } else if scope.0 != window_customize_scope::WINDOW_CUSTOMIZE_SERVER.0 {
             space = b", global\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_ARRAY != 0 {
+        if !oe.is_null()
+            && (*oe)
+                .flags
+                .contains(OptionFlags::ARRAY)
+        {
             if array_key.is_null() {
                 xasprintf(
                     &raw mut prompt,
@@ -3659,20 +3642,12 @@ unsafe extern "C" fn window_customize_set_option(
                 );
             }
         } else {
-            xasprintf(
-                &raw mut prompt,
-                b"(%s%s%s) \0".as_ptr() as *const ::core::ffi::c_char,
-                name,
-                space,
-                text,
-            );
+            xasprintf(&raw mut prompt, b"(%s%s%s) \0".as_ptr() as *const ::core::ffi::c_char, name, space, text);
         }
         free(text as *mut ::core::ffi::c_void);
         let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-        new_item = xcalloc(
-            1 as size_t,
-            ::core::mem::size_of::<window_customize_itemdata>(),
-        ) as *mut window_customize_itemdata;
+        new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+            as *mut window_customize_itemdata;
         (*new_item).data = data as *mut window_customize_modedata;
         (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
         (*new_item).option_type = (*item).option_type;
@@ -3699,10 +3674,7 @@ unsafe extern "C" fn window_customize_set_option(
                         prompt_key_result,
                     ) -> prompt_result,
             ),
-            Some(
-                window_customize_free_item_callback
-                    as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-            ),
+            Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             new_item as *mut ::core::ffi::c_void,
         );
         free(prompt as *mut ::core::ffi::c_void);
@@ -3715,12 +3687,10 @@ unsafe extern "C" fn window_customize_set_array_key_callback(
     _key: prompt_key_result,
 ) -> prompt_result {
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
-    let mut data: *mut window_customize_modedata =
-        ::core::ptr::null_mut::<window_customize_modedata>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
+    let mut data: *mut window_customize_modedata = ::core::ptr::null_mut::<window_customize_modedata>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
     let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut array_key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if item.is_null() {
         return prompt_result::PROMPT_CLOSE;
     }
@@ -3743,33 +3713,20 @@ unsafe extern "C" fn window_customize_set_array_key_callback(
         return prompt_result::PROMPT_CLOSE;
     }
     let value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
-    if options_array_set(
-        o,
-        s,
-        value.as_ptr(),
-        0 as ::core::ffi::c_int,
-        &raw mut cause,
-    ) != 0 as ::core::ffi::c_int
-    {
-        *cause = toupper(*cause as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
+    if let Err(error) = options_array_set(o, CStr::from_ptr(s), &value, false) {
+        let text = window_customize_error_text(&error);
         status_message_set(
             c,
             -1 as ::core::ffi::c_int,
             1 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
-            |message| message.c_str(cause),
+            |message| message.bytes(&text),
         );
-        free(cause as *mut ::core::ffi::c_void);
         return prompt_result::PROMPT_CLOSE;
     } else {
-        options_array_set(
-            o,
-            array_key,
-            ::core::ptr::null::<::core::ffi::c_char>(),
-            0 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        );
+        // The old key named an item of this array, so removing it cannot fail.
+        let _ = options_array_unset(o, CStr::from_ptr(array_key));
         options_push_changes((*item).name);
         mode_tree_build((*data).data);
         mode_tree_draw((*data).data);
@@ -3782,11 +3739,12 @@ unsafe extern "C" fn window_customize_set_array_key(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if item.is_null()
-        || (*item).array_key.is_null()
+        || (*item)
+            .array_key
+            .is_null()
         || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return;
@@ -3797,10 +3755,8 @@ unsafe extern "C" fn window_customize_set_array_key(
         (*item).name,
         (*item).array_key,
     );
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = data as *mut window_customize_modedata;
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
     (*new_item).option_type = (*item).option_type;
@@ -3825,10 +3781,7 @@ unsafe extern "C" fn window_customize_set_array_key(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            window_customize_free_item_callback
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         new_item as *mut ::core::ffi::c_void,
     );
     free(prompt as *mut ::core::ffi::c_void);
@@ -3837,8 +3790,7 @@ unsafe extern "C" fn window_customize_unset_environment(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return;
     }
@@ -3854,9 +3806,8 @@ unsafe extern "C" fn window_customize_unset_option(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return;
     }
@@ -3864,40 +3815,42 @@ unsafe extern "C" fn window_customize_unset_option(
     if o.is_null() {
         return;
     }
-    if !(*item).array_key.is_null()
+    if !(*item)
+        .array_key
+        .is_null()
         && item == mode_tree_get_current((*data).data) as *mut window_customize_itemdata
     {
         mode_tree_up((*data).data, 0 as ::core::ffi::c_int);
     }
-    options_remove_or_default(
-        o,
-        (*item).array_key,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-    );
+    // The item was listed from this option, so its key is valid and removal cannot fail.
+    let array_key = (!(*item)
+        .array_key
+        .is_null())
+    .then(|| CStr::from_ptr((*item).array_key));
+    let _ = options_remove_or_default(o, array_key);
 }
 unsafe extern "C" fn window_customize_reset_option(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    if item.is_null()
-        || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
+    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    if item.is_null() || window_customize_check_item(data, item, ::core::ptr::null_mut::<cmd_find_state>()) == 0
     {
         return;
     }
-    if !(*item).array_key.is_null() {
+    if !(*item)
+        .array_key
+        .is_null()
+    {
         return;
     }
     oo = (*item).oo;
     while !oo.is_null() {
         o = options_get_only(oo, (*item).name);
         if !o.is_null() {
-            options_remove_or_default(
-                o,
-                ::core::ptr::null::<::core::ffi::c_char>(),
-                ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            );
+            // Removing a whole option cannot fail.
+            let _ = options_remove_or_default(o, None);
         }
         oo = options_get_parent(oo);
     }
@@ -3910,37 +3863,33 @@ unsafe extern "C" fn window_customize_set_command_callback(
 ) -> prompt_result {
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
     if item.is_null()
-        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd)
-            == 0
+        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
-    pr = cmd_parse_from_string(s, ::core::ptr::null_mut::<cmd_parse_input>());
-    match (*pr).status {
-        cmd_parse_status::CMD_PARSE_ERROR => {
-            error = (*pr).error;
-            *error = toupper(*error as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
+    match cmd_parse_from_string(s, ::core::ptr::null_mut::<cmd_parse_input>()) {
+        Err(error) => {
+            let mut error = std::ffi::CString::from(error).into_bytes();
+            if let Some(first) = error.first_mut() {
+                *first = toupper(*first as ::core::ffi::c_int) as u8;
+            }
             status_message_set(
                 c,
                 -1 as ::core::ffi::c_int,
                 1 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
-                |message| message.c_str(error),
+                |message| message.bytes(&error),
             );
-            free(error as *mut ::core::ffi::c_void);
             return prompt_result::PROMPT_CLOSE;
         }
-        cmd_parse_status::CMD_PARSE_SUCCESS | _ => {
-            cmd_list_free((*bd).cmdlist);
-            (*bd).cmdlist = (*pr).cmdlist;
+        Ok(list) => {
+            (*bd).set_command_list(std::rc::Rc::into_raw(list).cast_mut());
             mode_tree_build((*data).data);
             mode_tree_draw((*data).data);
             (*(*data).wp).flags |= PANE_REDRAW;
@@ -3956,18 +3905,16 @@ unsafe extern "C" fn window_customize_set_note_callback(
 ) -> prompt_result {
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
     if item.is_null()
-        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd)
-            == 0
+        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0
     {
         return prompt_result::PROMPT_CLOSE;
     }
-    free((*bd).note as *mut ::core::ffi::c_void);
-    (*bd).note = xstrdup(s);
+    (*bd).set_note(Some(::core::ffi::CStr::from_ptr(s)));
     mode_tree_build((*data).data);
     mode_tree_draw((*data).data);
     (*(*data).wp).flags |= PANE_REDRAW;
@@ -3979,34 +3926,28 @@ unsafe extern "C" fn window_customize_set_key(
     mut item: *mut window_customize_itemdata,
 ) {
     let mut key: Key = (*item).key;
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     if item.is_null()
-        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut key_table>(), &raw mut bd)
-            == 0
+        || window_customize_get_key(item, ::core::ptr::null_mut::<*mut KeyTable>(), &raw mut bd) == 0
     {
         return;
     }
     s = mode_tree_get_current_name((*data).data);
     if strcmp(s, b"Repeat\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
-        (*bd).flags ^= KEY_BINDING_REPEAT;
-    } else if strcmp(s, b"Command\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-    {
+        (*bd).set_repeat(!(*bd).repeat());
+    } else if strcmp(s, b"Command\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xasprintf(
             &raw mut prompt,
             b"(%s) \0".as_ptr() as *const ::core::ffi::c_char,
             key_to_cstring(key, false).as_ptr(),
         );
-        value = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
-        new_item = xcalloc(
-            1 as size_t,
-            ::core::mem::size_of::<window_customize_itemdata>(),
-        ) as *mut window_customize_itemdata;
+        value = cmd_list_print((*bd).command_list(), 0 as ::core::ffi::c_int);
+        new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+            as *mut window_customize_itemdata;
         (*new_item).data = data as *mut window_customize_modedata;
         (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY;
         (*new_item).scope = (*item).scope;
@@ -4029,25 +3970,19 @@ unsafe extern "C" fn window_customize_set_key(
                         prompt_key_result,
                     ) -> prompt_result,
             ),
-            Some(
-                window_customize_free_item_callback
-                    as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-            ),
+            Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             new_item as *mut ::core::ffi::c_void,
         );
         free(prompt as *mut ::core::ffi::c_void);
         free(value as *mut ::core::ffi::c_void);
-    } else if strcmp(s, b"Note\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-    {
+    } else if strcmp(s, b"Note\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         xasprintf(
             &raw mut prompt,
             b"(%s) \0".as_ptr() as *const ::core::ffi::c_char,
             key_to_cstring(key, false).as_ptr(),
         );
-        new_item = xcalloc(
-            1 as size_t,
-            ::core::mem::size_of::<window_customize_itemdata>(),
-        ) as *mut window_customize_itemdata;
+        new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+            as *mut window_customize_itemdata;
         (*new_item).data = data as *mut window_customize_modedata;
         (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY;
         (*new_item).scope = (*item).scope;
@@ -4058,11 +3993,9 @@ unsafe extern "C" fn window_customize_set_key(
             (*data).data,
             c,
             prompt,
-            if (*bd).note.is_null() {
-                b"\0".as_ptr() as *const ::core::ffi::c_char
-            } else {
-                (*bd).note
-            },
+            (*bd)
+                .note()
+                .map_or(b"\0".as_ptr() as *const ::core::ffi::c_char, |note| note.as_ptr()),
             prompt_type::PROMPT_TYPE_COMMAND,
             PROMPT_NOFORMAT,
             Some(
@@ -4074,10 +4007,7 @@ unsafe extern "C" fn window_customize_set_key(
                         prompt_key_result,
                     ) -> prompt_result,
             ),
-            Some(
-                window_customize_free_item_callback
-                    as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-            ),
+            Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
             new_item as *mut ::core::ffi::c_void,
         );
         free(prompt as *mut ::core::ffi::c_void);
@@ -4092,18 +4022,14 @@ unsafe extern "C" fn window_customize_add_key_callback(
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
     let mut key = Key::default();
-    let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     let mut command: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut keystr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut keylen: size_t = 0;
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
     }
     keylen = strcspn(s, b" \t\0".as_ptr() as *const ::core::ffi::c_char) as size_t;
-    if keylen == 0 as size_t
-        || *s.offset(keylen as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
+    if keylen == 0 as size_t || *s.offset(keylen as isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
         status_message_set(
             c,
             -1 as ::core::ffi::c_int,
@@ -4149,29 +4075,29 @@ unsafe extern "C" fn window_customize_add_key_callback(
         return prompt_result::PROMPT_CLOSE;
     }
     free(keystr as *mut ::core::ffi::c_void);
-    pr = cmd_parse_from_string(command, ::core::ptr::null_mut::<cmd_parse_input>());
-    match (*pr).status {
-        cmd_parse_status::CMD_PARSE_ERROR => {
-            error = (*pr).error;
-            *error = toupper(*error as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
+    match cmd_parse_from_string(command, ::core::ptr::null_mut::<cmd_parse_input>()) {
+        Err(error) => {
+            let mut error = std::ffi::CString::from(error).into_bytes();
+            if let Some(first) = error.first_mut() {
+                *first = toupper(*first as ::core::ffi::c_int) as u8;
+            }
             status_message_set(
                 c,
                 -1 as ::core::ffi::c_int,
                 1 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
-                |message| message.c_str(error),
+                |message| message.bytes(&error),
             );
-            free(error as *mut ::core::ffi::c_void);
             return prompt_result::PROMPT_CLOSE;
         }
-        cmd_parse_status::CMD_PARSE_SUCCESS | _ => {
+        Ok(list) => {
             key_bindings_add(
                 (*item).table,
                 key,
                 ::core::ptr::null::<::core::ffi::c_char>(),
-                0 as ::core::ffi::c_int,
-                (*pr).cmdlist,
+                false,
+                std::rc::Rc::into_raw(list).cast_mut(),
             );
             mode_tree_build((*data).data);
             mode_tree_draw((*data).data);
@@ -4185,18 +4111,11 @@ unsafe extern "C" fn window_customize_add_key(
     mut data: *mut window_customize_modedata,
     mut table: *const ::core::ffi::c_char,
 ) {
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    xasprintf(
-        &raw mut prompt,
-        b"New key in %s: \0".as_ptr() as *const ::core::ffi::c_char,
-        table,
-    );
-    new_item = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<window_customize_itemdata>(),
-    ) as *mut window_customize_itemdata;
+    xasprintf(&raw mut prompt, b"New key in %s: \0".as_ptr() as *const ::core::ffi::c_char, table);
+    new_item = xcalloc(1 as size_t, ::core::mem::size_of::<window_customize_itemdata>())
+        as *mut window_customize_itemdata;
     (*new_item).data = data as *mut window_customize_modedata;
     (*new_item).r#type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY;
     (*new_item).scope = window_customize_scope::WINDOW_CUSTOMIZE_KEY;
@@ -4218,10 +4137,7 @@ unsafe extern "C" fn window_customize_add_key(
                     prompt_key_result,
                 ) -> prompt_result,
         ),
-        Some(
-            window_customize_free_item_callback
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> (),
-        ),
+        Some(window_customize_free_item_callback as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
         new_item as *mut ::core::ffi::c_void,
     );
     free(prompt as *mut ::core::ffi::c_void);
@@ -4230,35 +4146,44 @@ unsafe extern "C" fn window_customize_unset_key(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut kt: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut kt: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     if item.is_null() || window_customize_get_key(item, &raw mut kt, &raw mut bd) == 0 {
         return;
     }
     if item == mode_tree_get_current((*data).data) as *mut window_customize_itemdata {
         mode_tree_up((*data).data, 0 as ::core::ffi::c_int);
     }
-    key_bindings_remove((*kt).name, (*bd).key);
+    key_bindings_remove(
+        (*kt)
+            .name()
+            .as_ptr(),
+        (*bd).key(),
+    );
 }
 unsafe extern "C" fn window_customize_reset_key(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut kt: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut dd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut kt: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
+    let mut dd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     if item.is_null() || window_customize_get_key(item, &raw mut kt, &raw mut bd) == 0 {
         return;
     }
-    dd = key_bindings_get_default(kt, (*bd).key);
-    if !dd.is_null() && (*bd).cmdlist == (*dd).cmdlist {
+    dd = key_bindings_get_default(kt, (*bd).key());
+    if !dd.is_null() && (*bd).command_list() == (*dd).command_list() {
         return;
     }
-    if dd.is_null() && item == mode_tree_get_current((*data).data) as *mut window_customize_itemdata
-    {
+    if dd.is_null() && item == mode_tree_get_current((*data).data) as *mut window_customize_itemdata {
         mode_tree_up((*data).data, 0 as ::core::ffi::c_int);
     }
-    key_bindings_reset((*kt).name, (*bd).key);
+    key_bindings_reset(
+        (*kt)
+            .name()
+            .as_ptr(),
+        (*bd).key(),
+    );
 }
 unsafe extern "C" fn window_customize_change_each(
     mut modedata: *mut ::core::ffi::c_void,
@@ -4304,10 +4229,8 @@ unsafe extern "C" fn window_customize_change_current_callback(
     _key: prompt_key_result,
 ) -> prompt_result {
     let mut data: *mut window_customize_modedata = modedata as *mut window_customize_modedata;
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    let mut r#type: window_customize_item_type =
-        window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut r#type: window_customize_item_type = window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION;
     let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if s.is_null() || *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int || (*data).dead != 0 {
         return prompt_result::PROMPT_CLOSE;
@@ -4393,7 +4316,7 @@ unsafe extern "C" fn window_customize_add_current(
     mut data: *mut window_customize_modedata,
 ) -> ::core::ffi::c_int {
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -4407,13 +4330,9 @@ unsafe extern "C" fn window_customize_add_current(
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
         cmd_find_copy_state(&raw mut fs, &raw mut (*data).fs);
     } else {
-        cmd_find_from_pane(&raw mut fs, (*data).wp, 0 as ::core::ffi::c_int);
+        cmd_find_from_pane(&raw mut fs, (*data).wp, FindFlags::empty());
     }
-    if strcmp(
-        name,
-        b"Server Options\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Server Options\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_option(
             c,
             data,
@@ -4423,11 +4342,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Session Options\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Session Options\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_option(
             c,
             data,
@@ -4437,10 +4352,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Window & Pane Options\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
+    if strcmp(name, b"Window & Pane Options\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
     {
         window_customize_add_option(
             c,
@@ -4451,11 +4363,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Session Hooks\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Session Hooks\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_option(
             c,
             data,
@@ -4465,11 +4373,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Window & Pane Hooks\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Window & Pane Hooks\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_option(
             c,
             data,
@@ -4479,11 +4383,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Global Environment\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Global Environment\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_environment(
             c,
             data,
@@ -4492,11 +4392,7 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strcmp(
-        name,
-        b"Session Environment\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_int
-    {
+    if strcmp(name, b"Session Environment\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         window_customize_add_environment(
             c,
             data,
@@ -4505,11 +4401,8 @@ unsafe extern "C" fn window_customize_add_current(
         );
         return 1 as ::core::ffi::c_int;
     }
-    if strncmp(
-        name,
-        b"Key Table - \0".as_ptr() as *const ::core::ffi::c_char,
-        12 as size_t,
-    ) == 0 as ::core::ffi::c_int
+    if strncmp(name, b"Key Table - \0".as_ptr() as *const ::core::ffi::c_char, 12 as size_t)
+        == 0 as ::core::ffi::c_int
     {
         table = name.offset(12 as ::core::ffi::c_int as isize);
         window_customize_add_key(c, data, table);
@@ -4527,19 +4420,17 @@ unsafe extern "C" fn window_customize_key(
 ) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_customize_modedata = (*wme).data as *mut window_customize_modedata;
-    let mut item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
-    let mut new_item: *mut window_customize_itemdata =
-        ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
+    let mut new_item: *mut window_customize_itemdata = ::core::ptr::null_mut::<window_customize_itemdata>();
     let mut finished: ::core::ffi::c_int = 0;
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut tagged: u_int = 0;
     item = mode_tree_get_current((*data).data) as *mut window_customize_itemdata;
-    if !(*data).editor.is_null() {
-        if key == Key::from_char('q')
-            || key == Key::from_char('\u{1b}')
-            || key == Key::from_char('\u{3}')
-        {
+    if !(*data)
+        .editor
+        .is_null()
+    {
+        if key == Key::from_char('q') || key == Key::from_char('\u{1b}') || key == Key::from_char('\u{3}') {
             finished = 1 as ::core::ffi::c_int;
         } else {
             finished = 0 as ::core::ffi::c_int;
@@ -4563,7 +4454,9 @@ unsafe extern "C" fn window_customize_key(
             }
             97 => {
                 if !(item.is_null()
-                    || (*item).r#type.0
+                    || (*item)
+                        .r#type
+                        .0
                         != window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0)
                 {
                     window_customize_set_array_key(c, data, item);
@@ -4575,9 +4468,15 @@ unsafe extern "C" fn window_customize_key(
                         mode_tree_build((*data).data);
                     }
                 } else {
-                    if (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0 {
+                    if (*item)
+                        .r#type
+                        .0
+                        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0
+                    {
                         window_customize_set_key(c, data, item);
-                    } else if (*item).r#type.0
+                    } else if (*item)
+                        .r#type
+                        .0
                         == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0
                     {
                         window_customize_set_environment(c, data, item, 0 as ::core::ffi::c_int);
@@ -4596,25 +4495,26 @@ unsafe extern "C" fn window_customize_key(
             }
             119 => {
                 if !(item.is_null()
-                    || (*item).r#type.0
+                    || (*item)
+                        .r#type
+                        .0
                         != window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0)
                 {
-                    window_customize_set_option(
-                        c,
-                        data,
-                        item,
-                        0 as ::core::ffi::c_int,
-                        0 as ::core::ffi::c_int,
-                    );
+                    window_customize_set_option(c, data, item, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
                     options_push_changes((*item).name);
                     mode_tree_build((*data).data);
                 }
             }
             83 | 87 => {
                 if !(item.is_null()
-                    || (*item).r#type.0 == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0)
+                    || (*item)
+                        .r#type
+                        .0
+                        == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_KEY.0)
                 {
-                    if (*item).r#type.0
+                    if (*item)
+                        .r#type
+                        .0
                         == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0
                     {
                         window_customize_set_environment(c, data, item, 1 as ::core::ffi::c_int);
@@ -4633,10 +4533,16 @@ unsafe extern "C" fn window_customize_key(
             }
             100 => {
                 if !(item.is_null()
-                    || (*item).r#type.0
+                    || (*item)
+                        .r#type
+                        .0
                         == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_OPTION.0
-                        && !(*item).array_key.is_null()
-                    || (*item).r#type.0
+                        && !(*item)
+                            .array_key
+                            .is_null()
+                    || (*item)
+                        .r#type
+                        .0
                         == window_customize_item_type::WINDOW_CUSTOMIZE_ITEM_ENVIRONMENT.0)
                 {
                     xasprintf(
@@ -4660,8 +4566,7 @@ unsafe extern "C" fn window_customize_key(
                                     *mut ::core::ffi::c_void,
                                     *const ::core::ffi::c_char,
                                     prompt_key_result,
-                                )
-                                    -> prompt_result,
+                                ) -> prompt_result,
                         ),
                         Some(
                             window_customize_free_callback
@@ -4696,8 +4601,7 @@ unsafe extern "C" fn window_customize_key(
                                     *mut ::core::ffi::c_void,
                                     *const ::core::ffi::c_char,
                                     prompt_key_result,
-                                )
-                                    -> prompt_result,
+                                ) -> prompt_result,
                         ),
                         Some(
                             window_customize_free_callback
@@ -4710,7 +4614,10 @@ unsafe extern "C" fn window_customize_key(
             }
             117 => {
                 if !item.is_null() {
-                    if !(*item).array_key.is_null() {
+                    if !(*item)
+                        .array_key
+                        .is_null()
+                    {
                         xasprintf(
                             &raw mut prompt,
                             b"Unset %s[%s]? \0".as_ptr() as *const ::core::ffi::c_char,
@@ -4740,8 +4647,7 @@ unsafe extern "C" fn window_customize_key(
                                     *mut ::core::ffi::c_void,
                                     *const ::core::ffi::c_char,
                                     prompt_key_result,
-                                )
-                                    -> prompt_result,
+                                ) -> prompt_result,
                         ),
                         Some(
                             window_customize_free_callback
@@ -4776,8 +4682,7 @@ unsafe extern "C" fn window_customize_key(
                                     *mut ::core::ffi::c_void,
                                     *const ::core::ffi::c_char,
                                     prompt_key_result,
-                                )
-                                    -> prompt_result,
+                                ) -> prompt_result,
                         ),
                         Some(
                             window_customize_free_callback
@@ -4811,19 +4716,16 @@ unsafe extern "C" fn window_customize_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::environment::{
-        ENVIRON_HIDDEN, environ_clear, environ_create, environ_free, environ_set, environ_unset,
-        find_entry, snapshot,
-    };
+    use crate::environment::{environ_create, environ_free, find_entry};
     use std::ffi::{CStr, CString};
 
-    /// Environment items in customize mode carry the flags observed when the tree was
-    /// built, so the tests drive the real helper with a real item instead of poking the
-    /// environment map directly.
+    /// Environment items in customize mode carry the hidden flag observed when the tree
+    /// was built, so the tests drive the real helper with a real item instead of poking
+    /// the environment map directly.
     unsafe fn environment_item(
-        env: *mut environ,
+        env: *mut Environment,
         name: &CStr,
-        saved_flags: ::core::ffi::c_int,
+        saved_hidden: bool,
     ) -> window_customize_itemdata {
         window_customize_itemdata {
             data: ::core::ptr::null_mut(),
@@ -4834,133 +4736,106 @@ mod tests {
             key: Key::default(),
             oo: ::core::ptr::null_mut(),
             environ: env,
-            environ_flags: saved_flags,
-            name: name.as_ptr().cast_mut(),
+            environ_hidden: saved_hidden,
+            name: name
+                .as_ptr()
+                .cast_mut(),
             array_key: ::core::ptr::null_mut(),
         }
     }
 
     unsafe fn edited_entry(
-        env: *mut environ,
+        env: *mut Environment,
         name: &CStr,
-        saved_flags: ::core::ffi::c_int,
+        saved_hidden: bool,
         typed: &[u8],
-    ) -> (Option<Vec<u8>>, ::core::ffi::c_int) {
-        let mut item = environment_item(env, name, saved_flags);
+    ) -> (Option<Vec<u8>>, bool) {
+        let mut item = environment_item(env, name, saved_hidden);
         let typed = CString::new(typed).expect("typed value carries no NUL");
         window_customize_set_environment_value(&raw mut item, typed.as_ptr());
 
         let entry = find_entry(env, name.as_ptr()).expect("the edit must leave an entry behind");
         let value = match entry.value() {
             EnvironmentValue::Cleared => None,
-            EnvironmentValue::Value(value) => Some(CStr::from_ptr(value).to_bytes().to_vec()),
+            EnvironmentValue::Value(value) => Some(
+                value
+                    .to_bytes()
+                    .to_vec(),
+            ),
         };
-        (value, entry.flags())
+        (value, entry.is_hidden())
     }
 
     #[test]
-    fn a_live_entry_keeps_every_flag_bit_across_an_edit() {
+    fn a_live_hidden_entry_stays_hidden_across_an_edit() {
         unsafe {
             let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 0x1234, |formatted| {
-                formatted.bytes(b"old")
-            });
+            (*env).set(c"NAME", c"old".to_owned(), true);
 
-            let (value, flags) = edited_entry(env, c"NAME", 0, b"new-\xfe");
+            let (value, hidden) = edited_entry(env, c"NAME", false, b"new-\xfe");
             assert_eq!(value.as_deref(), Some(&b"new-\xfe"[..]));
-            assert_eq!(flags, 0x1234);
+            assert!(hidden);
             environ_free(env);
         }
     }
 
     #[test]
-    fn a_live_entry_outranks_the_stale_flags_saved_on_the_item() {
+    fn a_live_entry_outranks_the_stale_flag_saved_on_the_item() {
         unsafe {
             let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 0x1235, |formatted| {
-                formatted.bytes(b"live")
-            });
+            (*env).set(c"NAME", c"live".to_owned(), false);
 
-            let (value, flags) = edited_entry(env, c"NAME", 0x1234, b"typed");
+            let (value, hidden) = edited_entry(env, c"NAME", true, b"typed");
             assert_eq!(value.as_deref(), Some(&b"typed"[..]));
-            assert_eq!(flags, 0x1235);
+            assert!(!hidden);
             environ_free(env);
         }
     }
 
     #[test]
-    fn a_missing_entry_falls_back_to_the_flags_saved_on_the_item() {
+    fn a_missing_entry_falls_back_to_the_flag_saved_on_the_item() {
         unsafe {
             let env = environ_create();
 
-            let (value, flags) = edited_entry(env, c"NAME", 0x1235, b"typed");
+            let (value, hidden) = edited_entry(env, c"NAME", true, b"typed");
             assert_eq!(value.as_deref(), Some(&b"typed"[..]));
-            assert_eq!(flags, 0x1235);
+            assert!(hidden);
             environ_free(env);
         }
     }
 
     #[test]
-    fn negative_saved_flags_are_not_collapsed_to_hidden() {
+    fn the_flag_snapshotted_for_the_tree_survives_a_later_edit() {
         unsafe {
             let env = environ_create();
+            (*env).set(c"NAME", c"old".to_owned(), true);
 
-            let (_, flags) = edited_entry(env, c"NAME", -7, b"typed");
-            assert_eq!(flags, -7);
-            environ_free(env);
-        }
-    }
-
-    #[test]
-    fn flags_snapshotted_for_the_tree_survive_a_later_edit() {
-        unsafe {
-            let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 0x1234, |formatted| {
-                formatted.bytes(b"old")
-            });
-
-            // The tree records the flags seen at build time; the entry can be gone by
+            // The tree records the flag seen at build time; the entry can be gone by
             // the time the prompt callback runs, which is exactly the fallback path.
-            let built = snapshot(env)
-                .into_iter()
-                .find(|entry| CStr::from_ptr(entry.name()) == c"NAME")
-                .expect("the built tree saw the entry");
-            let saved_flags = built.flags();
-            environ_unset(env, c"NAME".as_ptr());
+            let saved_hidden = (*env)
+                .entries()
+                .find(|entry| entry.name() == c"NAME")
+                .expect("the built tree saw the entry")
+                .is_hidden();
+            (*env).unset(c"NAME");
 
-            let (value, flags) = edited_entry(env, c"NAME", saved_flags, b"typed");
+            let (value, hidden) = edited_entry(env, c"NAME", saved_hidden, b"typed");
             assert_eq!(value.as_deref(), Some(&b"typed"[..]));
-            assert_eq!(flags, 0x1234);
+            assert!(hidden);
             environ_free(env);
         }
     }
 
     #[test]
-    fn a_cleared_live_entry_keeps_its_flags_when_given_a_value() {
+    fn a_cleared_live_entry_keeps_its_flag_when_given_a_value() {
         unsafe {
             let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 0x1234, |formatted| {
-                formatted.bytes(b"old")
-            });
-            environ_clear(env, c"NAME".as_ptr());
+            (*env).set(c"NAME", c"old".to_owned(), true);
+            (*env).clear(c"NAME");
 
-            let (value, flags) = edited_entry(env, c"NAME", 0, b"typed");
+            let (value, hidden) = edited_entry(env, c"NAME", false, b"typed");
             assert_eq!(value.as_deref(), Some(&b"typed"[..]));
-            assert_eq!(flags, 0x1234);
-            environ_free(env);
-        }
-    }
-
-    #[test]
-    fn hidden_entries_stay_hidden_across_an_edit() {
-        unsafe {
-            let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), ENVIRON_HIDDEN, |formatted| {
-                formatted.bytes(b"old")
-            });
-
-            let (_, flags) = edited_entry(env, c"NAME", 0, b"typed");
-            assert_eq!(flags, ENVIRON_HIDDEN);
+            assert!(hidden);
             environ_free(env);
         }
     }

@@ -52,7 +52,8 @@ pub(crate) unsafe fn alerts_handle_silence_due(w: *mut window, due: DueDeadline)
     }
     log_debug(
         b"@%u alerts timer expired\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id.get(),
+        (*w).id
+            .get(),
     );
     alerts_queue(w, WINDOW_SILENCE);
 }
@@ -65,27 +66,43 @@ pub(crate) unsafe fn alerts_handle_dispatch_due(due: DueDeadline) {
     let mut alerts: ::core::ffi::c_int = 0;
     w = alerts_list.tqh_first;
     while !w.is_null() && {
-        w1 = (*w).alerts_entry.tqe_next;
+        w1 = (*w)
+            .alerts_entry
+            .tqe_next;
         1 as ::core::ffi::c_int != 0
     } {
         alerts = alerts_check_all(w);
         log_debug(
             b"@%u alerts check, alerts %#x\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id.get(),
+            (*w).id
+                .get(),
             alerts,
         );
         (*w).alerts_queued = 0 as ::core::ffi::c_int;
-        if !(*w).alerts_entry.tqe_next.is_null() {
-            (*(*w).alerts_entry.tqe_next).alerts_entry.tqe_prev = (*w).alerts_entry.tqe_prev;
+        if !(*w)
+            .alerts_entry
+            .tqe_next
+            .is_null()
+        {
+            (*(*w)
+                .alerts_entry
+                .tqe_next)
+                .alerts_entry
+                .tqe_prev = (*w)
+                .alerts_entry
+                .tqe_prev;
         } else {
-            alerts_list.tqh_last = (*w).alerts_entry.tqe_prev;
+            alerts_list.tqh_last = (*w)
+                .alerts_entry
+                .tqe_prev;
         }
-        *(*w).alerts_entry.tqe_prev = (*w).alerts_entry.tqe_next;
+        *(*w)
+            .alerts_entry
+            .tqe_prev = (*w)
+            .alerts_entry
+            .tqe_next;
         (*w).flags &= !WINDOW_ALERTFLAGS;
-        window_remove_ref(
-            w,
-            b"alerts_dispatch\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        window_remove_ref(w, b"alerts_dispatch\0".as_ptr() as *const ::core::ffi::c_char);
         w = w1;
     }
     alerts_fired = 0 as ::core::ffi::c_int;
@@ -123,33 +140,20 @@ pub unsafe extern "C" fn alerts_check_session(mut s: *mut session) {
         wl = winlinks_next(wl);
     }
 }
-unsafe extern "C" fn alerts_enabled(
-    mut w: *mut window,
-    mut flags: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn alerts_enabled(mut w: *mut window, mut flags: ::core::ffi::c_int) -> ::core::ffi::c_int {
     if flags & WINDOW_BELL != 0 {
-        if options_get_number(
-            (*w).options,
-            b"monitor-bell\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
-        {
+        if options_get_number((*w).options, b"monitor-bell\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
             return 1 as ::core::ffi::c_int;
         }
     }
     if flags & WINDOW_ACTIVITY != 0 {
-        if options_get_number(
-            (*w).options,
-            b"monitor-activity\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0
-        {
+        if options_get_number((*w).options, b"monitor-activity\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
             return 1 as ::core::ffi::c_int;
         }
     }
     if flags & WINDOW_SILENCE != 0 {
-        if options_get_number(
-            (*w).options,
-            b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0 as ::core::ffi::c_longlong
+        if options_get_number((*w).options, b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char)
+            != 0 as ::core::ffi::c_longlong
         {
             return 1 as ::core::ffi::c_int;
         }
@@ -166,18 +170,21 @@ pub unsafe extern "C" fn alerts_reset_all() {
     }
 }
 unsafe extern "C" fn alerts_reset(mut w: *mut window) {
-    let model = (*w).model.expect("registered window has no model handle");
-    let key = (*w).key.expect("registered window has no model key");
+    let model = (*w)
+        .model
+        .expect("registered window has no model handle");
+    let key = (*w)
+        .key
+        .expect("registered window has no model key");
     let owner = DeadlineOwner::Window(key);
     (*w).flags &= !WINDOW_SILENCE;
     model.disarm(owner, DeadlineKind::WindowSilenceAlert);
-    let delay = options_get_number(
-        (*w).options,
-        b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u64;
+    let delay =
+        options_get_number((*w).options, b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char) as u64;
     log_debug(
         b"@%u alerts timer reset %u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id.get(),
+        (*w).id
+            .get(),
         delay as u_int,
     );
     if delay != 0 {
@@ -185,13 +192,14 @@ unsafe extern "C" fn alerts_reset(mut w: *mut window) {
             .silence_deadline_order
             .expect("registered window has no silence deadline order");
         model
-            .try_arm(
-                owner,
-                DeadlineKind::WindowSilenceAlert,
-                order,
-                Instant::now() + Duration::from_secs(delay),
-            )
-            .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+            .try_arm(owner, DeadlineKind::WindowSilenceAlert, order, Instant::now() + Duration::from_secs(delay))
+            .unwrap_or_else(|_| {
+                fatalx(
+                    b"out of memory\0"
+                        .as_ptr()
+                        .cast(),
+                )
+            });
     }
 }
 #[unsafe(no_mangle)]
@@ -201,36 +209,51 @@ pub unsafe extern "C" fn alerts_queue(mut w: *mut window, mut flags: ::core::ffi
         (*w).flags |= flags;
         log_debug(
             b"@%u alerts flags added %#x\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id.get(),
+            (*w).id
+                .get(),
             flags,
         );
     }
     if alerts_enabled(w, flags) != 0 {
         if (*w).alerts_queued == 0 {
             (*w).alerts_queued = 1 as ::core::ffi::c_int;
-            (*w).alerts_entry.tqe_next = ::core::ptr::null_mut::<window>();
-            (*w).alerts_entry.tqe_prev = alerts_list.tqh_last;
+            (*w).alerts_entry
+                .tqe_next = ::core::ptr::null_mut::<window>();
+            (*w).alerts_entry
+                .tqe_prev = alerts_list.tqh_last;
             *alerts_list.tqh_last = w;
-            alerts_list.tqh_last = &raw mut (*w).alerts_entry.tqe_next;
+            alerts_list.tqh_last = &raw mut (*w)
+                .alerts_entry
+                .tqe_next;
             window_add_ref(w, b"alerts_queue\0".as_ptr() as *const ::core::ffi::c_char);
         }
         if alerts_fired == 0 {
             log_debug(
                 b"alerts check queued (by @%u)\0".as_ptr() as *const ::core::ffi::c_char,
-                (*w).id.get(),
+                (*w).id
+                    .get(),
             );
-            let model = (*w).model.expect("registered window has no model handle");
+            let model = (*w)
+                .model
+                .expect("registered window has no model handle");
             let order = model
                 .role_deadline_order(DeadlineKind::AlertsDispatch)
-                .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+                .unwrap_or_else(|_| {
+                    fatalx(
+                        b"out of memory\0"
+                            .as_ptr()
+                            .cast(),
+                    )
+                });
             model
-                .try_arm(
-                    DeadlineOwner::Role,
-                    DeadlineKind::AlertsDispatch,
-                    order,
-                    Instant::now(),
-                )
-                .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()));
+                .try_arm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch, order, Instant::now())
+                .unwrap_or_else(|_| {
+                    fatalx(
+                        b"out of memory\0"
+                            .as_ptr()
+                            .cast(),
+                    )
+                });
             alerts_fired = 1 as ::core::ffi::c_int;
         }
     }
@@ -241,19 +264,21 @@ unsafe extern "C" fn alerts_check_bell(mut w: *mut window) -> ::core::ffi::c_int
     if !(*w).flags & WINDOW_BELL != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if options_get_number(
-        (*w).options,
-        b"monitor-bell\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0
-    {
+    if options_get_number((*w).options, b"monitor-bell\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         (*(*wl).session).flags &= !SESSION_ALERTED;
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         s = (*wl).session as *mut session;
         if (*s).curw != wl || (*s).attached == 0 as u_int {
@@ -271,7 +296,9 @@ unsafe extern "C" fn alerts_check_bell(mut w: *mut window) -> ::core::ffi::c_int
                 );
             }
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return WINDOW_BELL;
 }
@@ -281,19 +308,21 @@ unsafe extern "C" fn alerts_check_activity(mut w: *mut window) -> ::core::ffi::c
     if !(*w).flags & WINDOW_ACTIVITY != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if options_get_number(
-        (*w).options,
-        b"monitor-activity\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0
-    {
+    if options_get_number((*w).options, b"monitor-activity\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         (*(*wl).session).flags &= !SESSION_ALERTED;
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*wl).flags & WINLINK_ACTIVITY == 0 {
             s = (*wl).session as *mut session;
@@ -301,15 +330,8 @@ unsafe extern "C" fn alerts_check_activity(mut w: *mut window) -> ::core::ffi::c
                 (*wl).flags |= WINLINK_ACTIVITY;
                 server_status_session(s);
             }
-            if alerts_action_applies(
-                wl,
-                b"activity-action\0".as_ptr() as *const ::core::ffi::c_char,
-            ) != 0
-            {
-                events_fire_winlink(
-                    b"alert-activity\0".as_ptr() as *const ::core::ffi::c_char,
-                    wl,
-                );
+            if alerts_action_applies(wl, b"activity-action\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
+                events_fire_winlink(b"alert-activity\0".as_ptr() as *const ::core::ffi::c_char, wl);
                 if (*s).flags & SESSION_ALERTED == 0 {
                     (*s).flags |= SESSION_ALERTED;
                     alerts_set_message(
@@ -320,7 +342,9 @@ unsafe extern "C" fn alerts_check_activity(mut w: *mut window) -> ::core::ffi::c
                 }
             }
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return WINDOW_ACTIVITY;
 }
@@ -330,19 +354,23 @@ unsafe extern "C" fn alerts_check_silence(mut w: *mut window) -> ::core::ffi::c_
     if !(*w).flags & WINDOW_SILENCE != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if options_get_number(
-        (*w).options,
-        b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char,
-    ) == 0 as ::core::ffi::c_longlong
+    if options_get_number((*w).options, b"monitor-silence\0".as_ptr() as *const ::core::ffi::c_char)
+        == 0 as ::core::ffi::c_longlong
     {
         return 0 as ::core::ffi::c_int;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         (*(*wl).session).flags &= !SESSION_ALERTED;
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
-    wl = (*w).winlinks.tqh_first as *mut winlink;
+    wl = (*w)
+        .winlinks
+        .tqh_first as *mut winlink;
     while !wl.is_null() {
         if (*wl).flags & WINLINK_SILENCE == 0 {
             s = (*wl).session as *mut session;
@@ -350,15 +378,8 @@ unsafe extern "C" fn alerts_check_silence(mut w: *mut window) -> ::core::ffi::c_
                 (*wl).flags |= WINLINK_SILENCE;
                 server_status_session(s);
             }
-            if alerts_action_applies(
-                wl,
-                b"silence-action\0".as_ptr() as *const ::core::ffi::c_char,
-            ) != 0
-            {
-                events_fire_winlink(
-                    b"alert-silence\0".as_ptr() as *const ::core::ffi::c_char,
-                    wl,
-                );
+            if alerts_action_applies(wl, b"silence-action\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
+                events_fire_winlink(b"alert-silence\0".as_ptr() as *const ::core::ffi::c_char, wl);
                 if (*s).flags & SESSION_ALERTED == 0 {
                     (*s).flags |= SESSION_ALERTED;
                     alerts_set_message(
@@ -369,7 +390,9 @@ unsafe extern "C" fn alerts_check_silence(mut w: *mut window) -> ::core::ffi::c_
                 }
             }
         }
-        wl = (*wl).wentry.tqe_next;
+        wl = (*wl)
+            .wentry
+            .tqe_next;
     }
     return WINDOW_SILENCE;
 }
@@ -415,7 +438,9 @@ unsafe extern "C" fn alerts_set_message(
                 }
             }
         }
-        c = (*c).entry.tqe_next;
+        c = (*c)
+            .entry
+            .tqe_next;
     }
 }
 unsafe extern "C" fn c2rust_run_static_initializers() {

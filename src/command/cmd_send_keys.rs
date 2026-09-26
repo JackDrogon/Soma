@@ -3,13 +3,13 @@ use crate::app::server_client::{server_client_handle_key, server_client_handle_k
 use crate::command::arguments::args_strtonum_and_expand;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::config::key_bindings::{
-    key_binding, key_bindings_dispatch, key_bindings_get, key_bindings_get_table,
-    key_bindings_unref_table, key_table,
+    KeyBinding, KeyTable, key_bindings_dispatch, key_bindings_get, key_bindings_get_table,
+    key_bindings_unref_table,
 };
 use crate::platform::libc_bindings::{free, strtol};
 use crate::terminal::tty_keys::MouseEvent;
 
-pub use crate::command::arguments::args;
+use crate::command::arguments::Args;
 pub use crate::command::cmd::{cmd, cmd_retval};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_get_event, cmdq_get_target_client};
@@ -21,7 +21,7 @@ use crate::terminal::grid::utf8_char;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry, cmd_mouse_pane};
@@ -37,78 +37,53 @@ use crate::terminal::utf8::{Utf8Char, utf8_from_data, utf8_fromcstr, utf8_state}
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CFLAG: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const CMD_CLIENT_CANFAIL: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut cmd_send_keys_entry: cmd_entry = cmd_entry {
-    name: b"send-keys\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"send\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_send_keys_entry: cmd_entry = cmd_entry {
+    name: c"send-keys",
+    alias: Some(c"send"),
     args: args_parse {
-        template: b"c:FHKlMN:Rt:X\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
+        template: c"c:FHKlMN:Rt:X",
+        lower: 0,
+        upper: -1,
         cb: None,
     },
-    usage: b"[-FHKlMRX] [-c target-client] [-N repeat-count] [-t target-pane] [key ...]\0".as_ptr()
-        as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-FHKlMRX] [-c target-client] [-N repeat-count] [-t target-pane] [key ...]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK | CMD_CLIENT_CFLAG | CMD_CLIENT_CANFAIL | CMD_READONLY,
-    exec: Some(
-        cmd_send_keys_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK
+        .union(CmdEntryFlags::CLIENT_C_FLAG)
+        .union(CmdEntryFlags::CLIENT_CAN_FAIL)
+        .union(CmdEntryFlags::READ_ONLY),
+    exec: legacy_exec!(cmd_send_keys_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_send_prefix_entry: cmd_entry = cmd_entry {
-    name: b"send-prefix\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: ::core::ptr::null::<::core::ffi::c_char>(),
+pub static cmd_send_prefix_entry: cmd_entry = cmd_entry {
+    name: c"send-prefix",
+    alias: None,
     args: args_parse {
-        template: b"2t:\0".as_ptr() as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: 0 as ::core::ffi::c_int,
+        template: c"2t:",
+        lower: 0,
+        upper: 0,
         cb: None,
     },
-    usage: b"[-2] [-t target-pane]\0".as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-2] [-t target-pane]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: CMD_AFTERHOOK,
-    exec: Some(
-        cmd_send_keys_exec
-            as unsafe extern "C" fn(
-                *mut cmd,
-                *mut cmdq_item,
-                &mut crate::app::driver::IoContext<'_>,
-            ) -> cmd_retval,
-    ),
+    flags: CmdEntryFlags::AFTER_HOOK,
+    exec: legacy_exec!(cmd_send_keys_exec),
 };
 unsafe extern "C" fn cmd_send_keys_inject_key(
     mut item: *mut cmdq_item,
     mut after: *mut cmdq_item,
-    mut args: *mut args,
+    mut args: *mut Args,
     mut key: Key,
 ) -> *mut cmdq_item {
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
@@ -117,8 +92,8 @@ unsafe extern "C" fn cmd_send_keys_inject_key(
     let mut wl: *mut winlink = (*target).wl;
     let mut wp: *mut window_pane = (*target).wp;
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
-    let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
+    let mut table: *mut KeyTable = ::core::ptr::null_mut::<KeyTable>();
+    let mut bd: *mut KeyBinding = ::core::ptr::null_mut::<KeyBinding>();
     let mut event: *mut key_event = ::core::ptr::null_mut::<key_event>();
     let mut new_after: *mut cmdq_item = after;
     if args_has(args, 'K' as u_char) != 0 {
@@ -132,8 +107,7 @@ unsafe extern "C" fn cmd_send_keys_inject_key(
             if server_client_handle_key(tc, event) != 0 as ::core::ffi::c_int {
                 return item;
             }
-        } else if server_client_handle_key_after(tc, event, after, &raw mut new_after)
-            != 0 as ::core::ffi::c_int
+        } else if server_client_handle_key_after(tc, event, after, &raw mut new_after) != 0 as ::core::ffi::c_int
         {
             return new_after;
         }
@@ -141,22 +115,29 @@ unsafe extern "C" fn cmd_send_keys_inject_key(
         free(event as *mut ::core::ffi::c_void);
         return item;
     }
-    wme = (*wp).modes.tqh_first;
-    if wme.is_null() || (*(*wme).mode).key_table.is_none() {
-        if window_pane_key(wp, tc, s, wl, key, ::core::ptr::null_mut::<MouseEvent>())
-            != 0 as ::core::ffi::c_int
+    wme = (*wp)
+        .modes
+        .tqh_first;
+    if wme.is_null()
+        || (*(*wme).mode)
+            .key_table
+            .is_none()
+    {
+        if window_pane_key(wp, tc, s, wl, key, ::core::ptr::null_mut::<MouseEvent>()) != 0 as ::core::ffi::c_int
         {
             return ::core::ptr::null_mut::<cmdq_item>();
         }
         return item;
     }
     table = key_bindings_get_table(
-        (*(*wme).mode).key_table.expect("non-null function pointer")(wme),
-        1 as ::core::ffi::c_int,
+        (*(*wme).mode)
+            .key_table
+            .expect("non-null function pointer")(wme),
+        true,
     );
     bd = key_bindings_get(table, key.without_flags());
     if !bd.is_null() {
-        (*table).references = (*table).references.wrapping_add(1);
+        (*table).add_reference();
         after = key_bindings_dispatch(bd, after, tc, ::core::ptr::null_mut::<key_event>(), target);
         key_bindings_unref_table(table);
     }
@@ -165,7 +146,7 @@ unsafe extern "C" fn cmd_send_keys_inject_key(
 unsafe extern "C" fn cmd_send_keys_inject_string(
     mut item: *mut cmdq_item,
     mut after: *mut cmdq_item,
-    mut args: *mut args,
+    mut args: *mut Args,
     mut i: ::core::ffi::c_int,
 ) -> *mut cmdq_item {
     let mut s: *const ::core::ffi::c_char = args_string(args, i as u_int);
@@ -185,12 +166,7 @@ unsafe extern "C" fn cmd_send_keys_inject_string(
         {
             return item;
         }
-        return cmd_send_keys_inject_key(
-            item,
-            after,
-            args,
-            Key::from(n as u64) | KeyModifiers::LITERAL,
-        );
+        return cmd_send_keys_inject_key(item, after, args, Key::from(n as u64) | KeyModifiers::LITERAL);
     }
     literal = args_has(args, 'l' as u_char);
     if literal == 0 {
@@ -230,7 +206,7 @@ unsafe extern "C" fn cmd_send_keys_exec(
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = (*target).s;
@@ -238,17 +214,16 @@ unsafe extern "C" fn cmd_send_keys_exec(
     let mut wp: *mut window_pane = (*target).wp;
     let mut event: *mut key_event = cmdq_get_event(item);
     let mut m: *mut MouseEvent = &raw mut (*event).m;
-    let mut wme: *mut window_mode_entry = (*wp).modes.tqh_first;
+    let mut wme: *mut window_mode_entry = (*wp)
+        .modes
+        .tqh_first;
     let mut after: *mut cmdq_item = item;
     let mut key = Key::default();
     let mut i: u_int = 0;
     let mut np: u_int = 1 as u_int;
     let mut count: u_int = args_count(args);
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if !tc.is_null()
-        && (*tc).flags & CLIENT_READONLY as uint64_t != 0
-        && args_has(args, 'X' as u_char) == 0
-    {
+    if !tc.is_null() && (*tc).flags & CLIENT_READONLY as uint64_t != 0 && args_has(args, 'X' as u_char) == 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"client is read-only"));
         return cmd_retval::CMD_RETURN_ERROR;
     }
@@ -271,7 +246,10 @@ unsafe extern "C" fn cmd_send_keys_exec(
             return cmd_retval::CMD_RETURN_ERROR;
         }
         if !wme.is_null() && (args_has(args, 'X' as u_char) != 0 || count == 0 as u_int) {
-            if (*(*wme).mode).command.is_none() {
+            if (*(*wme).mode)
+                .command
+                .is_none()
+            {
                 cmdq_error_fmt(item, |message| message.bytes(b"not in a mode"));
                 return cmd_retval::CMD_RETURN_ERROR;
             }
@@ -279,14 +257,20 @@ unsafe extern "C" fn cmd_send_keys_exec(
         }
     }
     if args_has(args, 'X' as u_char) != 0 {
-        if wme.is_null() || (*(*wme).mode).command.is_none() {
+        if wme.is_null()
+            || (*(*wme).mode)
+                .command
+                .is_none()
+        {
             cmdq_error_fmt(item, |message| message.bytes(b"not in a mode"));
             return cmd_retval::CMD_RETURN_ERROR;
         }
         if !(*m).valid {
             m = ::core::ptr::null_mut::<MouseEvent>();
         }
-        (*(*wme).mode).command.expect("non-null function pointer")(
+        (*(*wme).mode)
+            .command
+            .expect("non-null function pointer")(
             wme,
             tc as *mut crate::app::server_client::client,
             s,
@@ -307,21 +291,21 @@ unsafe extern "C" fn cmd_send_keys_exec(
     }
     if cmd_get_entry(self_0) == &raw const cmd_send_prefix_entry {
         if args_has(args, '2' as u_char) != 0 {
-            key = Key::from(options_get_number(
-                (*s).options,
-                b"prefix2\0".as_ptr() as *const ::core::ffi::c_char,
-            ) as u64);
+            key = Key::from(
+                options_get_number((*s).options, b"prefix2\0".as_ptr() as *const ::core::ffi::c_char) as u64,
+            );
         } else {
-            key = Key::from(options_get_number(
-                (*s).options,
-                b"prefix\0".as_ptr() as *const ::core::ffi::c_char,
-            ) as u64);
+            key = Key::from(
+                options_get_number((*s).options, b"prefix\0".as_ptr() as *const ::core::ffi::c_char) as u64,
+            );
         }
         cmd_send_keys_inject_key(item, item, args, key);
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     if args_has(args, 'R' as u_char) != 0 {
-        (*wp).palette.reset();
+        (*wp)
+            .palette
+            .reset();
         input_reset((*wp).ictx, 1 as ::core::ffi::c_int);
         (*wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED | PANE_REDRAW;
     }

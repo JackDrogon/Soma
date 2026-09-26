@@ -1,186 +1,214 @@
-use crate::app::log::log_debug;
+use crate::app::log::LogBytes;
 use crate::app::tmux::{getversion, global_environ, global_options, socket_path};
+use crate::config::options::{
+    OptionStore, options_array_first, options_array_item_string, options_array_next, options_get,
+    options_get_string,
+};
+use crate::mux::session::session;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
-use crate::platform::libc_bindings::{environ, fnmatch, getpid, setenv};
-use crate::platform::xmalloc::xcalloc;
+use crate::platform::libc_bindings::fnmatch;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 
-pub use crate::config::options::options;
-pub use crate::mux::session::session;
-
-pub use crate::config::options::options_entry;
-
-pub use crate::config::options::options_array_item;
-use crate::config::options::{
-    options_array_first, options_array_item_string, options_array_next, options_get,
-    options_get_string,
-};
-
-unsafe extern "C" {
-    /// Opaque environment handle. Storage lives in `EnvironInner`.
-    pub type environ;
-}
-pub use crate::platform::libc_bindings::size_t;
-
-/// Private environment storage. Cross-module code only holds `*mut environ`.
-struct EnvironInner {
-    entries: BTreeMap<CString, Entry>,
+/// Environment variables kept by the server, a session, a client or a child being spawned.
+///
+/// Names and values are raw bytes without NUL, which is the POSIX environment contract.
+/// They are stored as `CString` because every reader is still a C-string boundary (the
+/// child `envp`, `%s` formatting, `xstrdup`) and borrows them without copying. Entries
+/// are ordered by name bytes, which is the `strcmp` order tmux iterates in.
+#[derive(Default)]
+pub struct Environment {
+    entries: BTreeMap<CString, EnvironmentEntry>,
 }
 
-struct Entry {
-    value: Option<CString>,
-    flags: ::core::ffi::c_int,
-}
-
-#[inline]
-unsafe fn environ_inner<'a>(env: *mut environ) -> &'a mut EnvironInner {
-    &mut *(env as *mut EnvironInner)
-}
-
-pub const ENVIRON_HIDDEN: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-
-#[derive(Clone, Copy)]
+/// State of a variable that has an entry; a name without an entry is missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EnvironmentValue {
+    /// Marked for removal (`set-environment -r`, an unmatched `update-environment`
+    /// pattern): shown as `-NAME` and left out of children, unlike a missing name,
+    /// which children inherit from the parent environment.
     Cleared,
-    Value(*const ::core::ffi::c_char),
+    Value(CString),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct EnvironmentEntryView {
-    name: *const ::core::ffi::c_char,
+#[derive(Clone)]
+struct EnvironmentEntry {
     value: EnvironmentValue,
-    flags: ::core::ffi::c_int,
+    /// `set-environment -h`: kept out of children and shown only by `show-environment -h`.
+    hidden: bool,
 }
 
-impl EnvironmentEntryView {
-    pub(crate) fn name(self) -> *const ::core::ffi::c_char {
+/// One variable borrowed from an [`Environment`].
+#[derive(Clone, Copy)]
+pub(crate) struct EnvironmentEntryView<'a> {
+    name: &'a CStr,
+    entry: &'a EnvironmentEntry,
+}
+
+impl<'a> From<(&'a CString, &'a EnvironmentEntry)> for EnvironmentEntryView<'a> {
+    #[inline]
+    fn from((name, entry): (&'a CString, &'a EnvironmentEntry)) -> Self {
+        Self {
+            name,
+            entry,
+        }
+    }
+}
+
+impl<'a> EnvironmentEntryView<'a> {
+    #[inline]
+    pub(crate) fn name(self) -> &'a CStr {
         self.name
     }
 
-    pub(crate) fn value(self) -> EnvironmentValue {
-        self.value
+    #[inline]
+    pub(crate) fn value(self) -> &'a EnvironmentValue {
+        &self
+            .entry
+            .value
     }
 
+    #[inline]
     pub(crate) fn is_hidden(self) -> bool {
-        self.flags & ENVIRON_HIDDEN != 0
-    }
-
-    pub(crate) fn flags(self) -> ::core::ffi::c_int {
-        self.flags
+        self.entry
+            .hidden
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_create() -> *mut environ {
-    Box::into_raw(Box::new(EnvironInner {
-        entries: BTreeMap::new(),
-    })) as *mut environ
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_free(env: *mut environ) {
-    if env.is_null() {
-        return;
+impl Environment {
+    pub(crate) fn find(&self, name: &CStr) -> Option<EnvironmentEntryView<'_>> {
+        self.entries
+            .get_key_value(name)
+            .map(EnvironmentEntryView::from)
     }
-    drop(Box::from_raw(env as *mut EnvironInner));
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_copy(srcenv: *mut environ, dstenv: *mut environ) {
-    if std::ptr::addr_eq(srcenv, dstenv) {
-        return;
+
+    /// Every variable, in name byte order.
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = EnvironmentEntryView<'_>> {
+        self.entries
+            .iter()
+            .map(EnvironmentEntryView::from)
     }
-    let src = environ_inner(srcenv);
-    let dst = environ_inner(dstenv);
-    for (name, source) in &src.entries {
-        if let Some(value) = &source.value {
-            dst.entries.insert(
-                name.clone(),
-                Entry {
-                    value: Some(value.clone()),
-                    flags: source.flags,
-                },
-            );
-        } else if let Some(destination) = dst.entries.get_mut(name.as_c_str()) {
-            destination.value = None;
-        } else {
-            dst.entries.insert(
-                name.clone(),
-                Entry {
-                    value: None,
-                    flags: 0,
-                },
+
+    /// Gives `name` a value; the hidden flag is replaced along with it.
+    pub(crate) fn set(&mut self, name: &CStr, value: CString, hidden: bool) {
+        let entry = EnvironmentEntry {
+            value: EnvironmentValue::Value(value),
+            hidden,
+        };
+        self.entries
+            .insert(name.to_owned(), entry);
+    }
+
+    /// Marks `name` cleared. An existing entry keeps its hidden flag.
+    pub(crate) fn clear(&mut self, name: &CStr) {
+        self.entries
+            .entry(name.to_owned())
+            .and_modify(|entry| entry.value = EnvironmentValue::Cleared)
+            .or_insert(EnvironmentEntry {
+                value: EnvironmentValue::Cleared,
+                hidden: false,
+            });
+    }
+
+    /// Drops the entry, so `name` becomes missing rather than cleared.
+    pub(crate) fn unset(&mut self, name: &CStr) {
+        self.entries
+            .remove(name);
+    }
+
+    /// Sets a variable from `NAME=value` text split at the first `=`. Text without `=`
+    /// is ignored, as tmux does.
+    pub(crate) fn put(&mut self, variable: &CStr, hidden: bool) {
+        let variable = variable.to_bytes();
+        let Some(separator) = variable
+            .iter()
+            .position(|byte| *byte == b'=')
+        else {
+            return;
+        };
+        // Both halves are cut from one C string, so neither holds a NUL.
+        let name = CString::new(&variable[..separator]).unwrap();
+        let value = CString::new(&variable[separator + 1..]).unwrap();
+        self.set(&name, value, hidden);
+    }
+
+    /// Overlays `source` the way a child inherits from its parents: values replace
+    /// whole entries, cleared entries clear.
+    pub(crate) fn copy_from(&mut self, source: &Environment) {
+        for (name, entry) in &source.entries {
+            match entry.value {
+                EnvironmentValue::Value(_) => {
+                    self.entries
+                        .insert(name.clone(), entry.clone());
+                }
+                EnvironmentValue::Cleared => self.clear(name),
+            }
+        }
+    }
+
+    /// Debug-logs every named variable that has a value as `<prefix>NAME=value`,
+    /// hidden ones included; the log escapes the raw bytes.
+    pub(crate) fn log_variables(&self, prefix: &str) {
+        for variable in self.entries() {
+            let EnvironmentValue::Value(value) = variable.value() else {
+                continue;
+            };
+            if variable
+                .name()
+                .is_empty()
+            {
+                continue;
+            }
+            crate::log_debug!(
+                "{prefix}{}={}",
+                LogBytes(
+                    variable
+                        .name()
+                        .to_bytes()
+                ),
+                LogBytes(value.to_bytes()),
             );
         }
     }
 }
+
+// Pointer-shaped entry points for owners that still hold `*mut Environment` (sessions,
+// clients, spawn contexts) and C-string names. Every `env` must point to a live
+// environment made by `environ_create`; a returned view borrows it and must not outlive
+// it or be held across a change to it.
+
+pub unsafe fn environ_create() -> *mut Environment {
+    Box::into_raw(Box::default())
+}
+pub unsafe fn environ_free(env: *mut Environment) {
+    if env.is_null() {
+        return;
+    }
+    drop(Box::from_raw(env));
+}
+pub unsafe fn environ_copy(source: *mut Environment, destination: *mut Environment) {
+    if std::ptr::eq(source, destination) {
+        return;
+    }
+    (*destination).copy_from(&*source);
+}
 pub(crate) unsafe fn environ_set(
-    env: *mut environ,
+    env: *mut Environment,
     name: *const ::core::ffi::c_char,
-    flags: ::core::ffi::c_int,
+    hidden: bool,
     build: impl FnOnce(&mut ByteWriter),
 ) {
     let value = build_c_string_or_fatal(build);
-    let name = CStr::from_ptr(name);
-    if let Some(entry) = environ_inner(env).entries.get_mut(name) {
-        entry.value = Some(value);
-        entry.flags = flags;
-    } else {
-        environ_inner(env).entries.insert(
-            name.to_owned(),
-            Entry {
-                value: Some(value),
-                flags,
-            },
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_clear(env: *mut environ, name: *const ::core::ffi::c_char) {
-    let name = CStr::from_ptr(name);
-    if let Some(entry) = environ_inner(env).entries.get_mut(name) {
-        entry.value = None;
-    } else {
-        environ_inner(env).entries.insert(
-            name.to_owned(),
-            Entry {
-                value: None,
-                flags: 0,
-            },
-        );
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_put(
-    env: *mut environ,
-    var: *const ::core::ffi::c_char,
-    flags: ::core::ffi::c_int,
-) {
-    let variable = CStr::from_ptr(var).to_bytes();
-    let Some(separator) = variable.iter().position(|byte| *byte == b'=') else {
-        return;
-    };
-    let name = CString::new(&variable[..separator]).unwrap();
-    let value = CString::new(&variable[separator + 1..]).unwrap();
-    environ_inner(env).entries.insert(
-        name,
-        Entry {
-            value: Some(value),
-            flags,
-        },
-    );
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_unset(env: *mut environ, name: *const ::core::ffi::c_char) {
-    environ_inner(env).entries.remove(CStr::from_ptr(name));
+    (*env).set(CStr::from_ptr(name), value, hidden);
 }
 
 pub(crate) unsafe fn set_value(
-    env: *mut environ,
+    env: *mut Environment,
     name: *const ::core::ffi::c_char,
     value: *const ::core::ffi::c_char,
-    flags: ::core::ffi::c_int,
+    hidden: bool,
 ) {
-    environ_set(env, name, flags, |formatted| {
+    environ_set(env, name, hidden, |formatted| {
         // Cleared entries reach here as NULL. Fixed C used `%s` on that pointer;
         // Linux libc prints "(null)", which is the reachable value, not empty or cleared.
         if value.is_null() {
@@ -191,283 +219,329 @@ pub(crate) unsafe fn set_value(
     });
 }
 
-pub(crate) unsafe fn clear_value(env: *mut environ, name: *const ::core::ffi::c_char) {
-    environ_clear(env, name);
+pub(crate) unsafe fn clear_value(env: *mut Environment, name: *const ::core::ffi::c_char) {
+    (*env).clear(CStr::from_ptr(name));
 }
 
-pub(crate) unsafe fn remove(env: *mut environ, name: *const ::core::ffi::c_char) {
-    environ_unset(env, name);
+pub(crate) unsafe fn remove(env: *mut Environment, name: *const ::core::ffi::c_char) {
+    (*env).unset(CStr::from_ptr(name));
 }
 
-pub(crate) unsafe fn put(env: *mut environ, variable: *const ::core::ffi::c_char, hidden: bool) {
-    let flags = if hidden { ENVIRON_HIDDEN } else { 0 };
-    environ_put(env, variable, flags);
+pub(crate) unsafe fn put(env: *mut Environment, variable: *const ::core::ffi::c_char, hidden: bool) {
+    (*env).put(CStr::from_ptr(variable), hidden);
 }
 
-fn entry_view(name: &CString, entry: &Entry) -> EnvironmentEntryView {
-    let value = entry
-        .value
-        .as_ref()
-        .map_or(EnvironmentValue::Cleared, |value| {
-            EnvironmentValue::Value(value.as_ptr())
-        });
-    EnvironmentEntryView {
-        name: name.as_ptr(),
-        value,
-        flags: entry.flags,
-    }
-}
-
-pub(crate) unsafe fn find_entry(
-    env: *mut environ,
+pub(crate) unsafe fn find_entry<'a>(
+    env: *mut Environment,
     name: *const ::core::ffi::c_char,
-) -> Option<EnvironmentEntryView> {
-    environ_inner(env)
-        .entries
-        .get_key_value(CStr::from_ptr(name))
-        .map(|(name, entry)| entry_view(name, entry))
+) -> Option<EnvironmentEntryView<'a>> {
+    let env: &'a Environment = &*env;
+    env.find(CStr::from_ptr(name))
 }
 
-pub(crate) unsafe fn visit_entries(env: *mut environ, mut visit: impl FnMut(EnvironmentEntryView)) {
-    for (name, entry) in &environ_inner(env).entries {
-        visit(entry_view(name, entry));
-    }
+pub(crate) unsafe fn entries<'a>(
+    env: *mut Environment,
+) -> impl ExactSizeIterator<Item = EnvironmentEntryView<'a>> {
+    let env: &'a Environment = &*env;
+    env.entries()
 }
 
-pub(crate) unsafe fn snapshot(env: *mut environ) -> Vec<EnvironmentEntryView> {
-    let mut entries = Vec::new();
-    visit_entries(env, |entry| entries.push(entry));
-    entries
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_update(oo: *mut options, src: *mut environ, dst: *mut environ) {
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut a: *mut options_array_item = ::core::ptr::null_mut::<options_array_item>();
-    let mut found: ::core::ffi::c_int = 0;
-    o = options_get(
-        oo,
-        b"update-environment\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if o.is_null() {
+pub unsafe fn environ_update(
+    session_options: *mut OptionStore,
+    source: *mut Environment,
+    destination: *mut Environment,
+) {
+    let patterns = options_get(session_options, c"update-environment".as_ptr());
+    if patterns.is_null() {
         return;
     }
-    let source = &environ_inner(src).entries;
-    a = options_array_first(o);
-    while !a.is_null() {
-        let pattern = options_array_item_string(a);
-        found = 0 as ::core::ffi::c_int;
-        for (name, entry) in source {
-            if fnmatch(pattern, name.as_ptr(), 0 as ::core::ffi::c_int) == 0 {
-                let value = entry
-                    .value
-                    .as_ref()
-                    .map_or(::core::ptr::null(), |value| value.as_ptr());
-                set_value(dst, name.as_ptr(), value, 0 as ::core::ffi::c_int);
-                found = 1 as ::core::ffi::c_int;
-            }
-        }
-        if found == 0 {
-            environ_clear(dst, pattern);
-        }
-        a = options_array_next(a);
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_push(env: *mut environ) {
-    environ = xcalloc(
-        1 as size_t,
-        ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
-    ) as *mut *mut ::core::ffi::c_char;
-    for (name, entry) in &environ_inner(env).entries {
-        if let Some(value) = &entry.value {
-            if !name.as_bytes().is_empty() && entry.flags & ENVIRON_HIDDEN == 0 {
-                setenv(name.as_ptr(), value.as_ptr(), 1 as ::core::ffi::c_int);
-            }
-        }
-    }
-}
-pub(crate) unsafe fn environ_log(env: *mut environ, prefix: &CStr) {
-    for (name, entry) in &environ_inner(env).entries {
-        if let Some(value) = &entry.value {
-            if !name.as_bytes().is_empty() {
-                log_debug(
-                    b"%s%s=%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    prefix.as_ptr(),
-                    name.as_ptr(),
-                    value.as_ptr(),
+    let source: &Environment = &*source;
+    let mut item = options_array_first(patterns);
+    while !item.is_null() {
+        let pattern = options_array_item_string(item);
+        let mut found = false;
+        for variable in source.entries() {
+            if fnmatch(
+                pattern,
+                variable
+                    .name()
+                    .as_ptr(),
+                0,
+            ) == 0
+            {
+                let value = match variable.value() {
+                    EnvironmentValue::Cleared => ::core::ptr::null(),
+                    EnvironmentValue::Value(value) => value.as_ptr(),
+                };
+                set_value(
+                    destination,
+                    variable
+                        .name()
+                        .as_ptr(),
+                    value,
+                    false,
                 );
+                found = true;
             }
         }
+        if !found {
+            clear_value(destination, pattern);
+        }
+        item = options_array_next(item);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn environ_for_session(
-    mut s: *mut session,
-    mut no_TERM: ::core::ffi::c_int,
-) -> *mut environ {
-    let mut env: *mut environ = ::core::ptr::null_mut::<environ>();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut idx: ::core::ffi::c_int = 0;
-    env = environ_create() as *mut environ;
+/// Builds the environment a child of session `s` starts with (`s` is null for a job
+/// outside any session): global variables, then the session's, then the terminal
+/// identity when `include_term` is set, and last `TMUX` pointing back at this server.
+pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut Environment {
+    let env = environ_create();
     environ_copy(global_environ, env);
     if !s.is_null() {
         environ_copy((*s).environ, env);
     }
-    if no_TERM == 0 {
-        value = options_get_string(
-            global_options,
-            b"default-terminal\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-        environ_set(
-            env,
-            b"TERM\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            |formatted| formatted.c_str(value),
-        );
-        environ_set(
-            env,
-            b"TERM_PROGRAM\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            |formatted| formatted.bytes(b"tmux"),
-        );
-        environ_set(
-            env,
-            b"TERM_PROGRAM_VERSION\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            |formatted| formatted.c_str(getversion()),
-        );
-        environ_set(
-            env,
-            b"COLORTERM\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-            |formatted| formatted.bytes(b"truecolor"),
-        );
+
+    if include_term {
+        let default_terminal = options_get_string(global_options, c"default-terminal".as_ptr());
+        environ_set(env, c"TERM".as_ptr(), false, |formatted| formatted.c_str(default_terminal));
+        environ_set(env, c"TERM_PROGRAM".as_ptr(), false, |formatted| formatted.bytes(b"tmux"));
+        environ_set(env, c"TERM_PROGRAM_VERSION".as_ptr(), false, |formatted| formatted.c_str(getversion()));
+        environ_set(env, c"COLORTERM".as_ptr(), false, |formatted| formatted.bytes(b"truecolor"));
     }
-    if !s.is_null() {
-        idx = (*s).id.get() as ::core::ffi::c_int;
+
+    // C printed the unsigned session id with `%d`; -1 stands for no session.
+    let session_id = if s.is_null() {
+        -1
     } else {
-        idx = -1 as ::core::ffi::c_int;
-    }
-    environ_set(
-        env,
-        b"TMUX\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as ::core::ffi::c_int,
-        |formatted| {
-            formatted.c_str(socket_path);
-            write!(formatted, ",{},{}", getpid() as ::core::ffi::c_long, idx);
-        },
-    );
-    return env;
+        (*s).id
+            .get() as ::core::ffi::c_int
+    };
+    environ_set(env, c"TMUX".as_ptr(), false, |formatted| {
+        formatted.c_str(socket_path);
+        write!(formatted, ",{},{session_id}", std::process::id());
+    });
+    env
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn raw_bytes_order_tri_state_and_exact_flags_are_preserved() {
-        unsafe {
-            let env = environ_create();
-            environ_set(env, c"z".as_ptr(), 9, |formatted| formatted.bytes(b"last"));
-            environ_clear(env, c"a\x7f".as_ptr());
-            environ_set(env, b"a\xff\0".as_ptr().cast(), 0x1234, |formatted| {
-                formatted.bytes(b"value-\xfe")
-            });
-            environ_set(env, c"a".as_ptr(), -7, |formatted| formatted.bytes(b""));
+    fn value(bytes: &[u8]) -> EnvironmentValue {
+        EnvironmentValue::Value(CString::new(bytes).unwrap())
+    }
 
-            let mut actual = Vec::new();
-            visit_entries(env, |entry| {
-                let name = CStr::from_ptr(entry.name()).to_bytes().to_vec();
-                let value = match entry.value() {
-                    EnvironmentValue::Cleared => None,
-                    EnvironmentValue::Value(value) => {
-                        Some(CStr::from_ptr(value).to_bytes().to_vec())
-                    }
-                };
-                actual.push((name, value, entry.flags()));
-            });
+    /// Every entry as (name, value, hidden), in iteration order.
+    fn listed(env: &Environment) -> Vec<(Vec<u8>, EnvironmentValue, bool)> {
+        env.entries()
+            .map(|entry| {
+                (
+                    entry
+                        .name()
+                        .to_bytes()
+                        .to_vec(),
+                    entry
+                        .value()
+                        .clone(),
+                    entry.is_hidden(),
+                )
+            })
+            .collect()
+    }
 
-            assert_eq!(
-                actual,
-                [
-                    (b"a".to_vec(), Some(Vec::new()), -7),
-                    (b"a\x7f".to_vec(), None, 0),
-                    (b"a\xff".to_vec(), Some(b"value-\xfe".to_vec()), 0x1234),
-                    (b"z".to_vec(), Some(b"last".to_vec()), 9),
-                ]
-            );
-            environ_free(env);
-        }
+    fn found(env: &Environment, name: &CStr) -> (EnvironmentValue, bool) {
+        let entry = env
+            .find(name)
+            .expect("the entry exists");
+        (
+            entry
+                .value()
+                .clone(),
+            entry.is_hidden(),
+        )
     }
 
     #[test]
-    fn copy_overlays_values_and_preserves_destination_flags_for_cleared_entries() {
-        unsafe {
-            let source = environ_create();
-            let destination = environ_create();
-            environ_set(source, c"VALUE".as_ptr(), 1, |formatted| {
-                formatted.bytes(b"old")
-            });
-            environ_set(source, c"VALUE".as_ptr(), 0x2345, |formatted| {
-                formatted.bytes(b"new")
-            });
-            environ_set(source, c"KEEP_FLAGS".as_ptr(), 0x55, |formatted| {
-                formatted.bytes(b"source")
-            });
-            environ_clear(source, c"KEEP_FLAGS".as_ptr());
-            environ_clear(source, c"NEW_CLEAR".as_ptr());
-            environ_set(destination, c"KEEP_FLAGS".as_ptr(), 0x77, |formatted| {
-                formatted.bytes(b"destination")
-            });
+    fn iteration_follows_strcmp_order_over_raw_and_prefix_sharing_names() {
+        let mut env = Environment::default();
+        env.set(c"z", c"last".to_owned(), false);
+        env.clear(c"a\x7f");
+        env.set(
+            CStr::from_bytes_with_nul(b"a\xff\0").unwrap(),
+            CString::new(b"value-\xfe".as_slice()).unwrap(),
+            true,
+        );
+        env.set(c"a", c"".to_owned(), false);
+        env.set(c"ab", c"b".to_owned(), false);
+        env.set(c"PWD-", c"dash".to_owned(), false);
+        env.set(c"PWD", c"plain".to_owned(), false);
+        env.set(c"PW", c"prefix".to_owned(), false);
 
-            environ_copy(source, destination);
+        assert_eq!(
+            listed(&env),
+            [
+                (b"PW".to_vec(), value(b"prefix"), false),
+                (b"PWD".to_vec(), value(b"plain"), false),
+                (b"PWD-".to_vec(), value(b"dash"), false),
+                (b"a".to_vec(), value(b""), false),
+                (b"ab".to_vec(), value(b"b"), false),
+                (b"a\x7f".to_vec(), EnvironmentValue::Cleared, false),
+                (b"a\xff".to_vec(), value(b"value-\xfe"), true),
+                (b"z".to_vec(), value(b"last"), false),
+            ]
+        );
+        assert_eq!(
+            env.entries()
+                .len(),
+            8
+        );
+    }
 
-            let value = find_entry(destination, c"VALUE".as_ptr()).unwrap();
-            assert_eq!(value.flags(), 0x2345);
-            let EnvironmentValue::Value(value_pointer) = value.value() else {
-                panic!("copied value was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value_pointer).to_bytes(), b"new");
+    #[test]
+    fn set_replaces_value_and_hidden_flag() {
+        let mut env = Environment::default();
+        env.set(c"NAME", c"old".to_owned(), true);
+        env.set(c"NAME", CString::new(b"new-\xfe".as_slice()).unwrap(), false);
+        assert_eq!(found(&env, c"NAME"), (value(b"new-\xfe"), false));
 
-            let kept = find_entry(destination, c"KEEP_FLAGS".as_ptr()).unwrap();
-            assert!(matches!(kept.value(), EnvironmentValue::Cleared));
-            assert_eq!(kept.flags(), 0x77);
+        env.set(c"NAME", c"again".to_owned(), true);
+        assert_eq!(found(&env, c"NAME"), (value(b"again"), true));
+    }
 
-            let new_clear = find_entry(destination, c"NEW_CLEAR".as_ptr()).unwrap();
-            assert!(matches!(new_clear.value(), EnvironmentValue::Cleared));
-            assert_eq!(new_clear.flags(), 0);
+    #[test]
+    fn clear_keeps_an_existing_hidden_flag_and_adds_visible_markers() {
+        let mut env = Environment::default();
+        env.set(c"SECRET", c"value".to_owned(), true);
+        env.clear(c"SECRET");
+        env.clear(c"NEW");
 
-            environ_free(source);
-            environ_free(destination);
-        }
+        assert_eq!(found(&env, c"SECRET"), (EnvironmentValue::Cleared, true));
+        assert_eq!(found(&env, c"NEW"), (EnvironmentValue::Cleared, false));
+    }
+
+    #[test]
+    fn unset_makes_a_name_missing_rather_than_cleared() {
+        let mut env = Environment::default();
+        env.set(c"VALUE", c"value".to_owned(), false);
+        env.clear(c"CLEARED");
+        env.unset(c"VALUE");
+        env.unset(c"CLEARED");
+        env.unset(c"NEVER_SET");
+
+        assert!(
+            env.find(c"VALUE")
+                .is_none()
+        );
+        assert!(
+            env.find(c"CLEARED")
+                .is_none()
+        );
+        assert_eq!(
+            env.entries()
+                .len(),
+            0
+        );
     }
 
     #[test]
     fn put_splits_at_first_equals_and_ignores_missing_separator() {
+        let mut env = Environment::default();
+        env.put(c"NAME=one=two", true);
+        env.put(c"EMPTY=", false);
+        env.put(c"=nameless", false);
+        env.put(c"IGNORED", false);
+
+        assert_eq!(
+            listed(&env),
+            [
+                (Vec::new(), value(b"nameless"), false),
+                (b"EMPTY".to_vec(), value(b""), false),
+                (b"NAME".to_vec(), value(b"one=two"), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn copy_overlays_values_and_keeps_destination_flags_for_cleared_entries() {
+        let mut source = Environment::default();
+        let mut destination = Environment::default();
+        source.set(c"VALUE", c"new".to_owned(), true);
+        source.clear(c"KEEP_HIDDEN");
+        source.clear(c"NEW_CLEAR");
+        destination.set(c"VALUE", c"old".to_owned(), false);
+        destination.set(c"KEEP_HIDDEN", c"destination".to_owned(), true);
+        destination.set(c"UNTOUCHED", c"stays".to_owned(), false);
+
+        destination.copy_from(&source);
+
+        assert_eq!(
+            listed(&destination),
+            [
+                (b"KEEP_HIDDEN".to_vec(), EnvironmentValue::Cleared, true),
+                (b"NEW_CLEAR".to_vec(), EnvironmentValue::Cleared, false),
+                (b"UNTOUCHED".to_vec(), value(b"stays"), false),
+                (b"VALUE".to_vec(), value(b"new"), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn copying_an_environment_onto_itself_changes_nothing() {
         unsafe {
             let env = environ_create();
-            environ_put(env, c"NAME=one=two".as_ptr(), 0x2468);
-            environ_put(env, c"EMPTY=".as_ptr(), -3);
-            environ_put(env, c"IGNORED".as_ptr(), 99);
-
-            let name = find_entry(env, c"NAME".as_ptr()).unwrap();
-            assert_eq!(name.flags(), 0x2468);
-            let EnvironmentValue::Value(value) = name.value() else {
-                panic!("put value was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"one=two");
-
-            let empty = find_entry(env, c"EMPTY".as_ptr()).unwrap();
-            assert_eq!(empty.flags(), -3);
-            let EnvironmentValue::Value(value) = empty.value() else {
-                panic!("empty put value was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"");
-            assert!(find_entry(env, c"IGNORED".as_ptr()).is_none());
-
+            (*env).set(c"NAME", c"value".to_owned(), true);
+            environ_copy(env, env);
+            assert_eq!(listed(&*env), [(b"NAME".to_vec(), value(b"value"), true)]);
             environ_free(env);
             environ_free(::core::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn update_copies_matching_client_variables_and_clears_unmatched_patterns() {
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::{options_array_set, options_create, options_empty, options_free};
+        use crate::config::options_table::OPTIONS_TABLE;
+
+        let _guard = global_options_guard();
+        unsafe {
+            let options = options_create(::core::ptr::null_mut());
+            let table = OPTIONS_TABLE
+                .iter()
+                .find(|entry| entry.name == c"update-environment")
+                .expect("update-environment is in the options table");
+            let update = options_empty(options, table);
+            for (index, pattern) in [c"0", c"1", c"2"]
+                .iter()
+                .zip([c"DISPLAY", c"SSH_*", c"MISSING"])
+            {
+                assert!(options_array_set(update, index, pattern, false).is_ok());
+            }
+
+            let client = environ_create();
+            (*client).set(c"DISPLAY", c":0".to_owned(), false);
+            (*client).set(c"SSH_AUTH_SOCK", CString::new(b"/raw/\xfe".as_slice()).unwrap(), true);
+            (*client).clear(c"SSH_AGENT_PID");
+            (*client).set(c"OTHER", c"ignored".to_owned(), false);
+            let session = environ_create();
+            (*session).set(c"DISPLAY", c"old".to_owned(), true);
+            (*session).set(c"MISSING", c"stale".to_owned(), true);
+
+            environ_update(options, client, session);
+
+            assert_eq!(
+                listed(&*session),
+                [
+                    (b"DISPLAY".to_vec(), value(b":0"), false),
+                    (b"MISSING".to_vec(), EnvironmentValue::Cleared, true),
+                    // Fixed C formatted a cleared source with `%s`; Linux prints "(null)".
+                    (b"SSH_AGENT_PID".to_vec(), value(b"(null)"), false),
+                    (b"SSH_AUTH_SOCK".to_vec(), value(b"/raw/\xfe"), false),
+                ]
+            );
+
+            environ_free(session);
+            environ_free(client);
+            options_free(options);
         }
     }
 
@@ -475,37 +549,8 @@ mod tests {
     fn a_formatted_value_ends_at_its_first_nul() {
         unsafe {
             let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 3, |formatted| {
-                formatted.bytes(b"visible\0hidden")
-            });
-
-            let entry = find_entry(env, c"NAME".as_ptr()).unwrap();
-            assert_eq!(entry.flags(), 3);
-            let EnvironmentValue::Value(value) = entry.value() else {
-                panic!("value was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"visible");
-            environ_free(env);
-        }
-    }
-
-    #[test]
-    fn setting_replaces_value_and_flags() {
-        unsafe {
-            let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), 1, |formatted| {
-                formatted.bytes(b"old")
-            });
-            environ_set(env, c"NAME".as_ptr(), 0x2345, |formatted| {
-                formatted.bytes(b"new-\xfe")
-            });
-
-            let entry = find_entry(env, c"NAME".as_ptr()).unwrap();
-            assert_eq!(entry.flags(), 0x2345);
-            let EnvironmentValue::Value(value) = entry.value() else {
-                panic!("replaced value was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"new-\xfe");
+            environ_set(env, c"NAME".as_ptr(), true, |formatted| formatted.bytes(b"visible\0hidden"));
+            assert_eq!(found(&*env, c"NAME"), (value(b"visible"), true));
             environ_free(env);
         }
     }
@@ -514,33 +559,8 @@ mod tests {
     fn a_cleared_source_value_formats_as_linux_null() {
         unsafe {
             let env = environ_create();
-            set_value(
-                env,
-                c"PATH".as_ptr(),
-                ::core::ptr::null(),
-                0 as ::core::ffi::c_int,
-            );
-
-            let entry = find_entry(env, c"PATH".as_ptr()).unwrap();
-            assert_eq!(entry.flags(), 0);
-            assert!(!entry.is_hidden());
-            let EnvironmentValue::Value(value) = entry.value() else {
-                panic!("NULL %s was stored as cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"(null)");
-            environ_free(env);
-        }
-    }
-
-    #[test]
-    fn set_value_passes_flags_through_unchanged() {
-        unsafe {
-            let env = environ_create();
-            set_value(env, c"WIDE".as_ptr(), c"value".as_ptr(), 0x1234);
-            set_value(env, c"NEGATIVE".as_ptr(), c"value".as_ptr(), -7);
-
-            assert_eq!(find_entry(env, c"WIDE".as_ptr()).unwrap().flags(), 0x1234);
-            assert_eq!(find_entry(env, c"NEGATIVE".as_ptr()).unwrap().flags(), -7);
+            set_value(env, c"PATH".as_ptr(), ::core::ptr::null(), false);
+            assert_eq!(found(&*env, c"PATH"), (value(b"(null)"), false));
             environ_free(env);
         }
     }
@@ -550,25 +570,16 @@ mod tests {
         unsafe {
             let env = environ_create();
             let socket = c"/tmp/sock";
-            environ_set(env, c"TMUX".as_ptr(), 0, |formatted| {
+            environ_set(env, c"TMUX".as_ptr(), false, |formatted| {
                 formatted.c_str(socket.as_ptr());
                 write!(formatted, ",{},{}", -2i64, -1i32);
             });
-            environ_set(env, c"TMUX_PANE".as_ptr(), 0, |formatted| {
+            environ_set(env, c"TMUX_PANE".as_ptr(), false, |formatted| {
                 write!(formatted, "%{}", u32::MAX);
             });
 
-            let tmux = find_entry(env, c"TMUX".as_ptr()).unwrap();
-            let EnvironmentValue::Value(value) = tmux.value() else {
-                panic!("TMUX was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"/tmp/sock,-2,-1");
-
-            let pane = find_entry(env, c"TMUX_PANE".as_ptr()).unwrap();
-            let EnvironmentValue::Value(value) = pane.value() else {
-                panic!("TMUX_PANE was cleared");
-            };
-            assert_eq!(CStr::from_ptr(value).to_bytes(), b"%4294967295");
+            assert_eq!(found(&*env, c"TMUX").0, value(b"/tmp/sock,-2,-1"));
+            assert_eq!(found(&*env, c"TMUX_PANE").0, value(b"%4294967295"));
             environ_free(env);
         }
     }
@@ -581,12 +592,9 @@ mod tests {
         //! leaving a half-written entry. That is a process-level fact, so every case
         //! re-runs this test binary as a child under the shared allocation interposer.
 
-        use std::ffi::CStr;
-
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
 
         use super::super::*;
@@ -603,11 +611,7 @@ mod tests {
         #[test]
         fn message_allocation_failure_exits_like_fatal() {
             // `xvasprintf` is what the fixed C tmux reported for this same failure.
-            prove_fatal(
-                "environment-message",
-                MESSAGE_SIZE,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("environment-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// `try_build_c_string` copies the assembled bytes into a second, independent
@@ -615,11 +619,7 @@ mod tests {
         /// from the ByteWriter that built the value.
         #[test]
         fn nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal(
-                "environment-nul",
-                MESSAGE_SIZE + 1,
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
+            prove_fatal("environment-nul", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         /// Negative control: the same child and the same payload with only the refused
@@ -634,7 +634,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -646,12 +648,13 @@ mod tests {
                 "control child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "control child never stored its value",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the environment allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the environment allocation directory");
         }
 
         fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
@@ -662,7 +665,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -676,12 +681,13 @@ mod tests {
             );
             assert_timestamped_fatal(&log, expected_fatal);
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "{case} stored a value after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the environment allocation directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the environment allocation directory");
         }
 
         #[test]
@@ -703,20 +709,15 @@ mod tests {
             let env = unsafe { environ_create() };
             arm_interposer();
             unsafe {
-                environ_set(env, c"NAME".as_ptr(), 0, |formatted| formatted.bytes(&text));
+                environ_set(env, c"NAME".as_ptr(), false, |formatted| formatted.bytes(&text));
             }
 
             let entry = unsafe { find_entry(env, c"NAME".as_ptr()) }.unwrap();
             let EnvironmentValue::Value(value) = entry.value() else {
                 panic!("the value was cleared");
             };
-            assert_eq!(
-                unsafe { CStr::from_ptr(value) }.to_bytes(),
-                text,
-                "the value did not reach the map",
-            );
-            std::fs::write(PROCEEDED, b"1")
-                .expect("failed to record environment allocation progress");
+            assert_eq!(value.to_bytes(), text, "the value did not reach the map");
+            std::fs::write(PROCEEDED, b"1").expect("failed to record environment allocation progress");
             unsafe { environ_free(env) };
         }
     }

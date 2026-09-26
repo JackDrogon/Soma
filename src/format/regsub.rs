@@ -11,7 +11,9 @@ unsafe extern "C" fn regsub_copy(
     let mut add: size_t = end.wrapping_sub(start);
     *buf = xrealloc(
         *buf as *mut ::core::ffi::c_void,
-        (*len as size_t).wrapping_add(add).wrapping_add(1 as size_t),
+        (*len as size_t)
+            .wrapping_add(add)
+            .wrapping_add(1 as size_t),
     ) as *mut ::core::ffi::c_char;
     memcpy(
         (*buf).offset(*len as isize) as *mut ::core::ffi::c_void,
@@ -53,10 +55,8 @@ unsafe extern "C" fn regsub_expand(
                     }
                 }
             }
-            *buf = xrealloc(
-                *buf as *mut ::core::ffi::c_void,
-                (*len + 2 as ssize_t) as size_t,
-            ) as *mut ::core::ffi::c_char;
+            *buf = xrealloc(*buf as *mut ::core::ffi::c_void, (*len + 2 as ssize_t) as size_t)
+                as *mut ::core::ffi::c_char;
             let c2rust_fresh0 = *len;
             *len += 1;
             *(*buf).offset(c2rust_fresh0) = *cp;
@@ -82,7 +82,10 @@ pub unsafe extern "C" fn regsub(
         can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [0; 1],
         c2rust_padding: [0; 7],
     };
-    let mut m: [regmatch_t; 10] = [regmatch_t { rm_so: 0, rm_eo: 0 }; 10];
+    let mut m: [regmatch_t; 10] = [regmatch_t {
+        rm_so: 0,
+        rm_eo: 0,
+    }; 10];
     let mut start: ssize_t = 0;
     let mut end: ssize_t = 0;
     let mut last: ssize_t = 0;
@@ -105,19 +108,12 @@ pub unsafe extern "C" fn regsub(
         if regexec(
             &raw mut r,
             text.offset(start as isize),
-            ::core::mem::size_of::<[regmatch_t; 10]>()
-                .wrapping_div(::core::mem::size_of::<regmatch_t>()),
+            ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>()),
             &raw mut m as *mut regmatch_t,
             0 as ::core::ffi::c_int,
         ) != 0 as ::core::ffi::c_int
         {
-            regsub_copy(
-                &raw mut buf,
-                &raw mut len,
-                text,
-                start as size_t,
-                end as size_t,
-            );
+            regsub_copy(&raw mut buf, &raw mut len, text, start as size_t, end as size_t);
             break;
         } else {
             regsub_copy(
@@ -134,18 +130,11 @@ pub unsafe extern "C" fn regsub(
                     with,
                     text.offset(start as isize),
                     &raw mut m as *mut regmatch_t,
-                    ::core::mem::size_of::<[regmatch_t; 10]>()
-                        .wrapping_div(::core::mem::size_of::<regmatch_t>())
+                    ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>())
                         as u_int,
                 );
                 last = start + m[0usize].rm_eo as ssize_t;
-                regsub_copy(
-                    &raw mut buf,
-                    &raw mut len,
-                    text,
-                    last as size_t,
-                    end as size_t,
-                );
+                regsub_copy(&raw mut buf, &raw mut len, text, last as size_t, end as size_t);
                 break;
             } else if empty != 0
                 || start + m[0usize].rm_so as ssize_t != last
@@ -157,8 +146,7 @@ pub unsafe extern "C" fn regsub(
                     with,
                     text.offset(start as isize),
                     &raw mut m as *mut regmatch_t,
-                    ::core::mem::size_of::<[regmatch_t; 10]>()
-                        .wrapping_div(::core::mem::size_of::<regmatch_t>())
+                    ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>())
                         as u_int,
                 );
                 last = start + m[0usize].rm_eo as ssize_t;

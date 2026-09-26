@@ -79,12 +79,20 @@ unsafe extern "C" fn paste_time_tree_remove(mut elm: *mut paste_buffer) -> *mut 
     return elm;
 }
 unsafe extern "C" fn paste_time_tree_first() -> *mut paste_buffer {
-    let ptr = (*(&raw mut PASTE_BY_TIME)).values().next();
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
+    let ptr = (*(&raw mut PASTE_BY_TIME))
+        .values()
+        .next();
+    return ptr
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_last() -> *mut paste_buffer {
-    let ptr = (*(&raw mut PASTE_BY_TIME)).values().next_back();
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
+    let ptr = (*(&raw mut PASTE_BY_TIME))
+        .values()
+        .next_back();
+    return ptr
+        .copied()
+        .unwrap_or(::core::ptr::null_mut());
 }
 unsafe extern "C" fn paste_fire_event(
     mut name: *const ::core::ffi::c_char,
@@ -96,9 +104,7 @@ unsafe extern "C" fn paste_fire_event(
     events_fire(name, ep);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paste_buffer_name(
-    mut pb: *mut paste_buffer,
-) -> *const ::core::ffi::c_char {
+pub unsafe extern "C" fn paste_buffer_name(mut pb: *mut paste_buffer) -> *const ::core::ffi::c_char {
     return (*pb).name;
 }
 #[unsafe(no_mangle)]
@@ -131,9 +137,7 @@ pub unsafe extern "C" fn paste_is_empty() -> ::core::ffi::c_int {
     return (*(&raw mut PASTE_BY_TIME)).is_empty() as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paste_get_top(
-    mut name: *mut *mut ::core::ffi::c_char,
-) -> *mut paste_buffer {
+pub unsafe extern "C" fn paste_get_top(mut name: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer {
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     pb = paste_time_tree_first();
     while !pb.is_null() && (*pb).automatic == 0 {
@@ -165,10 +169,7 @@ pub unsafe extern "C" fn paste_get_name(mut name: *const ::core::ffi::c_char) ->
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_free(mut pb: *mut paste_buffer) {
-    paste_fire_event(
-        b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char,
-        (*pb).name,
-    );
+    paste_fire_event(b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
     paste_name_tree_remove(pb);
     paste_time_tree_remove(pb);
     if (*pb).automatic != 0 {
@@ -194,10 +195,8 @@ pub unsafe extern "C" fn paste_add(
         free(data as *mut ::core::ffi::c_void);
         return;
     }
-    limit = options_get_number(
-        global_options,
-        b"buffer-limit\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as u_int;
+    limit =
+        options_get_number(global_options, b"buffer-limit\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
     pb = paste_time_tree_last();
     while !pb.is_null() && {
         pb1 = paste_time_tree_prev(pb);
@@ -236,10 +235,7 @@ pub unsafe extern "C" fn paste_add(
     (*pb).order = c2rust_fresh0;
     paste_name_tree_insert(pb);
     paste_time_tree_insert(pb);
-    paste_fire_event(
-        b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*pb).name,
-    );
+    paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_rename(
@@ -268,22 +264,14 @@ pub unsafe extern "C" fn paste_rename(
     name = clean_name(newname, 0 as ::core::ffi::c_int);
     if name.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                newname,
-            );
+            xasprintf(cause, b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char, newname);
         }
         return -1 as ::core::ffi::c_int;
     }
     pb = paste_get_name(oldname);
     if pb.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"no buffer %s\0".as_ptr() as *const ::core::ffi::c_char,
-                oldname,
-            );
+            xasprintf(cause, b"no buffer %s\0".as_ptr() as *const ::core::ffi::c_char, oldname);
         }
         free(name as *mut ::core::ffi::c_void);
         return -1 as ::core::ffi::c_int;
@@ -304,14 +292,8 @@ pub unsafe extern "C" fn paste_rename(
     }
     (*pb).automatic = 0 as ::core::ffi::c_int;
     paste_name_tree_insert(pb);
-    paste_fire_event(
-        b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char,
-        oldname,
-    );
-    paste_fire_event(
-        b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*pb).name,
-    );
+    paste_fire_event(b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char, oldname);
+    paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -344,11 +326,7 @@ pub unsafe extern "C" fn paste_set(
     newname = clean_name(name, 0 as ::core::ffi::c_int);
     if newname.is_null() {
         if !cause.is_null() {
-            xasprintf(
-                cause,
-                b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                name,
-            );
+            xasprintf(cause, b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char, name);
         }
         return -1 as ::core::ffi::c_int;
     }
@@ -367,10 +345,7 @@ pub unsafe extern "C" fn paste_set(
     }
     paste_name_tree_insert(pb);
     paste_time_tree_insert(pb);
-    paste_fire_event(
-        b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*pb).name,
-    );
+    paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
     return 0 as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
@@ -382,10 +357,7 @@ pub unsafe extern "C" fn paste_replace(
     free((*pb).data as *mut ::core::ffi::c_void);
     (*pb).data = data;
     (*pb).size = size;
-    paste_fire_event(
-        b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*pb).name,
-    );
+    paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
 }
 /// Escaped bytes a sample shows before it is cut short.
 const SAMPLE_WIDTH: usize = 200;
@@ -433,16 +405,18 @@ pub(crate) unsafe fn paste_make_sample(pb: *mut paste_buffer) -> CString {
     // the bytes actually asked for.
     let capacity = len * EXPANSION;
     let mut sample: Vec<u8> = Vec::new();
-    if sample.try_reserve_exact(capacity).is_err() {
-        fatal(
-            c"xreallocarray: allocating %zu bytes".as_ptr(),
-            capacity as size_t,
-        );
+    if sample
+        .try_reserve_exact(capacity)
+        .is_err()
+    {
+        fatal(c"xreallocarray: allocating %zu bytes".as_ptr(), capacity as size_t);
     }
     sample.resize(capacity, 0);
 
     let used = utf8_strvis(
-        sample.as_mut_ptr().cast::<::core::ffi::c_char>(),
+        sample
+            .as_mut_ptr()
+            .cast::<::core::ffi::c_char>(),
         (*pb).data,
         len as size_t,
         flags,
@@ -480,8 +454,7 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
-            run_child,
+            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
         use crate::platform::libc_bindings::strlcpy;
 
@@ -510,18 +483,14 @@ mod tests {
             if len > width {
                 len = width;
             }
-            let buf = xreallocarray(::core::ptr::null_mut(), len, 8 as size_t)
-                as *mut ::core::ffi::c_char;
-            let used = utf8_strvis(
-                buf,
-                (*pb).data,
-                len,
-                VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
-            );
+            let buf = xreallocarray(::core::ptr::null_mut(), len, 8 as size_t) as *mut ::core::ffi::c_char;
+            let used = utf8_strvis(buf, (*pb).data, len, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
             if (*pb).size > width || used > width {
                 strlcpy(buf.offset(width as isize), c"...".as_ptr(), 4 as size_t);
             }
-            let bytes = CStr::from_ptr(buf).to_bytes().to_vec();
+            let bytes = CStr::from_ptr(buf)
+                .to_bytes()
+                .to_vec();
             free(buf as *mut ::core::ffi::c_void);
             bytes
         }
@@ -534,11 +503,7 @@ mod tests {
         fn assert_matches_reference(case: &str, data: &[u8]) {
             let mut pb = buffer_over(data);
             let reference = unsafe { reference_sample(&raw mut pb) };
-            assert_eq!(
-                sample_of(data),
-                reference,
-                "{case}: the sample no longer matches the C reference",
-            );
+            assert_eq!(sample_of(data), reference, "{case}: the sample no longer matches the C reference",);
         }
 
         /// Bytes whose escape crosses the width: the 200th source byte opens a
@@ -560,7 +525,12 @@ mod tests {
                 ("exactly the width", vec![b'a'; 200]),
                 ("one past the width", vec![b'a'; 201]),
                 ("escapes grown past the width", vec![0xff; 60]),
-                ("whole multi-byte characters", "→→→→→".as_bytes().to_vec()),
+                (
+                    "whole multi-byte characters",
+                    "→→→→→"
+                        .as_bytes()
+                        .to_vec(),
+                ),
                 ("multi-byte character across the cut", utf8_across_the_cut()),
             ] {
                 assert_matches_reference(case, &data);
@@ -613,7 +583,9 @@ mod tests {
             let log = child_log(&run_root, ZERO_LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "a zero-length sample did not exit like fatalx: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -622,12 +594,13 @@ mod tests {
             );
             assert_timestamped_fatal(&log, "fatal: xreallocarray: zero size");
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "the child finished a sample of a zero-length buffer",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the paste sample zero-size directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample zero-size directory");
         }
 
         const CHILD_ENV: &str = "SOMA_PASTE_SAMPLE_ALLOC_FAILURE_CHILD";
@@ -658,7 +631,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(1),
                 "refused sample allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -672,17 +647,16 @@ mod tests {
             );
             assert_timestamped_fatal(
                 &log,
-                &format!(
-                    "fatal: Cannot allocate memory: xreallocarray: allocating {FAIL_SIZE} bytes"
-                ),
+                &format!("fatal: Cannot allocate memory: xreallocarray: allocating {FAIL_SIZE} bytes"),
             );
             assert!(
-                !run_root.join(PROCEEDED).exists(),
+                !run_root
+                    .join(PROCEEDED)
+                    .exists(),
                 "the child finished a sample after a refused allocation",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the paste sample failure directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample failure directory");
         }
 
         /// Negative control: the same child and the same bytes with only the
@@ -696,7 +670,9 @@ mod tests {
             let log = child_log(&run_root, LOG_PREFIX);
 
             assert_eq!(
-                output.status.code(),
+                output
+                    .status
+                    .code(),
                 Some(0),
                 "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
                 output.status,
@@ -708,12 +684,13 @@ mod tests {
                 "control child reported a fatal without an injected failure:\n{log}",
             );
             assert!(
-                run_root.join(PROCEEDED).is_file(),
+                run_root
+                    .join(PROCEEDED)
+                    .is_file(),
                 "control child never finished a sample",
             );
 
-            std::fs::remove_dir_all(&run_root)
-                .expect("failed to clean the paste sample control directory");
+            std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample control directory");
         }
 
         fn spawn(run_root: &Path, preload: Option<&Path>) -> std::process::Output {
@@ -739,8 +716,7 @@ mod tests {
             arm_interposer();
             let sample = unsafe { paste_make_sample(&raw mut pb) };
 
-            std::fs::write(PROCEEDED, sample.as_bytes())
-                .expect("failed to record paste sample progress");
+            std::fs::write(PROCEEDED, sample.as_bytes()).expect("failed to record paste sample progress");
         }
 
         #[test]
@@ -756,8 +732,7 @@ mod tests {
             let mut pb = buffer_over(b"");
             let sample = unsafe { paste_make_sample(&raw mut pb) };
 
-            std::fs::write(PROCEEDED, sample.as_bytes())
-                .expect("failed to record paste sample progress");
+            std::fs::write(PROCEEDED, sample.as_bytes()).expect("failed to record paste sample progress");
         }
     }
 }

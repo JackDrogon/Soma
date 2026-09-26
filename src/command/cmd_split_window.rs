@@ -1,56 +1,50 @@
 use crate::app::server_client::server_client_remove_pane;
 pub use crate::app::server_client::{client, key_event};
-use crate::app::server_fn::{
-    server_redraw_session, server_redraw_window, server_redraw_window_borders,
-};
+use crate::app::server_fn::{server_redraw_session, server_redraw_window, server_redraw_window_borders};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink_pane};
-use crate::environment::{environ, environ_create, environ_free, environ_put};
+use crate::environment::{self as environment, Environment, environ_create, environ_free};
 use crate::platform::libc_bindings::free;
 use crate::terminal::screen::screen_set_title;
 use crate::terminal::tty_keys::MouseEvent;
 
-pub use crate::command::arguments::args;
-use crate::command::arguments::{
-    args_count, args_first_value, args_get, args_has, args_next_value, args_string, args_to_vector,
-    args_value,
-};
+use crate::command::arguments::Args;
+use crate::command::arguments::{args_count, args_flag_values, args_get, args_has, args_string, args_to_vector};
 pub use crate::command::cmd::{cmd, cmd_retval};
 use crate::command::cmd::{cmd_free_argv, cmd_get_args, cmd_get_entry};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_current, cmdq_get_event, cmdq_get_target, cmdq_get_target_client,
-    cmdq_insert_hook, cmdq_print_c_str,
+    cmdq_error_fmt, cmdq_get_current, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_insert_hook,
+    cmdq_print_c_str,
 };
 use crate::config::options::{
-    options_find_choice, options_search, options_set_number, options_set_string,
-    options_table_entry,
+    options_find_choice, options_search, options_set_number, options_set_string_value,
 };
+use crate::config::options_table::OptionDef;
 use crate::format::{format_single, format_single_from_target};
 use crate::mux::PaneId;
 use crate::mux::layout::{
-    layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell,
-    layout_set_size,
+    layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell, layout_set_size,
 };
 pub use crate::mux::session::session;
 use crate::mux::spawn::{spawn_context, spawn_pane};
 use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{
-    layout_cell, pane_lines, window, window_active_pane_is_over_zoom, window_get_pane_lines,
-    window_pane, window_pane_get_pane_lines, window_pane_is_floating, window_pane_is_visible,
-    window_pane_start_input, window_pop_zoom, window_remove_pane, window_unzoom, winlink,
+    layout_cell, pane_lines, window, window_active_pane_is_over_zoom, window_get_pane_lines, window_pane,
+    window_pane_get_pane_lines, window_pane_is_floating, window_pane_is_visible, window_pane_start_input,
+    window_pop_zoom, window_remove_pane, window_unzoom, winlink,
 };
 
 use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
-    event_payload_create, event_payload_set_pane, event_payload_set_string,
-    event_payload_set_target, event_payload_set_window,
+    event_payload_create, event_payload_set_pane, event_payload_set_string, event_payload_set_target,
+    event_payload_set_window,
 };
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{cmd_entry_flag, cmd_find_type};
+pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 pub use crate::platform::libc_bindings::{u_char, u_int};
 pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -76,64 +70,51 @@ pub const SPLIT_WINDOW_TEMPLATE: [::core::ffi::c_char; 46] = unsafe {
         *b"#{session_name}:#{window_index}.#{pane_index}\0",
     )
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_new_pane_entry: cmd_entry = cmd_entry {
-    name: b"new-pane\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"newp\0".as_ptr() as *const ::core::ffi::c_char,
+use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub static cmd_new_pane_entry: cmd_entry = cmd_entry {
+    name: c"new-pane",
+    alias: Some(c"newp"),
     args: args_parse {
-        template: b"AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z\0".as_ptr()
-            as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
+        template: c"AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z",
+        lower: 0,
+        upper: -1,
         cb: None,
     },
-    usage: b"[-AbCDefhIkKLMOPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane] [shell-command [argument ...]]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-AbCDefhIkKLMOPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane] [shell-command [argument ...]]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_split_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_split_window_exec),
 };
-#[unsafe(no_mangle)]
-pub static mut cmd_split_window_entry: cmd_entry = cmd_entry {
-    name: b"split-window\0".as_ptr() as *const ::core::ffi::c_char,
-    alias: b"splitw\0".as_ptr() as *const ::core::ffi::c_char,
+pub static cmd_split_window_entry: cmd_entry = cmd_entry {
+    name: c"split-window",
+    alias: Some(c"splitw"),
     args: args_parse {
-        template: b"bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ\0".as_ptr()
-            as *const ::core::ffi::c_char,
-        lower: 0 as ::core::ffi::c_int,
-        upper: -1 as ::core::ffi::c_int,
+        template: c"bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ",
+        lower: 0,
+        upper: -1,
         cb: None,
     },
-    usage: b"[-bdefhIklPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-t target-pane] [shell-command [argument ...]]\0"
-        .as_ptr() as *const ::core::ffi::c_char,
-    source: cmd_entry_flag {
-        flag: 0,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0,
-    },
+    usage: c"[-bdefhIklPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-t target-pane] [shell-command [argument ...]]",
+    source: cmd_entry_flag::NONE,
     target: cmd_entry_flag {
-        flag: 't' as ::core::ffi::c_char,
-        r#type: cmd_find_type::CMD_FIND_PANE,
-        flags: 0 as ::core::ffi::c_int,
+        flag: Some(b't'),
+        r#type: TargetKind::Pane,
+        flags: FindFlags::empty(),
     },
-    flags: 0 as ::core::ffi::c_int,
-    exec: Some(cmd_split_window_exec as unsafe extern "C" fn(*mut cmd, *mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> cmd_retval),
+    flags: CmdEntryFlags::empty(),
+    exec: legacy_exec!(cmd_split_window_exec),
 };
 unsafe extern "C" fn cmd_split_window_exec(
     mut self_0: *mut cmd,
     mut item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
-    let mut args: *mut args = cmd_get_args(self_0);
+    let mut args: *mut Args = cmd_get_args(self_0);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let mut target: *mut cmd_find_state = cmdq_get_target(item);
     let mut sc: spawn_context = spawn_context {
@@ -146,7 +127,7 @@ unsafe extern "C" fn cmd_split_window_exec(
         name: ::core::ptr::null::<::core::ffi::c_char>(),
         argv: ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
         argc: 0,
-        environ: ::core::ptr::null_mut::<environ>(),
+        environ: ::core::ptr::null_mut::<Environment>(),
         idx: 0,
         cwd: ::core::ptr::null::<::core::ffi::c_char>(),
         flags: 0,
@@ -160,7 +141,7 @@ unsafe extern "C" fn cmd_split_window_exec(
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
     let mut fs: cmd_find_state = cmd_find_state {
-        flags: 0,
+        flags: FindFlags::empty(),
         current: ::core::ptr::null_mut::<cmd_find_state>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -180,8 +161,7 @@ unsafe extern "C" fn cmd_split_window_exec(
     let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut title: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut av: *mut args_value = ::core::ptr::null_mut::<args_value>();
+    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
     let mut lines: pane_lines = pane_lines::PANE_LINES_SINGLE;
     let mut count: u_int = args_count(args);
     if window_active_pane_is_over_zoom(w) != 0 {
@@ -201,20 +181,24 @@ unsafe extern "C" fn cmd_split_window_exec(
     }
     if args_has(args, 'O' as u_char) != 0 {
         if is_floating == 0 {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"modal pane must be floating")
-            });
+            cmdq_error_fmt(item, |message| message.bytes(b"modal pane must be floating"));
             return cmd_retval::CMD_RETURN_ERROR;
         }
-        if !(*w).modal.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"window already has a modal pane")
-            });
+        if !(*w)
+            .modal
+            .is_null()
+        {
+            cmdq_error_fmt(item, |message| message.bytes(b"window already has a modal pane"));
             return cmd_retval::CMD_RETURN_ERROR;
         }
     }
     if args_has(args, 'M' as u_char) != 0 && is_floating != 0 {
-        if event.is_null() || !(*event).m.valid || tc.is_null() {
+        if event.is_null()
+            || !(*event)
+                .m
+                .valid
+            || tc.is_null()
+        {
             return cmd_retval::CMD_RETURN_NORMAL;
         }
     }
@@ -259,9 +243,7 @@ unsafe extern "C" fn cmd_split_window_exec(
         && (count != 1 as u_int
             || *args_string(args, 0 as u_int) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int)
     {
-        cmdq_error_fmt(item, |message| {
-            message.bytes(b"command cannot be given for empty pane")
-        });
+        cmdq_error_fmt(item, |message| message.bytes(b"command cannot be given for empty pane"));
         return cmd_retval::CMD_RETURN_ERROR;
     }
     if empty != 0 {
@@ -272,14 +254,19 @@ unsafe extern "C" fn cmd_split_window_exec(
         lines = window_get_pane_lines(w);
     } else {
         oe = options_search(b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char);
-        lines = pane_lines(options_find_choice(oe, value, &raw mut cause) as ::core::ffi::c_uint);
-        if !cause.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"pane-border-lines ");
-                message.c_str(cause);
-            });
-            free(cause as *mut ::core::ffi::c_void);
-            return cmd_retval::CMD_RETURN_ERROR;
+        match options_find_choice(&*oe, ::core::ffi::CStr::from_ptr(value).to_bytes()) {
+            Ok(choice) => lines = pane_lines(choice as ::core::ffi::c_uint),
+            Err(error) => {
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"pane-border-lines ");
+                    message.bytes(
+                        error
+                            .message()
+                            .to_bytes(),
+                    );
+                });
+                return cmd_retval::CMD_RETURN_ERROR;
+            }
         }
     }
     if flags & SPAWN_FLOATING != 0 {
@@ -302,14 +289,8 @@ unsafe extern "C" fn cmd_split_window_exec(
     sc.lc = lc;
     args_to_vector(args, &raw mut sc.argc, &raw mut sc.argv);
     sc.environ = environ_create();
-    av = args_first_value(args, 'e' as u_char);
-    while !av.is_null() {
-        environ_put(
-            sc.environ,
-            (*av).c2rust_unnamed.string,
-            0 as ::core::ffi::c_int,
-        );
-        av = args_next_value(av);
+    for value in args_flag_values(args, 'e' as u_char) {
+        environment::put(sc.environ, value.string_ptr(), false);
     }
     sc.idx = -1 as ::core::ffi::c_int;
     sc.cwd = args_get(args, 'c' as u_char);
@@ -334,12 +315,11 @@ unsafe extern "C" fn cmd_split_window_exec(
             }
             style = args_get(args, 's' as u_char);
             if !style.is_null() {
-                if options_set_string(
+                if options_set_string_value(
                     (*new_wp).options,
-                    b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
-                    0 as ::core::ffi::c_int,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    style,
+                    c"window-style",
+                    false,
+                    ::core::ffi::CStr::from_ptr(style).to_bytes(),
                 )
                 .is_null()
                 {
@@ -349,24 +329,22 @@ unsafe extern "C" fn cmd_split_window_exec(
                     });
                     break '_fail;
                 } else {
-                    options_set_string(
+                    options_set_string_value(
                         (*new_wp).options,
-                        b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char,
-                        0 as ::core::ffi::c_int,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        style,
+                        c"window-active-style",
+                        false,
+                        ::core::ffi::CStr::from_ptr(style).to_bytes(),
                     );
                     (*new_wp).flags |= PANE_REDRAW | PANE_STYLECHANGED | PANE_THEMECHANGED;
                 }
             }
             style = args_get(args, 'S' as u_char);
             if !style.is_null() {
-                if options_set_string(
+                if options_set_string_value(
                     (*new_wp).options,
-                    b"pane-active-border-style\0".as_ptr() as *const ::core::ffi::c_char,
-                    0 as ::core::ffi::c_int,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    style,
+                    c"pane-active-border-style",
+                    false,
+                    ::core::ffi::CStr::from_ptr(style).to_bytes(),
                 )
                 .is_null()
                 {
@@ -379,12 +357,11 @@ unsafe extern "C" fn cmd_split_window_exec(
             }
             style = args_get(args, 'R' as u_char);
             if !style.is_null() {
-                if options_set_string(
+                if options_set_string_value(
                     (*new_wp).options,
-                    b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char,
-                    0 as ::core::ffi::c_int,
-                    b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                    style,
+                    c"pane-border-style",
+                    false,
+                    ::core::ffi::CStr::from_ptr(style).to_bytes(),
                 )
                 .is_null()
                 {
@@ -409,40 +386,28 @@ unsafe extern "C" fn cmd_split_window_exec(
                     3 as ::core::ffi::c_longlong,
                 );
                 if args_has(args, 'm' as u_char) != 0 {
-                    options_set_string(
+                    options_set_string_value(
                         (*new_wp).options,
-                        b"remain-on-exit-format\0".as_ptr() as *const ::core::ffi::c_char,
-                        0 as ::core::ffi::c_int,
-                        b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                        args_get(args, 'm' as u_char),
+                        c"remain-on-exit-format",
+                        false,
+                        ::core::ffi::CStr::from_ptr(args_get(args, 'm' as u_char)).to_bytes(),
                     );
                 }
             }
             if args_has(args, 'T' as u_char) != 0 {
-                title = format_single_from_target(
-                    io.core_handle(),
-                    item,
-                    args_get(args, 'T' as u_char),
-                );
-                screen_set_title(&raw mut (*new_wp).base, title, 0 as ::core::ffi::c_int);
+                title = format_single_from_target(io.core_handle(), item, args_get(args, 'T' as u_char));
+                screen_set_title(&raw mut (*new_wp).base, title, false);
                 ep = event_payload_create();
-                cmd_find_from_pane(&raw mut fs, new_wp, 0 as ::core::ffi::c_int);
+                cmd_find_from_pane(&raw mut fs, new_wp, FindFlags::empty());
                 event_payload_set_target(ep, &raw mut fs);
-                event_payload_set_pane(
-                    ep,
-                    b"pane\0".as_ptr() as *const ::core::ffi::c_char,
-                    new_wp,
-                );
+                event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, new_wp);
                 event_payload_set_window(
                     ep,
                     b"window\0".as_ptr() as *const ::core::ffi::c_char,
                     (*new_wp).window,
                 );
                 event_payload_set_string(ep, c"new_title".as_ptr(), |value| value.c_str(title));
-                events_fire(
-                    b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char,
-                    ep,
-                );
+                events_fire(b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
                 free(title as *mut ::core::ffi::c_void);
             }
             if input != 0 {
@@ -459,7 +424,7 @@ unsafe extern "C" fn cmd_split_window_exec(
                 }
             }
             if !flags & SPAWN_DETACHED != 0 {
-                cmd_find_from_winlink_pane(current, wl, new_wp, 0 as ::core::ffi::c_int);
+                cmd_find_from_winlink_pane(current, wl, new_wp, FindFlags::empty());
             }
             if restore_zoom != 0 {
                 window_pop_zoom((*wp).window);
@@ -470,10 +435,15 @@ unsafe extern "C" fn cmd_split_window_exec(
             }
             server_redraw_session(s);
             if args_has(args, 'M' as u_char) != 0 && is_floating != 0 {
-                (*tc).tty.mouse_last_pane = (*new_wp).id.get() as ::core::ffi::c_int;
-                (*tc).tty.mouse_drag_update = Some(
-                    cmd_split_window_mouse_resize
-                        as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> (),
+                (*tc)
+                    .tty
+                    .mouse_last_pane = (*new_wp)
+                    .id
+                    .get() as ::core::ffi::c_int;
+                (*tc)
+                    .tty
+                    .mouse_drag_update = Some(
+                    cmd_split_window_mouse_resize as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> (),
                 )
                     as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
                 cmd_split_window_mouse_resize(tc, &raw mut (*event).m);
@@ -487,11 +457,12 @@ unsafe extern "C" fn cmd_split_window_exec(
                 cmdq_print_c_str(item, cp);
                 free(cp as *mut ::core::ffi::c_void);
             }
-            cmd_find_from_winlink_pane(&raw mut fs, wl, new_wp, 0 as ::core::ffi::c_int);
-            cmdq_insert_hook(s, item, &raw mut fs, |name| {
-                name.bytes(b"after-split-window")
-            });
-            if !sc.argv.is_null() {
+            cmd_find_from_winlink_pane(&raw mut fs, wl, new_wp, FindFlags::empty());
+            cmdq_insert_hook(s, item, &raw mut fs, |name| name.bytes(b"after-split-window"));
+            if !sc
+                .argv
+                .is_null()
+            {
                 cmd_free_argv(sc.argc, sc.argv);
             }
             environ_free(sc.environ);
@@ -515,7 +486,10 @@ unsafe extern "C" fn cmd_split_window_exec(
     if restore_zoom != 0 || !flags & SPAWN_FLOATING != 0 {
         window_pop_zoom((*wp).window);
     }
-    if !sc.argv.is_null() {
+    if !sc
+        .argv
+        .is_null()
+    {
         cmd_free_argv(sc.argc, sc.argv);
     }
     environ_free(sc.environ);
@@ -533,18 +507,30 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *m
     let mut xoff: ::core::ffi::c_int = 0;
     let mut yoff: ::core::ffi::c_int = 0;
     let mut border: ::core::ffi::c_int = 0;
-    if (*c).tty.mouse_last_pane == -1 as ::core::ffi::c_int {
+    if (*c)
+        .tty
+        .mouse_last_pane
+        == -1 as ::core::ffi::c_int
+    {
         return;
     }
-    wp = window_pane_find_by_id(PaneId::new((*c).tty.mouse_last_pane as u_int));
+    wp = window_pane_find_by_id(PaneId::new(
+        (*c).tty
+            .mouse_last_pane as u_int,
+    ));
     if wp.is_null() || window_pane_is_floating(wp) == 0 {
-        (*c).tty.mouse_drag_update = None;
+        (*c).tty
+            .mouse_drag_update = None;
         return;
     }
     w = (*wp).window as *mut window;
     lc = (*wp).layout_cell as *mut layout_cell;
-    x = (*m).x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
-    y = (*m).y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    x = (*m)
+        .x
+        .wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    y = (*m)
+        .y
+        .wrapping_add((*m).offset_y) as ::core::ffi::c_int;
     if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines as ::core::ffi::c_int {
         y = (y as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
     } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at {
@@ -552,10 +538,19 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *m
     }
     lines = window_pane_get_pane_lines(wp);
     border = (lines.0 != pane_lines::PANE_LINES_NONE.0) as ::core::ffi::c_int;
-    if x >= (*c).tty.mouse_drag_x as ::core::ffi::c_int {
-        xoff = (*c).tty.mouse_drag_x.wrapping_add(border as u_int) as ::core::ffi::c_int;
+    if x >= (*c)
+        .tty
+        .mouse_drag_x as ::core::ffi::c_int
+    {
+        xoff = (*c)
+            .tty
+            .mouse_drag_x
+            .wrapping_add(border as u_int) as ::core::ffi::c_int;
         sx = (x as u_int)
-            .wrapping_sub((*c).tty.mouse_drag_x)
+            .wrapping_sub(
+                (*c).tty
+                    .mouse_drag_x,
+            )
             .wrapping_add(1 as u_int);
     } else {
         sx = (*c)
@@ -572,10 +567,19 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *m
             xoff += 1;
         }
     }
-    if y >= (*c).tty.mouse_drag_y as ::core::ffi::c_int {
-        yoff = (*c).tty.mouse_drag_y.wrapping_add(border as u_int) as ::core::ffi::c_int;
+    if y >= (*c)
+        .tty
+        .mouse_drag_y as ::core::ffi::c_int
+    {
+        yoff = (*c)
+            .tty
+            .mouse_drag_y
+            .wrapping_add(border as u_int) as ::core::ffi::c_int;
         sy = (y as u_int)
-            .wrapping_sub((*c).tty.mouse_drag_y)
+            .wrapping_sub(
+                (*c).tty
+                    .mouse_drag_y,
+            )
             .wrapping_add(1 as u_int);
     } else {
         sy = (*c)

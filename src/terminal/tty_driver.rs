@@ -14,7 +14,6 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  ****************************************************************************/
 
-use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::rc::Rc;
@@ -105,7 +104,11 @@ struct CurrentWrite {
 impl CurrentWrite {
     fn hold(chunk: TtyOutputChunk) -> Self {
         Self {
-            witness: Payload::hold_storage(chunk.bytes.capacity()),
+            witness: Payload::hold_storage(
+                chunk
+                    .bytes
+                    .capacity(),
+            ),
             chunk,
         }
     }
@@ -117,7 +120,11 @@ impl CurrentWrite {
 /// buffer they are sitting in, so that is all the channel adds.
 impl Queued for TtyOutputChunk {
     fn queued_payload(&self) -> (usize, usize) {
-        (0, self.bytes.capacity())
+        (
+            0,
+            self.bytes
+                .capacity(),
+        )
     }
 }
 
@@ -150,11 +157,23 @@ pub(crate) struct TtyTransport {
 /// where the unwritten tail of everything the task holds can be given up.
 impl Drop for TtyTransport {
     fn drop(&mut self) {
-        if let Some(current) = self.current_write.take() {
-            self.progress.retire(current.chunk.sequence);
+        if let Some(current) = self
+            .current_write
+            .take()
+        {
+            self.progress
+                .retire(
+                    current
+                        .chunk
+                        .sequence,
+                );
         }
-        while let Ok(chunk) = self.output.try_recv() {
-            self.progress.retire(chunk.sequence);
+        while let Ok(chunk) = self
+            .output
+            .try_recv()
+        {
+            self.progress
+                .retire(chunk.sequence);
         }
     }
 }
@@ -192,20 +211,43 @@ impl TtyTransport {
 
     pub(crate) async fn run(mut self) -> IoTaskExit {
         let cause = loop {
-            if *self.cancel.borrow() {
+            if *self
+                .cancel
+                .borrow()
+            {
                 break TtyTerminalCause::Cancelled;
             }
-            if self.current_write.as_ref().is_some_and(|current| {
-                self.progress
-                    .write_cursor(current.chunk.sequence)
-                    .is_none_or(|cursor| cursor == current.chunk.bytes.len())
-            }) {
+            if self
+                .current_write
+                .as_ref()
+                .is_some_and(|current| {
+                    self.progress
+                        .write_cursor(
+                            current
+                                .chunk
+                                .sequence,
+                        )
+                        .is_none_or(|cursor| {
+                            cursor
+                                == current
+                                    .chunk
+                                    .bytes
+                                    .len()
+                        })
+                })
+            {
                 self.current_write = None;
             }
 
-            let wants_read = self.pending_input.is_none();
-            let wants_write = self.current_write.is_some();
-            let events = self.events.clone();
+            let wants_read = self
+                .pending_input
+                .is_none();
+            let wants_write = self
+                .current_write
+                .is_some();
+            let events = self
+                .events
+                .clone();
             let wake = tokio::select! {
                 biased;
                 changed = self.cancel.changed() => {
@@ -249,13 +291,19 @@ impl TtyTransport {
                     Ok(Some(bytes)) => {
                         // The bytes stay counted whether they reach the event
                         // channel or stay parked in `pending_input`.
-                        match self.events.try_send(TtyDriverEvent::Input {
-                            source: self.source,
-                            bytes: TransitBytes::hold(bytes),
-                        }) {
+                        match self
+                            .events
+                            .try_send(TtyDriverEvent::Input {
+                                source: self.source,
+                                bytes: TransitBytes::hold(bytes),
+                            }) {
                             Ok(()) => {}
                             Err(mpsc::error::TrySendError::Full(event)) => {
-                                let TtyDriverEvent::Input { bytes, .. } = event else {
+                                let TtyDriverEvent::Input {
+                                    bytes,
+                                    ..
+                                } = event
+                                else {
                                     unreachable!("TTY read generated a non-input event")
                                 };
                                 self.pending_input = Some(bytes);
@@ -267,16 +315,18 @@ impl TtyTransport {
                     }
                     Ok(None) => break TtyTerminalCause::Eof,
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => break terminal_from_error(&error),
                 },
                 TtyWake::Write(ready) => match ready.and_then(|_| self.write_once()) {
                     Ok(0) => {}
                     Ok(bytes) => {
-                        if self.producer.report_write(bytes).await.is_err() {
+                        if self
+                            .producer
+                            .report_write(bytes)
+                            .await
+                            .is_err()
+                        {
                             break TtyTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
                         }
                         if self
@@ -292,10 +342,7 @@ impl TtyTransport {
                         }
                     }
                     Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                     Err(error) => break terminal_from_error(&error),
                 },
             }
@@ -317,8 +364,10 @@ impl TtyTransport {
         };
         IoTaskExit::new(
             self.source,
-            self.producer.read_fence(terminal),
-            self.producer.write_fence(terminal),
+            self.producer
+                .read_fence(terminal),
+            self.producer
+                .write_fence(terminal),
             TaskResiduals::default(),
         )
     }
@@ -328,9 +377,7 @@ impl TtyTransport {
         let mut readiness = self
             .resource
             .registration
-            .try_io(Interest::READABLE, |lease| {
-                read(lease, &mut bytes).map_err(errno_to_io)
-            })?;
+            .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))?;
         if readiness == 0 {
             return Ok(None);
         }
@@ -344,30 +391,33 @@ impl TtyTransport {
             .as_ref()
             .expect("TTY writable branch without output")
             .chunk;
-        let Some(cursor) = self.progress.write_cursor(chunk.sequence) else {
+        let Some(cursor) = self
+            .progress
+            .write_cursor(chunk.sequence)
+        else {
             self.current_write = None;
             return Ok(0);
         };
-        if cursor == chunk.bytes.len() {
+        if cursor
+            == chunk
+                .bytes
+                .len()
+        {
             self.current_write = None;
             return Ok(0);
         }
         let written = self
             .resource
             .registration
-            .try_io(Interest::WRITABLE, |lease| {
-                write(lease, &chunk.bytes[cursor..]).map_err(errno_to_io)
-            })?;
+            .try_io(Interest::WRITABLE, |lease| write(lease, &chunk.bytes[cursor..]).map_err(errno_to_io))?;
         if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "TTY write made no progress",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "TTY write made no progress"));
         }
-        if !self.progress.record_physical(chunk.sequence, written) {
-            return Err(io::Error::other(
-                "TTY write exceeded authoritative chunk cursor",
-            ));
+        if !self
+            .progress
+            .record_physical(chunk.sequence, written)
+        {
+            return Err(io::Error::other("TTY write exceeded authoritative chunk cursor"));
         }
         // Authoritative accounting happens immediately after the syscall. The
         // generic flow fact and business ACK are published by the caller.
@@ -431,11 +481,14 @@ impl TtyRestore {
     }
 
     pub(crate) async fn run(self) -> IoTaskExit {
-        self.restore().await;
+        self.restore()
+            .await;
         IoTaskExit::new(
             self.source,
-            self.producer.read_fence(TerminalCause::Drained),
-            self.producer.write_fence(TerminalCause::Drained),
+            self.producer
+                .read_fence(TerminalCause::Drained),
+            self.producer
+                .write_fence(TerminalCause::Drained),
             TaskResiduals::default(),
         )
     }
@@ -449,37 +502,55 @@ impl TtyRestore {
             ws_ypixel: 0,
         };
         if cfg!(test) && self.injects(RestoreFault::Winsize)
+            // SAFETY: TIOCGWINSZ only writes one `Winsize` through the valid
+            // `&mut winsize`; the descriptor is borrowed from the live resource.
             || unsafe { tty_get_winsize(self.resource.as_fd().as_raw_fd(), &mut winsize) }.is_err()
         {
             return;
         }
         if cfg!(test) && self.injects(RestoreFault::Tcsetattr)
             || tcsetattr(
-                self.resource.as_fd(),
+                self.resource
+                    .as_fd(),
                 SetArg::TCSANOW,
-                &self.plan.saved_termios,
+                &self
+                    .plan
+                    .saved_termios,
             )
             .is_err()
         {
             return;
         }
 
-        if let Some(format) = &self.plan.csr_format
-            && let Some(expanded) = expand(
-                format,
-                &[
-                    Param::Number(0),
-                    Param::Number(i32::from(winsize.ws_row) - 1),
-                ],
-            )
+        if let Some(format) = &self
+            .plan
+            .csr_format
+            && let Some(expanded) =
+                expand(format, &[Param::Number(0), Param::Number(i32::from(winsize.ws_row) - 1)])
         {
-            let bytes = unsafe { CStr::from_ptr(expanded) }.to_bytes();
-            write_restore(self.resource.as_fd(), bytes).await;
+            write_restore(
+                self.resource
+                    .as_fd(),
+                &expanded,
+            )
+            .await;
         }
-        for control in &self.plan.controls {
-            write_restore(self.resource.as_fd(), control).await;
+        for control in &self
+            .plan
+            .controls
+        {
+            write_restore(
+                self.resource
+                    .as_fd(),
+                control,
+            )
+            .await;
         }
-        let _ = set_nonblocking(self.resource.as_fd(), false);
+        let _ = set_nonblocking(
+            self.resource
+                .as_fd(),
+            false,
+        );
     }
 }
 
@@ -533,9 +604,23 @@ mod tests {
 
     fn restore_fixture(fault: RestoreFault) -> (TtyRestore, OwnedFd) {
         let pty = openpty(None, None).expect("failed to open restore PTY");
-        set_nonblocking(pty.master.as_fd(), true).expect("failed to make PTY master nonblocking");
-        set_nonblocking(pty.slave.as_fd(), true).expect("failed to make PTY slave nonblocking");
-        let saved_termios = tcgetattr(pty.slave.as_fd()).expect("failed to read PTY termios");
+        set_nonblocking(
+            pty.master
+                .as_fd(),
+            true,
+        )
+        .expect("failed to make PTY master nonblocking");
+        set_nonblocking(
+            pty.slave
+                .as_fd(),
+            true,
+        )
+        .expect("failed to make PTY slave nonblocking");
+        let saved_termios = tcgetattr(
+            pty.slave
+                .as_fd(),
+        )
+        .expect("failed to read PTY termios");
 
         let mut resources = IoResources::default();
         let resource = resources
@@ -565,24 +650,19 @@ mod tests {
         (restore, pty.master)
     }
 
-    fn assert_early_return_left_output_and_blocking_untouched(
-        restore: &TtyRestore,
-        master: &OwnedFd,
-    ) {
+    fn assert_early_return_left_output_and_blocking_untouched(restore: &TtyRestore, master: &OwnedFd) {
         let flags = OFlag::from_bits_truncate(
-            fcntl(restore.resource.as_fd(), FcntlArg::F_GETFL)
-                .expect("failed to inspect restored descriptor flags"),
+            fcntl(
+                restore
+                    .resource
+                    .as_fd(),
+                FcntlArg::F_GETFL,
+            )
+            .expect("failed to inspect restored descriptor flags"),
         );
-        assert!(
-            flags.contains(OFlag::O_NONBLOCK),
-            "early return reached blocking restore"
-        );
+        assert!(flags.contains(OFlag::O_NONBLOCK), "early return reached blocking restore");
         let mut bytes = [0; 32];
-        assert_eq!(
-            read(master.as_fd(), &mut bytes),
-            Err(Errno::EAGAIN),
-            "early return wrote restore controls",
-        );
+        assert_eq!(read(master.as_fd(), &mut bytes), Err(Errno::EAGAIN), "early return wrote restore controls",);
     }
 
     /// A TTY read leaves the task the moment the event channel takes it, and
@@ -595,15 +675,21 @@ mod tests {
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let pty = openpty(None, None).expect("failed to open the TTY input PTY");
-            set_nonblocking(pty.master.as_fd(), true)
-                .expect("failed to make the PTY master nonblocking");
+            set_nonblocking(
+                pty.master
+                    .as_fd(),
+                true,
+            )
+            .expect("failed to make the PTY master nonblocking");
             let slave = pty.slave;
 
             let mut resources = IoResources::default();
             let resource = resources
                 .try_register(UnregisteredResource::fd(pty.master), ModelLink::Role)
                 .expect("failed to register the PTY master");
-            let source = resources.source(resource).expect("PTY master has no epoch");
+            let source = resources
+                .source(resource)
+                .expect("PTY master has no epoch");
             let lease = resources
                 .try_lease_pollable(resource)
                 .expect("failed to lease the PTY master");
@@ -632,7 +718,11 @@ mod tests {
                 .await
                 .expect("the TTY task published no input")
                 .expect("the TTY event route closed");
-            let TtyDriverEvent::Input { bytes, .. } = event else {
+            let TtyDriverEvent::Input {
+                bytes,
+                ..
+            } = event
+            else {
                 panic!("the TTY task published something other than input");
             };
             assert_eq!(&bytes[..], typed);
@@ -670,22 +760,43 @@ mod tests {
         output
             .try_reserve()
             .expect("the TTY output channel refused a chunk")
-            .send(TtyOutputChunk { sequence, bytes });
+            .send(TtyOutputChunk {
+                sequence,
+                bytes,
+            });
     }
 
     /// Open a PTY whose slave neither echoes nor buffers lines, so a large
     /// write to the master fills the receive queue and can only go out in part.
     fn stalled_output_pty() -> (OwnedFd, OwnedFd) {
         let pty = openpty(None, None).expect("failed to open the TTY output PTY");
-        set_nonblocking(pty.master.as_fd(), true)
-            .expect("failed to make the PTY master nonblocking");
-        set_nonblocking(pty.slave.as_fd(), true).expect("failed to make the PTY slave nonblocking");
-        let mut termios = tcgetattr(pty.slave.as_fd()).expect("failed to read PTY termios");
+        set_nonblocking(
+            pty.master
+                .as_fd(),
+            true,
+        )
+        .expect("failed to make the PTY master nonblocking");
+        set_nonblocking(
+            pty.slave
+                .as_fd(),
+            true,
+        )
+        .expect("failed to make the PTY slave nonblocking");
+        let mut termios = tcgetattr(
+            pty.slave
+                .as_fd(),
+        )
+        .expect("failed to read PTY termios");
         termios
             .local_flags
             .remove(LocalFlags::ICANON | LocalFlags::ECHO);
-        tcsetattr(pty.slave.as_fd(), SetArg::TCSANOW, &termios)
-            .expect("failed to put the PTY slave in raw mode");
+        tcsetattr(
+            pty.slave
+                .as_fd(),
+            SetArg::TCSANOW,
+            &termios,
+        )
+        .expect("failed to put the PTY slave in raw mode");
         (pty.master, pty.slave)
     }
 
@@ -705,7 +816,9 @@ mod tests {
             let resource = resources
                 .try_register(UnregisteredResource::fd(master), ModelLink::Role)
                 .expect("failed to register the PTY master");
-            let source = resources.source(resource).expect("PTY master has no epoch");
+            let source = resources
+                .source(resource)
+                .expect("PTY master has no epoch");
             let lease = resources
                 .try_lease_pollable(resource)
                 .expect("failed to lease the PTY master");
@@ -737,7 +850,11 @@ mod tests {
                     .await
                     .expect("the TTY task acknowledged no write")
                     .expect("the TTY event route closed");
-                if let TtyDriverEvent::Ack { bytes, .. } = event {
+                if let TtyDriverEvent::Ack {
+                    bytes,
+                    ..
+                } = event
+                {
                     assert!(bytes > 0, "an ACK must cover real bytes");
                     break;
                 }
@@ -775,7 +892,11 @@ mod tests {
                 match read(slave.as_fd(), &mut buffer) {
                     Ok(0) | Err(Errno::EAGAIN) => break,
                     Ok(taken) => {
-                        assert!(buffer[..taken].iter().all(|byte| *byte == b'o'));
+                        assert!(
+                            buffer[..taken]
+                                .iter()
+                                .all(|byte| *byte == b'o')
+                        );
                         drained += taken as u64;
                     }
                     Err(error) => panic!("failed to drain the PTY slave: {error}"),
@@ -799,7 +920,9 @@ mod tests {
             let resource = resources
                 .try_register(UnregisteredResource::fd(master), ModelLink::Role)
                 .expect("failed to register the PTY master");
-            let source = resources.source(resource).expect("PTY master has no epoch");
+            let source = resources
+                .source(resource)
+                .expect("PTY master has no epoch");
             let lease = resources
                 .try_lease_pollable(resource)
                 .expect("failed to lease the PTY master");
@@ -840,14 +963,18 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn winsize_failure_returns_before_termios_controls_and_blocking() {
         let (restore, master) = restore_fixture(RestoreFault::Winsize);
-        restore.restore().await;
+        restore
+            .restore()
+            .await;
         assert_early_return_left_output_and_blocking_untouched(&restore, &master);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn tcsetattr_failure_returns_before_controls_and_blocking() {
         let (restore, master) = restore_fixture(RestoreFault::Tcsetattr);
-        restore.restore().await;
+        restore
+            .restore()
+            .await;
         assert_early_return_left_output_and_blocking_untouched(&restore, &master);
     }
 }

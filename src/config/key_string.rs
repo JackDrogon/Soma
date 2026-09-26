@@ -1,8 +1,6 @@
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::grid::utf8_char;
-use crate::terminal::utf8::{
-    Utf8Char, utf8_append, utf8_from_data, utf8_open, utf8_state, utf8_to_data,
-};
+use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_from_data, utf8_open, utf8_state, utf8_to_data};
 use std::ffi::CString;
 /// A key as tmux encodes it: the key itself in the low 40 bits (a value in bits
 /// 0-31 and its [`KeyType`] in bits 32-39), modifiers in bits 40-47 and
@@ -162,8 +160,7 @@ impl Key {
     pub const fn is_mouse(self) -> bool {
         let key_type = self.0 & Self::TYPE_MASK;
         self.0 & Self::KEY_MASK == Key::MOUSE.0
-            || (key_type >= (KeyType::MouseMove as u64) << 32
-                && key_type <= (KeyType::TripleClick as u64) << 32)
+            || (key_type >= (KeyType::MouseMove as u64) << 32 && key_type <= (KeyType::TripleClick as u64) << 32)
     }
 
     /// Upstream `KEYC_IS_PASTE`.
@@ -2429,44 +2426,17 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"F11", Key::F11.with_modifiers(KeyModifiers::IMPLIED_META)),
     (b"F12", Key::F12.with_modifiers(KeyModifiers::IMPLIED_META)),
     (b"IC", Key::IC.with_modifiers(KeyModifiers::IMPLIED_META)),
-    (
-        b"Insert",
-        Key::IC.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
+    (b"Insert", Key::IC.with_modifiers(KeyModifiers::IMPLIED_META)),
     (b"DC", Key::DC.with_modifiers(KeyModifiers::IMPLIED_META)),
-    (
-        b"Delete",
-        Key::DC.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"Home",
-        Key::HOME.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
+    (b"Delete", Key::DC.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"Home", Key::HOME.with_modifiers(KeyModifiers::IMPLIED_META)),
     (b"End", Key::END.with_modifiers(KeyModifiers::IMPLIED_META)),
-    (
-        b"NPage",
-        Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"PageDown",
-        Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"PgDn",
-        Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"PPage",
-        Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"PageUp",
-        Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
-    (
-        b"PgUp",
-        Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META),
-    ),
+    (b"NPage", Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"PageDown", Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"PgDn", Key::NPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"PPage", Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"PageUp", Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
+    (b"PgUp", Key::PPAGE.with_modifiers(KeyModifiers::IMPLIED_META)),
     (b"BTab", Key::BTAB),
     (b"Space", Key::from_char(' ')),
     (b"BSpace", Key::BSPACE),
@@ -2502,22 +2472,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"[GS]", c0_control::C0_GS.key()),
     (b"[RS]", c0_control::C0_RS.key()),
     (b"[US]", c0_control::C0_US.key()),
-    (
-        b"Up",
-        Key::UP.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META)),
-    ),
-    (
-        b"Down",
-        Key::DOWN.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META)),
-    ),
-    (
-        b"Left",
-        Key::LEFT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META)),
-    ),
-    (
-        b"Right",
-        Key::RIGHT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META)),
-    ),
+    (b"Up", Key::UP.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
+    (b"Down", Key::DOWN.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
+    (b"Left", Key::LEFT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
+    (b"Right", Key::RIGHT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
     (b"KP/", Key::KP_SLASH.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP*", Key::KP_STAR.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP-", Key::KP_MINUS.with_modifiers(KeyModifiers::KEYPAD)),
@@ -2531,10 +2489,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"KP1", Key::KP_ONE.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP2", Key::KP_TWO.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP3", Key::KP_THREE.with_modifiers(KeyModifiers::KEYPAD)),
-    (
-        b"KPEnter",
-        Key::KP_ENTER.with_modifiers(KeyModifiers::KEYPAD),
-    ),
+    (b"KPEnter", Key::KP_ENTER.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP0", Key::KP_ZERO.with_modifiers(KeyModifiers::KEYPAD)),
     (b"KP.", Key::KP_PERIOD.with_modifiers(KeyModifiers::KEYPAD)),
     (b"MouseDown1Pane", Key::MOUSEDOWN1_PANE),
@@ -2543,10 +2498,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown1StatusRight", Key::MOUSEDOWN1_STATUS_RIGHT),
     (b"MouseDown1StatusDefault", Key::MOUSEDOWN1_STATUS_DEFAULT),
     (b"MouseDown1ScrollbarUp", Key::MOUSEDOWN1_SCROLLBAR_UP),
-    (
-        b"MouseDown1ScrollbarSlider",
-        Key::MOUSEDOWN1_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown1ScrollbarSlider", Key::MOUSEDOWN1_SCROLLBAR_SLIDER),
     (b"MouseDown1ScrollbarDown", Key::MOUSEDOWN1_SCROLLBAR_DOWN),
     (b"MouseDown1Empty", Key::MOUSEDOWN1_EMPTY),
     (b"MouseDown1Border", Key::MOUSEDOWN1_BORDER),
@@ -2566,10 +2518,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown2StatusRight", Key::MOUSEDOWN2_STATUS_RIGHT),
     (b"MouseDown2StatusDefault", Key::MOUSEDOWN2_STATUS_DEFAULT),
     (b"MouseDown2ScrollbarUp", Key::MOUSEDOWN2_SCROLLBAR_UP),
-    (
-        b"MouseDown2ScrollbarSlider",
-        Key::MOUSEDOWN2_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown2ScrollbarSlider", Key::MOUSEDOWN2_SCROLLBAR_SLIDER),
     (b"MouseDown2ScrollbarDown", Key::MOUSEDOWN2_SCROLLBAR_DOWN),
     (b"MouseDown2Empty", Key::MOUSEDOWN2_EMPTY),
     (b"MouseDown2Border", Key::MOUSEDOWN2_BORDER),
@@ -2589,10 +2538,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown3StatusRight", Key::MOUSEDOWN3_STATUS_RIGHT),
     (b"MouseDown3StatusDefault", Key::MOUSEDOWN3_STATUS_DEFAULT),
     (b"MouseDown3ScrollbarUp", Key::MOUSEDOWN3_SCROLLBAR_UP),
-    (
-        b"MouseDown3ScrollbarSlider",
-        Key::MOUSEDOWN3_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown3ScrollbarSlider", Key::MOUSEDOWN3_SCROLLBAR_SLIDER),
     (b"MouseDown3ScrollbarDown", Key::MOUSEDOWN3_SCROLLBAR_DOWN),
     (b"MouseDown3Empty", Key::MOUSEDOWN3_EMPTY),
     (b"MouseDown3Border", Key::MOUSEDOWN3_BORDER),
@@ -2612,10 +2558,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown6StatusRight", Key::MOUSEDOWN6_STATUS_RIGHT),
     (b"MouseDown6StatusDefault", Key::MOUSEDOWN6_STATUS_DEFAULT),
     (b"MouseDown6ScrollbarUp", Key::MOUSEDOWN6_SCROLLBAR_UP),
-    (
-        b"MouseDown6ScrollbarSlider",
-        Key::MOUSEDOWN6_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown6ScrollbarSlider", Key::MOUSEDOWN6_SCROLLBAR_SLIDER),
     (b"MouseDown6ScrollbarDown", Key::MOUSEDOWN6_SCROLLBAR_DOWN),
     (b"MouseDown6Empty", Key::MOUSEDOWN6_EMPTY),
     (b"MouseDown6Border", Key::MOUSEDOWN6_BORDER),
@@ -2635,10 +2578,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown7StatusRight", Key::MOUSEDOWN7_STATUS_RIGHT),
     (b"MouseDown7StatusDefault", Key::MOUSEDOWN7_STATUS_DEFAULT),
     (b"MouseDown7ScrollbarUp", Key::MOUSEDOWN7_SCROLLBAR_UP),
-    (
-        b"MouseDown7ScrollbarSlider",
-        Key::MOUSEDOWN7_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown7ScrollbarSlider", Key::MOUSEDOWN7_SCROLLBAR_SLIDER),
     (b"MouseDown7ScrollbarDown", Key::MOUSEDOWN7_SCROLLBAR_DOWN),
     (b"MouseDown7Empty", Key::MOUSEDOWN7_EMPTY),
     (b"MouseDown7Border", Key::MOUSEDOWN7_BORDER),
@@ -2658,10 +2598,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown8StatusRight", Key::MOUSEDOWN8_STATUS_RIGHT),
     (b"MouseDown8StatusDefault", Key::MOUSEDOWN8_STATUS_DEFAULT),
     (b"MouseDown8ScrollbarUp", Key::MOUSEDOWN8_SCROLLBAR_UP),
-    (
-        b"MouseDown8ScrollbarSlider",
-        Key::MOUSEDOWN8_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown8ScrollbarSlider", Key::MOUSEDOWN8_SCROLLBAR_SLIDER),
     (b"MouseDown8ScrollbarDown", Key::MOUSEDOWN8_SCROLLBAR_DOWN),
     (b"MouseDown8Empty", Key::MOUSEDOWN8_EMPTY),
     (b"MouseDown8Border", Key::MOUSEDOWN8_BORDER),
@@ -2681,10 +2618,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown9StatusRight", Key::MOUSEDOWN9_STATUS_RIGHT),
     (b"MouseDown9StatusDefault", Key::MOUSEDOWN9_STATUS_DEFAULT),
     (b"MouseDown9ScrollbarUp", Key::MOUSEDOWN9_SCROLLBAR_UP),
-    (
-        b"MouseDown9ScrollbarSlider",
-        Key::MOUSEDOWN9_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown9ScrollbarSlider", Key::MOUSEDOWN9_SCROLLBAR_SLIDER),
     (b"MouseDown9ScrollbarDown", Key::MOUSEDOWN9_SCROLLBAR_DOWN),
     (b"MouseDown9Empty", Key::MOUSEDOWN9_EMPTY),
     (b"MouseDown9Border", Key::MOUSEDOWN9_BORDER),
@@ -2704,10 +2638,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown10StatusRight", Key::MOUSEDOWN10_STATUS_RIGHT),
     (b"MouseDown10StatusDefault", Key::MOUSEDOWN10_STATUS_DEFAULT),
     (b"MouseDown10ScrollbarUp", Key::MOUSEDOWN10_SCROLLBAR_UP),
-    (
-        b"MouseDown10ScrollbarSlider",
-        Key::MOUSEDOWN10_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown10ScrollbarSlider", Key::MOUSEDOWN10_SCROLLBAR_SLIDER),
     (b"MouseDown10ScrollbarDown", Key::MOUSEDOWN10_SCROLLBAR_DOWN),
     (b"MouseDown10Empty", Key::MOUSEDOWN10_EMPTY),
     (b"MouseDown10Border", Key::MOUSEDOWN10_BORDER),
@@ -2727,10 +2658,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDown11StatusRight", Key::MOUSEDOWN11_STATUS_RIGHT),
     (b"MouseDown11StatusDefault", Key::MOUSEDOWN11_STATUS_DEFAULT),
     (b"MouseDown11ScrollbarUp", Key::MOUSEDOWN11_SCROLLBAR_UP),
-    (
-        b"MouseDown11ScrollbarSlider",
-        Key::MOUSEDOWN11_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDown11ScrollbarSlider", Key::MOUSEDOWN11_SCROLLBAR_SLIDER),
     (b"MouseDown11ScrollbarDown", Key::MOUSEDOWN11_SCROLLBAR_DOWN),
     (b"MouseDown11Empty", Key::MOUSEDOWN11_EMPTY),
     (b"MouseDown11Border", Key::MOUSEDOWN11_BORDER),
@@ -2930,10 +2858,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag1StatusRight", Key::MOUSEDRAG1_STATUS_RIGHT),
     (b"MouseDrag1StatusDefault", Key::MOUSEDRAG1_STATUS_DEFAULT),
     (b"MouseDrag1ScrollbarUp", Key::MOUSEDRAG1_SCROLLBAR_UP),
-    (
-        b"MouseDrag1ScrollbarSlider",
-        Key::MOUSEDRAG1_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag1ScrollbarSlider", Key::MOUSEDRAG1_SCROLLBAR_SLIDER),
     (b"MouseDrag1ScrollbarDown", Key::MOUSEDRAG1_SCROLLBAR_DOWN),
     (b"MouseDrag1Empty", Key::MOUSEDRAG1_EMPTY),
     (b"MouseDrag1Border", Key::MOUSEDRAG1_BORDER),
@@ -2953,10 +2878,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag2StatusRight", Key::MOUSEDRAG2_STATUS_RIGHT),
     (b"MouseDrag2StatusDefault", Key::MOUSEDRAG2_STATUS_DEFAULT),
     (b"MouseDrag2ScrollbarUp", Key::MOUSEDRAG2_SCROLLBAR_UP),
-    (
-        b"MouseDrag2ScrollbarSlider",
-        Key::MOUSEDRAG2_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag2ScrollbarSlider", Key::MOUSEDRAG2_SCROLLBAR_SLIDER),
     (b"MouseDrag2ScrollbarDown", Key::MOUSEDRAG2_SCROLLBAR_DOWN),
     (b"MouseDrag2Empty", Key::MOUSEDRAG2_EMPTY),
     (b"MouseDrag2Border", Key::MOUSEDRAG2_BORDER),
@@ -2976,10 +2898,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag3StatusRight", Key::MOUSEDRAG3_STATUS_RIGHT),
     (b"MouseDrag3StatusDefault", Key::MOUSEDRAG3_STATUS_DEFAULT),
     (b"MouseDrag3ScrollbarUp", Key::MOUSEDRAG3_SCROLLBAR_UP),
-    (
-        b"MouseDrag3ScrollbarSlider",
-        Key::MOUSEDRAG3_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag3ScrollbarSlider", Key::MOUSEDRAG3_SCROLLBAR_SLIDER),
     (b"MouseDrag3ScrollbarDown", Key::MOUSEDRAG3_SCROLLBAR_DOWN),
     (b"MouseDrag3Empty", Key::MOUSEDRAG3_EMPTY),
     (b"MouseDrag3Border", Key::MOUSEDRAG3_BORDER),
@@ -2999,10 +2918,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag6StatusRight", Key::MOUSEDRAG6_STATUS_RIGHT),
     (b"MouseDrag6StatusDefault", Key::MOUSEDRAG6_STATUS_DEFAULT),
     (b"MouseDrag6ScrollbarUp", Key::MOUSEDRAG6_SCROLLBAR_UP),
-    (
-        b"MouseDrag6ScrollbarSlider",
-        Key::MOUSEDRAG6_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag6ScrollbarSlider", Key::MOUSEDRAG6_SCROLLBAR_SLIDER),
     (b"MouseDrag6ScrollbarDown", Key::MOUSEDRAG6_SCROLLBAR_DOWN),
     (b"MouseDrag6Empty", Key::MOUSEDRAG6_EMPTY),
     (b"MouseDrag6Border", Key::MOUSEDRAG6_BORDER),
@@ -3022,10 +2938,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag7StatusRight", Key::MOUSEDRAG7_STATUS_RIGHT),
     (b"MouseDrag7StatusDefault", Key::MOUSEDRAG7_STATUS_DEFAULT),
     (b"MouseDrag7ScrollbarUp", Key::MOUSEDRAG7_SCROLLBAR_UP),
-    (
-        b"MouseDrag7ScrollbarSlider",
-        Key::MOUSEDRAG7_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag7ScrollbarSlider", Key::MOUSEDRAG7_SCROLLBAR_SLIDER),
     (b"MouseDrag7ScrollbarDown", Key::MOUSEDRAG7_SCROLLBAR_DOWN),
     (b"MouseDrag7Empty", Key::MOUSEDRAG7_EMPTY),
     (b"MouseDrag7Border", Key::MOUSEDRAG7_BORDER),
@@ -3045,10 +2958,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag8StatusRight", Key::MOUSEDRAG8_STATUS_RIGHT),
     (b"MouseDrag8StatusDefault", Key::MOUSEDRAG8_STATUS_DEFAULT),
     (b"MouseDrag8ScrollbarUp", Key::MOUSEDRAG8_SCROLLBAR_UP),
-    (
-        b"MouseDrag8ScrollbarSlider",
-        Key::MOUSEDRAG8_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag8ScrollbarSlider", Key::MOUSEDRAG8_SCROLLBAR_SLIDER),
     (b"MouseDrag8ScrollbarDown", Key::MOUSEDRAG8_SCROLLBAR_DOWN),
     (b"MouseDrag8Empty", Key::MOUSEDRAG8_EMPTY),
     (b"MouseDrag8Border", Key::MOUSEDRAG8_BORDER),
@@ -3068,10 +2978,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag9StatusRight", Key::MOUSEDRAG9_STATUS_RIGHT),
     (b"MouseDrag9StatusDefault", Key::MOUSEDRAG9_STATUS_DEFAULT),
     (b"MouseDrag9ScrollbarUp", Key::MOUSEDRAG9_SCROLLBAR_UP),
-    (
-        b"MouseDrag9ScrollbarSlider",
-        Key::MOUSEDRAG9_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag9ScrollbarSlider", Key::MOUSEDRAG9_SCROLLBAR_SLIDER),
     (b"MouseDrag9ScrollbarDown", Key::MOUSEDRAG9_SCROLLBAR_DOWN),
     (b"MouseDrag9Empty", Key::MOUSEDRAG9_EMPTY),
     (b"MouseDrag9Border", Key::MOUSEDRAG9_BORDER),
@@ -3091,10 +2998,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag10StatusRight", Key::MOUSEDRAG10_STATUS_RIGHT),
     (b"MouseDrag10StatusDefault", Key::MOUSEDRAG10_STATUS_DEFAULT),
     (b"MouseDrag10ScrollbarUp", Key::MOUSEDRAG10_SCROLLBAR_UP),
-    (
-        b"MouseDrag10ScrollbarSlider",
-        Key::MOUSEDRAG10_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag10ScrollbarSlider", Key::MOUSEDRAG10_SCROLLBAR_SLIDER),
     (b"MouseDrag10ScrollbarDown", Key::MOUSEDRAG10_SCROLLBAR_DOWN),
     (b"MouseDrag10Empty", Key::MOUSEDRAG10_EMPTY),
     (b"MouseDrag10Border", Key::MOUSEDRAG10_BORDER),
@@ -3114,10 +3018,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDrag11StatusRight", Key::MOUSEDRAG11_STATUS_RIGHT),
     (b"MouseDrag11StatusDefault", Key::MOUSEDRAG11_STATUS_DEFAULT),
     (b"MouseDrag11ScrollbarUp", Key::MOUSEDRAG11_SCROLLBAR_UP),
-    (
-        b"MouseDrag11ScrollbarSlider",
-        Key::MOUSEDRAG11_SCROLLBAR_SLIDER,
-    ),
+    (b"MouseDrag11ScrollbarSlider", Key::MOUSEDRAG11_SCROLLBAR_SLIDER),
     (b"MouseDrag11ScrollbarDown", Key::MOUSEDRAG11_SCROLLBAR_DOWN),
     (b"MouseDrag11Empty", Key::MOUSEDRAG11_EMPTY),
     (b"MouseDrag11Border", Key::MOUSEDRAG11_BORDER),
@@ -3135,19 +3036,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd1Status", Key::MOUSEDRAGEND1_STATUS),
     (b"MouseDragEnd1StatusLeft", Key::MOUSEDRAGEND1_STATUS_LEFT),
     (b"MouseDragEnd1StatusRight", Key::MOUSEDRAGEND1_STATUS_RIGHT),
-    (
-        b"MouseDragEnd1StatusDefault",
-        Key::MOUSEDRAGEND1_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd1StatusDefault", Key::MOUSEDRAGEND1_STATUS_DEFAULT),
     (b"MouseDragEnd1ScrollbarUp", Key::MOUSEDRAGEND1_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd1ScrollbarSlider",
-        Key::MOUSEDRAGEND1_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd1ScrollbarDown",
-        Key::MOUSEDRAGEND1_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd1ScrollbarSlider", Key::MOUSEDRAGEND1_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd1ScrollbarDown", Key::MOUSEDRAGEND1_SCROLLBAR_DOWN),
     (b"MouseDragEnd1Empty", Key::MOUSEDRAGEND1_EMPTY),
     (b"MouseDragEnd1Border", Key::MOUSEDRAGEND1_BORDER),
     (b"MouseDragEnd1Control0", Key::MOUSEDRAGEND1_CONTROL0),
@@ -3164,19 +3056,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd2Status", Key::MOUSEDRAGEND2_STATUS),
     (b"MouseDragEnd2StatusLeft", Key::MOUSEDRAGEND2_STATUS_LEFT),
     (b"MouseDragEnd2StatusRight", Key::MOUSEDRAGEND2_STATUS_RIGHT),
-    (
-        b"MouseDragEnd2StatusDefault",
-        Key::MOUSEDRAGEND2_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd2StatusDefault", Key::MOUSEDRAGEND2_STATUS_DEFAULT),
     (b"MouseDragEnd2ScrollbarUp", Key::MOUSEDRAGEND2_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd2ScrollbarSlider",
-        Key::MOUSEDRAGEND2_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd2ScrollbarDown",
-        Key::MOUSEDRAGEND2_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd2ScrollbarSlider", Key::MOUSEDRAGEND2_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd2ScrollbarDown", Key::MOUSEDRAGEND2_SCROLLBAR_DOWN),
     (b"MouseDragEnd2Empty", Key::MOUSEDRAGEND2_EMPTY),
     (b"MouseDragEnd2Border", Key::MOUSEDRAGEND2_BORDER),
     (b"MouseDragEnd2Control0", Key::MOUSEDRAGEND2_CONTROL0),
@@ -3193,19 +3076,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd3Status", Key::MOUSEDRAGEND3_STATUS),
     (b"MouseDragEnd3StatusLeft", Key::MOUSEDRAGEND3_STATUS_LEFT),
     (b"MouseDragEnd3StatusRight", Key::MOUSEDRAGEND3_STATUS_RIGHT),
-    (
-        b"MouseDragEnd3StatusDefault",
-        Key::MOUSEDRAGEND3_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd3StatusDefault", Key::MOUSEDRAGEND3_STATUS_DEFAULT),
     (b"MouseDragEnd3ScrollbarUp", Key::MOUSEDRAGEND3_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd3ScrollbarSlider",
-        Key::MOUSEDRAGEND3_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd3ScrollbarDown",
-        Key::MOUSEDRAGEND3_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd3ScrollbarSlider", Key::MOUSEDRAGEND3_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd3ScrollbarDown", Key::MOUSEDRAGEND3_SCROLLBAR_DOWN),
     (b"MouseDragEnd3Empty", Key::MOUSEDRAGEND3_EMPTY),
     (b"MouseDragEnd3Border", Key::MOUSEDRAGEND3_BORDER),
     (b"MouseDragEnd3Control0", Key::MOUSEDRAGEND3_CONTROL0),
@@ -3222,19 +3096,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd6Status", Key::MOUSEDRAGEND6_STATUS),
     (b"MouseDragEnd6StatusLeft", Key::MOUSEDRAGEND6_STATUS_LEFT),
     (b"MouseDragEnd6StatusRight", Key::MOUSEDRAGEND6_STATUS_RIGHT),
-    (
-        b"MouseDragEnd6StatusDefault",
-        Key::MOUSEDRAGEND6_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd6StatusDefault", Key::MOUSEDRAGEND6_STATUS_DEFAULT),
     (b"MouseDragEnd6ScrollbarUp", Key::MOUSEDRAGEND6_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd6ScrollbarSlider",
-        Key::MOUSEDRAGEND6_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd6ScrollbarDown",
-        Key::MOUSEDRAGEND6_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd6ScrollbarSlider", Key::MOUSEDRAGEND6_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd6ScrollbarDown", Key::MOUSEDRAGEND6_SCROLLBAR_DOWN),
     (b"MouseDragEnd6Empty", Key::MOUSEDRAGEND6_EMPTY),
     (b"MouseDragEnd6Border", Key::MOUSEDRAGEND6_BORDER),
     (b"MouseDragEnd6Control0", Key::MOUSEDRAGEND6_CONTROL0),
@@ -3251,19 +3116,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd7Status", Key::MOUSEDRAGEND7_STATUS),
     (b"MouseDragEnd7StatusLeft", Key::MOUSEDRAGEND7_STATUS_LEFT),
     (b"MouseDragEnd7StatusRight", Key::MOUSEDRAGEND7_STATUS_RIGHT),
-    (
-        b"MouseDragEnd7StatusDefault",
-        Key::MOUSEDRAGEND7_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd7StatusDefault", Key::MOUSEDRAGEND7_STATUS_DEFAULT),
     (b"MouseDragEnd7ScrollbarUp", Key::MOUSEDRAGEND7_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd7ScrollbarSlider",
-        Key::MOUSEDRAGEND7_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd7ScrollbarDown",
-        Key::MOUSEDRAGEND7_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd7ScrollbarSlider", Key::MOUSEDRAGEND7_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd7ScrollbarDown", Key::MOUSEDRAGEND7_SCROLLBAR_DOWN),
     (b"MouseDragEnd7Empty", Key::MOUSEDRAGEND7_EMPTY),
     (b"MouseDragEnd7Border", Key::MOUSEDRAGEND7_BORDER),
     (b"MouseDragEnd7Control0", Key::MOUSEDRAGEND7_CONTROL0),
@@ -3280,19 +3136,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd8Status", Key::MOUSEDRAGEND8_STATUS),
     (b"MouseDragEnd8StatusLeft", Key::MOUSEDRAGEND8_STATUS_LEFT),
     (b"MouseDragEnd8StatusRight", Key::MOUSEDRAGEND8_STATUS_RIGHT),
-    (
-        b"MouseDragEnd8StatusDefault",
-        Key::MOUSEDRAGEND8_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd8StatusDefault", Key::MOUSEDRAGEND8_STATUS_DEFAULT),
     (b"MouseDragEnd8ScrollbarUp", Key::MOUSEDRAGEND8_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd8ScrollbarSlider",
-        Key::MOUSEDRAGEND8_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd8ScrollbarDown",
-        Key::MOUSEDRAGEND8_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd8ScrollbarSlider", Key::MOUSEDRAGEND8_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd8ScrollbarDown", Key::MOUSEDRAGEND8_SCROLLBAR_DOWN),
     (b"MouseDragEnd8Empty", Key::MOUSEDRAGEND8_EMPTY),
     (b"MouseDragEnd8Border", Key::MOUSEDRAGEND8_BORDER),
     (b"MouseDragEnd8Control0", Key::MOUSEDRAGEND8_CONTROL0),
@@ -3309,19 +3156,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd9Status", Key::MOUSEDRAGEND9_STATUS),
     (b"MouseDragEnd9StatusLeft", Key::MOUSEDRAGEND9_STATUS_LEFT),
     (b"MouseDragEnd9StatusRight", Key::MOUSEDRAGEND9_STATUS_RIGHT),
-    (
-        b"MouseDragEnd9StatusDefault",
-        Key::MOUSEDRAGEND9_STATUS_DEFAULT,
-    ),
+    (b"MouseDragEnd9StatusDefault", Key::MOUSEDRAGEND9_STATUS_DEFAULT),
     (b"MouseDragEnd9ScrollbarUp", Key::MOUSEDRAGEND9_SCROLLBAR_UP),
-    (
-        b"MouseDragEnd9ScrollbarSlider",
-        Key::MOUSEDRAGEND9_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd9ScrollbarDown",
-        Key::MOUSEDRAGEND9_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd9ScrollbarSlider", Key::MOUSEDRAGEND9_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd9ScrollbarDown", Key::MOUSEDRAGEND9_SCROLLBAR_DOWN),
     (b"MouseDragEnd9Empty", Key::MOUSEDRAGEND9_EMPTY),
     (b"MouseDragEnd9Border", Key::MOUSEDRAGEND9_BORDER),
     (b"MouseDragEnd9Control0", Key::MOUSEDRAGEND9_CONTROL0),
@@ -3337,26 +3175,11 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd10Pane", Key::MOUSEDRAGEND10_PANE),
     (b"MouseDragEnd10Status", Key::MOUSEDRAGEND10_STATUS),
     (b"MouseDragEnd10StatusLeft", Key::MOUSEDRAGEND10_STATUS_LEFT),
-    (
-        b"MouseDragEnd10StatusRight",
-        Key::MOUSEDRAGEND10_STATUS_RIGHT,
-    ),
-    (
-        b"MouseDragEnd10StatusDefault",
-        Key::MOUSEDRAGEND10_STATUS_DEFAULT,
-    ),
-    (
-        b"MouseDragEnd10ScrollbarUp",
-        Key::MOUSEDRAGEND10_SCROLLBAR_UP,
-    ),
-    (
-        b"MouseDragEnd10ScrollbarSlider",
-        Key::MOUSEDRAGEND10_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd10ScrollbarDown",
-        Key::MOUSEDRAGEND10_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd10StatusRight", Key::MOUSEDRAGEND10_STATUS_RIGHT),
+    (b"MouseDragEnd10StatusDefault", Key::MOUSEDRAGEND10_STATUS_DEFAULT),
+    (b"MouseDragEnd10ScrollbarUp", Key::MOUSEDRAGEND10_SCROLLBAR_UP),
+    (b"MouseDragEnd10ScrollbarSlider", Key::MOUSEDRAGEND10_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd10ScrollbarDown", Key::MOUSEDRAGEND10_SCROLLBAR_DOWN),
     (b"MouseDragEnd10Empty", Key::MOUSEDRAGEND10_EMPTY),
     (b"MouseDragEnd10Border", Key::MOUSEDRAGEND10_BORDER),
     (b"MouseDragEnd10Control0", Key::MOUSEDRAGEND10_CONTROL0),
@@ -3372,26 +3195,11 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"MouseDragEnd11Pane", Key::MOUSEDRAGEND11_PANE),
     (b"MouseDragEnd11Status", Key::MOUSEDRAGEND11_STATUS),
     (b"MouseDragEnd11StatusLeft", Key::MOUSEDRAGEND11_STATUS_LEFT),
-    (
-        b"MouseDragEnd11StatusRight",
-        Key::MOUSEDRAGEND11_STATUS_RIGHT,
-    ),
-    (
-        b"MouseDragEnd11StatusDefault",
-        Key::MOUSEDRAGEND11_STATUS_DEFAULT,
-    ),
-    (
-        b"MouseDragEnd11ScrollbarUp",
-        Key::MOUSEDRAGEND11_SCROLLBAR_UP,
-    ),
-    (
-        b"MouseDragEnd11ScrollbarSlider",
-        Key::MOUSEDRAGEND11_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"MouseDragEnd11ScrollbarDown",
-        Key::MOUSEDRAGEND11_SCROLLBAR_DOWN,
-    ),
+    (b"MouseDragEnd11StatusRight", Key::MOUSEDRAGEND11_STATUS_RIGHT),
+    (b"MouseDragEnd11StatusDefault", Key::MOUSEDRAGEND11_STATUS_DEFAULT),
+    (b"MouseDragEnd11ScrollbarUp", Key::MOUSEDRAGEND11_SCROLLBAR_UP),
+    (b"MouseDragEnd11ScrollbarSlider", Key::MOUSEDRAGEND11_SCROLLBAR_SLIDER),
+    (b"MouseDragEnd11ScrollbarDown", Key::MOUSEDRAGEND11_SCROLLBAR_DOWN),
     (b"MouseDragEnd11Empty", Key::MOUSEDRAGEND11_EMPTY),
     (b"MouseDragEnd11Border", Key::MOUSEDRAGEND11_BORDER),
     (b"MouseDragEnd11Control0", Key::MOUSEDRAGEND11_CONTROL0),
@@ -3448,19 +3256,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick1Status", Key::SECONDCLICK1_STATUS),
     (b"SecondClick1StatusLeft", Key::SECONDCLICK1_STATUS_LEFT),
     (b"SecondClick1StatusRight", Key::SECONDCLICK1_STATUS_RIGHT),
-    (
-        b"SecondClick1StatusDefault",
-        Key::SECONDCLICK1_STATUS_DEFAULT,
-    ),
+    (b"SecondClick1StatusDefault", Key::SECONDCLICK1_STATUS_DEFAULT),
     (b"SecondClick1ScrollbarUp", Key::SECONDCLICK1_SCROLLBAR_UP),
-    (
-        b"SecondClick1ScrollbarSlider",
-        Key::SECONDCLICK1_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick1ScrollbarDown",
-        Key::SECONDCLICK1_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick1ScrollbarSlider", Key::SECONDCLICK1_SCROLLBAR_SLIDER),
+    (b"SecondClick1ScrollbarDown", Key::SECONDCLICK1_SCROLLBAR_DOWN),
     (b"SecondClick1Empty", Key::SECONDCLICK1_EMPTY),
     (b"SecondClick1Border", Key::SECONDCLICK1_BORDER),
     (b"SecondClick1Control0", Key::SECONDCLICK1_CONTROL0),
@@ -3477,19 +3276,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick2Status", Key::SECONDCLICK2_STATUS),
     (b"SecondClick2StatusLeft", Key::SECONDCLICK2_STATUS_LEFT),
     (b"SecondClick2StatusRight", Key::SECONDCLICK2_STATUS_RIGHT),
-    (
-        b"SecondClick2StatusDefault",
-        Key::SECONDCLICK2_STATUS_DEFAULT,
-    ),
+    (b"SecondClick2StatusDefault", Key::SECONDCLICK2_STATUS_DEFAULT),
     (b"SecondClick2ScrollbarUp", Key::SECONDCLICK2_SCROLLBAR_UP),
-    (
-        b"SecondClick2ScrollbarSlider",
-        Key::SECONDCLICK2_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick2ScrollbarDown",
-        Key::SECONDCLICK2_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick2ScrollbarSlider", Key::SECONDCLICK2_SCROLLBAR_SLIDER),
+    (b"SecondClick2ScrollbarDown", Key::SECONDCLICK2_SCROLLBAR_DOWN),
     (b"SecondClick2Empty", Key::SECONDCLICK2_EMPTY),
     (b"SecondClick2Border", Key::SECONDCLICK2_BORDER),
     (b"SecondClick2Control0", Key::SECONDCLICK2_CONTROL0),
@@ -3506,19 +3296,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick3Status", Key::SECONDCLICK3_STATUS),
     (b"SecondClick3StatusLeft", Key::SECONDCLICK3_STATUS_LEFT),
     (b"SecondClick3StatusRight", Key::SECONDCLICK3_STATUS_RIGHT),
-    (
-        b"SecondClick3StatusDefault",
-        Key::SECONDCLICK3_STATUS_DEFAULT,
-    ),
+    (b"SecondClick3StatusDefault", Key::SECONDCLICK3_STATUS_DEFAULT),
     (b"SecondClick3ScrollbarUp", Key::SECONDCLICK3_SCROLLBAR_UP),
-    (
-        b"SecondClick3ScrollbarSlider",
-        Key::SECONDCLICK3_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick3ScrollbarDown",
-        Key::SECONDCLICK3_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick3ScrollbarSlider", Key::SECONDCLICK3_SCROLLBAR_SLIDER),
+    (b"SecondClick3ScrollbarDown", Key::SECONDCLICK3_SCROLLBAR_DOWN),
     (b"SecondClick3Empty", Key::SECONDCLICK3_EMPTY),
     (b"SecondClick3Border", Key::SECONDCLICK3_BORDER),
     (b"SecondClick3Control0", Key::SECONDCLICK3_CONTROL0),
@@ -3535,19 +3316,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick6Status", Key::SECONDCLICK6_STATUS),
     (b"SecondClick6StatusLeft", Key::SECONDCLICK6_STATUS_LEFT),
     (b"SecondClick6StatusRight", Key::SECONDCLICK6_STATUS_RIGHT),
-    (
-        b"SecondClick6StatusDefault",
-        Key::SECONDCLICK6_STATUS_DEFAULT,
-    ),
+    (b"SecondClick6StatusDefault", Key::SECONDCLICK6_STATUS_DEFAULT),
     (b"SecondClick6ScrollbarUp", Key::SECONDCLICK6_SCROLLBAR_UP),
-    (
-        b"SecondClick6ScrollbarSlider",
-        Key::SECONDCLICK6_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick6ScrollbarDown",
-        Key::SECONDCLICK6_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick6ScrollbarSlider", Key::SECONDCLICK6_SCROLLBAR_SLIDER),
+    (b"SecondClick6ScrollbarDown", Key::SECONDCLICK6_SCROLLBAR_DOWN),
     (b"SecondClick6Empty", Key::SECONDCLICK6_EMPTY),
     (b"SecondClick6Border", Key::SECONDCLICK6_BORDER),
     (b"SecondClick6Control0", Key::SECONDCLICK6_CONTROL0),
@@ -3564,19 +3336,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick7Status", Key::SECONDCLICK7_STATUS),
     (b"SecondClick7StatusLeft", Key::SECONDCLICK7_STATUS_LEFT),
     (b"SecondClick7StatusRight", Key::SECONDCLICK7_STATUS_RIGHT),
-    (
-        b"SecondClick7StatusDefault",
-        Key::SECONDCLICK7_STATUS_DEFAULT,
-    ),
+    (b"SecondClick7StatusDefault", Key::SECONDCLICK7_STATUS_DEFAULT),
     (b"SecondClick7ScrollbarUp", Key::SECONDCLICK7_SCROLLBAR_UP),
-    (
-        b"SecondClick7ScrollbarSlider",
-        Key::SECONDCLICK7_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick7ScrollbarDown",
-        Key::SECONDCLICK7_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick7ScrollbarSlider", Key::SECONDCLICK7_SCROLLBAR_SLIDER),
+    (b"SecondClick7ScrollbarDown", Key::SECONDCLICK7_SCROLLBAR_DOWN),
     (b"SecondClick7Empty", Key::SECONDCLICK7_EMPTY),
     (b"SecondClick7Border", Key::SECONDCLICK7_BORDER),
     (b"SecondClick7Control0", Key::SECONDCLICK7_CONTROL0),
@@ -3593,19 +3356,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick8Status", Key::SECONDCLICK8_STATUS),
     (b"SecondClick8StatusLeft", Key::SECONDCLICK8_STATUS_LEFT),
     (b"SecondClick8StatusRight", Key::SECONDCLICK8_STATUS_RIGHT),
-    (
-        b"SecondClick8StatusDefault",
-        Key::SECONDCLICK8_STATUS_DEFAULT,
-    ),
+    (b"SecondClick8StatusDefault", Key::SECONDCLICK8_STATUS_DEFAULT),
     (b"SecondClick8ScrollbarUp", Key::SECONDCLICK8_SCROLLBAR_UP),
-    (
-        b"SecondClick8ScrollbarSlider",
-        Key::SECONDCLICK8_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick8ScrollbarDown",
-        Key::SECONDCLICK8_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick8ScrollbarSlider", Key::SECONDCLICK8_SCROLLBAR_SLIDER),
+    (b"SecondClick8ScrollbarDown", Key::SECONDCLICK8_SCROLLBAR_DOWN),
     (b"SecondClick8Empty", Key::SECONDCLICK8_EMPTY),
     (b"SecondClick8Border", Key::SECONDCLICK8_BORDER),
     (b"SecondClick8Control0", Key::SECONDCLICK8_CONTROL0),
@@ -3622,19 +3376,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick9Status", Key::SECONDCLICK9_STATUS),
     (b"SecondClick9StatusLeft", Key::SECONDCLICK9_STATUS_LEFT),
     (b"SecondClick9StatusRight", Key::SECONDCLICK9_STATUS_RIGHT),
-    (
-        b"SecondClick9StatusDefault",
-        Key::SECONDCLICK9_STATUS_DEFAULT,
-    ),
+    (b"SecondClick9StatusDefault", Key::SECONDCLICK9_STATUS_DEFAULT),
     (b"SecondClick9ScrollbarUp", Key::SECONDCLICK9_SCROLLBAR_UP),
-    (
-        b"SecondClick9ScrollbarSlider",
-        Key::SECONDCLICK9_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick9ScrollbarDown",
-        Key::SECONDCLICK9_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick9ScrollbarSlider", Key::SECONDCLICK9_SCROLLBAR_SLIDER),
+    (b"SecondClick9ScrollbarDown", Key::SECONDCLICK9_SCROLLBAR_DOWN),
     (b"SecondClick9Empty", Key::SECONDCLICK9_EMPTY),
     (b"SecondClick9Border", Key::SECONDCLICK9_BORDER),
     (b"SecondClick9Control0", Key::SECONDCLICK9_CONTROL0),
@@ -3651,19 +3396,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick10Status", Key::SECONDCLICK10_STATUS),
     (b"SecondClick10StatusLeft", Key::SECONDCLICK10_STATUS_LEFT),
     (b"SecondClick10StatusRight", Key::SECONDCLICK10_STATUS_RIGHT),
-    (
-        b"SecondClick10StatusDefault",
-        Key::SECONDCLICK10_STATUS_DEFAULT,
-    ),
+    (b"SecondClick10StatusDefault", Key::SECONDCLICK10_STATUS_DEFAULT),
     (b"SecondClick10ScrollbarUp", Key::SECONDCLICK10_SCROLLBAR_UP),
-    (
-        b"SecondClick10ScrollbarSlider",
-        Key::SECONDCLICK10_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick10ScrollbarDown",
-        Key::SECONDCLICK10_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick10ScrollbarSlider", Key::SECONDCLICK10_SCROLLBAR_SLIDER),
+    (b"SecondClick10ScrollbarDown", Key::SECONDCLICK10_SCROLLBAR_DOWN),
     (b"SecondClick10Empty", Key::SECONDCLICK10_EMPTY),
     (b"SecondClick10Border", Key::SECONDCLICK10_BORDER),
     (b"SecondClick10Control0", Key::SECONDCLICK10_CONTROL0),
@@ -3680,19 +3416,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"SecondClick11Status", Key::SECONDCLICK11_STATUS),
     (b"SecondClick11StatusLeft", Key::SECONDCLICK11_STATUS_LEFT),
     (b"SecondClick11StatusRight", Key::SECONDCLICK11_STATUS_RIGHT),
-    (
-        b"SecondClick11StatusDefault",
-        Key::SECONDCLICK11_STATUS_DEFAULT,
-    ),
+    (b"SecondClick11StatusDefault", Key::SECONDCLICK11_STATUS_DEFAULT),
     (b"SecondClick11ScrollbarUp", Key::SECONDCLICK11_SCROLLBAR_UP),
-    (
-        b"SecondClick11ScrollbarSlider",
-        Key::SECONDCLICK11_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"SecondClick11ScrollbarDown",
-        Key::SECONDCLICK11_SCROLLBAR_DOWN,
-    ),
+    (b"SecondClick11ScrollbarSlider", Key::SECONDCLICK11_SCROLLBAR_SLIDER),
+    (b"SecondClick11ScrollbarDown", Key::SECONDCLICK11_SCROLLBAR_DOWN),
     (b"SecondClick11Empty", Key::SECONDCLICK11_EMPTY),
     (b"SecondClick11Border", Key::SECONDCLICK11_BORDER),
     (b"SecondClick11Control0", Key::SECONDCLICK11_CONTROL0),
@@ -3709,19 +3436,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick1Status", Key::DOUBLECLICK1_STATUS),
     (b"DoubleClick1StatusLeft", Key::DOUBLECLICK1_STATUS_LEFT),
     (b"DoubleClick1StatusRight", Key::DOUBLECLICK1_STATUS_RIGHT),
-    (
-        b"DoubleClick1StatusDefault",
-        Key::DOUBLECLICK1_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick1StatusDefault", Key::DOUBLECLICK1_STATUS_DEFAULT),
     (b"DoubleClick1ScrollbarUp", Key::DOUBLECLICK1_SCROLLBAR_UP),
-    (
-        b"DoubleClick1ScrollbarSlider",
-        Key::DOUBLECLICK1_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick1ScrollbarDown",
-        Key::DOUBLECLICK1_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick1ScrollbarSlider", Key::DOUBLECLICK1_SCROLLBAR_SLIDER),
+    (b"DoubleClick1ScrollbarDown", Key::DOUBLECLICK1_SCROLLBAR_DOWN),
     (b"DoubleClick1Empty", Key::DOUBLECLICK1_EMPTY),
     (b"DoubleClick1Border", Key::DOUBLECLICK1_BORDER),
     (b"DoubleClick1Control0", Key::DOUBLECLICK1_CONTROL0),
@@ -3738,19 +3456,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick2Status", Key::DOUBLECLICK2_STATUS),
     (b"DoubleClick2StatusLeft", Key::DOUBLECLICK2_STATUS_LEFT),
     (b"DoubleClick2StatusRight", Key::DOUBLECLICK2_STATUS_RIGHT),
-    (
-        b"DoubleClick2StatusDefault",
-        Key::DOUBLECLICK2_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick2StatusDefault", Key::DOUBLECLICK2_STATUS_DEFAULT),
     (b"DoubleClick2ScrollbarUp", Key::DOUBLECLICK2_SCROLLBAR_UP),
-    (
-        b"DoubleClick2ScrollbarSlider",
-        Key::DOUBLECLICK2_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick2ScrollbarDown",
-        Key::DOUBLECLICK2_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick2ScrollbarSlider", Key::DOUBLECLICK2_SCROLLBAR_SLIDER),
+    (b"DoubleClick2ScrollbarDown", Key::DOUBLECLICK2_SCROLLBAR_DOWN),
     (b"DoubleClick2Empty", Key::DOUBLECLICK2_EMPTY),
     (b"DoubleClick2Border", Key::DOUBLECLICK2_BORDER),
     (b"DoubleClick2Control0", Key::DOUBLECLICK2_CONTROL0),
@@ -3767,19 +3476,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick3Status", Key::DOUBLECLICK3_STATUS),
     (b"DoubleClick3StatusLeft", Key::DOUBLECLICK3_STATUS_LEFT),
     (b"DoubleClick3StatusRight", Key::DOUBLECLICK3_STATUS_RIGHT),
-    (
-        b"DoubleClick3StatusDefault",
-        Key::DOUBLECLICK3_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick3StatusDefault", Key::DOUBLECLICK3_STATUS_DEFAULT),
     (b"DoubleClick3ScrollbarUp", Key::DOUBLECLICK3_SCROLLBAR_UP),
-    (
-        b"DoubleClick3ScrollbarSlider",
-        Key::DOUBLECLICK3_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick3ScrollbarDown",
-        Key::DOUBLECLICK3_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick3ScrollbarSlider", Key::DOUBLECLICK3_SCROLLBAR_SLIDER),
+    (b"DoubleClick3ScrollbarDown", Key::DOUBLECLICK3_SCROLLBAR_DOWN),
     (b"DoubleClick3Empty", Key::DOUBLECLICK3_EMPTY),
     (b"DoubleClick3Border", Key::DOUBLECLICK3_BORDER),
     (b"DoubleClick3Control0", Key::DOUBLECLICK3_CONTROL0),
@@ -3796,19 +3496,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick6Status", Key::DOUBLECLICK6_STATUS),
     (b"DoubleClick6StatusLeft", Key::DOUBLECLICK6_STATUS_LEFT),
     (b"DoubleClick6StatusRight", Key::DOUBLECLICK6_STATUS_RIGHT),
-    (
-        b"DoubleClick6StatusDefault",
-        Key::DOUBLECLICK6_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick6StatusDefault", Key::DOUBLECLICK6_STATUS_DEFAULT),
     (b"DoubleClick6ScrollbarUp", Key::DOUBLECLICK6_SCROLLBAR_UP),
-    (
-        b"DoubleClick6ScrollbarSlider",
-        Key::DOUBLECLICK6_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick6ScrollbarDown",
-        Key::DOUBLECLICK6_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick6ScrollbarSlider", Key::DOUBLECLICK6_SCROLLBAR_SLIDER),
+    (b"DoubleClick6ScrollbarDown", Key::DOUBLECLICK6_SCROLLBAR_DOWN),
     (b"DoubleClick6Empty", Key::DOUBLECLICK6_EMPTY),
     (b"DoubleClick6Border", Key::DOUBLECLICK6_BORDER),
     (b"DoubleClick6Control0", Key::DOUBLECLICK6_CONTROL0),
@@ -3825,19 +3516,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick7Status", Key::DOUBLECLICK7_STATUS),
     (b"DoubleClick7StatusLeft", Key::DOUBLECLICK7_STATUS_LEFT),
     (b"DoubleClick7StatusRight", Key::DOUBLECLICK7_STATUS_RIGHT),
-    (
-        b"DoubleClick7StatusDefault",
-        Key::DOUBLECLICK7_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick7StatusDefault", Key::DOUBLECLICK7_STATUS_DEFAULT),
     (b"DoubleClick7ScrollbarUp", Key::DOUBLECLICK7_SCROLLBAR_UP),
-    (
-        b"DoubleClick7ScrollbarSlider",
-        Key::DOUBLECLICK7_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick7ScrollbarDown",
-        Key::DOUBLECLICK7_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick7ScrollbarSlider", Key::DOUBLECLICK7_SCROLLBAR_SLIDER),
+    (b"DoubleClick7ScrollbarDown", Key::DOUBLECLICK7_SCROLLBAR_DOWN),
     (b"DoubleClick7Empty", Key::DOUBLECLICK7_EMPTY),
     (b"DoubleClick7Border", Key::DOUBLECLICK7_BORDER),
     (b"DoubleClick7Control0", Key::DOUBLECLICK7_CONTROL0),
@@ -3854,19 +3536,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick8Status", Key::DOUBLECLICK8_STATUS),
     (b"DoubleClick8StatusLeft", Key::DOUBLECLICK8_STATUS_LEFT),
     (b"DoubleClick8StatusRight", Key::DOUBLECLICK8_STATUS_RIGHT),
-    (
-        b"DoubleClick8StatusDefault",
-        Key::DOUBLECLICK8_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick8StatusDefault", Key::DOUBLECLICK8_STATUS_DEFAULT),
     (b"DoubleClick8ScrollbarUp", Key::DOUBLECLICK8_SCROLLBAR_UP),
-    (
-        b"DoubleClick8ScrollbarSlider",
-        Key::DOUBLECLICK8_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick8ScrollbarDown",
-        Key::DOUBLECLICK8_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick8ScrollbarSlider", Key::DOUBLECLICK8_SCROLLBAR_SLIDER),
+    (b"DoubleClick8ScrollbarDown", Key::DOUBLECLICK8_SCROLLBAR_DOWN),
     (b"DoubleClick8Empty", Key::DOUBLECLICK8_EMPTY),
     (b"DoubleClick8Border", Key::DOUBLECLICK8_BORDER),
     (b"DoubleClick8Control0", Key::DOUBLECLICK8_CONTROL0),
@@ -3883,19 +3556,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick9Status", Key::DOUBLECLICK9_STATUS),
     (b"DoubleClick9StatusLeft", Key::DOUBLECLICK9_STATUS_LEFT),
     (b"DoubleClick9StatusRight", Key::DOUBLECLICK9_STATUS_RIGHT),
-    (
-        b"DoubleClick9StatusDefault",
-        Key::DOUBLECLICK9_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick9StatusDefault", Key::DOUBLECLICK9_STATUS_DEFAULT),
     (b"DoubleClick9ScrollbarUp", Key::DOUBLECLICK9_SCROLLBAR_UP),
-    (
-        b"DoubleClick9ScrollbarSlider",
-        Key::DOUBLECLICK9_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick9ScrollbarDown",
-        Key::DOUBLECLICK9_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick9ScrollbarSlider", Key::DOUBLECLICK9_SCROLLBAR_SLIDER),
+    (b"DoubleClick9ScrollbarDown", Key::DOUBLECLICK9_SCROLLBAR_DOWN),
     (b"DoubleClick9Empty", Key::DOUBLECLICK9_EMPTY),
     (b"DoubleClick9Border", Key::DOUBLECLICK9_BORDER),
     (b"DoubleClick9Control0", Key::DOUBLECLICK9_CONTROL0),
@@ -3912,19 +3576,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick10Status", Key::DOUBLECLICK10_STATUS),
     (b"DoubleClick10StatusLeft", Key::DOUBLECLICK10_STATUS_LEFT),
     (b"DoubleClick10StatusRight", Key::DOUBLECLICK10_STATUS_RIGHT),
-    (
-        b"DoubleClick10StatusDefault",
-        Key::DOUBLECLICK10_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick10StatusDefault", Key::DOUBLECLICK10_STATUS_DEFAULT),
     (b"DoubleClick10ScrollbarUp", Key::DOUBLECLICK10_SCROLLBAR_UP),
-    (
-        b"DoubleClick10ScrollbarSlider",
-        Key::DOUBLECLICK10_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick10ScrollbarDown",
-        Key::DOUBLECLICK10_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick10ScrollbarSlider", Key::DOUBLECLICK10_SCROLLBAR_SLIDER),
+    (b"DoubleClick10ScrollbarDown", Key::DOUBLECLICK10_SCROLLBAR_DOWN),
     (b"DoubleClick10Empty", Key::DOUBLECLICK10_EMPTY),
     (b"DoubleClick10Border", Key::DOUBLECLICK10_BORDER),
     (b"DoubleClick10Control0", Key::DOUBLECLICK10_CONTROL0),
@@ -3941,19 +3596,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"DoubleClick11Status", Key::DOUBLECLICK11_STATUS),
     (b"DoubleClick11StatusLeft", Key::DOUBLECLICK11_STATUS_LEFT),
     (b"DoubleClick11StatusRight", Key::DOUBLECLICK11_STATUS_RIGHT),
-    (
-        b"DoubleClick11StatusDefault",
-        Key::DOUBLECLICK11_STATUS_DEFAULT,
-    ),
+    (b"DoubleClick11StatusDefault", Key::DOUBLECLICK11_STATUS_DEFAULT),
     (b"DoubleClick11ScrollbarUp", Key::DOUBLECLICK11_SCROLLBAR_UP),
-    (
-        b"DoubleClick11ScrollbarSlider",
-        Key::DOUBLECLICK11_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"DoubleClick11ScrollbarDown",
-        Key::DOUBLECLICK11_SCROLLBAR_DOWN,
-    ),
+    (b"DoubleClick11ScrollbarSlider", Key::DOUBLECLICK11_SCROLLBAR_SLIDER),
+    (b"DoubleClick11ScrollbarDown", Key::DOUBLECLICK11_SCROLLBAR_DOWN),
     (b"DoubleClick11Empty", Key::DOUBLECLICK11_EMPTY),
     (b"DoubleClick11Border", Key::DOUBLECLICK11_BORDER),
     (b"DoubleClick11Control0", Key::DOUBLECLICK11_CONTROL0),
@@ -3970,19 +3616,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick1Status", Key::TRIPLECLICK1_STATUS),
     (b"TripleClick1StatusLeft", Key::TRIPLECLICK1_STATUS_LEFT),
     (b"TripleClick1StatusRight", Key::TRIPLECLICK1_STATUS_RIGHT),
-    (
-        b"TripleClick1StatusDefault",
-        Key::TRIPLECLICK1_STATUS_DEFAULT,
-    ),
+    (b"TripleClick1StatusDefault", Key::TRIPLECLICK1_STATUS_DEFAULT),
     (b"TripleClick1ScrollbarUp", Key::TRIPLECLICK1_SCROLLBAR_UP),
-    (
-        b"TripleClick1ScrollbarSlider",
-        Key::TRIPLECLICK1_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick1ScrollbarDown",
-        Key::TRIPLECLICK1_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick1ScrollbarSlider", Key::TRIPLECLICK1_SCROLLBAR_SLIDER),
+    (b"TripleClick1ScrollbarDown", Key::TRIPLECLICK1_SCROLLBAR_DOWN),
     (b"TripleClick1Empty", Key::TRIPLECLICK1_EMPTY),
     (b"TripleClick1Border", Key::TRIPLECLICK1_BORDER),
     (b"TripleClick1Control0", Key::TRIPLECLICK1_CONTROL0),
@@ -3999,19 +3636,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick2Status", Key::TRIPLECLICK2_STATUS),
     (b"TripleClick2StatusLeft", Key::TRIPLECLICK2_STATUS_LEFT),
     (b"TripleClick2StatusRight", Key::TRIPLECLICK2_STATUS_RIGHT),
-    (
-        b"TripleClick2StatusDefault",
-        Key::TRIPLECLICK2_STATUS_DEFAULT,
-    ),
+    (b"TripleClick2StatusDefault", Key::TRIPLECLICK2_STATUS_DEFAULT),
     (b"TripleClick2ScrollbarUp", Key::TRIPLECLICK2_SCROLLBAR_UP),
-    (
-        b"TripleClick2ScrollbarSlider",
-        Key::TRIPLECLICK2_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick2ScrollbarDown",
-        Key::TRIPLECLICK2_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick2ScrollbarSlider", Key::TRIPLECLICK2_SCROLLBAR_SLIDER),
+    (b"TripleClick2ScrollbarDown", Key::TRIPLECLICK2_SCROLLBAR_DOWN),
     (b"TripleClick2Empty", Key::TRIPLECLICK2_EMPTY),
     (b"TripleClick2Border", Key::TRIPLECLICK2_BORDER),
     (b"TripleClick2Control0", Key::TRIPLECLICK2_CONTROL0),
@@ -4028,19 +3656,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick3Status", Key::TRIPLECLICK3_STATUS),
     (b"TripleClick3StatusLeft", Key::TRIPLECLICK3_STATUS_LEFT),
     (b"TripleClick3StatusRight", Key::TRIPLECLICK3_STATUS_RIGHT),
-    (
-        b"TripleClick3StatusDefault",
-        Key::TRIPLECLICK3_STATUS_DEFAULT,
-    ),
+    (b"TripleClick3StatusDefault", Key::TRIPLECLICK3_STATUS_DEFAULT),
     (b"TripleClick3ScrollbarUp", Key::TRIPLECLICK3_SCROLLBAR_UP),
-    (
-        b"TripleClick3ScrollbarSlider",
-        Key::TRIPLECLICK3_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick3ScrollbarDown",
-        Key::TRIPLECLICK3_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick3ScrollbarSlider", Key::TRIPLECLICK3_SCROLLBAR_SLIDER),
+    (b"TripleClick3ScrollbarDown", Key::TRIPLECLICK3_SCROLLBAR_DOWN),
     (b"TripleClick3Empty", Key::TRIPLECLICK3_EMPTY),
     (b"TripleClick3Border", Key::TRIPLECLICK3_BORDER),
     (b"TripleClick3Control0", Key::TRIPLECLICK3_CONTROL0),
@@ -4057,19 +3676,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick6Status", Key::TRIPLECLICK6_STATUS),
     (b"TripleClick6StatusLeft", Key::TRIPLECLICK6_STATUS_LEFT),
     (b"TripleClick6StatusRight", Key::TRIPLECLICK6_STATUS_RIGHT),
-    (
-        b"TripleClick6StatusDefault",
-        Key::TRIPLECLICK6_STATUS_DEFAULT,
-    ),
+    (b"TripleClick6StatusDefault", Key::TRIPLECLICK6_STATUS_DEFAULT),
     (b"TripleClick6ScrollbarUp", Key::TRIPLECLICK6_SCROLLBAR_UP),
-    (
-        b"TripleClick6ScrollbarSlider",
-        Key::TRIPLECLICK6_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick6ScrollbarDown",
-        Key::TRIPLECLICK6_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick6ScrollbarSlider", Key::TRIPLECLICK6_SCROLLBAR_SLIDER),
+    (b"TripleClick6ScrollbarDown", Key::TRIPLECLICK6_SCROLLBAR_DOWN),
     (b"TripleClick6Empty", Key::TRIPLECLICK6_EMPTY),
     (b"TripleClick6Border", Key::TRIPLECLICK6_BORDER),
     (b"TripleClick6Control0", Key::TRIPLECLICK6_CONTROL0),
@@ -4086,19 +3696,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick7Status", Key::TRIPLECLICK7_STATUS),
     (b"TripleClick7StatusLeft", Key::TRIPLECLICK7_STATUS_LEFT),
     (b"TripleClick7StatusRight", Key::TRIPLECLICK7_STATUS_RIGHT),
-    (
-        b"TripleClick7StatusDefault",
-        Key::TRIPLECLICK7_STATUS_DEFAULT,
-    ),
+    (b"TripleClick7StatusDefault", Key::TRIPLECLICK7_STATUS_DEFAULT),
     (b"TripleClick7ScrollbarUp", Key::TRIPLECLICK7_SCROLLBAR_UP),
-    (
-        b"TripleClick7ScrollbarSlider",
-        Key::TRIPLECLICK7_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick7ScrollbarDown",
-        Key::TRIPLECLICK7_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick7ScrollbarSlider", Key::TRIPLECLICK7_SCROLLBAR_SLIDER),
+    (b"TripleClick7ScrollbarDown", Key::TRIPLECLICK7_SCROLLBAR_DOWN),
     (b"TripleClick7Empty", Key::TRIPLECLICK7_EMPTY),
     (b"TripleClick7Border", Key::TRIPLECLICK7_BORDER),
     (b"TripleClick7Control0", Key::TRIPLECLICK7_CONTROL0),
@@ -4115,19 +3716,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick8Status", Key::TRIPLECLICK8_STATUS),
     (b"TripleClick8StatusLeft", Key::TRIPLECLICK8_STATUS_LEFT),
     (b"TripleClick8StatusRight", Key::TRIPLECLICK8_STATUS_RIGHT),
-    (
-        b"TripleClick8StatusDefault",
-        Key::TRIPLECLICK8_STATUS_DEFAULT,
-    ),
+    (b"TripleClick8StatusDefault", Key::TRIPLECLICK8_STATUS_DEFAULT),
     (b"TripleClick8ScrollbarUp", Key::TRIPLECLICK8_SCROLLBAR_UP),
-    (
-        b"TripleClick8ScrollbarSlider",
-        Key::TRIPLECLICK8_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick8ScrollbarDown",
-        Key::TRIPLECLICK8_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick8ScrollbarSlider", Key::TRIPLECLICK8_SCROLLBAR_SLIDER),
+    (b"TripleClick8ScrollbarDown", Key::TRIPLECLICK8_SCROLLBAR_DOWN),
     (b"TripleClick8Empty", Key::TRIPLECLICK8_EMPTY),
     (b"TripleClick8Border", Key::TRIPLECLICK8_BORDER),
     (b"TripleClick8Control0", Key::TRIPLECLICK8_CONTROL0),
@@ -4144,19 +3736,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick9Status", Key::TRIPLECLICK9_STATUS),
     (b"TripleClick9StatusLeft", Key::TRIPLECLICK9_STATUS_LEFT),
     (b"TripleClick9StatusRight", Key::TRIPLECLICK9_STATUS_RIGHT),
-    (
-        b"TripleClick9StatusDefault",
-        Key::TRIPLECLICK9_STATUS_DEFAULT,
-    ),
+    (b"TripleClick9StatusDefault", Key::TRIPLECLICK9_STATUS_DEFAULT),
     (b"TripleClick9ScrollbarUp", Key::TRIPLECLICK9_SCROLLBAR_UP),
-    (
-        b"TripleClick9ScrollbarSlider",
-        Key::TRIPLECLICK9_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick9ScrollbarDown",
-        Key::TRIPLECLICK9_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick9ScrollbarSlider", Key::TRIPLECLICK9_SCROLLBAR_SLIDER),
+    (b"TripleClick9ScrollbarDown", Key::TRIPLECLICK9_SCROLLBAR_DOWN),
     (b"TripleClick9Empty", Key::TRIPLECLICK9_EMPTY),
     (b"TripleClick9Border", Key::TRIPLECLICK9_BORDER),
     (b"TripleClick9Control0", Key::TRIPLECLICK9_CONTROL0),
@@ -4173,19 +3756,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick10Status", Key::TRIPLECLICK10_STATUS),
     (b"TripleClick10StatusLeft", Key::TRIPLECLICK10_STATUS_LEFT),
     (b"TripleClick10StatusRight", Key::TRIPLECLICK10_STATUS_RIGHT),
-    (
-        b"TripleClick10StatusDefault",
-        Key::TRIPLECLICK10_STATUS_DEFAULT,
-    ),
+    (b"TripleClick10StatusDefault", Key::TRIPLECLICK10_STATUS_DEFAULT),
     (b"TripleClick10ScrollbarUp", Key::TRIPLECLICK10_SCROLLBAR_UP),
-    (
-        b"TripleClick10ScrollbarSlider",
-        Key::TRIPLECLICK10_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick10ScrollbarDown",
-        Key::TRIPLECLICK10_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick10ScrollbarSlider", Key::TRIPLECLICK10_SCROLLBAR_SLIDER),
+    (b"TripleClick10ScrollbarDown", Key::TRIPLECLICK10_SCROLLBAR_DOWN),
     (b"TripleClick10Empty", Key::TRIPLECLICK10_EMPTY),
     (b"TripleClick10Border", Key::TRIPLECLICK10_BORDER),
     (b"TripleClick10Control0", Key::TRIPLECLICK10_CONTROL0),
@@ -4202,19 +3776,10 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"TripleClick11Status", Key::TRIPLECLICK11_STATUS),
     (b"TripleClick11StatusLeft", Key::TRIPLECLICK11_STATUS_LEFT),
     (b"TripleClick11StatusRight", Key::TRIPLECLICK11_STATUS_RIGHT),
-    (
-        b"TripleClick11StatusDefault",
-        Key::TRIPLECLICK11_STATUS_DEFAULT,
-    ),
+    (b"TripleClick11StatusDefault", Key::TRIPLECLICK11_STATUS_DEFAULT),
     (b"TripleClick11ScrollbarUp", Key::TRIPLECLICK11_SCROLLBAR_UP),
-    (
-        b"TripleClick11ScrollbarSlider",
-        Key::TRIPLECLICK11_SCROLLBAR_SLIDER,
-    ),
-    (
-        b"TripleClick11ScrollbarDown",
-        Key::TRIPLECLICK11_SCROLLBAR_DOWN,
-    ),
+    (b"TripleClick11ScrollbarSlider", Key::TRIPLECLICK11_SCROLLBAR_SLIDER),
+    (b"TripleClick11ScrollbarDown", Key::TRIPLECLICK11_SCROLLBAR_DOWN),
     (b"TripleClick11Empty", Key::TRIPLECLICK11_EMPTY),
     (b"TripleClick11Border", Key::TRIPLECLICK11_BORDER),
     (b"TripleClick11Control0", Key::TRIPLECLICK11_CONTROL0),
@@ -4251,11 +3816,8 @@ static SPECIAL_KEY_NAMES: [(&[u8], Key); 16] = [
 ];
 
 /// Modifier prefix letters (`C-`, `M-`, `S-`), in the order they print.
-const MODIFIER_PREFIXES: [(u8, KeyModifiers); 3] = [
-    (b'C', KeyModifiers::CTRL),
-    (b'M', KeyModifiers::META),
-    (b'S', KeyModifiers::SHIFT),
-];
+const MODIFIER_PREFIXES: [(u8, KeyModifiers); 3] =
+    [(b'C', KeyModifiers::CTRL), (b'M', KeyModifiers::META), (b'S', KeyModifiers::SHIFT)];
 
 /// Letters for the flags shown in brackets after a key name, in print order.
 /// `VI` has no letter but still makes the brackets appear.
@@ -4368,17 +3930,10 @@ fn encode_like_wctomb(code_point: u32) -> Option<Vec<u8>> {
         0xd800..=0xdfff => None,
         0..=0x7f => Some(vec![code_point as u8]),
         0x80..=0x7ff => Some(vec![0xc0 | (code_point >> 6) as u8, continuation(0)]),
-        0x800..=0xffff => Some(vec![
-            0xe0 | (code_point >> 12) as u8,
-            continuation(6),
-            continuation(0),
-        ]),
-        0x1_0000..=0x1f_ffff => Some(vec![
-            0xf0 | (code_point >> 18) as u8,
-            continuation(12),
-            continuation(6),
-            continuation(0),
-        ]),
+        0x800..=0xffff => Some(vec![0xe0 | (code_point >> 12) as u8, continuation(6), continuation(0)]),
+        0x1_0000..=0x1f_ffff => {
+            Some(vec![0xf0 | (code_point >> 18) as u8, continuation(12), continuation(6), continuation(0)])
+        }
         _ => None,
     }
 }
@@ -4411,14 +3966,17 @@ fn scan_c_unsigned(text: &[u8], radix: u32) -> Option<u32> {
     if digit_count == 0 {
         return None;
     }
-    let magnitude = text[..digit_count].iter().try_fold(0u64, |value, byte| {
-        let digit = char::from(*byte).to_digit(radix)?;
-        value
-            .checked_mul(u64::from(radix))?
-            .checked_add(u64::from(digit))
-    });
+    let magnitude = text[..digit_count]
+        .iter()
+        .try_fold(0u64, |value, byte| {
+            let digit = char::from(*byte).to_digit(radix)?;
+            value
+                .checked_mul(u64::from(radix))?
+                .checked_add(u64::from(digit))
+        });
     let value = match magnitude {
         None => u64::MAX,
+        // Wraps like C: strtoul negates modulo 2^64.
         Some(magnitude) if negative => magnitude.wrapping_neg(),
         Some(magnitude) => magnitude,
     };
@@ -4471,13 +4029,22 @@ pub fn key_to_string(key: Key, with_flags: bool) -> Vec<u8> {
     let mut name = if key.has(KeyModifiers::LITERAL) {
         // A literal key is its low byte; C printed it into a C string, so NUL
         // printed nothing.
-        c_string_bytes(&[key.bits().to_le_bytes()[0]]).to_vec()
+        c_string_bytes(&[key
+            .bits()
+            .to_le_bytes()[0]])
+        .to_vec()
     } else {
         modified_key_name(key)
     };
-    if with_flags && !key.flags().is_empty() {
+    if with_flags
+        && !key
+            .flags()
+            .is_empty()
+    {
         name.push(b'[');
-        let letters = FLAG_LETTERS.iter().filter(|(flag, _)| key.has(*flag));
+        let letters = FLAG_LETTERS
+            .iter()
+            .filter(|(flag, _)| key.has(*flag));
         name.extend(letters.map(|&(_, letter)| letter));
         name.push(b']');
     }
@@ -4501,13 +4068,21 @@ fn modified_key_name(key: Key) -> Vec<u8> {
     }
 
     let base = key.base();
-    if let Some(&(special, _)) = SPECIAL_KEY_NAMES.iter().find(|&&(_, entry)| entry == base) {
+    if let Some(&(special, _)) = SPECIAL_KEY_NAMES
+        .iter()
+        .find(|&&(_, entry)| entry == base)
+    {
         name.extend_from_slice(special);
     } else if base.is_user() {
         // C printed this into an 8-byte buffer: `User1000` shows as `User100`.
         let user = format!("User{}", base.bits() - Key::USER.bits());
-        name.extend(user.bytes().take(7));
-    } else if let Some(&(table_name, _)) = KEY_NAMES.iter().find(|(_, entry)| entry.base() == base)
+        name.extend(
+            user.bytes()
+                .take(7),
+        );
+    } else if let Some(&(table_name, _)) = KEY_NAMES
+        .iter()
+        .find(|(_, entry)| entry.base() == base)
     {
         name.extend_from_slice(table_name);
     } else if base.is_unicode() {
@@ -4611,11 +4186,20 @@ mod tests {
         assert_eq!(key.without_flags(), Key::from_char('a') | modifiers);
         assert_eq!(key.base_with_modifiers(), key.without_flags());
         assert_eq!(key.base() | key.modifiers() | key.flags(), key);
-        assert_eq!(key.with_base(Key::BTAB).base(), Key::BTAB);
-        assert_eq!(key.with_base(Key::BTAB).modifiers(), modifiers);
+        assert_eq!(
+            key.with_base(Key::BTAB)
+                .base(),
+            Key::BTAB
+        );
+        assert_eq!(
+            key.with_base(Key::BTAB)
+                .modifiers(),
+            modifiers
+        );
         assert!(key.has(KeyModifiers::CTRL) && !key.has(KeyModifiers::SHIFT));
         assert_eq!(
-            key.without_modifiers(KeyModifiers::META).modifiers(),
+            key.without_modifiers(KeyModifiers::META)
+                .modifiers(),
             KeyModifiers::CTRL
         );
         assert_eq!(Key::from(u64::from(key)), key);
@@ -4638,38 +4222,13 @@ mod tests {
     fn names_round_trip_through_the_key_table() {
         let _guard = key_name_guard();
         let cases: &[(&str, Key, &str, &str)] = &[
-            (
-                "M-C-a",
-                Key::from_char('a') | KeyModifiers::META | KeyModifiers::CTRL,
-                "C-M-a",
-                "C-M-a",
-            ),
-            (
-                "S-Up",
-                Key::UP | KeyModifiers::SHIFT | KeyModifiers::CURSOR,
-                "S-Up",
-                "S-Up[C]",
-            ),
-            (
-                "MouseDown1Pane",
-                Key::MOUSEDOWN1_PANE,
-                "MouseDown1Pane",
-                "MouseDown1Pane",
-            ),
+            ("M-C-a", Key::from_char('a') | KeyModifiers::META | KeyModifiers::CTRL, "C-M-a", "C-M-a"),
+            ("S-Up", Key::UP | KeyModifiers::SHIFT | KeyModifiers::CURSOR, "S-Up", "S-Up[C]"),
+            ("MouseDown1Pane", Key::MOUSEDOWN1_PANE, "MouseDown1Pane", "MouseDown1Pane"),
             ("F12", Key::F12, "F12", "F12"),
-            (
-                "M-F12",
-                Key::F12 | KeyModifiers::META | KeyModifiers::IMPLIED_META,
-                "M-F12",
-                "M-F12[I]",
-            ),
+            ("M-F12", Key::F12 | KeyModifiers::META | KeyModifiers::IMPLIED_META, "M-F12", "M-F12[I]"),
             ("KP5", Key::KP_FIVE | KeyModifiers::KEYPAD, "KP5", "KP5[K]"),
-            (
-                "User7",
-                Key::from(u64::from(Key::USER) + 7),
-                "User7",
-                "User7",
-            ),
+            ("User7", Key::from(u64::from(Key::USER) + 7), "User7", "User7"),
             ("None", Key::NONE, "None", "None"),
             ("^b", Key::from_char('b') | KeyModifiers::CTRL, "C-b", "C-b"),
         ];
@@ -4677,11 +4236,7 @@ mod tests {
             assert_eq!(parse(name), key, "{name}");
             assert_eq!(print(key, false), printed, "{name}");
             assert_eq!(print(key, true), printed_with_flags, "{name}");
-            assert_eq!(
-                parse(&print(key, false)).without_flags(),
-                key.without_flags(),
-                "{name}"
-            );
+            assert_eq!(parse(&print(key, false)).without_flags(), key.without_flags(), "{name}");
         }
     }
 
@@ -4705,26 +4260,15 @@ mod tests {
             (b"none", Some(Key::NONE)),
             (b"ANY", Some(Key::ANY)),
             (b"F1", Some(Key::F1)),
-            (
-                b"m-f1",
-                Some(Key::F1 | KeyModifiers::META | KeyModifiers::IMPLIED_META),
-            ),
+            (b"m-f1", Some(Key::F1 | KeyModifiers::META | KeyModifiers::IMPLIED_META)),
             (b"Up", Some(Key::UP | KeyModifiers::CURSOR)),
             (
                 b"s-M-c-a",
-                Some(
-                    Key::from_char('a')
-                        | KeyModifiers::CTRL
-                        | KeyModifiers::META
-                        | KeyModifiers::SHIFT,
-                ),
+                Some(Key::from_char('a') | KeyModifiers::CTRL | KeyModifiers::META | KeyModifiers::SHIFT),
             ),
             (b"^A", Some(Key::from_char('a') | KeyModifiers::CTRL)),
             (b"^\xff", Some(Key::from(0xff) | KeyModifiers::CTRL)),
-            (
-                b"^M-x",
-                Some(Key::from_char('x') | KeyModifiers::CTRL | KeyModifiers::META),
-            ),
+            (b"^M-x", Some(Key::from_char('x') | KeyModifiers::CTRL | KeyModifiers::META)),
             (b"^", Some(Key::from_char('^'))),
             (b"-", Some(Key::from_char('-'))),
             (b"", None),
@@ -4785,32 +4329,26 @@ mod tests {
             (Key::IC | KeyModifiers::IMPLIED_META, b"IC", b"IC[I]"),
             (Key::KP_FIVE | KeyModifiers::KEYPAD, b"KP5", b"KP5[K]"),
             (
-                Key::UP
-                    | KeyModifiers::CTRL
-                    | KeyModifiers::META
-                    | KeyModifiers::SHIFT
-                    | KeyModifiers::CURSOR,
+                Key::UP | KeyModifiers::CTRL | KeyModifiers::META | KeyModifiers::SHIFT | KeyModifiers::CURSOR,
                 b"C-M-S-Up",
                 b"C-M-S-Up[C]",
             ),
             (Key::F1 | KeyModifiers::VI, b"F1", b"F1[]"),
             (Key::MOUSEMOVE_PANE, b"MouseMovePane", b"MouseMovePane"),
             (Key::WHEELUP_STATUS, b"WheelUpStatus", b"WheelUpStatus"),
-            (
-                Key::UNKNOWN | KeyModifiers::META,
-                b"M-Unknown",
-                b"M-Unknown",
-            ),
+            (Key::UNKNOWN | KeyModifiers::META, b"M-Unknown", b"M-Unknown"),
             (user(7), b"User7", b"User7"),
             // C printed `User%u` into an 8-byte buffer.
             (user(1000), b"User100", b"User100"),
-            (
-                Key::from_char('a') | KeyModifiers::LITERAL | KeyModifiers::CTRL,
-                b"a",
-                b"a[L]",
-            ),
+            (Key::from_char('a') | KeyModifiers::LITERAL | KeyModifiers::CTRL, b"a", b"a[L]"),
             (Key::from(0xff) | KeyModifiers::LITERAL, b"\xff", b"\xff[L]"),
-            (KeyModifiers::LITERAL.bits().into(), b"", b"[L]"),
+            (
+                KeyModifiers::LITERAL
+                    .bits()
+                    .into(),
+                b"",
+                b"[L]",
+            ),
             (
                 Key::from((2 << 32) + 0x999) | KeyModifiers::CTRL | KeyModifiers::SENT,
                 b"Invalid#40200200000999",
@@ -4820,28 +4358,22 @@ mod tests {
             (Key::from(0x0200_0080), b"\x80", b"\x80"),
         ];
         for &(key, printed, printed_with_flags) in cases {
-            assert_eq!(
-                bstr::BStr::new(&key_to_string(key, false)),
-                bstr::BStr::new(printed)
-            );
-            assert_eq!(
-                bstr::BStr::new(&key_to_string(key, true)),
-                bstr::BStr::new(printed_with_flags)
-            );
+            assert_eq!(bstr::BStr::new(&key_to_string(key, false)), bstr::BStr::new(printed));
+            assert_eq!(bstr::BStr::new(&key_to_string(key, true)), bstr::BStr::new(printed_with_flags));
         }
     }
 
     #[test]
     fn mouse_locations_convert_from_their_discriminant() {
-        for (index, location) in MouseLocation::ALL.into_iter().enumerate() {
+        for (index, location) in MouseLocation::ALL
+            .into_iter()
+            .enumerate()
+        {
             assert_eq!(location as usize, index);
             assert_eq!(MouseLocation::try_from(index as u32), Ok(location));
         }
         assert_eq!(MouseLocation::try_from(21), Err(21));
-        assert_eq!(
-            MouseLocation::Control0 as u32 + 9,
-            MouseLocation::Control9 as u32
-        );
+        assert_eq!(MouseLocation::Control0 as u32 + 9, MouseLocation::Control9 as u32);
         assert_eq!(KeyType::NoType as u32, 13);
     }
 
@@ -4855,10 +4387,7 @@ mod tests {
                 (&b""[..], KeyModifiers::empty()),
                 (b"c-", KeyModifiers::CTRL),
                 (b"M-", KeyModifiers::META),
-                (
-                    b"C-M-S-",
-                    KeyModifiers::CTRL | KeyModifiers::META | KeyModifiers::SHIFT,
-                ),
+                (b"C-M-S-", KeyModifiers::CTRL | KeyModifiers::META | KeyModifiers::SHIFT),
             ] {
                 let mut expected = entry | modifiers;
                 if !modifiers.contains(KeyModifiers::META) {
@@ -4867,11 +4396,7 @@ mod tests {
                 let full = [prefix, name].concat();
                 let shown = bstr::BStr::new(&full);
                 assert_eq!(parse_key(&full), Some(expected), "{shown:?}");
-                assert_eq!(
-                    parse_key(&key_to_string(expected, false)),
-                    Some(expected),
-                    "{shown:?}"
-                );
+                assert_eq!(parse_key(&key_to_string(expected, false)), Some(expected), "{shown:?}");
             }
         }
     }

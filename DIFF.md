@@ -58,3 +58,34 @@ prepared envp 另验证 raw-byte 输出和父环境不变；**没有直接对完
 `just verify --full` 为 151/151 PASS。具体身份、命令及原始失败保留于
 `_ref/progress/tokio-migration/evidence/wp3-process-manual-qa.md`。额外 release 完整回归仍有
 已记录的 `prompt-words-history` 失败；本项通过不将其改写为 PASS，也不表示 Tokio 迁移完成。
+
+## `codepoint-widths` 区间终点为 `U+7FFFFFFF`
+
+**授权日期：2026-09-26。状态：已实现，定向单元测试通过。**
+
+### 原行为
+
+固定基线 `utf8.c` 的 `utf8_add_to_width_cache` 解析 `U+XXXX-U+YYYY=W` 后，以
+`for (wc = wc_start; wc <= wc_end; wc++)` 逐个写入宽度缓存，计数器是有符号的 `wchar_t`。
+终点为 `U+7FFFFFFF`（`WCHAR_MAX`）时，写入最后一个码点后 `wc++` 有符号溢出，属未定义行为；
+在 Linux x86_64 GNU 上实际表现为回绕后条件恒真，读取该选项的进程陷入死循环。
+C2Rust 首次翻译以 wrapping 运算复现了这一死循环。
+
+### 新行为
+
+区间以 `RangeInclusive` 遍历，写入终点 `U+7FFFFFFF` 后正常结束，缓存内容与终点为其他值时
+的规则相同（区间内每个码点写入同一宽度）。其他条目的解析、拒绝规则及宽度缓存语义不变。
+
+### 授权范围
+
+用户已明确要求把这一差异写入本文件。仅覆盖上述有符号溢出导致的不终止；不改变
+`codepoint-widths` 的语法、取值范围或大区间本身的写入代价（例如覆盖大半码点空间的区间在两边
+都要逐个写入）。
+
+### 验证
+
+`src/terminal/utf8.rs` 的 `a_range_ending_at_the_largest_code_point_terminates` 断言
+`U+7FFFFFFE-U+7FFFFFFF=2` 产出且仅产出这两个码点。其余解析规则由同文件
+`codepoint_width_entries_parse_like_tmux` 及 B1.F1 的新旧实现差分测试覆盖，差分语料为避开 C
+的死循环使用 `U+7FFFFFFE` 作为终点，证据见
+`_ref/progress/rust-idiom-migration/evidence/B1.F1/20260926-utf8/README.md`。

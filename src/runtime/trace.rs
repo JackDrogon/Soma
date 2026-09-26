@@ -34,15 +34,29 @@ pub(crate) async fn poll_transport<F: Future>(source: ResourceEpoch, future: F) 
     let mut future = std::pin::pin!(future);
     std::future::poll_fn(|context| {
         probes::transport__poll__start!(|| (
-            source.resource().slot(),
-            source.resource().generation(),
-            source.epoch().get(),
+            source
+                .resource()
+                .slot(),
+            source
+                .resource()
+                .generation(),
+            source
+                .epoch()
+                .get(),
         ));
-        let result = future.as_mut().poll(context);
+        let result = future
+            .as_mut()
+            .poll(context);
         probes::transport__poll__done!(|| (
-            source.resource().slot(),
-            source.resource().generation(),
-            source.epoch().get(),
+            source
+                .resource()
+                .slot(),
+            source
+                .resource()
+                .generation(),
+            source
+                .epoch()
+                .get(),
             u8::from(result.is_ready()),
         ));
         result
@@ -110,7 +124,11 @@ mod tests {
         let waker = Waker::from(Arc::new(TestWake));
         let expected_waker = waker.clone();
         let future = poll_fn(|context| {
-            assert!(context.waker().will_wake(&expected_waker));
+            assert!(
+                context
+                    .waker()
+                    .will_wake(&expected_waker)
+            );
             polls.set(polls.get() + 1);
             match polls.get() {
                 1 => Poll::Pending,
@@ -121,8 +139,18 @@ mod tests {
         let mut wrapped = std::pin::pin!(poll_transport(source, future));
         let mut context = Context::from_waker(&waker);
 
-        assert_eq!(wrapped.as_mut().poll(&mut context), Poll::Pending);
-        assert_eq!(wrapped.as_mut().poll(&mut context), Poll::Ready(11));
+        assert_eq!(
+            wrapped
+                .as_mut()
+                .poll(&mut context),
+            Poll::Pending
+        );
+        assert_eq!(
+            wrapped
+                .as_mut()
+                .poll(&mut context),
+            Poll::Ready(11)
+        );
         assert_eq!(polls.get(), 2);
     }
 }

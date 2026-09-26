@@ -1,8 +1,8 @@
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 use crate::platform::libc_bindings::{
-    __errno_location, close, dup, fclose, ferror, fopen, fread, free, fwrite, memcpy, open, strcmp,
-    strlen, strncmp,
+    __errno_location, close, dup, fclose, ferror, fopen, fread, free, fwrite, memcpy, open, strcmp, strlen,
+    strncmp,
 };
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -22,9 +22,7 @@ use crate::runtime::buffer::Buffer;
 use crate::runtime::fd::{FdClass, classify};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::identity::ResourceId;
-use crate::runtime::io::{
-    IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, UnregisteredResource,
-};
+use crate::runtime::io::{IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, UnregisteredResource};
 
 use crate::ipc::owned::PeerMessage;
 pub use crate::mux::session::session;
@@ -190,7 +188,9 @@ unsafe fn file_pollable_write_flush(cf: *mut client_file) {
         backlog,
         close_requested,
         ..
-    }) = file_state_mut(cf).io.as_mut()
+    }) = file_state_mut(cf)
+        .io
+        .as_mut()
     else {
         return;
     };
@@ -242,7 +242,12 @@ impl client_file {
 
 impl Drop for client_file {
     fn drop(&mut self) {
-        unsafe { free(self.path.cast()) };
+        unsafe {
+            free(
+                self.path
+                    .cast(),
+            )
+        };
     }
 }
 
@@ -261,8 +266,8 @@ pub type client_file_cb = Option<
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{
-    E2BIG, EBADF, EINTR, EINVAL, EIO, ENOMEM, O_APPEND, O_CREAT, O_NONBLOCK, O_RDONLY, O_WRONLY,
-    STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO,
+    E2BIG, EBADF, EINTR, EINVAL, EIO, ENOMEM, O_APPEND, O_CREAT, O_NONBLOCK, O_RDONLY, O_WRONLY, STDERR_FILENO,
+    STDIN_FILENO, STDOUT_FILENO,
 };
 pub const CLIENT_ATTACHED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
@@ -286,29 +291,28 @@ pub(crate) unsafe fn file_key(
 }
 
 pub(crate) unsafe fn file_keys(core: CoreHandle, scope: FileScope) -> Vec<ClientFileKey> {
-    core.with_registry(|registry| registry.client_file_keys(scope).collect())
+    core.with_registry(|registry| {
+        registry
+            .client_file_keys(scope)
+            .collect()
+    })
 }
 
 unsafe fn file_scope(c: *mut client) -> FileScope {
     if c.is_null() || (*c).flags & CLIENT_ATTACHED as uint64_t != 0 {
         FileScope::Role
     } else {
-        FileScope::Client((*c).model_key.expect("client missing model key"))
+        FileScope::Client(
+            (*c).model_key
+                .expect("client missing model key"),
+        )
     }
 }
-unsafe fn file_get_path(
-    mut c: *mut client,
-    mut file: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+unsafe fn file_get_path(mut c: *mut client, mut file: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
     let mut home: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut full_path: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if strncmp(
-        file,
-        b"~/\0".as_ptr() as *const ::core::ffi::c_char,
-        2 as size_t,
-    ) != 0 as ::core::ffi::c_int
-    {
+    if strncmp(file, b"~/\0".as_ptr() as *const ::core::ffi::c_char, 2 as size_t) != 0 as ::core::ffi::c_int {
         path = xstrdup(file);
     } else {
         home = find_home();
@@ -341,24 +345,18 @@ pub unsafe fn file_create_with_peer(
     cb: client_file_cb,
     cbdata: *mut ::core::ffi::c_void,
 ) -> ClientFileKey {
-    assert!(
-        !core.is_shutting_down(),
-        "client file admitted during shutdown"
-    );
-    let file = Box::new(client_file::new(
-        core,
-        FileScope::Role,
-        ::core::ptr::null_mut(),
-        peer,
-        stream,
-        cb,
-        cbdata,
-    ));
+    assert!(!core.is_shutting_down(), "client file admitted during shutdown");
+    let file =
+        Box::new(client_file::new(core, FileScope::Role, ::core::ptr::null_mut(), peer, stream, cb, cbdata));
     let key = core
         .with_registry(|registry| registry.try_insert_client_file(FileScope::Role, stream, file))
         .unwrap_or_else(|file| {
             drop(file);
-            fatalx(b"failed to register client file\0".as_ptr().cast())
+            fatalx(
+                b"failed to register client file\0"
+                    .as_ptr()
+                    .cast(),
+            )
         });
     core.with_registry(|registry| {
         registry
@@ -376,10 +374,7 @@ pub unsafe fn file_create_with_client(
     cb: client_file_cb,
     cbdata: *mut ::core::ffi::c_void,
 ) -> ClientFileKey {
-    assert!(
-        !core.is_shutting_down(),
-        "client file admitted during shutdown"
-    );
+    assert!(!core.is_shutting_down(), "client file admitted during shutdown");
     let scope = file_scope(c);
     if !c.is_null() && (*c).flags & CLIENT_ATTACHED as uint64_t != 0 {
         c = ::core::ptr::null_mut::<client>();
@@ -394,7 +389,11 @@ pub unsafe fn file_create_with_client(
         .with_registry(|registry| registry.try_insert_client_file(scope, stream, file))
         .unwrap_or_else(|file| {
             drop(file);
-            fatalx(b"failed to register client file\0".as_ptr().cast())
+            fatalx(
+                b"failed to register client file\0"
+                    .as_ptr()
+                    .cast(),
+            )
         });
     core.with_registry(|registry| {
         registry
@@ -415,8 +414,16 @@ unsafe fn file_record_error(cf: *mut client_file, error: ::core::ffi::c_int) {
 }
 
 unsafe fn file_append_or_fatal(cf: *mut client_file, bytes: &[u8]) {
-    if file_state_mut(cf).buffer.append(bytes).is_err() {
-        fatalx(b"out of memory\0".as_ptr().cast());
+    if file_state_mut(cf)
+        .buffer
+        .append(bytes)
+        .is_err()
+    {
+        fatalx(
+            b"out of memory\0"
+                .as_ptr()
+                .cast(),
+        );
     }
 }
 
@@ -428,54 +435,72 @@ unsafe fn file_request_completion(
 ) -> bool {
     let Some(current_error) = core.with_registry(|registry| {
         let file = registry.client_file(key)?;
-        matches!(file.state.completion, FileCompletionState::Open).then_some(file.state.error)
+        matches!(
+            file.state
+                .completion,
+            FileCompletionState::Open
+        )
+        .then_some(
+            file.state
+                .error,
+        )
     }) else {
         return false;
     };
-    if core.try_enqueue_file_done(key).is_err() {
-        fatalx(b"failed to queue client file completion\0".as_ptr().cast());
+    if core
+        .try_enqueue_file_done(key)
+        .is_err()
+    {
+        fatalx(
+            b"failed to queue client file completion\0"
+                .as_ptr()
+                .cast(),
+        );
     }
     let terminal = FileTerminal {
-        error: if current_error == 0 {
-            error
-        } else {
-            current_error
-        },
+        error: if current_error == 0 { error } else { current_error },
         callback,
     };
     core.with_registry(|registry| {
         let file = registry
             .client_file_mut(key)
             .expect("queued client file disappeared");
-        debug_assert!(matches!(file.state.completion, FileCompletionState::Open));
-        file.state.error = terminal.error;
-        file.state.completion = FileCompletionState::Queued(terminal);
+        debug_assert!(matches!(
+            file.state
+                .completion,
+            FileCompletionState::Open
+        ));
+        file.state
+            .error = terminal.error;
+        file.state
+            .completion = FileCompletionState::Queued(terminal);
     });
     true
 }
 
-pub unsafe fn file_fire_done(
-    core: CoreHandle,
-    key: ClientFileKey,
-    error: ::core::ffi::c_int,
-) -> bool {
+pub unsafe fn file_fire_done(core: CoreHandle, key: ClientFileKey, error: ::core::ffi::c_int) -> bool {
     file_request_completion(core, key, error, FileTerminalCallback::Done)
 }
 
 fn file_callback_allowed(closed: bool, client_flags: Option<uint64_t>) -> bool {
-    closed
-        || client_flags.is_none()
-        || client_flags.is_some_and(|flags| flags & CLIENT_DEAD as u64 == 0)
+    closed || client_flags.is_none() || client_flags.is_some_and(|flags| flags & CLIENT_DEAD as u64 == 0)
 }
 
 unsafe fn file_deliver_completion(core: CoreHandle, key: ClientFileKey) -> bool {
     let Some(terminal) = core.with_registry(|registry| {
-        let terminal = match registry.client_file(key)?.state.completion {
+        let terminal = match registry
+            .client_file(key)?
+            .state
+            .completion
+        {
             FileCompletionState::Queued(terminal) => terminal,
             FileCompletionState::Open | FileCompletionState::Delivered(_) => return None,
         };
-        registry.client_file_mut(key).unwrap().state.completion =
-            FileCompletionState::Delivered(terminal);
+        registry
+            .client_file_mut(key)
+            .unwrap()
+            .state
+            .completion = FileCompletionState::Delivered(terminal);
         Some(terminal)
     }) else {
         return false;
@@ -485,29 +510,21 @@ unsafe fn file_deliver_completion(core: CoreHandle, key: ClientFileKey) -> bool 
     let client_flags = (!c.is_null()).then(|| (*c).flags);
     if let Some(callback) = file_state(cf).callback {
         match terminal.callback {
-            FileTerminalCallback::Done
-                if file_callback_allowed(file_state(cf).closed, client_flags) =>
-            {
+            FileTerminalCallback::Done if file_callback_allowed(file_state(cf).closed, client_flags) => {
                 let _ = callback(
                     core,
                     c,
                     (*cf).path,
                     terminal.error,
                     1,
-                    file_state(cf).buffer.as_bytes(),
+                    file_state(cf)
+                        .buffer
+                        .as_bytes(),
                     (*cf).data,
                 );
             }
             FileTerminalCallback::Check => {
-                let _ = callback(
-                    core,
-                    ::core::ptr::null_mut(),
-                    ::core::ptr::null(),
-                    0,
-                    -1,
-                    &[],
-                    (*cf).data,
-                );
+                let _ = callback(core, ::core::ptr::null_mut(), ::core::ptr::null(), 0, -1, &[], (*cf).data);
             }
             FileTerminalCallback::Done | FileTerminalCallback::Silent => {}
         }
@@ -533,10 +550,14 @@ unsafe fn file_fire_read(core: CoreHandle, key: ClientFileKey) {
             (*cf).path,
             file_state(cf).error,
             0 as ::core::ffi::c_int,
-            file_state(cf).buffer.as_bytes(),
+            file_state(cf)
+                .buffer
+                .as_bytes(),
             (*cf).data,
         );
-        file_state_mut(cf).buffer.drain(consumed);
+        file_state_mut(cf)
+            .buffer
+            .drain(consumed);
     }
 }
 
@@ -544,7 +565,11 @@ pub(crate) unsafe fn file_pending_bytes(core: CoreHandle, key: ClientFileKey) ->
     core.with_registry(|registry| {
         registry
             .client_file(key)
-            .map_or(0, |file| file.state.buffer.len())
+            .map_or(0, |file| {
+                file.state
+                    .buffer
+                    .len()
+            })
     })
 }
 #[unsafe(no_mangle)]
@@ -592,17 +617,17 @@ unsafe fn file_print_formatted(
     }
 }
 
-unsafe fn file_print_bytes(
-    c: *mut client,
-    stream: ::core::ffi::c_int,
-    fd: ::core::ffi::c_int,
-    bytes: &[u8],
-) {
-    let core = (*c).core_handle.expect("client missing core handle");
+unsafe fn file_print_bytes(c: *mut client, stream: ::core::ffi::c_int, fd: ::core::ffi::c_int, bytes: &[u8]) {
+    let core = (*c)
+        .core_handle
+        .expect("client missing core handle");
     if core.is_shutting_down() {
         return;
     }
-    let scope = FileScope::Client((*c).model_key.expect("client missing model key"));
+    let scope = FileScope::Client(
+        (*c).model_key
+            .expect("client missing model key"),
+    );
     if let Some(key) = file_key(core, scope, stream) {
         let cf = file_pointer(core, key).expect("indexed client file disappeared");
         file_append_or_fatal(cf, bytes);
@@ -612,7 +637,11 @@ unsafe fn file_print_bytes(
 
     let key = file_create_with_client(core, c, stream, None, NULL);
     let cf = file_pointer(core, key).expect("created client file disappeared");
-    (*cf).path = xstrdup(b"-\0".as_ptr().cast());
+    (*cf).path = xstrdup(
+        b"-\0"
+            .as_ptr()
+            .cast(),
+    );
     file_append_or_fatal(cf, bytes);
     let mut msg = msg_write_open {
         stream,
@@ -666,7 +695,13 @@ pub unsafe fn file_write(
     let mut fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     let stream = core
         .allocate_file_stream()
-        .unwrap_or_else(|_| fatalx(b"file stream exhausted\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"file stream exhausted\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     let mut f: *mut FILE = ::core::ptr::null_mut::<FILE>();
     let mut mode: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     '_done: {
@@ -713,7 +748,11 @@ pub unsafe fn file_write(
         } else {
             ::core::slice::from_raw_parts(bdata.cast::<u8>(), bsize)
         };
-        if file_state_mut(cf).buffer.append(bytes).is_err() {
+        if file_state_mut(cf)
+            .buffer
+            .append(bytes)
+            .is_err()
+        {
             file_record_error(cf, ENOMEM);
             break '_done;
         }
@@ -748,11 +787,7 @@ pub unsafe fn file_write(
             }
         }
     }
-    file_fire_done(
-        core,
-        key.expect("client file was not created"),
-        file_state(cf).error,
-    );
+    file_fire_done(core, key.expect("client file was not created"), file_state(cf).error);
 }
 pub unsafe fn file_read(
     core: CoreHandle,
@@ -774,7 +809,13 @@ pub unsafe fn file_read(
     let mut fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     let stream = core
         .allocate_file_stream()
-        .unwrap_or_else(|_| fatalx(b"file stream exhausted\0".as_ptr().cast()));
+        .unwrap_or_else(|_| {
+            fatalx(
+                b"file stream exhausted\0"
+                    .as_ptr()
+                    .cast(),
+            )
+        });
     let mut f: *mut FILE = ::core::ptr::null_mut::<FILE>();
     let mut size: size_t = 0;
     let mut buffer: [::core::ffi::c_char; 8192] = [0; 8192];
@@ -816,7 +857,9 @@ pub unsafe fn file_read(
                         } else if file_state_mut(cf)
                             .buffer
                             .append(::core::slice::from_raw_parts(
-                                buffer.as_ptr().cast::<u8>(),
+                                buffer
+                                    .as_ptr()
+                                    .cast::<u8>(),
                                 size,
                             ))
                             .is_err()
@@ -869,22 +912,17 @@ pub unsafe fn file_read(
     if !f.is_null() {
         fclose(f);
     }
-    file_fire_done(
-        core,
-        key.expect("client file was not created"),
-        file_state(cf).error,
-    );
+    file_fire_done(core, key.expect("client file was not created"), file_state(cf).error);
     None
 }
 pub unsafe fn file_cancel(core: CoreHandle, key: ClientFileKey) {
     let Some(cf) = file_pointer(core, key) else {
         return;
     };
-    let mut msg: msg_read_cancel = msg_read_cancel { stream: 0 };
-    log_debug(
-        b"read cancel file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
+    let mut msg: msg_read_cancel = msg_read_cancel {
+        stream: 0,
+    };
+    log_debug(b"read cancel file %d\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream);
     if file_state(cf).closed {
         return;
     }
@@ -906,9 +944,13 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
     let mut msglen: size_t = 0;
     let mut sent: size_t = 0;
     let mut left: size_t = 0;
-    let mut close_0: msg_write_close = msg_write_close { stream: 0 };
+    let mut close_0: msg_write_close = msg_write_close {
+        stream: 0,
+    };
     msg = xmalloc(::core::mem::size_of::<msg_write_data>()) as *mut msg_write_data;
-    left = file_state(cf).buffer.len();
+    left = file_state(cf)
+        .buffer
+        .len();
     while left != 0 as size_t {
         sent = left;
         if sent
@@ -918,15 +960,18 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
         {
             sent = (MAX_IMSGSIZE as usize)
                 .wrapping_sub(WIRE_HEADER_LEN)
-                .wrapping_sub(::core::mem::size_of::<msg_write_data>())
-                as size_t;
+                .wrapping_sub(::core::mem::size_of::<msg_write_data>()) as size_t;
         }
         msglen = ::core::mem::size_of::<msg_write_data>().wrapping_add(sent) as size_t;
         msg = xrealloc(msg as *mut ::core::ffi::c_void, msglen) as *mut msg_write_data;
         (*msg).stream = (*cf).stream;
         memcpy(
             msg.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_void,
-            file_state(cf).buffer.as_bytes().as_ptr().cast(),
+            file_state(cf)
+                .buffer
+                .as_bytes()
+                .as_ptr()
+                .cast(),
             sent,
         );
         if proc_send(
@@ -939,8 +984,12 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
         {
             break;
         }
-        file_state_mut(cf).buffer.drain(sent);
-        left = file_state(cf).buffer.len();
+        file_state_mut(cf)
+            .buffer
+            .drain(sent);
+        left = file_state(cf)
+            .buffer
+            .len();
         log_debug(
             b"file %d sent %zu, left %zu\0".as_ptr() as *const ::core::ffi::c_char,
             (*cf).stream,
@@ -959,7 +1008,9 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
             &raw mut close_0 as *const ::core::ffi::c_void,
             ::core::mem::size_of::<msg_write_close>(),
         );
-        if (*cf).c.is_null()
+        if (*cf)
+            .c
+            .is_null()
             || !(*(*cf).c).flags as ::core::ffi::c_ulonglong & CLIENT_WRITE_ACK != 0
         {
             file_fire_done(core, key, file_state(cf).error);
@@ -969,7 +1020,11 @@ unsafe fn file_push(core: CoreHandle, key: ClientFileKey) {
 }
 
 unsafe fn file_retry_pending_pushes(core: CoreHandle) {
-    let keys = core.with_registry(|registry| registry.client_file_keys_all().collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .client_file_keys_all()
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         let Some(cf) = file_pointer(core, key) else {
             continue;
@@ -978,7 +1033,11 @@ unsafe fn file_retry_pending_pushes(core: CoreHandle) {
             continue;
         }
         file_state_mut(cf).push_pending = false;
-        if (*cf).c.is_null() || !(*(*cf).c).flags & CLIENT_DEAD as uint64_t != 0 {
+        if (*cf)
+            .c
+            .is_null()
+            || !(*(*cf).c).flags & CLIENT_DEAD as uint64_t != 0
+        {
             file_push(core, key);
         }
     }
@@ -1000,24 +1059,41 @@ pub unsafe fn file_write_left(core: CoreHandle, scope: FileScope) -> ::core::ffi
     return (waiting != 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 unsafe fn file_close_resource(io: &mut IoContext<'_>, cf: *mut client_file) {
-    let Some(native) = file_state_mut(cf).io.take() else {
+    let Some(native) = file_state_mut(cf)
+        .io
+        .take()
+    else {
         return;
     };
     let resource = match native {
-        ClientFileIo::ImmediateRead { resource }
-        | ClientFileIo::ImmediateWrite { resource, .. }
-        | ClientFileIo::PollableRead { resource, .. }
-        | ClientFileIo::PollableWrite { resource, .. } => resource,
+        ClientFileIo::ImmediateRead {
+            resource,
+        }
+        | ClientFileIo::ImmediateWrite {
+            resource,
+            ..
+        }
+        | ClientFileIo::PollableRead {
+            resource,
+            ..
+        }
+        | ClientFileIo::PollableWrite {
+            resource,
+            ..
+        } => resource,
     };
     if matches!(
-        io.resources().lifecycle(resource),
+        io.resources()
+            .lifecycle(resource),
         Ok(crate::runtime::io::ResourceLifecycle::Active)
     ) {
         let _ = io
             .resources_mut()
             .begin_quiesce(resource, QuiesceIntent::Close);
     }
-    let _ = io.resources_mut().finish_quiesce(resource);
+    let _ = io
+        .resources_mut()
+        .finish_quiesce(resource);
 }
 
 unsafe fn file_shutdown_owner_without_io(core: CoreHandle, key: ClientFileKey) {
@@ -1031,30 +1107,44 @@ unsafe fn file_shutdown_owner_without_io(core: CoreHandle, key: ClientFileKey) {
 
 pub(crate) unsafe fn file_shutdown_begin(io: &mut IoContext<'_>) {
     let core = io.core_handle();
-    let keys = core.with_registry(|registry| registry.client_file_keys_all().collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .client_file_keys_all()
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         let Some(cf) = file_pointer(core, key) else {
             continue;
         };
         file_state_mut(cf).closed = true;
         file_state_mut(cf).shutdown_requested = true;
-        match file_state_mut(cf).io.as_mut() {
+        match file_state_mut(cf)
+            .io
+            .as_mut()
+        {
             None => file_shutdown_owner_without_io(core, key),
-            Some(ClientFileIo::ImmediateRead { .. }) => {
+            Some(ClientFileIo::ImmediateRead {
+                ..
+            }) => {
                 file_close_resource(io, cf);
                 file_request_completion(core, key, EINTR, FileTerminalCallback::Done);
             }
             Some(ClientFileIo::ImmediateWrite {
-                close_requested, ..
+                close_requested,
+                ..
             }) => {
                 *close_requested = true;
                 io.request_core_turn();
             }
-            Some(ClientFileIo::PollableRead { cancel, .. }) => {
+            Some(ClientFileIo::PollableRead {
+                cancel,
+                ..
+            }) => {
                 cancel.send_replace(true);
             }
             Some(ClientFileIo::PollableWrite {
-                close_requested, ..
+                close_requested,
+                ..
             }) => {
                 *close_requested = true;
                 file_pollable_write_flush(cf);
@@ -1071,18 +1161,36 @@ unsafe fn file_shutdown_completion_ready(io: &mut IoContext<'_>, key: ClientFile
     if !file_state(cf).shutdown_requested {
         return true;
     }
-    match file_state(cf).io.as_ref() {
+    match file_state(cf)
+        .io
+        .as_ref()
+    {
         None => true,
-        Some(ClientFileIo::ImmediateWrite { .. }) => false,
-        Some(ClientFileIo::PollableRead { source, .. })
-        | Some(ClientFileIo::PollableWrite { source, .. })
-            if io.resources().has_task(*source) =>
+        Some(ClientFileIo::ImmediateWrite {
+            ..
+        }) => false,
+        Some(ClientFileIo::PollableRead {
+            source,
+            ..
+        })
+        | Some(ClientFileIo::PollableWrite {
+            source,
+            ..
+        }) if io
+            .resources()
+            .has_task(*source) =>
         {
             false
         }
-        Some(ClientFileIo::ImmediateRead { .. })
-        | Some(ClientFileIo::PollableRead { .. })
-        | Some(ClientFileIo::PollableWrite { .. }) => {
+        Some(ClientFileIo::ImmediateRead {
+            ..
+        })
+        | Some(ClientFileIo::PollableRead {
+            ..
+        })
+        | Some(ClientFileIo::PollableWrite {
+            ..
+        }) => {
             file_close_resource(io, cf);
             true
         }
@@ -1126,36 +1234,66 @@ unsafe fn file_write_finished(core: CoreHandle, io: &mut IoContext<'_>, key: Cli
 pub(crate) fn census(io: &mut IoContext<'_>, census: &mut crate::runtime::census::ResourceCensus) {
     // SAFETY: the registry outlives the role; the census runs between turns.
     unsafe {
-        io.model_handle().with_registry(|registry| {
-            let keys: Vec<_> = registry.client_file_keys_all().collect();
-            for key in keys {
-                let Some(file) = registry.client_file(key) else {
-                    continue;
-                };
-                census.add_payload(file.state.buffer.len(), file.state.buffer.capacity());
-                match file.state.io.as_ref() {
-                    Some(ClientFileIo::ImmediateWrite { pending, .. }) => {
-                        for (bytes, cursor) in pending {
-                            let unwritten = census.checked_difference(
-                                bytes.len(),
-                                *cursor,
-                                "immediate write cursor passed the end of its chunk",
-                            );
-                            census.add_payload(unwritten, bytes.capacity());
+        io.model_handle()
+            .with_registry(|registry| {
+                let keys: Vec<_> = registry
+                    .client_file_keys_all()
+                    .collect();
+                for key in keys {
+                    let Some(file) = registry.client_file(key) else {
+                        continue;
+                    };
+                    census.add_payload(
+                        file.state
+                            .buffer
+                            .len(),
+                        file.state
+                            .buffer
+                            .capacity(),
+                    );
+                    match file
+                        .state
+                        .io
+                        .as_ref()
+                    {
+                        Some(ClientFileIo::ImmediateWrite {
+                            pending,
+                            ..
+                        }) => {
+                            for (bytes, cursor) in pending {
+                                let unwritten = census.checked_difference(
+                                    bytes.len(),
+                                    *cursor,
+                                    "immediate write cursor passed the end of its chunk",
+                                );
+                                census.add_payload(unwritten, bytes.capacity());
+                            }
                         }
+                        Some(ClientFileIo::PollableWrite {
+                            backlog,
+                            ..
+                        }) => {
+                            census.add_payload(
+                                backlog
+                                    .iter()
+                                    .map(Vec::len)
+                                    .sum(),
+                                backlog
+                                    .iter()
+                                    .map(Vec::capacity)
+                                    .sum(),
+                            );
+                        }
+                        Some(ClientFileIo::ImmediateRead {
+                            ..
+                        })
+                        | Some(ClientFileIo::PollableRead {
+                            ..
+                        })
+                        | None => {}
                     }
-                    Some(ClientFileIo::PollableWrite { backlog, .. }) => {
-                        census.add_payload(
-                            backlog.iter().map(Vec::len).sum(),
-                            backlog.iter().map(Vec::capacity).sum(),
-                        );
-                    }
-                    Some(ClientFileIo::ImmediateRead { .. })
-                    | Some(ClientFileIo::PollableRead { .. })
-                    | None => {}
                 }
-            }
-        });
+            });
     }
     census.cover(crate::runtime::census::OwnerFamily::File);
 }
@@ -1165,14 +1303,19 @@ unsafe fn file_immediate_write_turn(io: &mut IoContext<'_>, cf: *mut client_file
         resource,
         pending,
         close_requested,
-    }) = file_state_mut(cf).io.as_mut()
+    }) = file_state_mut(cf)
+        .io
+        .as_mut()
     else {
         return false;
     };
     let Some((bytes, cursor)) = pending.front_mut() else {
         return *close_requested;
     };
-    let Ok(descriptor) = io.resources().descriptor(*resource) else {
+    let Ok(descriptor) = io
+        .resources()
+        .descriptor(*resource)
+    else {
         file_record_error(cf, EIO);
         pending.clear();
         return *close_requested;
@@ -1197,10 +1340,18 @@ unsafe fn file_immediate_write_turn(io: &mut IoContext<'_>, cf: *mut client_file
 }
 
 unsafe fn file_immediate_read_turn(io: &mut IoContext<'_>, cf: *mut client_file) -> bool {
-    let Some(ClientFileIo::ImmediateRead { resource }) = file_state(cf).io.as_ref() else {
+    let Some(ClientFileIo::ImmediateRead {
+        resource,
+    }) = file_state(cf)
+        .io
+        .as_ref()
+    else {
         return false;
     };
-    let Ok(descriptor) = io.resources().descriptor(*resource) else {
+    let Ok(descriptor) = io
+        .resources()
+        .descriptor(*resource)
+    else {
         file_record_error(cf, EIO);
         return true;
     };
@@ -1234,12 +1385,7 @@ unsafe fn file_read_finished(core: CoreHandle, io: &mut IoContext<'_>, key: Clie
         ::core::mem::size_of::<msg_read_done>(),
     );
     file_close_resource(io, cf);
-    file_request_completion(
-        core,
-        key,
-        file_state(cf).error,
-        FileTerminalCallback::Silent,
-    );
+    file_request_completion(core, key, file_state(cf).error, FileTerminalCallback::Silent);
 }
 
 unsafe fn file_install_io(
@@ -1248,21 +1394,28 @@ unsafe fn file_install_io(
     descriptor: OwnedFd,
     read_mode: bool,
 ) -> Result<(), ::core::ffi::c_int> {
-    let class = classify(descriptor.as_fd().as_raw_fd())
-        .map_err(|error| error.raw_os_error().unwrap_or(EIO))?;
+    let class = classify(
+        descriptor
+            .as_fd()
+            .as_raw_fd(),
+    )
+    .map_err(|error| {
+        error
+            .raw_os_error()
+            .unwrap_or(EIO)
+    })?;
     let resource = io
         .resources_mut()
-        .try_register(
-            UnregisteredResource::fd(descriptor),
-            ModelLink::File((*cf).stream),
-        )
+        .try_register(UnregisteredResource::fd(descriptor), ModelLink::File((*cf).stream))
         .map_err(|error| {
             drop(error.into_resource());
             EIO
         })?;
     if matches!(class, FdClass::Immediate(_)) {
         file_state_mut(cf).io = Some(if read_mode {
-            ClientFileIo::ImmediateRead { resource }
+            ClientFileIo::ImmediateRead {
+                resource,
+            }
         } else {
             ClientFileIo::ImmediateWrite {
                 resource,
@@ -1273,7 +1426,10 @@ unsafe fn file_install_io(
         return Ok(());
     }
 
-    let source = io.resources().source(resource).map_err(|_| EIO)?;
+    let source = io
+        .resources()
+        .source(resource)
+        .map_err(|_| EIO)?;
     let lease = io
         .resources()
         .try_lease_pollable(resource)
@@ -1324,8 +1480,13 @@ pub unsafe fn file_write_open(
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_write_open = message.payload_mut().as_mut_ptr().cast::<msg_write_open>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_write_open = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_write_open>();
     let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut reply: msg_write_ready = msg_write_ready {
         stream: 0,
@@ -1343,11 +1504,7 @@ pub unsafe fn file_write_open(
     } else {
         path = msg.offset(1 as ::core::ffi::c_int as isize) as *const ::core::ffi::c_char;
     }
-    log_debug(
-        b"open write file %d %s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*msg).stream,
-        path,
-    );
+    log_debug(b"open write file %d %s\0".as_ptr() as *const ::core::ffi::c_char, (*msg).stream, path);
     if file_key(core, FileScope::Role, (*msg).stream).is_some() {
         error = EBADF;
     } else {
@@ -1388,8 +1545,13 @@ pub unsafe fn file_write_open(
     );
 }
 pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, message: &mut PeerMessage) {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_write_data = message.payload_mut().as_mut_ptr().cast::<msg_write_data>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_write_data = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_write_data>();
     let mut size: size_t = msglen.wrapping_sub(::core::mem::size_of::<msg_write_data>());
     if msglen < ::core::mem::size_of::<msg_write_data>() {
         fatalx(b"bad MSG_WRITE size\0".as_ptr() as *const ::core::ffi::c_char);
@@ -1398,14 +1560,20 @@ pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, message:
         fatalx(b"unknown stream number\0".as_ptr() as *const ::core::ffi::c_char);
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    log_debug(
-        b"write %zu to file %d\0".as_ptr() as *const ::core::ffi::c_char,
+    log_debug(b"write %zu to file %d\0".as_ptr() as *const ::core::ffi::c_char, size, (*cf).stream);
+    let bytes = ::core::slice::from_raw_parts(
+        msg.offset(1)
+            .cast::<u8>(),
         size,
-        (*cf).stream,
     );
-    let bytes = ::core::slice::from_raw_parts(msg.offset(1).cast::<u8>(), size);
-    match file_state_mut(cf).io.as_mut() {
-        Some(ClientFileIo::ImmediateWrite { pending, .. }) => {
+    match file_state_mut(cf)
+        .io
+        .as_mut()
+    {
+        Some(ClientFileIo::ImmediateWrite {
+            pending,
+            ..
+        }) => {
             pending.push_back((bytes.to_vec(), 0));
             let _ = file_immediate_write_turn(io, cf);
         }
@@ -1422,14 +1590,14 @@ pub unsafe fn file_write_data(core: CoreHandle, io: &mut IoContext<'_>, message:
         _ => {}
     }
 }
-pub unsafe fn file_write_close(
-    core: CoreHandle,
-    io: &mut IoContext<'_>,
-    message: &mut PeerMessage,
-) {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_write_close =
-        message.payload_mut().as_mut_ptr().cast::<msg_write_close>();
+pub unsafe fn file_write_close(core: CoreHandle, io: &mut IoContext<'_>, message: &mut PeerMessage) {
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_write_close = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_write_close>();
     if msglen != ::core::mem::size_of::<msg_write_close>() {
         fatalx(b"bad MSG_WRITE_CLOSE size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1437,28 +1605,35 @@ pub unsafe fn file_write_close(
         fatalx(b"unknown stream number\0".as_ptr() as *const ::core::ffi::c_char);
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    log_debug(
-        b"close file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
+    log_debug(b"close file %d\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream);
     file_state_mut(cf).closed = true;
-    match file_state_mut(cf).io.as_mut() {
+    match file_state_mut(cf)
+        .io
+        .as_mut()
+    {
         Some(ClientFileIo::ImmediateWrite {
-            close_requested, ..
+            close_requested,
+            ..
         }) => {
             *close_requested = true;
             if file_immediate_write_turn(io, cf) {
                 file_write_finished(core, io, key);
             }
         }
-        Some(ClientFileIo::ImmediateRead { .. }) | None => file_write_finished(core, io, key),
+        Some(ClientFileIo::ImmediateRead {
+            ..
+        })
+        | None => file_write_finished(core, io, key),
         Some(ClientFileIo::PollableWrite {
-            close_requested, ..
+            close_requested,
+            ..
         }) => {
             *close_requested = true;
             file_pollable_write_flush(cf);
         }
-        Some(ClientFileIo::PollableRead { .. }) => {}
+        Some(ClientFileIo::PollableRead {
+            ..
+        }) => {}
     }
 }
 unsafe fn file_send_read(cf: *mut client_file, bytes: &[u8]) {
@@ -1468,21 +1643,21 @@ unsafe fn file_send_read(cf: *mut client_file, bytes: &[u8]) {
         .wrapping_sub(WIRE_HEADER_LEN)
         .wrapping_sub(::core::mem::size_of::<msg_read_data>());
     for chunk in bytes.chunks(chunk_limit) {
-        log_debug(
-            b"read %zu from file %d\0".as_ptr() as *const ::core::ffi::c_char,
-            chunk.len(),
-            (*cf).stream,
-        );
+        log_debug(b"read %zu from file %d\0".as_ptr() as *const ::core::ffi::c_char, chunk.len(), (*cf).stream);
         let message_size = ::core::mem::size_of::<msg_read_data>() + chunk.len();
         let mut message = vec![0u8; message_size];
-        let header = message.as_mut_ptr().cast::<msg_read_data>();
+        let header = message
+            .as_mut_ptr()
+            .cast::<msg_read_data>();
         (*header).stream = (*cf).stream;
         message[::core::mem::size_of::<msg_read_data>()..].copy_from_slice(chunk);
         proc_send(
             (*cf).peer,
             msgtype::MSG_READ,
             -1,
-            message.as_ptr().cast(),
+            message
+                .as_ptr()
+                .cast(),
             message.len(),
         );
     }
@@ -1497,8 +1672,13 @@ pub unsafe fn file_read_open(
     mut cb: client_file_cb,
     mut cbdata: *mut ::core::ffi::c_void,
 ) {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_read_open = message.payload_mut().as_mut_ptr().cast::<msg_read_open>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_read_open = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_read_open>();
     let mut path: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut reply: msg_read_done = msg_read_done {
         stream: 0,
@@ -1517,11 +1697,7 @@ pub unsafe fn file_read_open(
     } else {
         path = msg.offset(1 as ::core::ffi::c_int as isize) as *const ::core::ffi::c_char;
     }
-    log_debug(
-        b"open read file %d %s\0".as_ptr() as *const ::core::ffi::c_char,
-        (*msg).stream,
-        path,
-    );
+    log_debug(b"open read file %d %s\0".as_ptr() as *const ::core::ffi::c_char, (*msg).stream, path);
     if file_key(core, FileScope::Role, (*msg).stream).is_some() {
         error = EBADF;
     } else {
@@ -1570,19 +1746,21 @@ pub unsafe fn file_read_open(
         ::core::mem::size_of::<msg_read_done>(),
     );
     if let Some(key) = key
-        && file_state(cf).io.is_none()
+        && file_state(cf)
+            .io
+            .is_none()
     {
         file_request_completion(core, key, error, FileTerminalCallback::Silent);
     }
 }
-pub unsafe fn file_read_cancel(
-    core: CoreHandle,
-    io: &mut IoContext<'_>,
-    message: &mut PeerMessage,
-) {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_read_cancel =
-        message.payload_mut().as_mut_ptr().cast::<msg_read_cancel>();
+pub unsafe fn file_read_cancel(core: CoreHandle, io: &mut IoContext<'_>, message: &mut PeerMessage) {
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_read_cancel = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_read_cancel>();
     if msglen != ::core::mem::size_of::<msg_read_cancel>() {
         fatalx(b"bad MSG_READ_CANCEL size\0".as_ptr() as *const ::core::ffi::c_char);
     }
@@ -1590,11 +1768,14 @@ pub unsafe fn file_read_cancel(
         fatalx(b"unknown stream number\0".as_ptr() as *const ::core::ffi::c_char);
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    log_debug(
-        b"cancel file %d\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
-    if let Some(ClientFileIo::PollableRead { cancel, .. }) = file_state(cf).io.as_ref() {
+    log_debug(b"cancel file %d\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream);
+    if let Some(ClientFileIo::PollableRead {
+        cancel,
+        ..
+    }) = file_state(cf)
+        .io
+        .as_ref()
+    {
         let _ = cancel.send(true);
     } else {
         file_close_resource(io, cf);
@@ -1617,9 +1798,13 @@ pub unsafe fn file_write_ready(
     scope: FileScope,
     message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_write_ready =
-        message.payload_mut().as_mut_ptr().cast::<msg_write_ready>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_write_ready = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_write_ready>();
     if msglen != ::core::mem::size_of::<msg_write_ready>() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1638,8 +1823,13 @@ pub unsafe fn file_write_done(
     scope: FileScope,
     message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_write_done = message.payload_mut().as_mut_ptr().cast::<msg_write_done>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_write_done = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_write_done>();
     if msglen != ::core::mem::size_of::<msg_write_done>() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1647,13 +1837,14 @@ pub unsafe fn file_write_done(
         return 0 as ::core::ffi::c_int;
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    if (*cf).c.is_null() || !(*(*cf).c).flags as ::core::ffi::c_ulonglong & CLIENT_WRITE_ACK != 0 {
+    if (*cf)
+        .c
+        .is_null()
+        || !(*(*cf).c).flags as ::core::ffi::c_ulonglong & CLIENT_WRITE_ACK != 0
+    {
         return 0 as ::core::ffi::c_int;
     }
-    log_debug(
-        b"file %d write done\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
+    log_debug(b"file %d write done\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream);
     file_fire_done(core, key, (*msg).error);
     return 0 as ::core::ffi::c_int;
 }
@@ -1662,8 +1853,13 @@ pub unsafe fn file_read_data(
     scope: FileScope,
     message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_read_data = message.payload_mut().as_mut_ptr().cast::<msg_read_data>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_read_data = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_read_data>();
     let mut bdata: *mut ::core::ffi::c_void =
         msg.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_void;
     let mut bsize: size_t = msglen.wrapping_sub(::core::mem::size_of::<msg_read_data>());
@@ -1674,14 +1870,14 @@ pub unsafe fn file_read_data(
         return 0 as ::core::ffi::c_int;
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    log_debug(
-        b"file %d read %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-        bsize,
-    );
+    log_debug(b"file %d read %zu bytes\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream, bsize);
     if file_state(cf).error == 0 && !file_state(cf).closed {
         let bytes = ::core::slice::from_raw_parts(bdata.cast::<u8>(), bsize);
-        if file_state_mut(cf).buffer.append(bytes).is_err() {
+        if file_state_mut(cf)
+            .buffer
+            .append(bytes)
+            .is_err()
+        {
             file_fire_done(core, key, ENOMEM);
         } else {
             file_fire_read(core, key);
@@ -1694,8 +1890,13 @@ pub unsafe fn file_read_done(
     scope: FileScope,
     message: &mut PeerMessage,
 ) -> ::core::ffi::c_int {
-    let mut msglen: size_t = message.payload().len();
-    let mut msg: *mut msg_read_done = message.payload_mut().as_mut_ptr().cast::<msg_read_done>();
+    let mut msglen: size_t = message
+        .payload()
+        .len();
+    let mut msg: *mut msg_read_done = message
+        .payload_mut()
+        .as_mut_ptr()
+        .cast::<msg_read_done>();
     if msglen != ::core::mem::size_of::<msg_read_done>() {
         return -1 as ::core::ffi::c_int;
     }
@@ -1703,24 +1904,25 @@ pub unsafe fn file_read_done(
         return 0 as ::core::ffi::c_int;
     };
     let cf = file_pointer(core, key).expect("indexed client file disappeared");
-    log_debug(
-        b"file %d read done\0".as_ptr() as *const ::core::ffi::c_char,
-        (*cf).stream,
-    );
+    log_debug(b"file %d read done\0".as_ptr() as *const ::core::ffi::c_char, (*cf).stream);
     file_fire_done(core, key, (*msg).error);
     return 0 as ::core::ffi::c_int;
 }
 
-pub(crate) unsafe fn file_dispatch(
-    driver: &mut crate::app::driver::RoleDriver,
-    remaining: &mut usize,
-) {
-    let core = driver.io_context().core_handle();
+pub(crate) unsafe fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaining: &mut usize) {
+    let core = driver
+        .io_context()
+        .core_handle();
     while let Some(key) = driver.pop_file_done(remaining) {
         if !file_shutdown_completion_ready(&mut driver.io_context(), key) {
-            core.try_enqueue_file_done(key).unwrap_or_else(|_| {
-                fatalx(b"failed to defer client file shutdown\0".as_ptr().cast())
-            });
+            core.try_enqueue_file_done(key)
+                .unwrap_or_else(|_| {
+                    fatalx(
+                        b"failed to defer client file shutdown\0"
+                            .as_ptr()
+                            .cast(),
+                    )
+                });
             continue;
         }
         file_deliver_completion(core, key);
@@ -1728,9 +1930,18 @@ pub(crate) unsafe fn file_dispatch(
 
     driver.dispatch_file_turn(|_io, event| unsafe {
         let source = match &event {
-            FileDriverEvent::Data { source, .. }
-            | FileDriverEvent::WriteProgress { source, .. }
-            | FileDriverEvent::Done { source, .. } => *source,
+            FileDriverEvent::Data {
+                source,
+                ..
+            }
+            | FileDriverEvent::WriteProgress {
+                source,
+                ..
+            }
+            | FileDriverEvent::Done {
+                source,
+                ..
+            } => *source,
         };
         let Some(key) = file_find_source(core, source) else {
             return;
@@ -1739,27 +1950,32 @@ pub(crate) unsafe fn file_dispatch(
             return;
         };
         match event {
-            FileDriverEvent::Data { bytes, .. } => file_send_read(cf, &bytes),
-            FileDriverEvent::WriteProgress { bytes, .. } => {
-                if let Some(ClientFileIo::PollableWrite { unwritten, .. }) =
-                    file_state_mut(cf).io.as_mut()
+            FileDriverEvent::Data {
+                bytes,
+                ..
+            } => file_send_read(cf, &bytes),
+            FileDriverEvent::WriteProgress {
+                bytes,
+                ..
+            } => {
+                if let Some(ClientFileIo::PollableWrite {
+                    unwritten,
+                    ..
+                }) = file_state_mut(cf)
+                    .io
+                    .as_mut()
                 {
                     *unwritten = unwritten.saturating_sub(bytes);
                 }
                 file_pollable_write_flush(cf);
                 if let Some(callback) = file_state(cf).callback {
-                    let _ = callback(
-                        core,
-                        ::core::ptr::null_mut(),
-                        ::core::ptr::null(),
-                        0,
-                        -1,
-                        &[],
-                        (*cf).data,
-                    );
+                    let _ = callback(core, ::core::ptr::null_mut(), ::core::ptr::null(), 0, -1, &[], (*cf).data);
                 }
             }
-            FileDriverEvent::Done { error, .. } => {
+            FileDriverEvent::Done {
+                error,
+                ..
+            } => {
                 file_record_error(cf, error.unwrap_or(0));
                 file_state_mut(cf).transport_done_pending = true;
             }
@@ -1768,7 +1984,11 @@ pub(crate) unsafe fn file_dispatch(
 
     file_retry_pending_pushes(core);
 
-    let keys = core.with_registry(|registry| registry.client_file_keys_all().collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .client_file_keys_all()
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         let Some(cf) = file_pointer(core, key) else {
             continue;
@@ -1785,18 +2005,34 @@ pub(crate) unsafe fn file_dispatch(
                 continue;
             }
             if file_state(cf).shutdown_requested {
-                driver.io_context().request_core_turn();
+                driver
+                    .io_context()
+                    .request_core_turn();
             }
         }
         if !file_state(cf).transport_done_pending {
             continue;
         }
-        let source = match file_state(cf).io.as_ref() {
-            Some(ClientFileIo::PollableRead { source, .. })
-            | Some(ClientFileIo::PollableWrite { source, .. }) => Some(*source),
+        let source = match file_state(cf)
+            .io
+            .as_ref()
+        {
+            Some(ClientFileIo::PollableRead {
+                source,
+                ..
+            })
+            | Some(ClientFileIo::PollableWrite {
+                source,
+                ..
+            }) => Some(*source),
             _ => None,
         };
-        if source.is_some_and(|source| driver.io_context().resources().has_task(source)) {
+        if source.is_some_and(|source| {
+            driver
+                .io_context()
+                .resources()
+                .has_task(source)
+        }) {
             continue;
         }
         file_state_mut(cf).transport_done_pending = false;
@@ -1816,12 +2052,7 @@ pub(crate) unsafe fn file_dispatch(
                 ::core::mem::size_of::<msg_read_done>(),
             );
             file_close_resource(&mut driver.io_context(), cf);
-            file_request_completion(
-                core,
-                key,
-                file_state(cf).error,
-                FileTerminalCallback::Silent,
-            );
+            file_request_completion(core, key, file_state(cf).error, FileTerminalCallback::Silent);
         }
 
         let Some(cf) = file_pointer(core, key) else {
@@ -1838,17 +2069,26 @@ pub(crate) unsafe fn file_dispatch(
 }
 
 unsafe fn file_find_source(core: CoreHandle, source: ResourceEpoch) -> Option<ClientFileKey> {
-    let keys = core.with_registry(|registry| registry.client_file_keys_all().collect::<Vec<_>>());
+    let keys = core.with_registry(|registry| {
+        registry
+            .client_file_keys_all()
+            .collect::<Vec<_>>()
+    });
     for key in keys {
         let Some(cf) = file_pointer(core, key) else {
             continue;
         };
-        let matches = match file_state(cf).io.as_ref() {
+        let matches = match file_state(cf)
+            .io
+            .as_ref()
+        {
             Some(ClientFileIo::PollableRead {
-                source: candidate, ..
+                source: candidate,
+                ..
             })
             | Some(ClientFileIo::PollableWrite {
-                source: candidate, ..
+                source: candidate,
+                ..
             }) => *candidate == source,
             _ => false,
         };
@@ -1903,21 +2143,39 @@ mod tests {
         ) -> usize {
             assert_eq!(closed, 1);
             let fixture = &*(data.cast::<CallbackFixture>());
-            fixture.calls.set(fixture.calls.get() + 1);
-            fixture.error.set(error);
-            let current = fixture.current.get().unwrap();
+            fixture
+                .calls
+                .set(
+                    fixture
+                        .calls
+                        .get()
+                        + 1,
+                );
+            fixture
+                .error
+                .set(error);
+            let current = fixture
+                .current
+                .get()
+                .unwrap();
             file_cancel(core, current);
             fixture
                 .cancel_reached_owner
                 .set(core.with_registry(|registry| {
                     registry
                         .client_file(current)
-                        .is_some_and(|file| file.state.closed)
+                        .is_some_and(|file| {
+                            file.state
+                                .closed
+                        })
                 }));
             fixture
                 .same_reentry_accepted
                 .set(file_fire_done(core, current, EIO));
-            if let Some(next) = fixture.next.get() {
+            if let Some(next) = fixture
+                .next
+                .get()
+            {
                 file_fire_done(core, next, EIO);
             }
             0
@@ -1933,7 +2191,9 @@ mod tests {
                 core::ptr::null_mut(),
                 stream,
                 Some(record_completion),
-                (fixture as *const CallbackFixture).cast_mut().cast(),
+                (fixture as *const CallbackFixture)
+                    .cast_mut()
+                    .cast(),
             )
         }
 
@@ -1943,7 +2203,9 @@ mod tests {
             let core = owner.handle();
             let fixture = CallbackFixture::new();
             let key = unsafe { create_file(core, 3, &fixture) };
-            fixture.current.set(Some(key));
+            fixture
+                .current
+                .set(Some(key));
 
             unsafe {
                 assert!(file_fire_done(core, key, ENOMEM));
@@ -1951,14 +2213,40 @@ mod tests {
             }
             let mut remaining = owner.file_done_turn_cutoff(64);
             assert_eq!(remaining, 1);
-            let queued = owner.pop_file_done(&mut remaining).unwrap();
+            let queued = owner
+                .pop_file_done(&mut remaining)
+                .unwrap();
             assert!(unsafe { file_deliver_completion(core, queued) });
 
-            assert_eq!(fixture.calls.get(), 1);
-            assert_eq!(fixture.error.get(), ENOMEM);
-            assert!(fixture.cancel_reached_owner.get());
-            assert!(!fixture.same_reentry_accepted.get());
-            assert!(unsafe { core.with_registry(|registry| registry.client_file(key).is_none()) });
+            assert_eq!(
+                fixture
+                    .calls
+                    .get(),
+                1
+            );
+            assert_eq!(
+                fixture
+                    .error
+                    .get(),
+                ENOMEM
+            );
+            assert!(
+                fixture
+                    .cancel_reached_owner
+                    .get()
+            );
+            assert!(
+                !fixture
+                    .same_reentry_accepted
+                    .get()
+            );
+            assert!(unsafe {
+                core.with_registry(|registry| {
+                    registry
+                        .client_file(key)
+                        .is_none()
+                })
+            });
             assert!(!unsafe { file_deliver_completion(core, key) });
         }
 
@@ -1970,23 +2258,53 @@ mod tests {
             let second_fixture = CallbackFixture::new();
             let first = unsafe { create_file(core, 3, &first_fixture) };
             let second = unsafe { create_file(core, 4, &second_fixture) };
-            first_fixture.current.set(Some(first));
-            first_fixture.next.set(Some(second));
-            second_fixture.current.set(Some(second));
+            first_fixture
+                .current
+                .set(Some(first));
+            first_fixture
+                .next
+                .set(Some(second));
+            second_fixture
+                .current
+                .set(Some(second));
             unsafe { file_fire_done(core, first, 0) };
 
             let mut cutoff = owner.file_done_turn_cutoff(1);
-            let queued = owner.pop_file_done(&mut cutoff).unwrap();
+            let queued = owner
+                .pop_file_done(&mut cutoff)
+                .unwrap();
             assert!(unsafe { file_deliver_completion(core, queued) });
             assert_eq!(owner.pop_file_done(&mut cutoff), None);
-            assert_eq!(first_fixture.calls.get(), 1);
-            assert_eq!(second_fixture.calls.get(), 0);
+            assert_eq!(
+                first_fixture
+                    .calls
+                    .get(),
+                1
+            );
+            assert_eq!(
+                second_fixture
+                    .calls
+                    .get(),
+                0
+            );
 
             let mut next_cutoff = owner.file_done_turn_cutoff(64);
-            let queued = owner.pop_file_done(&mut next_cutoff).unwrap();
+            let queued = owner
+                .pop_file_done(&mut next_cutoff)
+                .unwrap();
             assert!(unsafe { file_deliver_completion(core, queued) });
-            assert_eq!(second_fixture.calls.get(), 1);
-            assert_eq!(second_fixture.error.get(), EIO);
+            assert_eq!(
+                second_fixture
+                    .calls
+                    .get(),
+                1
+            );
+            assert_eq!(
+                second_fixture
+                    .error
+                    .get(),
+                EIO
+            );
         }
 
         #[test]
@@ -2000,18 +2318,11 @@ mod tests {
             let first = unsafe { create_file(first_core, 3, &first_fixture) };
             let second = unsafe { create_file(second_core, 3, &second_fixture) };
 
-            assert_eq!(
-                unsafe { file_key(first_core, FileScope::Role, 3) },
-                Some(first)
-            );
-            assert_eq!(
-                unsafe { file_key(second_core, FileScope::Role, 3) },
-                Some(second)
-            );
-            assert_ne!(
-                unsafe { file_pointer(first_core, first).unwrap() },
-                unsafe { file_pointer(second_core, second).unwrap() }
-            );
+            assert_eq!(unsafe { file_key(first_core, FileScope::Role, 3) }, Some(first));
+            assert_eq!(unsafe { file_key(second_core, FileScope::Role, 3) }, Some(second));
+            assert_ne!(unsafe { file_pointer(first_core, first).unwrap() }, unsafe {
+                file_pointer(second_core, second).unwrap()
+            });
 
             let client_scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
             let client_file = Box::new(client_file::new(
@@ -2030,14 +2341,8 @@ mod tests {
                         .unwrap_or_else(|_| panic!("client-scoped insertion failed"))
                 })
             };
-            assert_eq!(
-                unsafe { file_key(first_core, client_scope, 3) },
-                Some(client_key)
-            );
-            assert_eq!(
-                unsafe { file_key(first_core, FileScope::Role, 3) },
-                Some(first)
-            );
+            assert_eq!(unsafe { file_key(first_core, client_scope, 3) }, Some(client_key));
+            assert_eq!(unsafe { file_key(first_core, FileScope::Role, 3) }, Some(first));
         }
 
         #[test]
@@ -2066,11 +2371,18 @@ mod tests {
                 file_append_or_fatal(cf, b"blocked");
                 file_push(core, key);
                 assert!(file_state(cf).push_pending);
-                assert_eq!(file_state(cf).buffer.len(), 7);
+                assert_eq!(
+                    file_state(cf)
+                        .buffer
+                        .len(),
+                    7
+                );
 
                 // Make the retry observable without manufacturing a production peer:
                 // a dispatched retry clears the marker when no bytes remain.
-                file_state_mut(cf).buffer.drain(7);
+                file_state_mut(cf)
+                    .buffer
+                    .drain(7);
                 file_retry_pending_pushes(core);
                 assert!(!file_state(cf).push_pending);
             }
@@ -2086,12 +2398,14 @@ mod tests {
         /// on top would report those chunks a second time.
         #[test]
         fn a_pollable_write_backlog_is_reported_once_and_unwritten_adds_nothing() {
-            let runtime = crate::runtime::build_current_thread()
-                .expect("failed to build the file census runtime");
+            let runtime =
+                crate::runtime::build_current_thread().expect("failed to build the file census runtime");
             let local = tokio::task::LocalSet::new();
             runtime.block_on(local.run_until(async {
                 let mut state = crate::app::driver::IoState::default();
-                let core = state.context().core_handle();
+                let core = state
+                    .context()
+                    .core_handle();
                 let scope = FileScope::Role;
                 let file = Box::new(client_file::new(
                     core,
@@ -2121,10 +2435,7 @@ mod tests {
                 let mut io = state.context();
                 let resource = io
                     .resources_mut()
-                    .try_register(
-                        UnregisteredResource::fd(OwnedFd::from(endpoint)),
-                        ModelLink::File(9),
-                    )
+                    .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)), ModelLink::File(9))
                     .expect("failed to register the file census endpoint");
                 let source = io
                     .resources()
@@ -2171,17 +2482,35 @@ mod tests {
             let core = owner.handle();
             let fixture = CallbackFixture::new();
             let key = unsafe { create_file(core, 3, &fixture) };
-            fixture.current.set(Some(key));
+            fixture
+                .current
+                .set(Some(key));
 
             unsafe { file_shutdown_owner_without_io(core, key) };
             let mut remaining = owner.file_done_turn_cutoff(64);
             assert_eq!(owner.pop_file_done(&mut remaining), Some(key));
             assert!(unsafe { file_deliver_completion(core, key) });
 
-            assert_eq!(fixture.calls.get(), 1);
-            assert_eq!(fixture.error.get(), EINTR);
             assert_eq!(
-                unsafe { core.with_registry(|registry| registry.client_file_keys_all().count()) },
+                fixture
+                    .calls
+                    .get(),
+                1
+            );
+            assert_eq!(
+                fixture
+                    .error
+                    .get(),
+                EINTR
+            );
+            assert_eq!(
+                unsafe {
+                    core.with_registry(|registry| {
+                        registry
+                            .client_file_keys_all()
+                            .count()
+                    })
+                },
                 0
             );
             assert!(!unsafe { file_deliver_completion(core, key) });
@@ -2211,11 +2540,7 @@ mod tests {
             storage
         }
 
-        unsafe fn insert_stream(
-            core: CoreHandle,
-            scope: FileScope,
-            stream: core::ffi::c_int,
-        ) -> ClientFileKey {
+        unsafe fn insert_stream(core: CoreHandle, scope: FileScope, stream: core::ffi::c_int) -> ClientFileKey {
             let file = Box::new(client_file::new(
                 core,
                 scope,
@@ -2266,10 +2591,7 @@ mod tests {
                     (*c).flags = flag as uint64_t;
                     file_print_fmt(c, |_| ran.set(true));
                     file_error_fmt(c, |_| ran.set(true));
-                    assert!(
-                        !ran.get(),
-                        "flag {flag:#x} must skip formatting before any message is built"
-                    );
+                    assert!(!ran.get(), "flag {flag:#x} must skip formatting before any message is built");
                 }
             }
         }
@@ -2291,11 +2613,17 @@ mod tests {
 
             unsafe {
                 file_print_fmt(c, |message| {
-                    message.c_str(text.as_ptr().cast());
+                    message.c_str(
+                        text.as_ptr()
+                            .cast(),
+                    );
                     message.bytes(b"\n");
                 });
                 file_error_fmt(c, |message| {
-                    message.c_str(text.as_ptr().cast());
+                    message.c_str(
+                        text.as_ptr()
+                            .cast(),
+                    );
                     message.bytes(b"\n");
                 });
             }
@@ -2332,7 +2660,9 @@ mod tests {
                     .drain(4);
                 file_print_buffer(
                     c,
-                    raw.as_ptr().cast::<core::ffi::c_void>().cast_mut(),
+                    raw.as_ptr()
+                        .cast::<core::ffi::c_void>()
+                        .cast_mut(),
                     raw.len(),
                 );
             }

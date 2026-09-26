@@ -27,17 +27,19 @@ macro_rules! model_key {
                 if slot == 0 || generation == 0 {
                     return None;
                 }
-                Some(Self(NonZeroU64::new(
-                    (u64::from(generation) << 32) | u64::from(slot),
-                )?))
+                Some(Self(NonZeroU64::new((u64::from(generation) << 32) | u64::from(slot))?))
             }
 
             fn slot(self) -> u32 {
-                self.0.get() as u32
+                self.0
+                    .get() as u32
             }
 
             fn generation(self) -> u32 {
-                (self.0.get() >> 32) as u32
+                (self
+                    .0
+                    .get()
+                    >> 32) as u32
             }
         }
     };
@@ -78,19 +80,25 @@ impl<K, T> Default for Owners<K, T> {
 
 impl<K: GenerationalKey, T> Owners<K, T> {
     fn try_insert(&mut self, value: Box<T>) -> Result<K, Box<T>> {
-        self.entries.try_insert(value)
+        self.entries
+            .try_insert(value)
     }
 
     fn get(&self, key: K) -> Option<&T> {
-        self.entries.get(key).map(Box::as_ref)
+        self.entries
+            .get(key)
+            .map(Box::as_ref)
     }
 
     fn get_mut(&mut self, key: K) -> Option<&mut T> {
-        self.entries.get_mut(key).map(Box::as_mut)
+        self.entries
+            .get_mut(key)
+            .map(Box::as_mut)
     }
 
     fn remove(&mut self, key: K) -> Option<Box<T>> {
-        self.entries.remove(key)
+        self.entries
+            .remove(key)
     }
 }
 
@@ -143,59 +151,103 @@ impl<K: GenerationalKey, T> WindowOwners<K, T> {
     }
 
     fn get(&self, key: K) -> Option<&T> {
-        self.entries.get(key).map(|entry| entry.value.as_ref())
+        self.entries
+            .get(key)
+            .map(|entry| {
+                entry
+                    .value
+                    .as_ref()
+            })
     }
 
     fn get_mut(&mut self, key: K) -> Option<&mut T> {
-        self.entries.get_mut(key).map(|entry| entry.value.as_mut())
+        self.entries
+            .get_mut(key)
+            .map(|entry| {
+                entry
+                    .value
+                    .as_mut()
+            })
     }
 
     fn retain_link(&mut self, key: K) -> Result<usize, WindowUseError> {
-        let entry = self.entries.get_mut(key).ok_or(WindowUseError::Missing)?;
-        entry.usage.links = entry
+        let entry = self
+            .entries
+            .get_mut(key)
+            .ok_or(WindowUseError::Missing)?;
+        entry
+            .usage
+            .links = entry
             .usage
             .links
             .checked_add(1)
             .ok_or(WindowUseError::LinkOverflow)?;
-        Ok(entry.usage.links)
+        Ok(entry
+            .usage
+            .links)
     }
 
     fn release_link(&mut self, key: K) -> Result<usize, WindowUseError> {
-        let entry = self.entries.get_mut(key).ok_or(WindowUseError::Missing)?;
-        entry.usage.links = entry
+        let entry = self
+            .entries
+            .get_mut(key)
+            .ok_or(WindowUseError::Missing)?;
+        entry
+            .usage
+            .links = entry
             .usage
             .links
             .checked_sub(1)
             .ok_or(WindowUseError::NoLink)?;
-        Ok(entry.usage.links)
+        Ok(entry
+            .usage
+            .links)
     }
 
     fn pin(&mut self, key: K) -> Result<usize, WindowUseError> {
-        let entry = self.entries.get_mut(key).ok_or(WindowUseError::Missing)?;
-        entry.usage.pins = entry
+        let entry = self
+            .entries
+            .get_mut(key)
+            .ok_or(WindowUseError::Missing)?;
+        entry
+            .usage
+            .pins = entry
             .usage
             .pins
             .checked_add(1)
             .ok_or(WindowUseError::PinOverflow)?;
-        Ok(entry.usage.pins)
+        Ok(entry
+            .usage
+            .pins)
     }
 
     fn unpin(&mut self, key: K) -> Result<usize, WindowUseError> {
-        let entry = self.entries.get_mut(key).ok_or(WindowUseError::Missing)?;
-        entry.usage.pins = entry
+        let entry = self
+            .entries
+            .get_mut(key)
+            .ok_or(WindowUseError::Missing)?;
+        entry
+            .usage
+            .pins = entry
             .usage
             .pins
             .checked_sub(1)
             .ok_or(WindowUseError::NoPin)?;
-        Ok(entry.usage.pins)
+        Ok(entry
+            .usage
+            .pins)
     }
 
     fn usage(&self, key: K) -> Option<WindowUsage> {
-        self.entries.get(key).map(|entry| entry.usage)
+        self.entries
+            .get(key)
+            .map(|entry| entry.usage)
     }
 
     fn remove(&mut self, key: K) -> Result<Box<T>, WindowRemoveError> {
-        let usage = self.usage(key).ok_or(WindowRemoveError::Missing)?;
+        let usage = self
+            .usage(key)
+            .ok_or(WindowRemoveError::Missing)?;
         if usage != WindowUsage::default() {
             return Err(WindowRemoveError::InUse(usage));
         }
@@ -226,84 +278,89 @@ impl ModelRegistry {
         Self::default()
     }
 
-    pub(crate) fn try_insert_session(
-        &mut self,
-        value: Box<session>,
-    ) -> Result<SessionKey, Box<session>> {
-        self.sessions.try_insert(value)
+    pub(crate) fn try_insert_session(&mut self, value: Box<session>) -> Result<SessionKey, Box<session>> {
+        self.sessions
+            .try_insert(value)
     }
 
     pub(crate) fn session(&self, key: SessionKey) -> Option<&session> {
-        self.sessions.get(key)
+        self.sessions
+            .get(key)
     }
 
     pub(crate) fn session_mut(&mut self, key: SessionKey) -> Option<&mut session> {
-        self.sessions.get_mut(key)
+        self.sessions
+            .get_mut(key)
     }
 
     pub(crate) fn remove_session(&mut self, key: SessionKey) -> Option<Box<session>> {
-        self.sessions.remove(key)
+        self.sessions
+            .remove(key)
     }
 
-    pub(crate) fn try_insert_window(
-        &mut self,
-        value: Box<window>,
-    ) -> Result<WindowKey, Box<window>> {
-        self.windows.try_insert(value)
+    pub(crate) fn try_insert_window(&mut self, value: Box<window>) -> Result<WindowKey, Box<window>> {
+        self.windows
+            .try_insert(value)
     }
 
     pub(crate) fn window(&self, key: WindowKey) -> Option<&window> {
-        self.windows.get(key)
+        self.windows
+            .get(key)
     }
 
     pub(crate) fn window_mut(&mut self, key: WindowKey) -> Option<&mut window> {
-        self.windows.get_mut(key)
+        self.windows
+            .get_mut(key)
     }
 
     pub(crate) fn retain_window_link(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
-        self.windows.retain_link(key)
+        self.windows
+            .retain_link(key)
     }
 
     pub(crate) fn release_window_link(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
-        self.windows.release_link(key)
+        self.windows
+            .release_link(key)
     }
 
     pub(crate) fn pin_window(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
-        self.windows.pin(key)
+        self.windows
+            .pin(key)
     }
 
     pub(crate) fn unpin_window(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
-        self.windows.unpin(key)
+        self.windows
+            .unpin(key)
     }
 
     pub(crate) fn window_usage(&self, key: WindowKey) -> Option<WindowUsage> {
-        self.windows.usage(key)
+        self.windows
+            .usage(key)
     }
 
-    pub(crate) fn remove_window(
-        &mut self,
-        key: WindowKey,
-    ) -> Result<Box<window>, WindowRemoveError> {
-        self.windows.remove(key)
+    pub(crate) fn remove_window(&mut self, key: WindowKey) -> Result<Box<window>, WindowRemoveError> {
+        self.windows
+            .remove(key)
     }
 
-    pub(crate) fn try_insert_pane(
-        &mut self,
-        value: Box<window_pane>,
-    ) -> Result<PaneKey, Box<window_pane>> {
-        self.panes.try_insert(value)
+    pub(crate) fn try_insert_pane(&mut self, value: Box<window_pane>) -> Result<PaneKey, Box<window_pane>> {
+        self.panes
+            .try_insert(value)
     }
 
     pub(crate) fn pane(&self, key: PaneKey) -> Option<&window_pane> {
-        self.panes.get(key)
+        self.panes
+            .get(key)
     }
 
     pub(crate) fn pane_mut(&mut self, key: PaneKey) -> Option<&mut window_pane> {
-        self.panes.get_mut(key)
+        self.panes
+            .get_mut(key)
     }
 
     pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Box<window_pane>> {
-        self.panes.remove(key)
+        self.panes
+            .remove(key)
     }
 
     /// Snapshot stable owner addresses; callers must revalidate keys after callbacks.
@@ -321,11 +378,14 @@ impl ModelRegistry {
         &mut self,
         value: NonNull<client>,
     ) -> Result<ClientKey, NonNull<client>> {
-        self.clients.try_insert(value)
+        self.clients
+            .try_insert(value)
     }
 
     pub(crate) fn client(&self, key: ClientKey) -> Option<NonNull<client>> {
-        self.clients.get(key).copied()
+        self.clients
+            .get(key)
+            .copied()
     }
 
     pub(crate) fn client_pointers(&self) -> Vec<*mut client> {
@@ -336,37 +396,44 @@ impl ModelRegistry {
     }
 
     pub(crate) fn unregister_client(&mut self, key: ClientKey) -> Option<NonNull<client>> {
-        self.clients.remove(key)
+        self.clients
+            .remove(key)
     }
 
     pub(crate) fn try_insert_monitor(
         &mut self,
         value: Box<monitor_set>,
     ) -> Result<MonitorKey, Box<monitor_set>> {
-        self.monitors.try_insert(value)
+        self.monitors
+            .try_insert(value)
     }
 
     pub(crate) fn monitor_mut(&mut self, key: MonitorKey) -> Option<&mut monitor_set> {
-        self.monitors.get_mut(key)
+        self.monitors
+            .get_mut(key)
     }
 
     pub(crate) fn remove_monitor(&mut self, key: MonitorKey) -> Option<Box<monitor_set>> {
-        self.monitors.remove(key)
+        self.monitors
+            .remove(key)
     }
 
     pub(crate) fn try_insert_run_shell(
         &mut self,
         value: Box<cmd_run_shell_data>,
     ) -> Result<RunShellKey, Box<cmd_run_shell_data>> {
-        self.run_shells.try_insert(value)
+        self.run_shells
+            .try_insert(value)
     }
 
     pub(crate) fn run_shell_mut(&mut self, key: RunShellKey) -> Option<&mut cmd_run_shell_data> {
-        self.run_shells.get_mut(key)
+        self.run_shells
+            .get_mut(key)
     }
 
     pub(crate) fn remove_run_shell(&mut self, key: RunShellKey) -> Option<Box<cmd_run_shell_data>> {
-        self.run_shells.remove(key)
+        self.run_shells
+            .remove(key)
     }
 
     pub(crate) fn try_insert_client_file(
@@ -375,34 +442,37 @@ impl ModelRegistry {
         stream: core::ffi::c_int,
         value: Box<client_file>,
     ) -> Result<ClientFileKey, Box<client_file>> {
-        if self.client_file_index.contains_key(&(scope, stream)) {
+        if self
+            .client_file_index
+            .contains_key(&(scope, stream))
+        {
             return Err(value);
         }
-        let key = self.client_files.try_insert(value)?;
-        self.client_file_index.insert((scope, stream), key);
+        let key = self
+            .client_files
+            .try_insert(value)?;
+        self.client_file_index
+            .insert((scope, stream), key);
         Ok(key)
     }
 
     pub(crate) fn client_file(&self, key: ClientFileKey) -> Option<&client_file> {
-        self.client_files.get(key)
+        self.client_files
+            .get(key)
     }
 
     pub(crate) fn client_file_mut(&mut self, key: ClientFileKey) -> Option<&mut client_file> {
-        self.client_files.get_mut(key)
+        self.client_files
+            .get_mut(key)
     }
 
-    pub(crate) fn client_file_key(
-        &self,
-        scope: FileScope,
-        stream: core::ffi::c_int,
-    ) -> Option<ClientFileKey> {
-        self.client_file_index.get(&(scope, stream)).copied()
+    pub(crate) fn client_file_key(&self, scope: FileScope, stream: core::ffi::c_int) -> Option<ClientFileKey> {
+        self.client_file_index
+            .get(&(scope, stream))
+            .copied()
     }
 
-    pub(crate) fn client_file_keys(
-        &self,
-        scope: FileScope,
-    ) -> impl Iterator<Item = ClientFileKey> + '_ {
+    pub(crate) fn client_file_keys(&self, scope: FileScope) -> impl Iterator<Item = ClientFileKey> + '_ {
         self.client_file_index
             .iter()
             .filter(move |((entry_scope, _), _)| *entry_scope == scope)
@@ -410,13 +480,17 @@ impl ModelRegistry {
     }
 
     pub(crate) fn client_file_keys_all(&self) -> impl Iterator<Item = ClientFileKey> + '_ {
-        self.client_files.entries.keys()
+        self.client_files
+            .entries
+            .keys()
     }
 
     /// Detaches the owner and its index before returning the allocation.
     /// Callbacks and `Drop` must run only after this method returns.
     pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<Box<client_file>> {
-        let value = self.client_files.remove(key)?;
+        let value = self
+            .client_files
+            .remove(key)?;
         self.client_file_index
             .retain(|_, indexed_key| *indexed_key != key);
         Some(value)
@@ -438,17 +512,22 @@ impl ModelRegistry {
         {
             return Err(value);
         }
-        let key = self.format_jobs.try_insert(value)?;
-        self.format_job_index.insert((scope, tag, command), key);
+        let key = self
+            .format_jobs
+            .try_insert(value)?;
+        self.format_job_index
+            .insert((scope, tag, command), key);
         Ok(key)
     }
 
     pub(crate) fn format_job(&self, key: FormatJobKey) -> Option<&format_job> {
-        self.format_jobs.get(key)
+        self.format_jobs
+            .get(key)
     }
 
     pub(crate) fn format_job_mut(&mut self, key: FormatJobKey) -> Option<&mut format_job> {
-        self.format_jobs.get_mut(key)
+        self.format_jobs
+            .get_mut(key)
     }
 
     pub(crate) fn format_job_key(
@@ -465,10 +544,7 @@ impl ModelRegistry {
             .map(|(_, key)| *key)
     }
 
-    pub(crate) fn format_job_keys(
-        &self,
-        scope: FormatJobScope,
-    ) -> impl Iterator<Item = FormatJobKey> + '_ {
+    pub(crate) fn format_job_keys(&self, scope: FormatJobScope) -> impl Iterator<Item = FormatJobKey> + '_ {
         self.format_job_index
             .iter()
             .filter(move |((entry_scope, _, _), _)| *entry_scope == scope)
@@ -476,7 +552,9 @@ impl ModelRegistry {
     }
 
     pub(crate) fn format_job_keys_all(&self) -> impl Iterator<Item = FormatJobKey> + '_ {
-        self.format_jobs.entries.keys()
+        self.format_jobs
+            .entries
+            .keys()
     }
 
     /// Retires cache lookup while keeping the owner alive for its job close callback.
@@ -488,7 +566,9 @@ impl ModelRegistry {
     /// Detaches the owner and its byte-keyed index before returning the allocation.
     /// Callbacks and `Drop` must run only after this method returns.
     pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<Box<format_job>> {
-        let value = self.format_jobs.remove(key)?;
+        let value = self
+            .format_jobs
+            .remove(key)?;
         self.detach_format_job_index(key);
         Some(value)
     }
@@ -535,7 +615,12 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            self.drops.set(self.drops.get() + 1);
+            self.drops
+                .set(
+                    self.drops
+                        .get()
+                        + 1,
+                );
         }
     }
 
@@ -552,7 +637,9 @@ mod tests {
                 drops: drops.clone(),
             }))
             .expect("first fixture insertion failed");
-        let first_address = owners.get(first).unwrap() as *const Fixture;
+        let first_address = owners
+            .get(first)
+            .unwrap() as *const Fixture;
 
         for _ in 0..128 {
             owners
@@ -561,9 +648,18 @@ mod tests {
                 }))
                 .expect("fixture insertion failed");
         }
-        assert_eq!(owners.get(first).unwrap() as *const Fixture, first_address);
+        assert_eq!(
+            owners
+                .get(first)
+                .unwrap() as *const Fixture,
+            first_address
+        );
 
-        drop(owners.remove(first).expect("fixture removal failed"));
+        drop(
+            owners
+                .remove(first)
+                .expect("fixture removal failed"),
+        );
         let reused = owners
             .try_insert(Box::new(Fixture {
                 drops: drops.clone(),
@@ -571,8 +667,16 @@ mod tests {
             .expect("fixture reinsertion failed");
         assert_eq!(reused.slot(), first.slot());
         assert_eq!(reused.generation(), first.generation() + 1);
-        assert!(owners.get(first).is_none());
-        assert!(owners.get(reused).is_some());
+        assert!(
+            owners
+                .get(first)
+                .is_none()
+        );
+        assert!(
+            owners
+                .get(reused)
+                .is_some()
+        );
 
         drop(owners);
         assert_eq!(drops.get(), 130);
@@ -592,24 +696,39 @@ mod tests {
         assert_eq!(windows.retain_link(key), Ok(2));
         assert_eq!(windows.pin(key), Ok(1));
         assert_eq!(
-            windows.remove(key).err(),
-            Some(WindowRemoveError::InUse(WindowUsage { links: 2, pins: 1 }))
+            windows
+                .remove(key)
+                .err(),
+            Some(WindowRemoveError::InUse(WindowUsage {
+                links: 2,
+                pins: 1
+            }))
         );
         assert_eq!(drops.get(), 0);
 
         assert_eq!(windows.release_link(key), Ok(1));
         assert!(matches!(
             windows.remove(key),
-            Err(WindowRemoveError::InUse(WindowUsage { links: 1, pins: 1 }))
+            Err(WindowRemoveError::InUse(WindowUsage {
+                links: 1,
+                pins: 1
+            }))
         ));
         assert_eq!(windows.release_link(key), Ok(0));
         assert_eq!(windows.unpin(key), Ok(0));
 
-        let value = windows.remove(key).expect("unused window was not removed");
+        let value = windows
+            .remove(key)
+            .expect("unused window was not removed");
         assert_eq!(drops.get(), 0);
         drop(value);
         assert_eq!(drops.get(), 1);
-        assert_eq!(windows.remove(key).err(), Some(WindowRemoveError::Missing));
+        assert_eq!(
+            windows
+                .remove(key)
+                .err(),
+            Some(WindowRemoveError::Missing)
+        );
     }
 
     #[test]
@@ -620,31 +739,15 @@ mod tests {
         let role_command = vec![b'p', 0xff, b'q'];
         let client_command = vec![0xfe, b'x'];
         let role = registry
-            .try_insert_format_job(
-                FormatJobScope::Role,
-                7,
-                role_command.clone(),
-                format_job_fixture(core),
-            )
+            .try_insert_format_job(FormatJobScope::Role, 7, role_command.clone(), format_job_fixture(core))
             .unwrap_or_else(|_| panic!("role format job insertion failed"));
         let client_scope = FormatJobScope::Client(client(1));
         let client_job = registry
-            .try_insert_format_job(
-                client_scope,
-                7,
-                client_command.clone(),
-                format_job_fixture(core),
-            )
+            .try_insert_format_job(client_scope, 7, client_command.clone(), format_job_fixture(core))
             .unwrap_or_else(|_| panic!("client format job insertion failed"));
 
-        assert_eq!(
-            registry.format_job_key(FormatJobScope::Role, 7, &role_command),
-            Some(role)
-        );
-        assert_eq!(
-            registry.format_job_key(client_scope, 7, &client_command),
-            Some(client_job)
-        );
+        assert_eq!(registry.format_job_key(FormatJobScope::Role, 7, &role_command), Some(role));
+        assert_eq!(registry.format_job_key(client_scope, 7, &client_command), Some(client_job));
         assert_eq!(
             registry
                 .format_job_keys(FormatJobScope::Role)
@@ -653,12 +756,7 @@ mod tests {
         );
         assert!(
             registry
-                .try_insert_format_job(
-                    FormatJobScope::Role,
-                    7,
-                    role_command.clone(),
-                    format_job_fixture(core),
-                )
+                .try_insert_format_job(FormatJobScope::Role, 7, role_command.clone(), format_job_fixture(core),)
                 .is_err(),
             "duplicate byte index was accepted"
         );
@@ -669,21 +767,21 @@ mod tests {
                 .expect("format job removal failed"),
         );
         let replacement = registry
-            .try_insert_format_job(
-                FormatJobScope::Role,
-                7,
-                role_command.clone(),
-                format_job_fixture(core),
-            )
+            .try_insert_format_job(FormatJobScope::Role, 7, role_command.clone(), format_job_fixture(core))
             .unwrap_or_else(|_| panic!("replacement format job insertion failed"));
         assert_eq!(replacement.slot(), role.slot());
         assert_eq!(replacement.generation(), role.generation() + 1);
-        assert!(registry.format_job(role).is_none());
-        assert!(registry.format_job_mut(role).is_none());
-        assert_eq!(
-            registry.format_job_key(FormatJobScope::Role, 7, &role_command),
-            Some(replacement)
+        assert!(
+            registry
+                .format_job(role)
+                .is_none()
         );
+        assert!(
+            registry
+                .format_job_mut(role)
+                .is_none()
+        );
+        assert_eq!(registry.format_job_key(FormatJobScope::Role, 7, &role_command), Some(replacement));
     }
 
     #[test]
@@ -693,14 +791,11 @@ mod tests {
         let mut registry = ModelRegistry::new();
         let command = vec![b'x', 0xff];
         let old = registry
-            .try_insert_format_job(
-                FormatJobScope::Role,
-                9,
-                command.clone(),
-                format_job_fixture(core),
-            )
+            .try_insert_format_job(FormatJobScope::Role, 9, command.clone(), format_job_fixture(core))
             .unwrap_or_else(|_| panic!("format job insertion failed"));
-        let address = registry.format_job(old).unwrap() as *const format_job;
+        let address = registry
+            .format_job(old)
+            .unwrap() as *const format_job;
 
         registry.detach_format_job_index(old);
         assert!(
@@ -708,19 +803,21 @@ mod tests {
                 .format_job_key(FormatJobScope::Role, 9, &command)
                 .is_none()
         );
-        assert_eq!(registry.format_job_keys(FormatJobScope::Role).count(), 0);
         assert_eq!(
-            registry.format_job(old).unwrap() as *const format_job,
+            registry
+                .format_job_keys(FormatJobScope::Role)
+                .count(),
+            0
+        );
+        assert_eq!(
+            registry
+                .format_job(old)
+                .unwrap() as *const format_job,
             address
         );
 
         let replacement = registry
-            .try_insert_format_job(
-                FormatJobScope::Role,
-                9,
-                command.clone(),
-                format_job_fixture(core),
-            )
+            .try_insert_format_job(FormatJobScope::Role, 9, command.clone(), format_job_fixture(core))
             .unwrap_or_else(|_| panic!("replacement insertion failed"));
         assert_ne!(old, replacement);
         drop(
@@ -728,10 +825,11 @@ mod tests {
                 .remove_format_job(old)
                 .expect("retiring owner disappeared"),
         );
-        assert_eq!(
-            registry.format_job_key(FormatJobScope::Role, 9, &command),
-            Some(replacement)
+        assert_eq!(registry.format_job_key(FormatJobScope::Role, 9, &command), Some(replacement));
+        assert!(
+            registry
+                .format_job(replacement)
+                .is_some()
         );
-        assert!(registry.format_job(replacement).is_some());
     }
 }
